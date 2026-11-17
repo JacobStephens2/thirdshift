@@ -15,11 +15,14 @@ Research: the course's two Software Factory sections (13 of their 19 lessons rea
 *Answer:* 
 
 **Q1.2 - The lint ratchet.** The course has a scheduled task that, once a day, finds one instance of a failing check and opens a pull request fixing just that one. It is how a new rule is rolled out across an existing repository without one large risky change. It stops opening pull requests while earlier ones wait unreviewed, and it never fixes the same failure twice. thirdshift has nothing like it: an Architect run improves structure, and a Fix Pass repairs red CI, but neither works down a backlog of known failures. The options:
-- (a) Adopt it, as a **Custom process** documented in the manual if the existing Steps can express it, with an issue for whatever Step or gate is missing. No new command.
-- (b) Adopt it as a built-in `thirdshift ratchet` Pass.
-- (c) Decline.
+- (a) Adopt it as a recipe that needs no new code: a small scheduled script files one `ready-for-agent` issue for one failing instance, labelled `ratchet`, and files nothing while N `ratchet` issues are still open or one with the same title exists. A Pickup run takes it like any other Ready issue. The manual documents the recipe.
+- (b) Adopt it as a **Custom process**. Research found three pieces missing, each its own issue (see "Research results").
+- (c) Adopt it as a built-in `thirdshift ratchet` Pass.
+- (d) Decline.
 
-*Recommended:* (a). It is a small, bounded, low-risk kind of work that suits an unattended Pass, and thirdshift's own `CODING_STANDARDS.md` would use it. A Custom process is already a Pass when it names no issue, so a new command should not be needed. Whether a command Step can end the Process quietly when nothing fails, and how to cap the open pull requests, is being checked (see "Waiting on research"); Round 2 asks about the shape once that is known.
+*Recommended:* (a). It is small, bounded, low-risk work that suits an unattended Pass, and thirdshift's own `CODING_STANDARDS.md` would use it. The issue tracker gives the cap and the no-duplicates rule for free, the same way it does for alerts in Q1.4, and each fix gets the full Ticket run with its review. (b) and (c) build new machinery for what a 20-line script and a label already do. The three Custom process gaps are worth filing whatever is chosen here; Round 2 asks about that.
+
+*(Reworded 2026-11-17 after the research came back, before any answer: the first version recommended a Custom process.)*
 
 *Answer:* 
 
@@ -72,7 +75,12 @@ Research: the course's two Software Factory sections (13 of their 19 lessons rea
 - A Report or an explicitly named issue always takes a Command slot, even above the Command limit; unattended Triage Passes honour the limit. Confirmed by `docs/guide.md`, Triage runs.
 - A Custom process with no issue and no Issue-branch or Spec-branch worktree is a Pass and skips at the Command limit. Confirmed by `README.md`, Workflows.
 - #950 already proposes setting Self-merge by the "door level" the pull request body reports. Confirmed by the issue.
+- A Custom process cannot express the ratchet today. Confirmed by source and `docs/guide.md` (an Explore agent's reading; the line numbers were not re-checked by hand). Three pieces are missing:
+  - **No "nothing to do" ending.** A failed command Step stops the Process, or with `optional = true` the Process carries on. Only two catalogue Steps can end a Process early and successfully (`src/processes.rs`, `src/processes/architecture.rs`, `src/processes/source.rs`), and the manual says no file setting does it.
+  - **No pull request without an issue.** `delivery` needs an Issue-branch or Spec-branch worktree, and both need an issue. A Process with no issue can declare only throwaway worktrees.
+  - **No cap on open pull requests.** The nearest gate is the Architect run's open-plan gate (`src/architect.rs`), which counts labelled issues, has no number, and does not apply to a Custom process.
+  - A command Step can already hand a result file to the next session Step, and a Process with no issue is already a Pass that skips at the Command limit.
 
 ## Waiting on research
 
-- Whether a Custom process can express the ratchet today: a command Step that picks one failing instance and ends the Process quietly when there is none, a session Step that fixes it, Delivery, and a cap on open ratchet pull requests. For Q1.2's follow-up in Round 2.
+- Nothing.
