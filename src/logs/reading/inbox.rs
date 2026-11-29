@@ -310,9 +310,9 @@ impl<'a> Captured<'a> {
                     });
                 (
                     facts.stop.as_ref(),
-                    command
-                        .selector()
-                        .and_then(|row| facts.dismissals.covering(&row))
+                    facts
+                        .dismissals
+                        .covering(&record.display_selector())
                         .cloned(),
                 )
             }

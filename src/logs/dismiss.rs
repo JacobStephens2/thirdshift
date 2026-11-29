@@ -191,11 +191,9 @@ fn row_for(
             bail!("cannot dismiss {input}: row has no Command record");
         };
         item.command.require_writable("dismiss")?;
-        let selector = item
-            .command
-            .selector()
-            .with_context(|| format!("cannot dismiss {input}: row has no Command record"))?;
-        target.members.push((command.record_path.clone(), selector));
+        target
+            .members
+            .push((command.record_path.clone(), command.display_selector()));
     }
     // Taking a dismissal back works wherever the row now is, so only a
     // dismissal names a kind.

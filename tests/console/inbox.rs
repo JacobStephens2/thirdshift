@@ -5,6 +5,63 @@ use std::{fs, process::Command};
 
 #[cfg(unix)]
 #[test]
+fn inbox_keeps_distinct_non_utf8_records_selectable() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    record(home.path(), 7, Some("merged"), 0);
+    let dir = home
+        .path()
+        .join(".thirdshift/logs/acme/widgets/commands/issue");
+    let original = dir.join("7-fixture.command.json");
+    let first = dir.join(OsStr::from_bytes(b"7-\xff.command.json"));
+    let second = dir.join(OsStr::from_bytes(b"7-\xfe.command.json"));
+    fs::copy(&original, &first).unwrap();
+    fs::rename(&original, &second).unwrap();
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let page = console.get("/").error_for_status().unwrap().text().unwrap();
+    let done = section(&page, "done");
+    let ids: Vec<_> = done
+        .split(" id=\"command-")
+        .skip(1)
+        .map(|part| part.split_once('"').unwrap().0)
+        .collect();
+    let selectors: Vec<_> = done
+        .split(" data-command=\"")
+        .skip(1)
+        .map(|part| part.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(selectors.len(), 2);
+    assert!(
+        ids[0] != ids[1] && selectors[0] != selectors[1],
+        "distinct records must have distinct IDs and selectors: ids={ids:?}, selectors={selectors:?}"
+    );
+
+    let sidecars = [first, second].map(|path| {
+        let saved = serde_json::json!({"rows": [{
+            "selector": path.to_string_lossy(), "kind": "Failed",
+            "who": "fixture", "at": chrono::Local::now().to_rfc3339(),
+        }]});
+        let sidecar = path.with_extension("dismiss.json");
+        fs::write(&sidecar, saved.to_string()).unwrap();
+        sidecar
+    });
+    for (index, selector) in selectors.iter().enumerate() {
+        let undo = super::api::cli(home.path(), &["dismiss", selector, "--undo", "--json"]);
+        assert_eq!(undo["undone"], true);
+        assert_eq!(
+            sidecars.iter().filter(|path| path.exists()).count(),
+            1 - index
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn inbox_renders_a_command_when_its_record_path_cannot_be_serialized() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
@@ -18,7 +75,7 @@ fn inbox_renders_a_command_when_its_record_path_cannot_be_serialized() {
     let response = console.get("/");
     assert_eq!(response.status(), 200, "{}", response.text().unwrap());
     let page = response.text().unwrap();
-    assert!(section(&page, "needs you").contains("7-fixture.command.json"));
+    assert!(section(&page, "needs you").contains("class=\"subject-issue\">#7</span>"));
 }
 
 #[test]

@@ -1,5 +1,6 @@
 //! Shared naming, Session membership and captured selection ownership.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -23,8 +24,27 @@ const COMMAND_PREFIXES: &[(&str, &str)] = &[
     ("Process", "process"),
 ];
 
+const ENCODED_PATH_PREFIX: &str = "path-bytes:";
+
+pub(in crate::logs) fn path_selector(path: &Path) -> Cow<'_, str> {
+    match path.to_str() {
+        Some(path) => Cow::Borrowed(path),
+        // An encoded selector is matched against captured records, never opened as a path.
+        None => Cow::Owned(format!("{ENCODED_PATH_PREFIX}{}", super::catalog::id(path))),
+    }
+}
+
+fn recorded_selector(path: Cow<'_, str>, name: &str) -> String {
+    if name.is_empty() {
+        path.into_owned()
+    } else {
+        format!("{path}::{name}")
+    }
+}
+
 enum Name {
     Path(PathBuf),
+    EncodedPath(String),
     Issue { repository: String, number: u64 },
     KindStamp(String),
 }
@@ -33,6 +53,9 @@ impl Name {
     fn parse(name: &str) -> Result<Self> {
         if Path::new(name).is_absolute() {
             return Ok(Self::Path(name.into()));
+        }
+        if name.starts_with(ENCODED_PATH_PREFIX) {
+            return Ok(Self::EncodedPath(name.into()));
         }
         if name.starts_with("https://") {
             let issue = IssueUrl::parse(name)?;
@@ -71,7 +94,7 @@ impl Name {
                             .next()
                             .is_some_and(|name| name.eq_ignore_ascii_case(repository)))
             }
-            Self::KindStamp(_) | Self::Path(_) => true,
+            Self::KindStamp(_) | Self::Path(_) | Self::EncodedPath(_) => true,
         }
     }
 }
@@ -118,6 +141,7 @@ impl<'a> Observation<'a> {
             return false;
         }
         match name {
+            Name::EncodedPath(selector) => self.selector().as_ref() == Some(selector),
             Name::Path(path) if self.selector().as_deref() == path.to_str() => true,
             Name::Path(path) => match self {
                 Self::Record(command) => {
@@ -174,19 +198,15 @@ impl<'a> Observation<'a> {
     /// A durable selection, including dispatched Runs sharing an outer record.
     pub(in crate::logs) fn selector(self) -> Option<String> {
         match self {
-            Self::Record(command) => {
-                let path = command.record_path.to_string_lossy();
-                Some(if command.record.name.is_empty() {
-                    path.into_owned()
-                } else {
-                    format!("{path}::{}", command.record.name)
-                })
-            }
+            Self::Record(command) => Some(recorded_selector(
+                path_selector(&command.record_path),
+                &command.record.name,
+            )),
             Self::History(command) => command
                 .command_log
                 .as_ref()
                 .or_else(|| command.session_logs.first())
-                .map(|path| path.to_string_lossy().into_owned()),
+                .map(|path| path_selector(path).into_owned()),
         }
     }
 
@@ -394,7 +414,7 @@ where
     }
     // A bare record/log path names its outer Command before any dispatched Run.
     // Named selectors still prefer live/latest; suffixed paths are already exact.
-    if !matches!(name, Name::Path(_)) {
+    if !matches!(name, Name::Path(_) | Name::EncodedPath(_)) {
         candidates.sort_by_key(|command| {
             (
                 command.observation.account().is_some(),
@@ -501,6 +521,11 @@ impl<'a> Observation<'a> {
 }
 
 impl Command {
+    /// Saved Dismissals use this spelling within the exact record's sidecar.
+    pub(in crate::logs) fn display_selector(&self) -> String {
+        recorded_selector(self.record_path.to_string_lossy(), &self.record.name)
+    }
+
     pub(in crate::logs) fn sessions(&self) -> Result<Vec<PathBuf>> {
         Observation::Record(self).sessions()
     }

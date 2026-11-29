@@ -11,7 +11,7 @@ use crate::logs::command_record::{Issue, TicketRecord, TicketState};
 use crate::logs::dismiss::{Action, DismissalView};
 use crate::logs::github::{Kept, PullRequestChecks};
 use crate::logs::reading::{
-    Command, CurrentStage, Group, Health, InboxItem, Observation, RowOrder,
+    Command, CurrentStage, Group, Health, InboxItem, Observation, RowOrder, path_selector,
 };
 use crate::security::RecordedFinding;
 
@@ -146,7 +146,13 @@ fn prepare_local<'a>(
     let record = &command.record;
     let observation = Observation::Record(command);
     let selector = observation.selector().unwrap_or_default();
-    let selector_label = selector_label(&selector, command.record_path.to_str()).to_owned();
+    let selector_label = match command.record_path.to_str() {
+        Some(path) => selector_label(&selector, Some(path)).to_owned(),
+        None => {
+            let path = command.record_path.to_string_lossy();
+            selector_label(&command.display_selector(), Some(&path)).to_owned()
+        }
+    };
     let (log_length, session_length) = command.activity_lengths();
     let (subject, stale_github) = match evaluated {
         Some(Evaluated {
@@ -231,7 +237,7 @@ fn prepare_local<'a>(
         // Command facts that distinguish them.
         id: identity(&format!(
             "{}\0{}\0{}\0{}\0{}",
-            command.record_path.to_string_lossy(),
+            path_selector(&command.record_path),
             record.kind,
             record.name,
             record.issue.as_ref().map_or("", |issue| issue.url.as_str()),
