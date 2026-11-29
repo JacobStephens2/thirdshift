@@ -3,6 +3,24 @@ use serde_json::Value;
 use std::path::Path;
 use std::{fs, process::Command};
 
+#[cfg(unix)]
+#[test]
+fn inbox_renders_a_command_when_its_record_path_cannot_be_serialized() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    record(&home, 7, Some("failed"), 0);
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let response = console.get("/");
+    assert_eq!(response.status(), 200, "{}", response.text().unwrap());
+    let page = response.text().unwrap();
+    assert!(section(&page, "needs you").contains("7-fixture.command.json"));
+}
+
 #[test]
 fn repository_filter_narrows_every_inbox_section_and_keeps_navigation() {
     let home = tempfile::tempdir().unwrap();

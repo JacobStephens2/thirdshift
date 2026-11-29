@@ -442,9 +442,10 @@ impl<'a> ConsoleCommand<'a> {
     }
 }
 
-pub(super) struct LocalCommand(Command);
+/// A generated reservation needs Console checks but no CLI admission.
+pub(super) struct ConsoleDisplay(Command);
 
-impl LocalCommand {
+impl ConsoleDisplay {
     pub fn check(value: Value) -> Result<Self> {
         let mut command = Command::read(value, false)?;
         command.check_console(None)?;
