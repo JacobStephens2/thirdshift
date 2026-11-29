@@ -23,7 +23,7 @@ pub const SECURITY_FIX: Label =
     Label::new("security-fix", "A fix for a reproduced Security finding");
 
 /// An allowed Security fix can take a reproduced finding awaiting triage.
-pub(crate) fn has_unready_label(labels: &Labels) -> bool {
+pub(crate) fn has_fix_blocking_label(labels: &Labels) -> bool {
     UNREADY
         .into_iter()
         .any(|label| label != NEEDS_TRIAGE && labels.has(label))

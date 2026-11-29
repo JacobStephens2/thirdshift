@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 
-use super::{SECURITY_FIX, has_unready_label};
+use super::{SECURITY_FIX, has_fix_blocking_label};
 use crate::git::Git;
 use crate::github::{GitHub, Issue, SecurityRecord, Ticket};
 use crate::issue::{IssueUrl, Repo};
@@ -124,7 +124,7 @@ pub(super) fn publish<O: Outside>(
             }
             let viewed = github.issue(&issue)?;
             if !viewed.is_open
-                || has_unready_label(&viewed.labels)
+                || has_fix_blocking_label(&viewed.labels)
                 || !github.tickets(&issue)?.is_empty()
             {
                 bail!("the private Security finding must be an open, ready single Ticket");
@@ -188,7 +188,7 @@ pub(super) fn publish<O: Outside>(
     if !private && viewed.created.timestamp() < started.timestamp() {
         bail!("the Security fix Ticket was created before this session");
     }
-    if !private && !viewed.labels.has(NEEDS_TRIAGE) || has_unready_label(&viewed.labels) {
+    if !private && !viewed.labels.has(NEEDS_TRIAGE) || has_fix_blocking_label(&viewed.labels) {
         bail!(
             "the Security fix Ticket must be labelled needs-triage with no other Unready Ticket label"
         );

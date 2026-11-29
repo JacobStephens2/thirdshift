@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::{GitHub, check_read};
 use crate::issue::IssueUrl;
 use crate::labels::{Label, NEEDS_TRIAGE};
-use crate::security::fixing::has_unready_label;
+use crate::security::fixing::has_fix_blocking_label;
 use crate::security::reproduction::{FixSize, Outcome, Reproduction, Severity};
 
 mod description;
@@ -206,7 +206,7 @@ impl SecurityRecords {
                 || private_issues
                     && value["labels"]
                         .as_array()
-                        .is_some_and(|labels| has_unready_label(&super::named(labels)))
+                        .is_some_and(|labels| has_fix_blocking_label(&super::named(labels)))
             {
                 continue;
             }
