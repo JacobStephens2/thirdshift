@@ -1485,6 +1485,31 @@ fn reproduced_findings_without_permission_are_not_fixed_and_hold_off_no_audit() 
 }
 
 #[test]
+fn a_private_finding_marked_ready_for_human_allows_a_fresh_audit() {
+    let scenario = with_reproduced_findings(&["high"]);
+    let mut state = scenario.gh_state();
+    state["private"] = json!(true);
+    state["bodies"]["7"] = state["advisories"][0]["description"].clone();
+    state["labels"]["7"] = json!(["security-finding", "ready-for-human"]);
+    scenario.write_gh_state(&state);
+    scenario.user_config_is("[security]\nfix = true\n");
+    scenario.agent_does(&audit_script("[]"));
+
+    let result = scenario.run(&["secure", "base", "main", "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Security audit recorded 0 new finding(s)"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert_eq!(scenario.gh_state(), state);
+}
+
+#[test]
 fn a_private_one_session_fix_reuses_the_findings_issue_and_preserves_its_evidence() {
     let scenario = with_reproduced_findings(&["high"]);
     let mut state = scenario.gh_state();
