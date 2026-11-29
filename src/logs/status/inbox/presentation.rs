@@ -150,7 +150,7 @@ fn prepare_local<'a>(
         Some(path) => selector_label(&selector, Some(path)).to_owned(),
         None => {
             let path = command.record_path.to_string_lossy();
-            selector_label(&command.display_selector(), Some(&path)).to_owned()
+            selector_label(&command.saved_selector(), Some(&path)).to_owned()
         }
     };
     let (log_length, session_length) = command.activity_lengths();
@@ -169,7 +169,7 @@ fn prepare_local<'a>(
                 record
                     .pull_request
                     .as_deref()
-                    .and_then(|url| kept.pull_request(&selector, url))
+                    .and_then(|url| kept.pull_request(&command.saved_selector(), url))
                     .and_then(|pr| pr.title.as_deref()),
                 record.pull_request_title.as_deref(),
             );

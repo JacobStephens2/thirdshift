@@ -193,7 +193,7 @@ fn row_for(
         item.command.require_writable("dismiss")?;
         target
             .members
-            .push((command.record_path.clone(), command.display_selector()));
+            .push((command.record_path.clone(), command.saved_selector()));
     }
     // Taking a dismissal back works wherever the row now is, so only a
     // dismissal names a kind.

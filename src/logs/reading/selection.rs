@@ -197,16 +197,24 @@ impl<'a> Observation<'a> {
 
     /// A durable selection, including dispatched Runs sharing an outer record.
     pub(in crate::logs) fn selector(self) -> Option<String> {
+        let (path, name) = self.selector_parts()?;
+        Some(recorded_selector(path_selector(path), name))
+    }
+
+    /// Keep the spelling persisted by Dismissal and GitHub Inbox files.
+    pub(in crate::logs) fn saved_selector(self) -> Option<String> {
+        let (path, name) = self.selector_parts()?;
+        Some(recorded_selector(path.to_string_lossy(), name))
+    }
+
+    fn selector_parts(self) -> Option<(&'a Path, &'a str)> {
         match self {
-            Self::Record(command) => Some(recorded_selector(
-                path_selector(&command.record_path),
-                &command.record.name,
-            )),
+            Self::Record(command) => Some((&command.record_path, &command.record.name)),
             Self::History(command) => command
                 .command_log
                 .as_ref()
                 .or_else(|| command.session_logs.first())
-                .map(|path| path_selector(path).into_owned()),
+                .map(|path| (path.as_path(), "")),
         }
     }
 
@@ -265,6 +273,9 @@ impl<'a> Observation<'a> {
             .find(|path| {
                 if Path::new(kind).is_absolute() {
                     return *path == Path::new(kind);
+                }
+                if kind.starts_with(ENCODED_PATH_PREFIX) {
+                    return path_selector(path) == kind;
                 }
                 let Some(session) = owner::decode(path).and_then(|decoded| decoded.session_kind)
                 else {
@@ -472,7 +483,7 @@ pub(in crate::logs) struct Details<'a> {
     usual_ranges: &'a std::collections::BTreeMap<String, super::UsualRange>,
     stage: &'a Option<super::CurrentStage>,
     source: &'static str,
-    command_log: &'a Path,
+    command_log: Cow<'a, str>,
     session_logs: Vec<PathBuf>,
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_event: Option<String>,
@@ -490,8 +501,8 @@ impl<'a> Details<'a> {
             usual_ranges: &command.usual_ranges,
             stage: &command.stage,
             source: command.source,
-            command_log: &command.command_log,
-            session_logs: Observation::Record(command).sessions()?,
+            command_log: path_selector(&command.command_log),
+            session_logs: detail_sessions(Observation::Record(command))?,
             latest_event: latest_event(command),
             children: command
                 .children
@@ -507,13 +518,30 @@ impl<'a> Details<'a> {
     }
 }
 
+fn detail_path(path: PathBuf) -> PathBuf {
+    if path.to_str().is_some() {
+        path
+    } else {
+        path_selector(&path).into_owned().into()
+    }
+}
+
+fn detail_sessions(observation: Observation<'_>) -> Result<Vec<PathBuf>> {
+    Ok(observation
+        .sessions()?
+        .into_iter()
+        .map(detail_path)
+        .collect())
+}
+
 impl<'a> Observation<'a> {
     pub(in crate::logs) fn details(self) -> Result<Detailed<'a>> {
         Ok(match self {
             Self::Record(command) => Detailed::Record(Box::new(Details::new(command)?)),
             Self::History(command) => {
                 let mut details = command.clone();
-                details.session_logs = self.sessions()?;
+                details.command_log = details.command_log.map(detail_path);
+                details.session_logs = detail_sessions(self)?;
                 Detailed::History(Box::new(details))
             }
         })
@@ -521,8 +549,8 @@ impl<'a> Observation<'a> {
 }
 
 impl Command {
-    /// Saved Dismissals use this spelling within the exact record's sidecar.
-    pub(in crate::logs) fn display_selector(&self) -> String {
+    /// Retain the spelling in the record's Dismissal sidecar.
+    pub(in crate::logs) fn saved_selector(&self) -> String {
         recorded_selector(self.record_path.to_string_lossy(), &self.record.name)
     }
 

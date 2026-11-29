@@ -947,3 +947,47 @@ fn live_work_under_an_ended_or_died_outer_record_counts_and_ended_work_does_not(
     }
     assert_eq!(Snapshot::load(dir.path(), now()).unwrap().active_runs(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn legacy_frozen_answer_keeps_non_utf8_failed_command_settled() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut failed = record(7);
+    failed["outcome"] = "failed".into();
+    failed["started_at"] = "2026-10-01T11:00:00-04:00".into();
+    failed["ended_at"] = "2026-10-01T11:30:00-04:00".into();
+    let original = write(dir.path(), "7-fixture.command.json", &failed);
+    let path = original.with_file_name(OsStr::from_bytes(b"7-\xff.command.json"));
+    fs::rename(original, &path).unwrap();
+
+    let issue = "https://github.com/acme/widgets/issues/7";
+    let legacy_selector = format!("{}::acme/widgets#7", path.to_string_lossy());
+    let historical_subject = format!("{legacy_selector}::{issue}");
+    let reopened = json!({"closed": false, "needs_triage": false});
+    let frozen = json!({
+        "closed": true,
+        "closed_at": "2026-10-01T11:45:00-04:00",
+        "needs_triage": false
+    });
+    fs::write(
+        dir.path().join("github-inbox.json"),
+        json!({"version": 1, "subjects": {(issue): reopened}, "history": {(historical_subject): frozen}}).to_string(),
+    )
+    .unwrap();
+
+    let snapshot = Snapshot::load(dir.path(), now()).unwrap();
+    let kept = crate::logs::github::load(dir.path());
+    let rows = snapshot.evaluate_inbox(7, &kept).into_rows(true);
+    let [row] = rows.as_slice() else {
+        panic!("one Command should be evaluated");
+    };
+    assert_eq!(row.group.title(), "History");
+    assert!(
+        row.left_line()
+            .unwrap_or_default()
+            .starts_with("left needs you: issue closed")
+    );
+}

@@ -111,6 +111,7 @@ pub(crate) fn request_stop(input: &str, request: Request) -> Result<PathBuf> {
 
 pub(crate) struct Inspection {
     pub details: serde_json::Value,
+    pub command_log: Option<PathBuf>,
     pub fix_command: Option<String>,
     /// A dispatched Run keeps the privacy of its owning Security run.
     pub security_details: bool,
@@ -164,6 +165,7 @@ pub(crate) fn inspect(config: &UserConfig, input: &str) -> Result<Inspection> {
         security_details,
         dismissal: super::dismiss::action(&snapshot, &github, input, config.inbox_days),
         details,
+        command_log: selected.observation.command_log().map(Path::to_path_buf),
         can_stop: selected.stop_target(input).is_ok() && !pending,
         stopping,
         branches: work.branches.into_iter().collect(),

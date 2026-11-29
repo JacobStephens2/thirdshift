@@ -78,6 +78,115 @@ fn inbox_renders_a_command_when_its_record_path_cannot_be_serialized() {
     assert!(section(&page, "needs you").contains("class=\"subject-issue\">#7</span>"));
 }
 
+#[cfg(unix)]
+#[test]
+fn inbox_opens_details_for_command_in_non_utf8_logs_directory() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    record(&home, 7, Some("failed"), 0);
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let page = console.get("/").error_for_status().unwrap().text().unwrap();
+    let (_, detail_attribute) = section(&page, "needs you")
+        .split_once(" data-peek=\"")
+        .unwrap();
+    let (details_path, _) = detail_attribute.split_once('"').unwrap();
+    let details = console.get(details_path);
+    assert_eq!(
+        details.status(),
+        200,
+        "{details_path}: {}",
+        details.text().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_opens_session_in_non_utf8_logs_directory() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    record(&home, 7, Some("failed"), 0);
+    let logs = home.join(".thirdshift/logs/acme/widgets/commands/issue");
+    let stem = "7-20261019T110000-0400";
+    fs::rename(
+        logs.join("7-fixture.command.json"),
+        logs.join(format!("{stem}.command.json")),
+    )
+    .unwrap();
+    fs::write(logs.join(format!("{stem}.log")), "command output\n").unwrap();
+    fs::write(logs.join(format!("{stem}-implement.logs.jsonl")), "{}\n").unwrap();
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let page = console.get("/").error_for_status().unwrap().text().unwrap();
+    let path = section(&page, "needs you")
+        .split("href=\"")
+        .filter_map(|part| part.split_once('"'))
+        .map(|(url, _)| url)
+        .find(|url| url.starts_with("/log?") && url.contains("session="))
+        .expect("the Inbox should list the Session trace")
+        .replace("&amp;", "&")
+        .replace("&#38;", "&")
+        .replace("&#x26;", "&");
+    let response = console.get(&path);
+    assert_eq!(
+        response.status(),
+        200,
+        "{path}: {}",
+        response.text().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_full_log_preserves_the_frozen_title_for_a_non_utf8_command() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    let mut command = record(&home, 7, Some("merged"), 0);
+    let pull = "https://github.com/acme/widgets/pull/18";
+    command["pull_request"] = pull.into();
+    command["pull_request_title"] = "Recorded pull request title".into();
+    let log_root = home.join(".thirdshift/logs");
+    let records = log_root.join("acme/widgets/commands/issue");
+    let stem = "7-20261019T110000-0400";
+    let record_path = records.join(format!("{stem}.command.json"));
+    fs::remove_file(records.join("7-fixture.command.json")).unwrap();
+    fs::write(&record_path, command.to_string()).unwrap();
+    fs::write(records.join(format!("{stem}.log")), "command output\n").unwrap();
+    let frozen_key = format!("{}::{pull}", record_path.to_string_lossy());
+    fs::write(
+        log_root.join("github-inbox.json"),
+        serde_json::json!({"version": 1, "subjects": {}, "history": {
+            (frozen_key): {"state": "Merged", "title": "Frozen pull request title"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let inbox = console.get("/").error_for_status().unwrap().text().unwrap();
+    let (_, attribute) = section(&inbox, "done").split_once(" data-log=\"").unwrap();
+    let (path, _) = attribute.split_once('"').unwrap();
+    let log = console
+        .get(path)
+        .error_for_status()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(log.contains("Frozen pull request title"), "{log}");
+}
+
 #[test]
 fn repository_filter_narrows_every_inbox_section_and_keeps_navigation() {
     let home = tempfile::tempdir().unwrap();

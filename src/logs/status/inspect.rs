@@ -7,7 +7,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 
 use crate::config::UserConfig;
-use crate::logs::reading::{Command, Framing, Observation, Reader, Selection, Snapshot};
+use crate::logs::reading::{
+    Command, Framing, Observation, Reader, Selection, Snapshot, path_selector,
+};
 
 /// The exact subject and body saved by the owning Command, independent of email.
 #[derive(serde::Deserialize, serde::Serialize)]
@@ -87,7 +89,7 @@ pub(crate) fn url(route: &str, command: &str, session: Option<&std::path::Path>)
     url.query_pairs_mut().append_pair("command", command);
     if let Some(session) = session {
         url.query_pairs_mut()
-            .append_pair("session", &session.to_string_lossy());
+            .append_pair("session", &path_selector(session));
     }
     format!("{}?{}", url.path(), url.query().unwrap_or_default())
 }
@@ -328,7 +330,7 @@ pub(in crate::logs) fn details(
     let command = selected.observation;
     let kept = crate::logs::github::load(&config.logs_dir);
     let github = if let Observation::Record(command_record) = command
-        && let Some(row) = command.selector()
+        && let Some(row) = command.saved_selector()
     {
         let mut urls = Vec::new();
         collect_subject_urls(command_record, &mut urls, 0);
