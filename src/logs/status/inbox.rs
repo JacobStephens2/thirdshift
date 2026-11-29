@@ -505,7 +505,7 @@ pub(crate) fn subject_link_matches(subject: &str, url: Option<&str>) -> bool {
     })
 }
 
-/// Render checked facts. The local caller adds activity, paths and Session inventory.
+/// Rows matching the archive filters and the available filter choices.
 pub(crate) struct Archive {
     pub rows: Vec<Row>,
     pub repositories: Vec<String>,

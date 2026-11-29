@@ -100,7 +100,7 @@ struct PreparedRow<'a> {
     log_growth: String,
     logs_url: String,
     sessions: Vec<PathBuf>,
-    dispatched_count: usize,
+    dispatched: Vec<PreparedRow<'a>>,
     children: Vec<PreparedRow<'a>>,
 }
 
@@ -242,11 +242,14 @@ fn prepare_local<'a>(
         log_growth: format!("{log_length}:{session_length}"),
         logs_url: super::logs_url(&command.record_path, root, command.account.as_deref()),
         sessions: observation.sessions()?,
-        dispatched_count: command.dispatched.len(),
-        children: command
+        dispatched: command
             .dispatched
             .iter()
-            .chain(&command.children)
+            .map(|child| prepare_local(child, None, root))
+            .collect::<Result<_>>()?,
+        children: command
+            .children
+            .iter()
             .map(|child| prepare_local(child, None, root))
             .collect::<Result<_>>()?,
     })
@@ -429,7 +432,10 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
         log_growth: String::new(),
         logs_url: String::new(),
         sessions: Vec::new(),
-        dispatched_count: command.dispatched_count(),
+        dispatched: command
+            .dispatched()
+            .map(|child| prepare_checked(child, false))
+            .collect(),
         children: command
             .children()
             .map(|child| prepare_checked(child, false))
@@ -452,6 +458,34 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
     let live_target = live && matches!(facts.kind, "Fix run" | "Review run");
     let name = if live_target { facts.kind } else { facts.name };
     let (subject, title) = super::subject(facts.repository, name, facts.issue, facts.process);
+    let mut children: Vec<_> = prepared
+        .dispatched
+        .into_iter()
+        .map(|child| present(child, now))
+        .collect();
+    // A Pass carries its dispatched Spec's progress even when the dispatch
+    // has its own row. Child Command attempts do not supply that accounting.
+    let ticket_progress = if facts.tickets.is_empty() {
+        children
+            .iter()
+            .rev()
+            .find_map(|child| child.ticket_progress)
+    } else {
+        Some(TicketProgress {
+            complete: facts
+                .tickets
+                .iter()
+                .filter(|ticket| matches!(ticket.state, TicketState::Merged))
+                .count(),
+            total: facts.tickets.len(),
+        })
+    };
+    children.extend(
+        prepared
+            .children
+            .into_iter()
+            .map(|child| present(child, now)),
+    );
     let mut row = Row {
         repository: facts.repository.into(),
         order: prepared.state.order,
@@ -513,24 +547,13 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
         pull_request: facts.pull_request.unwrap_or_default().into(),
         pr_checks: None,
         stale_github: prepared.stale_github,
-        ticket_progress: (!facts.tickets.is_empty()).then(|| TicketProgress {
-            complete: facts
-                .tickets
-                .iter()
-                .filter(|ticket| matches!(ticket.state, TicketState::Merged))
-                .count(),
-            total: facts.tickets.len(),
-        }),
+        ticket_progress,
         tickets: facts
             .tickets
             .iter()
             .map(|ticket| super::super::ticket_text(ticket, facts.repository))
             .collect(),
-        children: prepared
-            .children
-            .into_iter()
-            .map(|child| present(child, now))
-            .collect(),
+        children,
         findings: facts.findings.to_vec(),
         sessions: prepared.sessions,
     };
@@ -546,18 +569,12 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
         row.timing.age = format!("Held for {}", elapsed(facts.started_at, now));
         row.harness.clear();
     }
-    // Compact Inbox rows hide nested runs. Carry their Slow markers and
-    // dispatched Spec progress before the caller omits separately listed runs.
+    // Compact Inbox rows hide nested runs. Carry their Slow markers before
+    // the caller omits separately listed runs.
     for child in row.children.iter().filter(|child| child.slow) {
         row.now_line
             .push_str(&format!(" · {}: {}", child.subject, child.now_line));
         row.slow = true;
-    }
-    if row.ticket_progress.is_none() {
-        row.ticket_progress = row.children[..prepared.dispatched_count]
-            .iter()
-            .rev()
-            .find_map(|child| child.ticket_progress);
     }
     match prepared.subject {
         Subject::NeedsYou => row.present_needs_you_target(facts.kind, facts.repository),

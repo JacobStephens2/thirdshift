@@ -425,12 +425,12 @@ impl<'a> ConsoleCommand<'a> {
         self.node.ready_title.as_deref()
     }
 
-    pub fn children(self) -> impl Iterator<Item = Self> {
-        self.node.visible_children().map(Command::console)
+    pub fn dispatched(self) -> impl Iterator<Item = Self> {
+        self.node.dispatched.iter().flatten().map(Command::console)
     }
 
-    pub fn dispatched_count(self) -> usize {
-        self.node.dispatched.as_ref().map_or(0, Vec::len)
+    pub fn children(self) -> impl Iterator<Item = Self> {
+        self.node.children.iter().flatten().map(Command::console)
     }
 
     pub fn collapsed_are_owned_records(self) -> bool {

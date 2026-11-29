@@ -166,7 +166,8 @@ fn omission_edits_both_projections_and_preserves_owner_accounting() {
     let checked_parent = document.rows().next().unwrap().command;
     let visible = |command: super::ConsoleCommand<'_>| {
         command
-            .children()
+            .dispatched()
+            .chain(command.children())
             .map(|child| child.selector().to_owned())
             .collect::<Vec<_>>()
     };
@@ -187,7 +188,7 @@ fn omission_edits_both_projections_and_preserves_owner_accounting() {
     let checked_parent = document.rows().next().unwrap().command;
     assert_eq!(checked_parent.facts.count, 2);
     assert_eq!(visible(checked_parent), ["sibling"]);
-    assert_eq!(checked_parent.dispatched_count(), 1);
+    assert_eq!(checked_parent.dispatched().count(), 1);
     assert!(checked_parent.collapsed_are_owned_records());
     let commands = expected["commands"].as_array_mut().unwrap();
     commands.pop();
