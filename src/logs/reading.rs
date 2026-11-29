@@ -35,7 +35,7 @@ pub(super) use history::Command as HistoricalCommand;
 pub(super) use inbox::{Departure, Group, InboxItem, NeedsYouKind, RowOrder};
 use inventory::{Folder, Inventory};
 pub(crate) use reader::{Framing, Reader, Writer};
-pub(super) use selection::{Observation, Selection};
+pub(super) use selection::{Observation, Selection, path_selector};
 
 pub(super) struct Snapshot {
     pub(super) unavailable_accounts: BTreeSet<String>,
@@ -133,6 +133,10 @@ impl Snapshot {
 
     pub(super) fn entries(&self) -> &[Entry] {
         &self.commands
+    }
+
+    pub(super) fn github_aliases(&self) -> BTreeMap<String, String> {
+        selection::github_aliases(&self.commands)
     }
 }
 

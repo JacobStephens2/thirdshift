@@ -3,6 +3,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -307,10 +308,15 @@ pub(crate) fn security_session(path: &Path) -> bool {
 
 /// Only the log-records file represents a Session trace in the inventory.
 pub(super) fn inventory_session(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+    let Some(name) = path.file_name() else {
         return false;
     };
-    name.ends_with(".log") || name.ends_with(".logs.jsonl")
+    // Command logs can retain arbitrary filename bytes. Session trace names
+    // must still be readable by the Session kind and ownership decoder.
+    name.as_bytes().ends_with(b".log")
+        || name
+            .to_str()
+            .is_some_and(|name| name.ends_with(".logs.jsonl"))
 }
 
 /// Preserve current legacy suffix stripping, including non-stamped fixture
@@ -319,8 +325,11 @@ pub(super) fn record_log(path: &Path) -> PathBuf {
     if let Some(decoded) = decode(path) {
         return decoded.command_log(path);
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    path.with_file_name(format!("{}.log", name.split('.').next().unwrap_or(&name)))
+    let name = path.file_name().unwrap_or_default().as_bytes();
+    let stem = name.split(|byte| *byte == b'.').next().unwrap_or(name);
+    let mut filename = std::ffi::OsStr::from_bytes(stem).to_os_string();
+    filename.push(".log");
+    path.with_file_name(filename)
 }
 
 /// The Model-evidence sidecar that may name a Session's Command log.

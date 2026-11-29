@@ -78,9 +78,9 @@ fn checked_document_preserves_wire_and_prepares_legacy_rows() {
     assert!(row.command.facts.named_group == Some(Group::NeedsYou));
     assert_eq!(row.landing_kind, Some("slow"));
     assert_eq!(row.command.selector(), "/owner/legacy.log::old");
-    let child = row.command.children().next().unwrap();
-    assert_eq!(child.selector(), "/owner/legacy.log::old");
-    assert!(child.facts.group.is_none());
+    let dispatch = row.command.dispatched().next().unwrap();
+    assert_eq!(dispatch.selector(), "/owner/legacy.log::old");
+    assert!(dispatch.facts.group.is_none());
     let ready = rows.next().unwrap();
     assert!(ready.stale_github);
     assert_eq!(
@@ -166,7 +166,8 @@ fn omission_edits_both_projections_and_preserves_owner_accounting() {
     let checked_parent = document.rows().next().unwrap().command;
     let visible = |command: super::ConsoleCommand<'_>| {
         command
-            .children()
+            .dispatched()
+            .chain(command.children())
             .map(|child| child.selector().to_owned())
             .collect::<Vec<_>>()
     };
@@ -187,7 +188,7 @@ fn omission_edits_both_projections_and_preserves_owner_accounting() {
     let checked_parent = document.rows().next().unwrap().command;
     assert_eq!(checked_parent.facts.count, 2);
     assert_eq!(visible(checked_parent), ["sibling"]);
-    assert_eq!(checked_parent.dispatched_count(), 1);
+    assert_eq!(checked_parent.dispatched().count(), 1);
     assert!(checked_parent.collapsed_are_owned_records());
     let commands = expected["commands"].as_array_mut().unwrap();
     commands.pop();

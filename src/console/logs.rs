@@ -90,7 +90,7 @@ pub(super) fn remote(
     command: &str,
     session: &str,
 ) -> Result<Response> {
-    let session = (!session.is_empty()).then(|| std::path::Path::new(session));
+    let session = (!session.is_empty()).then_some(session);
     let route = crate::logs::status::inspect::url("/log", command, session);
     let value = remote.get(&route)?;
     format.render(value, |value| {
@@ -115,10 +115,7 @@ pub(super) fn remote(
             "thirdshift logs '{}'{} --machine '{}' --json",
             command.replace('\'', "'\\''"),
             session
-                .map(|session| format!(
-                    " --session '{}'",
-                    session.display().to_string().replace('\'', "'\\''")
-                ))
+                .map(|session| format!(" --session '{}'", session.replace('\'', "'\\''")))
                 .unwrap_or_default(),
             remote.entry.name.replace('\'', "'\\''")
         );
@@ -127,10 +124,7 @@ pub(super) fn remote(
             log: ReaderLog {
                 account: None,
                 kind,
-                name: session.map_or_else(
-                    || command.to_owned(),
-                    |session| session.display().to_string(),
-                ),
+                name: session.unwrap_or(command).to_owned(),
                 selector: command.into(),
             },
             target,

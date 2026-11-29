@@ -1,18 +1,18 @@
 //! Owned Inbox presentation for the Console, from the same observations as status.
+#[cfg(test)]
+mod local_fleet_tests;
+mod presentation;
+
 use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local};
-use std::path::Path;
 
-use super::rows::{
-    ConsoleCommand, ConsoleDocument, LocalCommand, Source, identity, selector_label,
-};
-use super::{age, ready, ticket_text};
+use super::rows::{ConsoleDisplay, ConsoleDocument, identity};
+use super::{age, ready};
 use crate::config::UserConfig;
 use crate::logs::command_record::Issue;
-use crate::logs::dismiss::Action as DismissAction;
 use crate::logs::github::PullRequestChecks;
 use crate::logs::pass_starts::PassStart;
-use crate::logs::reading::{Command, Entry, Group, Health, IdlePass, Observation, Snapshot};
+use crate::logs::reading::{Command, Entry, Group, IdlePass, Observation, Snapshot, path_selector};
 
 pub(crate) struct Inbox {
     /// Outer Command trees with live work, independent of sections and rows.
@@ -350,10 +350,10 @@ impl Row {
         self.details_url("/log", None)
     }
     pub fn session_url(&self, session: &std::path::Path) -> String {
-        self.details_url("/log", Some(session))
+        self.details_url("/log", Some(&path_selector(session)))
     }
 
-    fn details_url(&self, route: &str, session: Option<&std::path::Path>) -> String {
+    fn details_url(&self, route: &str, session: Option<&str>) -> String {
         let url = super::inspect::url(route, &self.selector, session);
         if self.console.is_empty() {
             url
@@ -388,13 +388,15 @@ impl Inbox {
         now: DateTime<Local>,
     ) -> Result<()> {
         for value in values {
-            let checked = LocalCommand::check(value.clone())?;
+            let checked = ConsoleDisplay::check(value.clone())?;
             let command = checked.console();
             let group = command.facts.named_group;
             if let Some(section) = self.sections.iter_mut().find(|section| {
                 group.is_some_and(|group| section.group.eq_ignore_ascii_case(group.title()))
             }) {
-                section.rows.push(present(command, now));
+                section
+                    .rows
+                    .push(presentation::checked(command, false, now));
                 section.rows.sort_by_key(|row| row.order);
             }
         }
@@ -446,7 +448,7 @@ impl Inbox {
             else {
                 continue;
             };
-            let mut row = present(checked.command, now);
+            let mut row = presentation::checked(checked.command, checked.stale_github, now);
             row.children
                 .retain(|child| !listed.contains(child.id.as_str()));
             row.tag_machine(
@@ -454,7 +456,6 @@ impl Inbox {
                 &entry.address,
                 stale || (section.is_ready_for_review() && failed),
             );
-            row.stale_github = checked.stale_github && section.is_ready_for_review();
             let reference = checked.landing_kind.map(|kind| LandingReference {
                 repository: facts.fields.summary.repository.clone(),
                 text: format!("[{}] {} · {kind} · see Needs you", entry.name, row.subject),
@@ -504,181 +505,7 @@ pub(crate) fn subject_link_matches(subject: &str, url: Option<&str>) -> bool {
     })
 }
 
-/// Render checked facts. The local caller adds activity, paths and Session inventory.
-fn present(command: ConsoleCommand<'_>, now: DateTime<Local>) -> Row {
-    let checked = command.facts;
-    let facts = &checked.fields;
-    let summary = &facts.summary;
-    let live = facts.state == "live";
-    let process =
-        (summary.kind == "Process").then(|| facts.process_name.as_deref().unwrap_or(&facts.name));
-    let live_target = live && matches!(summary.kind.as_str(), "Fix run" | "Review run");
-    let name = if live_target {
-        &summary.kind
-    } else if command.source() == Source::Record {
-        &facts.name
-    } else {
-        &summary.kind
-    };
-    let (subject, title) = subject(&summary.repository, name, summary.issue.as_ref(), process);
-    let subject_url = issue_url(summary.issue.as_ref());
-    let state = checked
-        .group
-        .map_or(facts.state.as_str(), |group| {
-            group.state_word(checked.needs_you_kind, checked.stopping, &facts.state)
-        })
-        .to_owned();
-    let release_link = command_release_link(
-        &summary.kind,
-        facts.release_url.as_deref(),
-        &summary.repository,
-    );
-    let mut row = Row {
-        repository: summary.repository.clone(),
-        order: checked.order,
-        machine: String::new(),
-        console: String::new(),
-        stale: false,
-        id: checked.id.clone(),
-        account: summary.account.clone(),
-        started_ms: timestamp(&summary.started_at),
-        occurred_ms: timestamp(summary.ended_at.as_deref().unwrap_or(&summary.started_at)),
-        live,
-        logging: live && !matches!(facts.health, Some(Health::Silent { .. })),
-        slow: matches!(facts.health, Some(Health::Slow { .. })),
-        log_growth: String::new(),
-        selector_label: command.selector_label().to_owned(),
-        selector: command.selector().to_owned(),
-        can_dismiss: summary.account.is_none()
-            && matches!(command.source(), Source::Record | Source::Reservation)
-            && checked.waiting_for_dismissal()
-            && command.collapsed_are_owned_records(),
-        remote_stop: summary.account.is_none()
-            && live
-            && command.source() == Source::Record
-            && !checked.has_parent
-            && !checked.stopping,
-        remote_undo: summary.account.is_none()
-            && facts.dismissal.is_some()
-            && !checked.waiting_for_dismissal(),
-        logs_url: String::new(),
-        subject,
-        subject_url,
-        target_pr: facts
-            .pull_request
-            .as_deref()
-            .filter(|_| live_target)
-            .and_then(|url| crate::review::PullRequestUrl::parse(url).ok())
-            .filter(|pr| {
-                pr.issue
-                    .repo_slug()
-                    .eq_ignore_ascii_case(&summary.repository)
-            }),
-        base_branch: facts.base_branch.clone().filter(|_| live_target),
-        release_link,
-        title,
-        command_kind: process.map_or_else(
-            || crate::logs::display_name(&summary.kind).to_owned(),
-            |name| format!("Process {name}"),
-        ),
-        state,
-        now_line: super::stage_details(
-            summary.outcome.as_deref(),
-            &facts.state,
-            facts.stage.as_ref(),
-            facts.health.as_ref(),
-            &facts.waiting_for,
-        ),
-        timing: Timing::new(live, &summary.started_at, checked.recorded_finish(), now),
-        count: checked.count,
-        cause: facts.cause.clone().unwrap_or_default(),
-        resume_command: facts
-            .resume_command
-            .clone()
-            .filter(|_| summary.outcome.as_deref() == Some("paused")),
-        fix_command: None,
-        release_command: checked.release_command.clone(),
-        left: facts
-            .dismissal
-            .as_ref()
-            .map(|dismissal| dismissal.line())
-            .into_iter()
-            .chain(facts.departure.as_ref().map(|departure| departure.line()))
-            .collect::<Vec<_>>()
-            .join("; "),
-        harness: format!(
-            "{} · {} · {}",
-            facts.harness.as_deref().unwrap_or("unknown Harness"),
-            facts.model.as_deref().unwrap_or("default Model"),
-            facts.effort.as_deref().unwrap_or("default Effort")
-        ),
-        pull_request: facts.pull_request.clone().unwrap_or_default(),
-        pr_checks: None,
-        stale_github: false,
-        ticket_progress: (!facts.tickets.is_empty()).then(|| TicketProgress {
-            complete: facts
-                .tickets
-                .iter()
-                .filter(|ticket| {
-                    matches!(
-                        ticket.state,
-                        crate::logs::command_record::TicketState::Merged
-                    )
-                })
-                .count(),
-            total: facts.tickets.len(),
-        }),
-        tickets: facts
-            .tickets
-            .iter()
-            .map(|ticket| ticket_text(ticket, &summary.repository))
-            .collect(),
-        children: command
-            .children()
-            .map(|child| present(child, now))
-            .collect(),
-        findings: facts.security_findings.clone(),
-        sessions: Vec::new(),
-    };
-    if let Some(reservation) = &checked.reservation {
-        row.state = "Reservation".into();
-        row.title = reservation.reference.clone();
-        row.subject = summary.repository.clone();
-        row.subject_url = None;
-        row.now_line = format!(
-            "{} · {}",
-            reservation.blocking, reservation.owner_description
-        );
-        row.timing.age = format!("Held for {}", elapsed(&summary.started_at, now));
-        row.harness.clear();
-    }
-    // Compact Inbox rows hide nested runs. Keep each Slow descendant's
-    // stage and health visible on the row that represents its work.
-    for child in row.children.iter().filter(|child| child.slow) {
-        row.now_line
-            .push_str(&format!(" · {}: {}", child.subject, child.now_line));
-        row.slow = true;
-    }
-    // Compact Inbox rows hide nested runs. Carry the dispatched Spec's
-    // recorded accounting onto its Pass without counting child attempts.
-    if row.ticket_progress.is_none() {
-        row.ticket_progress = row.children[..command.dispatched_count()]
-            .iter()
-            .rev()
-            .find_map(|child| child.ticket_progress);
-    }
-    if checked.named_group == Some(Group::ReadyForReview) {
-        row.present_ready(command.ready_title(), &facts.github_checks);
-    } else if checked.group == Some(Group::NeedsYou) {
-        row.present_needs_you_target(&summary.kind, &summary.repository);
-    }
-    row.present_release_target(&summary.kind, &summary.repository);
-    // A record can name one repository and carry another repository's issue
-    // URL. The visible subject stays; the href has to name that same record.
-    bind_subject_link(&mut row);
-    row
-}
-
+/// Rows matching the archive filters and the available filter choices.
 pub(crate) struct Archive {
     pub rows: Vec<Row>,
     pub repositories: Vec<String>,
@@ -788,7 +615,7 @@ pub(super) fn archive_from_read(
                 && chosen.names(entry)
         })
         .map(|entry| {
-            entry_row(
+            presentation::archived(
                 match entry {
                     Entry::Record(command) => Observation::Record(command),
                     Entry::History(command) => Observation::History(command),
@@ -803,87 +630,6 @@ pub(super) fn archive_from_read(
         repositories,
         outcomes,
     })
-}
-
-fn entry_row(entry: Observation<'_>, now: DateTime<Local>, root: &std::path::Path) -> Result<Row> {
-    match entry {
-        Observation::Record(command) => row(command, now, root),
-        Observation::History(command) => {
-            let (subject, title) = subject(
-                &command.repository,
-                &command.kind,
-                command.issue.as_ref(),
-                None,
-            );
-            let mut row = Row {
-                repository: command.repository.clone(),
-                order: Group::History.row_order(
-                    None,
-                    command.ended_at.as_deref().or(Some(&command.started_at)),
-                ),
-                machine: String::new(),
-                console: String::new(),
-                stale: false,
-                account: command.account.clone(),
-                id: identity(&match &command.account {
-                    Some(account) => format!(
-                        "history:{account}:{}:{}:{}",
-                        command.repository, command.kind, command.started_at
-                    ),
-                    None => format!(
-                        "history:{}:{}:{}",
-                        command.repository, command.kind, command.started_at
-                    ),
-                }),
-                started_ms: timestamp(&command.started_at),
-                occurred_ms: timestamp(command.ended_at.as_deref().unwrap_or(&command.started_at)),
-                live: false,
-                logging: false,
-                slow: false,
-                log_growth: String::new(),
-                selector: Observation::History(command).selector().unwrap_or_default(),
-                selector_label: String::new(),
-                can_dismiss: false,
-                remote_stop: false,
-                remote_undo: false,
-                logs_url: command
-                    .command_log
-                    .as_ref()
-                    .map(|path| logs_url(path, root, command.account.as_deref()))
-                    .unwrap_or_else(|| "/?page=logs".into()),
-                subject,
-                subject_url: issue_url(command.issue.as_ref()),
-                target_pr: None,
-                base_branch: None,
-                release_link: None,
-                title,
-                command_kind: crate::logs::display_name(&command.kind).to_owned(),
-                state: command.state.into(),
-                now_line: command
-                    .outcome
-                    .clone()
-                    .unwrap_or_else(|| "unknown outcome".into()),
-                timing: Timing::new(false, &command.started_at, command.ended_at.as_deref(), now),
-                count: 1,
-                cause: String::new(),
-                resume_command: None,
-                fix_command: None,
-                release_command: None,
-                left: String::new(),
-                harness: String::new(),
-                pull_request: String::new(),
-                pr_checks: None,
-                stale_github: false,
-                ticket_progress: None,
-                tickets: Vec::new(),
-                children: Vec::new(),
-                findings: Vec::new(),
-                sessions: Observation::History(command).sessions()?,
-            };
-            bind_subject_link(&mut row);
-            Ok(row)
-        }
-    }
 }
 
 pub(super) fn from_read(
@@ -909,50 +655,17 @@ pub(super) fn from_read(
                 .iter()
                 .filter(|item| item.group == group)
                 .map(|item| {
-                    let mut row = entry_row(item.command, now, &config.logs_dir)?;
-                    row.order = item.order();
+                    let evaluated = presentation::Evaluated {
+                        item,
+                        kept,
+                        stale_github,
+                    };
+                    let mut row = evaluated.present(now, &config.logs_dir)?;
                     // Ready dispatched Runs have their own Inbox row, in
                     // whichever group they reached. Preserve the full tree in
                     // history/show without duplicating DOM IDs.
                     row.children
                         .retain(|child| !listed.contains(&child.selector));
-                    row.state = item.state_word().into();
-                    if group == Group::NeedsYou
-                        && let Observation::Record(command) = item.command
-                    {
-                        row.present_needs_you_target(
-                            &command.record.kind,
-                            &command.record.repository,
-                        );
-                    }
-                    if group == Group::ReadyForReview && !row.pull_request.is_empty() {
-                        let title = super::target::preferred_pr_title(
-                            kept.pull_request(&row.selector, &row.pull_request)
-                                .and_then(|pr| pr.title.as_deref()),
-                            match item.command {
-                                Observation::Record(command) => {
-                                    command.record.pull_request_title.as_deref()
-                                }
-                                Observation::History(_) => None,
-                            },
-                        );
-                        row.present_ready(title, &item.github.checks);
-                        row.stale_github = stale_github;
-                    }
-                    // Needs you may replace the subject with its pull request
-                    // after `present` checked the recorded issue link.
-                    bind_subject_link(&mut row);
-                    row.count = item.count;
-                    row.cause = item.cause().unwrap_or_default().into();
-                    row.can_dismiss = DismissAction::for_row(item) == Some(DismissAction::Dismiss);
-                    row.left = item
-                        .dismissal
-                        .as_ref()
-                        .map(|dismissal| dismissal.line())
-                        .into_iter()
-                        .chain(item.left_line())
-                        .collect::<Vec<_>>()
-                        .join("; ");
                     Ok(row)
                 })
                 .collect::<Result<_>>()?;
@@ -1050,54 +763,6 @@ pub(crate) fn issue_url(issue: Option<&Issue>) -> Option<String> {
         .filter(|url| url.starts_with("https://"))
 }
 
-fn row(command: &Command, now: DateTime<Local>, root: &Path) -> Result<Row> {
-    fn attach_local(
-        row: &mut Row,
-        command: &Command,
-        now: DateTime<Local>,
-        root: &Path,
-    ) -> Result<()> {
-        let facts = &command.record;
-        let (log_length, session_length) = command.activity_lengths();
-        // A Pass's dispatched Runs share its storage path. Their immutable
-        // Command facts distinguish them without tying identity to ordering.
-        row.id = identity(&format!(
-            "{}\0{}\0{}\0{}\0{}",
-            command.record_path.to_string_lossy(),
-            facts.kind,
-            facts.name,
-            facts.issue.as_ref().map_or("", |issue| issue.url.as_str()),
-            facts.started_at
-        ));
-        row.log_growth = format!("{log_length}:{session_length}");
-        row.selector = Observation::Record(command).selector().unwrap_or_default();
-        row.selector_label = selector_label(&row.selector, command.record_path.to_str()).to_owned();
-        row.logs_url = logs_url(&command.record_path, root, command.account.as_deref());
-        row.timing = Timing::new(
-            row.live,
-            &facts.started_at,
-            facts
-                .ended_at
-                .as_deref()
-                .filter(|_| !facts.end_time_estimated),
-            now,
-        );
-        row.sessions = command.sessions()?;
-        for (child, command) in row
-            .children
-            .iter_mut()
-            .zip(command.dispatched.iter().chain(&command.children))
-        {
-            attach_local(child, command, now, root)?;
-        }
-        Ok(())
-    }
-    let checked = LocalCommand::check(serde_json::to_value(command)?)?;
-    let mut row = present(checked.console(), now);
-    attach_local(&mut row, command, now, root)?;
-    Ok(row)
-}
-
 fn logs_url(path: &std::path::Path, root: &std::path::Path, account: Option<&str>) -> String {
     let relative = if account.is_some() {
         Ok(path)
@@ -1142,14 +807,14 @@ fn outcome_kind(text: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::super::rows::WireDocument;
-    use super::{LocalCommand, Row, outcome_kind};
+    use super::{ConsoleDisplay, Row, outcome_kind, presentation};
 
     fn present(
         value: &serde_json::Value,
         now: chrono::DateTime<chrono::Local>,
     ) -> anyhow::Result<Row> {
-        let checked = LocalCommand::check(value.clone())?;
-        Ok(super::present(checked.console(), now))
+        let checked = ConsoleDisplay::check(value.clone())?;
+        Ok(presentation::checked(checked.console(), false, now))
     }
 
     #[test]

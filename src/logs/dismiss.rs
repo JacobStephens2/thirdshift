@@ -191,11 +191,9 @@ fn row_for(
             bail!("cannot dismiss {input}: row has no Command record");
         };
         item.command.require_writable("dismiss")?;
-        let selector = item
-            .command
-            .selector()
-            .with_context(|| format!("cannot dismiss {input}: row has no Command record"))?;
-        target.members.push((command.record_path.clone(), selector));
+        target
+            .members
+            .push((command.record_path.clone(), command.dismissal_key()));
     }
     // Taking a dismissal back works wherever the row now is, so only a
     // dismissal names a kind.
@@ -342,7 +340,7 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
     let at = chrono::Local::now().to_rfc3339();
     let config = UserConfig::load()?;
     let snapshot = Snapshot::for_user(&config, chrono::Local::now())?;
-    let github = super::github::load(&config.logs_dir);
+    let github = super::github::load_for_snapshot(&config.logs_dir, &snapshot);
     let target =
         if let Some((row, record)) = crate::reservation::inbox::dismissal_target(&config, input) {
             let group = serde_json::from_value(row["group"].clone())?;

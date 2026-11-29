@@ -346,7 +346,7 @@ fn open_listed_log<'a>(
             let kept = source
                 .account
                 .is_none()
-                .then(|| crate::logs::github::load(&source.root));
+                .then(|| crate::logs::github::load_for_snapshot(&source.root, snapshot));
             observation.and_then(|obs| {
                 crate::logs::status::GitHubTarget::from_observation(obs, kept.as_ref())
             })

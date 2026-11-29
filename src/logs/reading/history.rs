@@ -15,7 +15,7 @@ use crate::logs::owner;
 use crate::progress::ChildLine;
 
 #[derive(Clone, Serialize)]
-pub(in crate::logs) struct Command {
+pub(in crate::logs) struct Command<LogPath = PathBuf> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     pub repository: String,
@@ -27,8 +27,8 @@ pub(in crate::logs) struct Command {
     pub started_at: String,
     pub ended_at: Option<String>,
     pub(in crate::logs) outcome: Option<String>,
-    pub(in crate::logs) command_log: Option<PathBuf>,
-    pub(in crate::logs) session_logs: Vec<PathBuf>,
+    pub(in crate::logs) command_log: Option<LogPath>,
+    pub(in crate::logs) session_logs: Vec<LogPath>,
     stages: [(); 0],
     stage: Option<()>,
     source: &'static str,
@@ -38,6 +38,31 @@ pub(in crate::logs) struct Command {
 }
 
 impl Command {
+    pub(super) fn map_log_paths<LogPath>(
+        self,
+        mut map: impl FnMut(PathBuf) -> LogPath,
+    ) -> Command<LogPath> {
+        Command {
+            account: self.account,
+            repository: self.repository,
+            kind: self.kind,
+            issue: self.issue,
+            harness: self.harness,
+            model: self.model,
+            effort: self.effort,
+            started_at: self.started_at,
+            ended_at: self.ended_at,
+            outcome: self.outcome,
+            command_log: self.command_log.map(&mut map),
+            session_logs: self.session_logs.into_iter().map(map).collect(),
+            stages: self.stages,
+            stage: self.stage,
+            source: self.source,
+            state: self.state,
+            inventory: self.inventory,
+        }
+    }
+
     fn from_logs(
         inventory: &Arc<Inventory>,
         repository: &str,

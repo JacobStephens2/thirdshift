@@ -425,12 +425,12 @@ impl<'a> ConsoleCommand<'a> {
         self.node.ready_title.as_deref()
     }
 
-    pub fn children(self) -> impl Iterator<Item = Self> {
-        self.node.visible_children().map(Command::console)
+    pub fn dispatched(self) -> impl Iterator<Item = Self> {
+        self.node.dispatched.iter().flatten().map(Command::console)
     }
 
-    pub fn dispatched_count(self) -> usize {
-        self.node.dispatched.as_ref().map_or(0, Vec::len)
+    pub fn children(self) -> impl Iterator<Item = Self> {
+        self.node.children.iter().flatten().map(Command::console)
     }
 
     pub fn collapsed_are_owned_records(self) -> bool {
@@ -442,9 +442,10 @@ impl<'a> ConsoleCommand<'a> {
     }
 }
 
-pub(super) struct LocalCommand(Command);
+/// A generated reservation needs Console checks but no CLI admission.
+pub(super) struct ConsoleDisplay(Command);
 
-impl LocalCommand {
+impl ConsoleDisplay {
     pub fn check(value: Value) -> Result<Self> {
         let mut command = Command::read(value, false)?;
         command.check_console(None)?;

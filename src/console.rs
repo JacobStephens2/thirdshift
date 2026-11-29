@@ -1694,10 +1694,13 @@ async fn render_page(
     api::read(format, move || {
         let config = UserConfig::load()?;
         let read = status::Read::capture(&config, false)?;
-        let all = archive_page.is_some() || query_value(&query, "all") == "true";
+        let chosen = metrics::chosen(&config, &query)?;
+        if format == api::Format::Json {
+            let all = archive_page.is_some() || query_value(&query, "all") == "true";
+            return Ok(axum::Json(read.json(&config, all)?).into_response());
+        }
         let outcome = query_value(&query, "outcome");
         let repository = query_value(&query, "repository");
-        let chosen = metrics::chosen(&config, &query)?;
         let (title, cli) = match archive_page {
             Some(status::ArchivePage::History) => {
                 ("History", "thirdshift status --local --all --json")
@@ -1708,72 +1711,69 @@ async fn render_page(
             ),
             None => ("Inbox", "thirdshift status"),
         };
-        format.render(read.json(&config, all)?, |_| {
-            let mut inbox = read.inbox(&config)?;
-            let machine = query_value(&query, "machine");
-            let machines = if archive_page.is_none() {
-                fleet.merge(&config, &mut inbox, &machine, viewer.fleet_person())
+        let mut inbox = read.inbox(&config)?;
+        let machine = query_value(&query, "machine");
+        let machines = if archive_page.is_none() {
+            fleet.merge(&config, &mut inbox, &machine, viewer.fleet_person())
+        } else {
+            Vec::new()
+        };
+        // Choices include every section on the selected Machine, before
+        // narrowing rows. The active-run total stays Machine-wide.
+        let mut repositories: Vec<_> = inbox
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .map(|row| row.repository.clone())
+            .collect();
+        repositories.sort_by_cached_key(|repository| repository.to_ascii_lowercase());
+        repositories.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+        if archive_page.is_none() && !repository.is_empty() {
+            for section in &mut inbox.sections {
+                section
+                    .rows
+                    .retain(|row| row.repository.eq_ignore_ascii_case(&repository));
+                section
+                    .references
+                    .retain(|reference| reference.repository.eq_ignore_ascii_case(&repository));
+            }
+        }
+        let mut sections = inbox.display_sections();
+        let mut ready_review = ReadyReview::default();
+        if archive_page.is_none() {
+            ready_review = ReadyReview::from_query(&query);
+            ready_review.apply(&mut sections);
+        }
+        let targets = fleet_control::controls(&config, &viewer);
+        let html = InboxPage {
+            page: PageContext::new(&config, &viewer.scopes),
+            start: if archive_page.is_none() {
+                start_controls::Form::fleet(&config, &viewer, &targets)
             } else {
-                Vec::new()
-            };
-            // Choices include every section on the selected Machine, before
-            // narrowing rows. The active-run total stays Machine-wide.
-            let mut repositories: Vec<_> = inbox
-                .sections
-                .iter()
-                .flat_map(|section| &section.rows)
-                .map(|row| row.repository.clone())
-                .collect();
-            repositories.sort_by_cached_key(|repository| repository.to_ascii_lowercase());
-            repositories.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-            if archive_page.is_none() && !repository.is_empty() {
-                for section in &mut inbox.sections {
-                    section
-                        .rows
-                        .retain(|row| row.repository.eq_ignore_ascii_case(&repository));
-                    section
-                        .references
-                        .retain(|reference| reference.repository.eq_ignore_ascii_case(&repository));
-                }
-            }
-            let mut sections = inbox.display_sections();
-            let mut ready_review = ReadyReview::default();
-            if archive_page.is_none() {
-                ready_review = ReadyReview::from_query(&query);
-                ready_review.apply(&mut sections);
-            }
-            let targets = fleet_control::controls(&config, &viewer);
-            Ok(InboxPage {
-                page: PageContext::new(&config, &viewer.scopes),
-                start: if archive_page.is_none() {
-                    start_controls::Form::fleet(&config, &viewer, &targets)
-                } else {
-                    None
-                },
-                csrf: viewer.csrf,
-                targets,
-                hidden_sections: config.console.hidden_sections.clone(),
-                cli,
-                inbox: &inbox,
-                sections,
-                title,
-                archive: archive_page
-                    .map(|page| {
-                        read.archive(&config, page, &outcome, &repository, chosen.as_deref())
-                    })
-                    .transpose()?,
-                outcome,
-                repository,
-                repositories,
-                chosen: chosen.map(|commands| commands.len()),
-                drilldown: metrics::drilldown(&query)?,
-                section: query_value(&query, "section"),
-                machine,
-                machines,
-                ready_review,
-            }
-            .render()?)
-        })
+                None
+            },
+            csrf: viewer.csrf,
+            targets,
+            hidden_sections: config.console.hidden_sections.clone(),
+            cli,
+            inbox: &inbox,
+            sections,
+            title,
+            archive: archive_page
+                .map(|page| read.archive(&config, page, &outcome, &repository, chosen.as_deref()))
+                .transpose()?,
+            outcome,
+            repository,
+            repositories,
+            chosen: chosen.map(|commands| commands.len()),
+            drilldown: metrics::drilldown(&query)?,
+            section: query_value(&query, "section"),
+            machine,
+            machines,
+            ready_review,
+        }
+        .render()?;
+        Ok(Html(html).into_response())
     })
     .await
 }
