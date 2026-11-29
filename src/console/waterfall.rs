@@ -51,11 +51,7 @@ fn span_view(
                     .find(|(key, _)| key == "session")?
                     .1
                     .into_owned();
-                Some(remote.command_url(
-                    "/log",
-                    &span.command,
-                    Some(std::path::Path::new(&session)),
-                ))
+                Some(remote.command_url("/log", &span.command, Some(&session)))
             });
         }
         let choice = spans::Choice {

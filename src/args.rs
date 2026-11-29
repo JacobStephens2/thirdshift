@@ -1282,11 +1282,7 @@ fn parse_remote_details(args: &[String]) -> Result<Command> {
             tail,
             ..
         } => {
-            let route = url(
-                "/log",
-                &command,
-                session.as_deref().map(std::path::Path::new),
-            );
+            let route = url("/log", &command, session.as_deref());
             if tail {
                 format!("{route}&tail=true")
             } else {

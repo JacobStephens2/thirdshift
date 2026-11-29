@@ -310,7 +310,7 @@ impl<'a> Captured<'a> {
                     });
                 (
                     facts.stop.as_ref(),
-                    facts.dismissals.covering(&record.saved_selector()).cloned(),
+                    facts.dismissals.covering(&record.dismissal_key()).cloned(),
                 )
             }
             Observation::History(_) => (None, None),
@@ -535,8 +535,8 @@ pub(super) fn evaluate<'a>(
         };
         let live_problem = tree_problem.filter(|_| facts.state == "live");
         let urls = github_urls(command, captured.problem, tree_problem, &records);
-        let saved_selector = command.saved_selector();
-        let finding_facts = saved_selector
+        let github_selector = command.github_selector();
+        let finding_facts = github_selector
             .as_deref()
             .and_then(|row| github.findings(row));
         let findings_waiting = matches!(command, Observation::Record(command) if command.record.security_findings_waiting)
@@ -693,7 +693,7 @@ pub(super) fn evaluate<'a>(
                 .min();
             evaluation.next_change = evaluation.next_change.into_iter().chain(next).min();
         }
-        if let Some(row) = &saved_selector {
+        if let Some(row) = &github_selector {
             for &url in &urls {
                 if github.is_frozen(row, url) {
                     continue;
@@ -761,7 +761,7 @@ pub(super) fn evaluate<'a>(
                     left_reason: reason,
                     left_at: at.to_rfc3339(),
                 }),
-                github: saved_selector
+                github: github_selector
                     .as_deref()
                     .map(|row| github.command_answer(row, record_pull_request(&command), urls))
                     .unwrap_or_default(),
@@ -811,7 +811,7 @@ fn github_known(
     records: &[&crate::logs::command_record::CommandRecord],
     github: &Kept,
 ) -> bool {
-    let Some(row) = observation.saved_selector() else {
+    let Some(row) = observation.github_selector() else {
         return false;
     };
     records.iter().any(|record| {
@@ -832,7 +832,7 @@ fn github_state<'a>(
     github: &'a Kept,
 ) -> Option<&'a PullRequestState> {
     github.pull_request(
-        &observation.saved_selector()?,
+        &observation.github_selector()?,
         record_pull_request(observation)?,
     )
 }
@@ -859,7 +859,7 @@ fn github_left(
                         && !row.covers(NeedsYouKind::Finding.title())))));
     if finding_row
         && let Some(at) = observation
-            .saved_selector()
+            .github_selector()
             .and_then(|row| github.findings(&row))
             .and_then(|facts| time(facts.triaged_at.as_deref()))
     {
@@ -878,7 +878,7 @@ fn github_work_left(
 ) -> Option<(String, DateTime<FixedOffset>)> {
     let observation = captured.command;
     if captured.problem.is_some() {
-        let row = observation.saved_selector()?;
+        let row = observation.github_selector()?;
         let departures = records
             .iter()
             .map(|record| {

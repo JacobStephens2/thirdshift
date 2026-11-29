@@ -11,15 +11,22 @@ fn inbox_keeps_distinct_non_utf8_records_selectable() {
 
     let home = tempfile::tempdir().unwrap();
     configure(home.path());
-    record(home.path(), 7, Some("merged"), 0);
+    let mut command = record(home.path(), 7, Some("merged"), 0);
     let dir = home
         .path()
         .join(".thirdshift/logs/acme/widgets/commands/issue");
     let original = dir.join("7-fixture.command.json");
-    let first = dir.join(OsStr::from_bytes(b"7-\xff.command.json"));
-    let second = dir.join(OsStr::from_bytes(b"7-\xfe.command.json"));
-    fs::copy(&original, &first).unwrap();
-    fs::rename(&original, &second).unwrap();
+    fs::remove_file(original).unwrap();
+    let records = [
+        ("First retained issue title", b"7-\xff.command.json"),
+        ("Second retained issue title", b"7-\xfe.command.json"),
+    ]
+    .map(|(title, filename)| {
+        command["issue"]["title"] = title.into();
+        let path = dir.join(OsStr::from_bytes(filename));
+        fs::write(&path, command.to_string()).unwrap();
+        (title, path)
+    });
 
     let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
     let page = console.get("/").error_for_status().unwrap().text().unwrap();
@@ -29,19 +36,22 @@ fn inbox_keeps_distinct_non_utf8_records_selectable() {
         .skip(1)
         .map(|part| part.split_once('"').unwrap().0)
         .collect();
-    let selectors: Vec<_> = done
-        .split(" data-command=\"")
-        .skip(1)
-        .map(|part| part.split_once('"').unwrap().0)
-        .collect();
+    let selectors = records.each_ref().map(|(title, _)| {
+        done.split("<li class=\"command")
+            .skip(1)
+            .find(|row| row.contains(&format!("<span class=\"issue-title\">{title}</span>")))
+            .and_then(|row| row.split_once(" data-command=\""))
+            .and_then(|(_, attribute)| attribute.split_once('"'))
+            .unwrap()
+            .0
+    });
     assert_eq!(ids.len(), 2);
-    assert_eq!(selectors.len(), 2);
     assert!(
         ids[0] != ids[1] && selectors[0] != selectors[1],
         "distinct records must have distinct IDs and selectors: ids={ids:?}, selectors={selectors:?}"
     );
 
-    let sidecars = [first, second].map(|path| {
+    let sidecars = records.map(|(_, path)| {
         let saved = serde_json::json!({"rows": [{
             "selector": path.to_string_lossy(), "kind": "Failed",
             "who": "fixture", "at": chrono::Local::now().to_rfc3339(),
@@ -53,9 +63,76 @@ fn inbox_keeps_distinct_non_utf8_records_selectable() {
     for (index, selector) in selectors.iter().enumerate() {
         let undo = super::api::cli(home.path(), &["dismiss", selector, "--undo", "--json"]);
         assert_eq!(undo["undone"], true);
+        assert!(!sidecars[index].exists(), "the selected Dismissal remains");
+        for remaining in &sidecars[index + 1..] {
+            assert!(
+                remaining.exists(),
+                "Undo removed another Command's Dismissal"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_opens_each_non_utf8_command_log() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let mut command = record(home.path(), 7, Some("merged"), 0);
+    command["issue"] = Value::Null;
+    let logs = home
+        .path()
+        .join(".thirdshift/logs/acme/widgets/commands/issue");
+    fs::remove_file(logs.join("7-fixture.command.json")).unwrap();
+    for (record_name, log_name, text) in [
+        (
+            b"7-\xff.command.json".as_slice(),
+            b"7-\xff.log".as_slice(),
+            "first exact log",
+        ),
+        (
+            b"7-\xfe.command.json".as_slice(),
+            b"7-\xfe.log".as_slice(),
+            "second exact log",
+        ),
+    ] {
+        fs::write(
+            logs.join(OsStr::from_bytes(record_name)),
+            command.to_string(),
+        )
+        .unwrap();
+        fs::write(logs.join(OsStr::from_bytes(log_name)), format!("{text}\n")).unwrap();
+    }
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let inbox = console.get("/").error_for_status().unwrap().text().unwrap();
+    let links: Vec<_> = section(&inbox, "done")
+        .split(" data-log=\"")
+        .skip(1)
+        .map(|part| part.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(links.len(), 2);
+    let log_pages: Vec<_> = links
+        .iter()
+        .map(|link| {
+            console
+                .get(link)
+                .error_for_status()
+                .unwrap()
+                .text()
+                .unwrap()
+        })
+        .collect();
+    for expected in ["first exact log", "second exact log"] {
         assert_eq!(
-            sidecars.iter().filter(|path| path.exists()).count(),
-            1 - index
+            log_pages
+                .iter()
+                .filter(|page| page.contains(expected))
+                .count(),
+            1
         );
     }
 }

@@ -12,7 +12,7 @@ use crate::config::UserConfig;
 use crate::logs::command_record::Issue;
 use crate::logs::github::PullRequestChecks;
 use crate::logs::pass_starts::PassStart;
-use crate::logs::reading::{Command, Entry, Group, IdlePass, Observation, Snapshot};
+use crate::logs::reading::{Command, Entry, Group, IdlePass, Observation, Snapshot, path_selector};
 
 pub(crate) struct Inbox {
     /// Outer Command trees with live work, independent of sections and rows.
@@ -350,10 +350,10 @@ impl Row {
         self.details_url("/log", None)
     }
     pub fn session_url(&self, session: &std::path::Path) -> String {
-        self.details_url("/log", Some(session))
+        self.details_url("/log", Some(&path_selector(session)))
     }
 
-    fn details_url(&self, route: &str, session: Option<&std::path::Path>) -> String {
+    fn details_url(&self, route: &str, session: Option<&str>) -> String {
         let url = super::inspect::url(route, &self.selector, session);
         if self.console.is_empty() {
             url

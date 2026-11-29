@@ -201,11 +201,7 @@ impl Peek {
             for session in sessions.iter().filter_map(Value::as_str) {
                 logs.push(Log {
                     name: session.into(),
-                    url: crate::logs::status::inspect::url(
-                        "/log",
-                        &command,
-                        Some(std::path::Path::new(session)),
-                    ),
+                    url: crate::logs::status::inspect::url("/log", &command, Some(session)),
                 });
             }
         }

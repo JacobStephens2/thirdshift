@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use chrono::{DateTime, Local};
 
-use super::super::rows::{ConsoleCommand, ReservationDisplay, Source, identity, selector_label};
+use super::super::rows::{ConsoleCommand, ReservationDisplay, Source, identity};
 use super::{Row, TicketProgress, Timing, bind_subject_link, command_release_link, elapsed};
 use crate::logs::command_record::{Issue, TicketRecord, TicketState};
 use crate::logs::dismiss::{Action, DismissalView};
@@ -146,13 +146,6 @@ fn prepare_local<'a>(
     let record = &command.record;
     let observation = Observation::Record(command);
     let selector = observation.selector().unwrap_or_default();
-    let selector_label = match command.record_path.to_str() {
-        Some(path) => selector_label(&selector, Some(path)).to_owned(),
-        None => {
-            let path = command.record_path.to_string_lossy();
-            selector_label(&command.saved_selector(), Some(&path)).to_owned()
-        }
-    };
     let (log_length, session_length) = command.activity_lengths();
     let (subject, stale_github) = match evaluated {
         Some(Evaluated {
@@ -169,7 +162,7 @@ fn prepare_local<'a>(
                 record
                     .pull_request
                     .as_deref()
-                    .and_then(|url| kept.pull_request(&command.saved_selector(), url))
+                    .and_then(|url| kept.pull_request(&observation.github_selector()?, url))
                     .and_then(|pr| pr.title.as_deref()),
                 record.pull_request_title.as_deref(),
             );
@@ -244,7 +237,7 @@ fn prepare_local<'a>(
             record.started_at
         )),
         selector,
-        selector_label,
+        selector_label: command.selector_label(),
         log_growth: format!("{log_length}:{session_length}"),
         logs_url: super::logs_url(&command.record_path, root, command.account.as_deref()),
         sessions: observation.sessions()?,

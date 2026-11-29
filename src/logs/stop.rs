@@ -150,7 +150,7 @@ pub(crate) fn inspect(config: &UserConfig, input: &str) -> Result<Inspection> {
     } else {
         reading::RetainedWork::default()
     };
-    let github = super::github::load(&config.logs_dir);
+    let github = super::github::load_for_snapshot(&config.logs_dir, &snapshot);
     let accepted_log_directory = selected
         .observation
         .accepted_log_directory()

@@ -64,7 +64,7 @@ impl Read {
         let kept = if refresh {
             super::github::refresh(&snapshot, config, super::github::FRESH_FOR)?
         } else {
-            super::github::load(&config.logs_dir)
+            super::github::load_for_snapshot(&config.logs_dir, &snapshot)
         };
         Ok(Self {
             snapshot,

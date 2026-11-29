@@ -1,7 +1,7 @@
 //! Shared naming, Session membership and captured selection ownership.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -29,9 +29,13 @@ const ENCODED_PATH_PREFIX: &str = "path-bytes:";
 pub(in crate::logs) fn path_selector(path: &Path) -> Cow<'_, str> {
     match path.to_str() {
         Some(path) => Cow::Borrowed(path),
-        // An encoded selector is matched against captured records, never opened as a path.
-        None => Cow::Owned(format!("{ENCODED_PATH_PREFIX}{}", super::catalog::id(path))),
+        // Resolution compares encoded selectors with paths in the capture.
+        None => Cow::Owned(encoded_path(path)),
     }
+}
+
+fn encoded_path(path: &Path) -> String {
+    format!("{ENCODED_PATH_PREFIX}{}", super::catalog::id(path))
 }
 
 fn recorded_selector(path: Cow<'_, str>, name: &str) -> String {
@@ -141,17 +145,14 @@ impl<'a> Observation<'a> {
             return false;
         }
         match name {
-            Name::EncodedPath(selector) => self.selector().as_ref() == Some(selector),
-            Name::Path(path) if self.selector().as_deref() == path.to_str() => true,
-            Name::Path(path) => match self {
-                Self::Record(command) => {
-                    command.record_path == *path || command.command_log == *path
-                }
-                Self::History(command) => {
-                    command.command_log.as_ref() == Some(path)
-                        || command.session_logs.contains(path)
-                }
-            },
+            Name::EncodedPath(selector) => {
+                self.selector().as_ref() == Some(selector)
+                    || self.matches_path(|path| path_selector(path) == selector.as_str())
+            }
+            Name::Path(path) => {
+                self.selector().as_deref() == path.to_str()
+                    || self.matches_path(|candidate| candidate == path)
+            }
             Name::Issue { number, .. } => {
                 let issue = match self {
                     Self::Record(command) => command.record.issue.as_ref(),
@@ -169,6 +170,17 @@ impl<'a> Observation<'a> {
                         .is_some_and(|(stamp, _)| *name == format!("{kind}-{stamp}"))
                 }),
             },
+        }
+    }
+
+    fn matches_path(self, matches: impl Fn(&Path) -> bool) -> bool {
+        match self {
+            Self::Record(command) => matches(&command.record_path) || matches(&command.command_log),
+            Self::History(command) => command
+                .command_log
+                .iter()
+                .chain(&command.session_logs)
+                .any(|path| matches(path)),
         }
     }
 
@@ -201,10 +213,17 @@ impl<'a> Observation<'a> {
         Some(recorded_selector(path_selector(path), name))
     }
 
-    /// Keep the spelling persisted by Dismissal and GitHub Inbox files.
-    pub(in crate::logs) fn saved_selector(self) -> Option<String> {
+    /// GitHub facts share a machine-wide file. Encode even an actual U+FFFD
+    /// in a path so its key cannot be a lossy spelling of another Command.
+    pub(in crate::logs) fn github_selector(self) -> Option<String> {
         let (path, name) = self.selector_parts()?;
-        Some(recorded_selector(path.to_string_lossy(), name))
+        let spelling = path.to_string_lossy();
+        let key = if spelling.contains(char::REPLACEMENT_CHARACTER) {
+            Cow::Owned(encoded_path(path))
+        } else {
+            spelling
+        };
+        Some(recorded_selector(key, name))
     }
 
     fn selector_parts(self) -> Option<(&'a Path, &'a str)> {
@@ -285,6 +304,46 @@ impl<'a> Observation<'a> {
             })
             .with_context(|| format!("no {kind} Session trace for this Command"))
     }
+}
+
+/// Old GitHub answers can be used only when their spelling identifies one
+/// captured Command. Two different exact keys make the old spelling ambiguous.
+pub(super) fn github_aliases(entries: &[Entry]) -> BTreeMap<String, String> {
+    fn index(observation: Observation<'_>, owners: &mut BTreeMap<String, Option<String>>) {
+        if let Some((path, name)) = observation.selector_parts() {
+            let spelling = path.to_string_lossy();
+            if spelling.contains(char::REPLACEMENT_CHARACTER) {
+                let legacy = recorded_selector(spelling, name);
+                let exact = recorded_selector(Cow::Owned(encoded_path(path)), name);
+                owners
+                    .entry(legacy)
+                    .and_modify(|owner| {
+                        if owner.as_ref() != Some(&exact) {
+                            *owner = None;
+                        }
+                    })
+                    .or_insert(Some(exact));
+            }
+        }
+        if let Observation::Record(command) = observation {
+            for child in command.dispatched.iter().chain(&command.children) {
+                index(Observation::Record(child), owners);
+            }
+        }
+    }
+
+    let mut owners = BTreeMap::new();
+    for entry in entries {
+        let observation = match entry {
+            Entry::Record(command) => Observation::Record(command),
+            Entry::History(command) => Observation::History(command),
+        };
+        index(observation, &mut owners);
+    }
+    owners
+        .into_iter()
+        .filter_map(|(legacy, exact)| exact.map(|exact| (exact, legacy)))
+        .collect()
 }
 
 fn kind_prefix(kind: &str) -> Option<&'static str> {
@@ -467,7 +526,22 @@ pub(in crate::logs) fn latest_session_event(
 #[serde(untagged)]
 pub(in crate::logs) enum Detailed<'a> {
     Record(Box<Details<'a>>),
-    History(Box<super::history::Command>),
+    History(Box<super::history::Command<DetailPath<'static>>>),
+}
+
+/// A path or exact selector as carried by the version-1 details response.
+#[derive(Serialize)]
+#[serde(transparent)]
+pub(in crate::logs) struct DetailPath<'a>(Cow<'a, str>);
+
+impl DetailPath<'static> {
+    fn from_owned(path: PathBuf) -> Self {
+        let text = match path.into_os_string().into_string() {
+            Ok(path) => path,
+            Err(path) => encoded_path(Path::new(&path)),
+        };
+        Self(Cow::Owned(text))
+    }
 }
 
 /// The detailed view adds each Run's complete Session list and a live event,
@@ -483,8 +557,8 @@ pub(in crate::logs) struct Details<'a> {
     usual_ranges: &'a std::collections::BTreeMap<String, super::UsualRange>,
     stage: &'a Option<super::CurrentStage>,
     source: &'static str,
-    command_log: Cow<'a, str>,
-    session_logs: Vec<PathBuf>,
+    command_log: DetailPath<'a>,
+    session_logs: Vec<DetailPath<'static>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_event: Option<String>,
     children: Vec<Details<'a>>,
@@ -501,8 +575,12 @@ impl<'a> Details<'a> {
             usual_ranges: &command.usual_ranges,
             stage: &command.stage,
             source: command.source,
-            command_log: path_selector(&command.command_log),
-            session_logs: detail_sessions(Observation::Record(command))?,
+            command_log: DetailPath(path_selector(&command.command_log)),
+            session_logs: Observation::Record(command)
+                .sessions()?
+                .into_iter()
+                .map(DetailPath::from_owned)
+                .collect(),
             latest_event: latest_event(command),
             children: command
                 .children
@@ -518,40 +596,31 @@ impl<'a> Details<'a> {
     }
 }
 
-fn detail_path(path: PathBuf) -> PathBuf {
-    if path.to_str().is_some() {
-        path
-    } else {
-        path_selector(&path).into_owned().into()
-    }
-}
-
-fn detail_sessions(observation: Observation<'_>) -> Result<Vec<PathBuf>> {
-    Ok(observation
-        .sessions()?
-        .into_iter()
-        .map(detail_path)
-        .collect())
-}
-
 impl<'a> Observation<'a> {
     pub(in crate::logs) fn details(self) -> Result<Detailed<'a>> {
         Ok(match self {
             Self::Record(command) => Detailed::Record(Box::new(Details::new(command)?)),
             Self::History(command) => {
                 let mut details = command.clone();
-                details.command_log = details.command_log.map(detail_path);
-                details.session_logs = detail_sessions(self)?;
-                Detailed::History(Box::new(details))
+                details.session_logs = self.sessions()?;
+                Detailed::History(Box::new(details.map_log_paths(DetailPath::from_owned)))
             }
         })
     }
 }
 
 impl Command {
-    /// Retain the spelling in the record's Dismissal sidecar.
-    pub(in crate::logs) fn saved_selector(&self) -> String {
+    /// The key persisted in this Command record's own Dismissal sidecar.
+    pub(in crate::logs) fn dismissal_key(&self) -> String {
         recorded_selector(self.record_path.to_string_lossy(), &self.record.name)
+    }
+
+    pub(in crate::logs) fn selector_label(&self) -> String {
+        let file = self
+            .record_path
+            .file_name()
+            .unwrap_or(self.record_path.as_os_str());
+        recorded_selector(file.to_string_lossy(), &self.record.name)
     }
 
     pub(in crate::logs) fn sessions(&self) -> Result<Vec<PathBuf>> {

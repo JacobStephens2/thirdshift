@@ -134,6 +134,10 @@ impl Snapshot {
     pub(super) fn entries(&self) -> &[Entry] {
         &self.commands
     }
+
+    pub(super) fn github_aliases(&self) -> BTreeMap<String, String> {
+        selection::github_aliases(&self.commands)
+    }
 }
 
 pub(super) fn adopt_account(snapshot: &mut Snapshot, account: &Option<String>) {

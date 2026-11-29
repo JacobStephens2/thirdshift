@@ -33,7 +33,7 @@ impl GitHubTarget {
         observation: Observation<'_>,
         kept: Option<&Kept>,
     ) -> Option<Self> {
-        let selector = observation.saved_selector();
+        let selector = observation.github_selector();
         match observation {
             Observation::Record(command) => {
                 let repository = command.record.repository.as_str();
@@ -211,8 +211,8 @@ impl<'a> PrSource<'a> for CommandPrSource<'a> {
     }
 
     fn pr_title(&self, parsed_url: &str, outer_row: Option<&str>) -> Option<String> {
-        let own_selector = self.command.saved_selector();
-        let mut rows = vec![own_selector.as_str()];
+        let own_selector = Observation::Record(self.command).github_selector();
+        let mut rows: Vec<_> = own_selector.as_deref().into_iter().collect();
         if let Some(sel) = outer_row
             && !rows.contains(&sel)
         {

@@ -236,12 +236,7 @@ impl Remote {
         crate::logs::status::inspect::machine_url(route, &self.entry.name)
     }
 
-    pub fn command_url(
-        &self,
-        route: &str,
-        command: &str,
-        session: Option<&std::path::Path>,
-    ) -> String {
+    pub fn command_url(&self, route: &str, command: &str, session: Option<&str>) -> String {
         self.url(&crate::logs::status::inspect::url(route, command, session))
     }
 

@@ -979,7 +979,7 @@ fn legacy_frozen_answer_keeps_non_utf8_failed_command_settled() {
     .unwrap();
 
     let snapshot = Snapshot::load(dir.path(), now()).unwrap();
-    let kept = crate::logs::github::load(dir.path());
+    let kept = crate::logs::github::load_for_snapshot(dir.path(), &snapshot);
     let rows = snapshot.evaluate_inbox(7, &kept).into_rows(true);
     let [row] = rows.as_slice() else {
         panic!("one Command should be evaluated");
@@ -990,4 +990,90 @@ fn legacy_frozen_answer_keeps_non_utf8_failed_command_settled() {
             .unwrap_or_default()
             .starts_with("left needs you: issue closed")
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn encoded_command_log_preserves_absolute_path_selection() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join(OsStr::from_bytes(b"logs-\xff"));
+    let mut ended = record(7);
+    ended["outcome"] = "failed".into();
+    let record_path = write(&root, "7-fixture.command.json", &ended);
+    let snapshot = Snapshot::load(&root, now()).unwrap();
+    let selection = snapshot.resolve("acme/widgets#7").unwrap();
+    let details = serde_json::to_value(selection.observation.details().unwrap()).unwrap();
+    let command_log = details["command_log"].as_str().unwrap();
+    let selected = snapshot.resolve(command_log).unwrap();
+    let Observation::Record(command) = selected.observation else {
+        panic!("record expected");
+    };
+    assert_eq!(command.record_path, record_path);
+}
+#[cfg(unix)]
+#[test]
+fn frozen_pr_answer_stays_with_its_non_utf8_record() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let pr = "https://github.com/acme/widgets/pull/18";
+    let cache = dir.path().join("github-inbox.json");
+    let old_end = "2026-10-01T11:30:00-04:00";
+    let closed = json!({"state": "Closed", "closed_at": old_end});
+
+    let mut ready = record(7);
+    ready["outcome"] = "ready for review".into();
+    ready["pull_request"] = pr.into();
+    ready["started_at"] = "2026-10-01T11:00:00-04:00".into();
+    ready["ended_at"] = old_end.into();
+    let old = write(dir.path(), "7-old.command.json", &ready);
+    fs::rename(
+        &old,
+        old.with_file_name(OsStr::from_bytes(b"7-\xff.command.json")),
+    )
+    .unwrap();
+    fs::write(
+        &cache,
+        json!({"version": 1, "subjects": {(pr): &closed}}).to_string(),
+    )
+    .unwrap();
+
+    let snapshot = Snapshot::load(dir.path(), now()).unwrap();
+    let kept = crate::logs::github::load(dir.path());
+    let evaluated = snapshot.evaluate_inbox(7, &kept);
+    let freeze = evaluated
+        .refresh_work()
+        .freezes
+        .iter()
+        .find(|item| item.url == pr)
+        .unwrap();
+    let frozen_key = format!("{}::{pr}", freeze.row);
+
+    ready["started_at"] = "2026-10-19T11:00:00-04:00".into();
+    ready["ended_at"] = "2026-10-19T11:30:00-04:00".into();
+    let new = write(dir.path(), "7-new.command.json", &ready);
+    let new_path = new.with_file_name(OsStr::from_bytes(b"7-\xfe.command.json"));
+    fs::rename(&new, &new_path).unwrap();
+    fs::write(
+        &cache,
+        json!({
+            "version": 1,
+            "subjects": {(pr): {"state": "Open", "title": "Reopened"}},
+            "history": {(frozen_key): closed},
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let snapshot = Snapshot::load(dir.path(), now()).unwrap();
+    let kept = crate::logs::github::load(dir.path());
+    let rows = snapshot.evaluate_inbox(7, &kept).into_rows(true);
+    let new = rows.iter().find(|row| {
+        matches!(row.command, Observation::Record(command) if command.record_path == new_path)
+    }).unwrap();
+    assert_eq!(new.group.title(), "Ready for review");
 }

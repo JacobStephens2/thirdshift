@@ -9,7 +9,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::reading::{Command, Entry, Observation, Snapshot};
+use super::reading::{Command, Entry, Observation, Snapshot, path_selector};
 use super::status::inspect;
 use super::trace::SpanKind;
 use super::trace::ancestry::{self, Fact, Node};
@@ -327,8 +327,11 @@ fn spans(node: &Node, hide_security_sessions: bool) -> Result<Vec<Span>> {
                     .map(|time| time.timestamp_millis() as f64)
                     .or(template.start);
                 template.input = None;
-                template.conversation_url =
-                    Some(inspect::url("/log", &selector, Some(&attachment.path)));
+                template.conversation_url = Some(inspect::url(
+                    "/log",
+                    &selector,
+                    Some(&path_selector(&attachment.path)),
+                ));
                 let spans = session::read(&attachment.path, &node.context, &template);
                 if command.account.is_some() {
                     spans.ok().flatten().unwrap_or_default()
