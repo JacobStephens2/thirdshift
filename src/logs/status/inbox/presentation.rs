@@ -464,7 +464,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
         .map(|child| present(child, now))
         .collect();
     // A Pass carries its dispatched Spec's progress even when the dispatch
-    // has its own row. Child Command attempts do not supply that accounting.
+    // has its own row. Child Ticket runs do not supply that accounting.
     let ticket_progress = if facts.tickets.is_empty() {
         children
             .iter()

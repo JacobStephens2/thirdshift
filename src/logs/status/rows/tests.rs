@@ -78,9 +78,9 @@ fn checked_document_preserves_wire_and_prepares_legacy_rows() {
     assert!(row.command.facts.named_group == Some(Group::NeedsYou));
     assert_eq!(row.landing_kind, Some("slow"));
     assert_eq!(row.command.selector(), "/owner/legacy.log::old");
-    let child = row.command.children().next().unwrap();
-    assert_eq!(child.selector(), "/owner/legacy.log::old");
-    assert!(child.facts.group.is_none());
+    let dispatch = row.command.dispatched().next().unwrap();
+    assert_eq!(dispatch.selector(), "/owner/legacy.log::old");
+    assert!(dispatch.facts.group.is_none());
     let ready = rows.next().unwrap();
     assert!(ready.stale_github);
     assert_eq!(
