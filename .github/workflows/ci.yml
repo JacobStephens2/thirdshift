@@ -67,27 +67,21 @@ jobs:
   site-test:
     timeout-minutes: 10
     runs-on: ubuntu-24.04
+    container:
+      # Includes Chromium and its system libraries. Keep the tag matched to site/package-lock.json.
+      image: mcr.microsoft.com/playwright:v1.64.0-noble
+      options: --user 1001 --init
     defaults:
       run:
         working-directory: site
     steps:
       - uses: actions/checkout@v7
-      - name: Resolve Ubuntu package hosts
-        working-directory: .
-        run: bash scripts/release-dns.sh
-      - name: Use public Ubuntu mirrors
-        run: |
-          printf '%s\tpriority:%s\n' \
-            'https://archive.ubuntu.com/ubuntu/' 1 \
-            'https://security.ubuntu.com/ubuntu/' 2 \
-            | sudo tee /etc/apt/apt-mirrors.txt
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: site/package-lock.json
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
       - run: npm test
 
   rust-x86:
