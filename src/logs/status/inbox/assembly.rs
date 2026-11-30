@@ -36,6 +36,15 @@ fn section_name(group: Group) -> Option<&'static str> {
     })
 }
 
+pub(super) fn has_section(group: Group) -> bool {
+    section_name(group).is_some()
+}
+
+fn section_mut(sections: &mut [Section], group: Group) -> Option<&mut Section> {
+    let name = section_name(group)?;
+    sections.iter_mut().find(|section| section.group == name)
+}
+
 pub(super) fn empty_sections() -> Vec<Section> {
     Group::ORDER
         .into_iter()
@@ -64,10 +73,7 @@ pub(super) fn append(sections: &mut [Section], source: Source<'_>, rows: Vec<Pla
         reference,
     } in rows
     {
-        let Some(name) = section_name(group) else {
-            continue;
-        };
-        let Some(section) = sections.iter_mut().find(|section| section.group == name) else {
+        let Some(section) = section_mut(sections, group) else {
             continue;
         };
         // The presenter has already derived progress and health from the full
@@ -95,10 +101,7 @@ pub(super) fn append(sections: &mut [Section], source: Source<'_>, rows: Vec<Pla
         section.rows.push(row);
         references.extend(reference);
     }
-    if let Some(landing) = sections
-        .iter_mut()
-        .find(|section| section.group == "landing")
-    {
+    if let Some(landing) = section_mut(sections, Group::Landing) {
         landing.references.append(&mut references);
     }
     for (section, previous_length) in sections.iter_mut().zip(previous_lengths) {

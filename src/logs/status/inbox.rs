@@ -118,6 +118,16 @@ pub(crate) struct LandingReference {
     pub text: String,
 }
 
+impl LandingReference {
+    fn new(repository: &str, label: Option<&str>, subject: &str, kind: &str) -> Self {
+        let prefix = label.map_or_else(String::new, |label| format!("[{label}] "));
+        Self {
+            repository: repository.into(),
+            text: format!("{prefix}{subject} · {kind} · see Needs you"),
+        }
+    }
+}
+
 pub(crate) struct Row {
     order: crate::logs::reading::RowOrder,
     pub repository: String,
@@ -395,7 +405,11 @@ impl Inbox {
         for value in values {
             let checked = ConsoleDisplay::check(value.clone())?;
             let command = checked.console();
-            if let Some(group) = command.facts.named_group {
+            if let Some(group) = command
+                .facts
+                .named_group
+                .filter(|&group| assembly::has_section(group))
+            {
                 rows.push(Placement {
                     group,
                     row: presentation::checked(command, false, now),
@@ -441,13 +455,15 @@ impl Inbox {
         for checked in document.rows() {
             let facts = checked.command.facts;
             ids.push(facts.id.as_str());
-            let Some(group) = facts.named_group.filter(|group| *group != Group::History) else {
+            let Some(group) = facts
+                .named_group
+                .filter(|&group| assembly::has_section(group))
+            else {
                 continue;
             };
             let row = presentation::checked(checked.command, checked.stale_github, now);
-            let reference = checked.landing_kind.map(|kind| LandingReference {
-                repository: facts.fields.summary.repository.clone(),
-                text: format!("[{}] {} · {kind} · see Needs you", entry.name, row.subject),
+            let reference = checked.landing_kind.map(|kind| {
+                LandingReference::new(&row.repository, Some(&entry.name), &row.subject, kind)
             });
             rows.push(Placement {
                 group,
@@ -680,15 +696,13 @@ fn local_landing_reference(item: &InboxItem<'_>) -> Option<LandingReference> {
         facts.issue.as_ref(),
         facts.process_label(),
     );
-    let subject = match &command.account {
-        Some(account) => format!("[{account}] {subject}"),
-        None => subject,
-    };
     let kind = item.needs_you_kind.expect("Needs you has a kind").title();
-    Some(LandingReference {
-        repository: facts.repository.clone(),
-        text: format!("{subject} · {kind} · see Needs you"),
-    })
+    Some(LandingReference::new(
+        &facts.repository,
+        command.account.as_deref(),
+        &subject,
+        kind,
+    ))
 }
 
 pub(crate) fn subject(
