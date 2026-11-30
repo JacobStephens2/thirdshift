@@ -402,6 +402,7 @@ impl Interpretation {
     /// Apply refusal and Model reporting rules independently of the session's log label.
     pub fn for_security(mut self, requested_model: Option<&str>) -> Self {
         self.security = Some(Security::new(requested_model));
+        self.safeguard_refusal = None;
         self
     }
 
@@ -547,12 +548,11 @@ impl Interpretation {
         let mut facts = self.decoder.complete();
         facts.report.events = self.events.unwrap_or_default();
         facts.report.models = self.models.into_names();
-        // Security sessions treat refusals as failures even on successful
-        // results. Ordinary sessions need the refusal only when the
-        // structured error would otherwise be eligible for routing.
-        let refusal = self.safeguard_refusal.filter(|_| {
-            self.security.is_some() || matches!(facts.outcome, TurnOutcome::HarnessError)
-        });
+        // Security reporting exposes a typed refusal and can fail a
+        // successful result. Elsewhere refusal evidence only prevents the
+        // error from qualifying for Harness-error routing.
+        let refused = self.safeguard_refusal.is_some();
+        let refusal = self.security.and(self.safeguard_refusal);
         if refusal.is_some() {
             facts.outcome = TurnOutcome::Failed;
         }
@@ -574,7 +574,8 @@ impl Interpretation {
                         before_first_turn: !self.work_started
                             && !facts.report.events.iter().any(work_started),
                         session_id: facts.ended.session_id,
-                        harness_error: matches!(facts.outcome, TurnOutcome::HarnessError),
+                        harness_error: !refused
+                            && matches!(facts.outcome, TurnOutcome::HarnessError),
                         plan_usage_exhausted: self.plan_usage_exhausted,
                         plan_usage_limit: self.plan_usage_limit.map(Box::new),
                     })
