@@ -1,4 +1,5 @@
 //! Owned Inbox presentation for the Console, from the same observations as status.
+mod assembly;
 #[cfg(test)]
 mod local_fleet_tests;
 mod presentation;
@@ -12,7 +13,10 @@ use crate::config::UserConfig;
 use crate::logs::command_record::Issue;
 use crate::logs::github::PullRequestChecks;
 use crate::logs::pass_starts::PassStart;
-use crate::logs::reading::{Command, Entry, Group, IdlePass, Observation, Snapshot, path_selector};
+use crate::logs::reading::{
+    Command, Entry, Group, IdlePass, InboxItem, Observation, Snapshot, path_selector,
+};
+use assembly::{Placement, Source};
 
 pub(crate) struct Inbox {
     /// Outer Command trees with live work, independent of sections and rows.
@@ -112,6 +116,16 @@ impl<'a> DisplayRow<'a> {
 pub(crate) struct LandingReference {
     pub repository: String,
     pub text: String,
+}
+
+impl LandingReference {
+    fn new(repository: &str, label: Option<&str>, subject: &str, kind: &str) -> Self {
+        let prefix = label.map_or_else(String::new, |label| format!("[{label}] "));
+        Self {
+            repository: repository.into(),
+            text: format!("{prefix}{subject} · {kind} · see Needs you"),
+        }
+    }
 }
 
 pub(crate) struct Row {
@@ -387,19 +401,23 @@ impl Inbox {
         values: &[serde_json::Value],
         now: DateTime<Local>,
     ) -> Result<()> {
+        let mut rows = Vec::new();
         for value in values {
             let checked = ConsoleDisplay::check(value.clone())?;
             let command = checked.console();
-            let group = command.facts.named_group;
-            if let Some(section) = self.sections.iter_mut().find(|section| {
-                group.is_some_and(|group| section.group.eq_ignore_ascii_case(group.title()))
-            }) {
-                section
-                    .rows
-                    .push(presentation::checked(command, false, now));
-                section.rows.sort_by_key(|row| row.order);
+            if let Some(group) = command
+                .facts
+                .named_group
+                .filter(|&group| assembly::has_section(group))
+            {
+                rows.push(Placement {
+                    group,
+                    row: presentation::checked(command, false, now),
+                    reference: None,
+                });
             }
         }
+        assembly::append(&mut self.sections, Source::Reservations, rows);
         Ok(())
     }
 
@@ -432,46 +450,37 @@ impl Inbox {
         failed: bool,
     ) {
         let now = Local::now();
-        let listed = document
-            .rows()
-            .map(|row| row.command.facts.id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
+        let mut ids = Vec::new();
+        let mut rows = Vec::new();
         for checked in document.rows() {
             let facts = checked.command.facts;
-            let Some(group) = facts.named_group else {
-                continue;
-            };
-            let Some(section) = self
-                .sections
-                .iter_mut()
-                .find(|section| section.group.eq_ignore_ascii_case(group.title()))
+            ids.push(facts.id.as_str());
+            let Some(group) = facts
+                .named_group
+                .filter(|&group| assembly::has_section(group))
             else {
                 continue;
             };
-            let mut row = presentation::checked(checked.command, checked.stale_github, now);
-            row.children
-                .retain(|child| !listed.contains(child.id.as_str()));
-            row.tag_machine(
-                &entry.name,
-                &entry.address,
-                stale || (section.is_ready_for_review() && failed),
-            );
-            let reference = checked.landing_kind.map(|kind| LandingReference {
-                repository: facts.fields.summary.repository.clone(),
-                text: format!("[{}] {} · {kind} · see Needs you", entry.name, row.subject),
+            let row = presentation::checked(checked.command, checked.stale_github, now);
+            let reference = checked.landing_kind.map(|kind| {
+                LandingReference::new(&row.repository, Some(&entry.name), &row.subject, kind)
             });
-            section.rows.push(row);
-            // Keep the owning Inbox's order without collapsing across machines.
-            section.rows.sort_by_key(|row| row.order);
-            if let Some(reference) = reference
-                && let Some(landing) = self
-                    .sections
-                    .iter_mut()
-                    .find(|section| section.group == "landing")
-            {
-                landing.references.push(reference);
-            }
+            rows.push(Placement {
+                group,
+                row,
+                reference,
+            });
         }
+        assembly::append(
+            &mut self.sections,
+            Source::Peer {
+                entry,
+                stale,
+                failed,
+                ids,
+            },
+            rows,
+        );
     }
 }
 
@@ -641,73 +650,25 @@ pub(super) fn from_read(
     let items = snapshot
         .evaluate_inbox(config.inbox_days, kept)
         .into_rows(false);
-    let listed: std::collections::BTreeSet<_> = items
-        .iter()
-        .filter_map(|item| item.command.selector())
-        .collect();
     let stale_github =
         super::stale_github_answer(kept.age.map(|age| age.as_secs()), kept.failure.is_some());
-    let sections = Group::ORDER
-        .into_iter()
-        .filter(|group| *group != Group::History)
-        .map(|group| {
-            let rows = items
-                .iter()
-                .filter(|item| item.group == group)
-                .map(|item| {
-                    let evaluated = presentation::Evaluated {
-                        item,
-                        kept,
-                        stale_github,
-                    };
-                    let mut row = evaluated.present(now, &config.logs_dir)?;
-                    // Ready dispatched Runs have their own Inbox row, in
-                    // whichever group they reached. Preserve the full tree in
-                    // history/show without duplicating DOM IDs.
-                    row.children
-                        .retain(|child| !listed.contains(&child.selector));
-                    Ok(row)
-                })
-                .collect::<Result<_>>()?;
-            let references = items
-                .iter()
-                .filter(|item| {
-                    group == Group::Landing && item.landing && item.group == Group::NeedsYou
-                })
-                .filter_map(|item| {
-                    let Observation::Record(command) = item.command else {
-                        return None;
-                    };
-                    let (subject, _) = row_subject(&command.record);
-                    let subject = match &command.account {
-                        Some(account) => format!("[{account}] {subject}"),
-                        None => subject,
-                    };
-                    Some(LandingReference {
-                        repository: command.record.repository.clone(),
-                        text: format!(
-                            "{subject} · {} · see Needs you",
-                            item.needs_you_kind.expect("Needs you has a kind").title()
-                        ),
-                    })
-                })
-                .collect();
-            Ok(Section {
-                group: match group {
-                    Group::NeedsYou => "needs you",
-                    Group::ReadyForReview => Section::READY_FOR_REVIEW,
-                    Group::Landing => "landing",
-                    Group::Working => "working",
-                    Group::Done => "done",
-                    Group::Resolved => "resolved",
-                    Group::History => unreachable!(),
-                },
-                title: group.title(),
-                rows,
-                references,
-            })
-        })
-        .collect::<Result<_>>()?;
+    let mut selectors = Vec::new();
+    let mut rows = Vec::with_capacity(items.len());
+    for item in &items {
+        selectors.extend(item.command.selector());
+        let evaluated = presentation::Evaluated {
+            item,
+            kept,
+            stale_github,
+        };
+        rows.push(Placement {
+            group: item.group,
+            row: evaluated.present(now, &config.logs_dir)?,
+            reference: local_landing_reference(item),
+        });
+    }
+    let mut sections = assembly::empty_sections();
+    assembly::append(&mut sections, Source::Local(selectors), rows);
     Ok(Inbox {
         active_runs: snapshot.active_runs(),
         sections,
@@ -721,13 +682,27 @@ pub(super) fn from_read(
     })
 }
 
-fn row_subject(facts: &crate::logs::command_record::CommandRecord) -> (String, String) {
-    subject(
+fn local_landing_reference(item: &InboxItem<'_>) -> Option<LandingReference> {
+    if !item.landing || item.group != Group::NeedsYou {
+        return None;
+    }
+    let Observation::Record(command) = item.command else {
+        return None;
+    };
+    let facts = &command.record;
+    let (subject, _) = subject(
         &facts.repository,
         &facts.name,
         facts.issue.as_ref(),
         facts.process_label(),
-    )
+    );
+    let kind = item.needs_you_kind.expect("Needs you has a kind").title();
+    Some(LandingReference::new(
+        &facts.repository,
+        command.account.as_deref(),
+        &subject,
+        kind,
+    ))
 }
 
 pub(crate) fn subject(
