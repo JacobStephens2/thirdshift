@@ -87,7 +87,7 @@ impl Outside for Scripted {
                 "Security review: {\"unaddressed_count\":0,\"findings\":[],\"pre_existing_count\":0}",
             ))
         };
-        Ok(SecurityOutcome::of(review, Some(log)))
+        SecurityOutcome::of(review, Some(log))
     }
     fn catch_up(&mut self) -> Result<()> {
         self.calls.push(Call::CatchUp);

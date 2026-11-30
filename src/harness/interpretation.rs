@@ -28,6 +28,7 @@ pub struct Interpretation {
     decoder: Box<dyn Decoder>,
     retained: Option<Box<dyn Retained>>,
     security: Option<Security>,
+    safeguard_refusal: Option<SafeguardRefusal>,
     models: models::Models,
     events: Option<Vec<event::Event>>,
     work_started: bool,
@@ -366,6 +367,7 @@ impl Interpretation {
             decoder,
             retained: None,
             security: None,
+            safeguard_refusal: None,
             models: models::Models::default(),
             events: None,
             work_started: false,
@@ -497,6 +499,9 @@ impl Interpretation {
             if matches!(fact, Evidence::WorkStarted) {
                 self.work_started = true;
             }
+            if let Evidence::SafeguardRefusal(refusal) = fact {
+                self.safeguard_refusal = Some(refusal);
+            }
             if let Evidence::ObservedModel { name, .. } = &fact
                 && !self.models.include(name)
             {
@@ -542,7 +547,12 @@ impl Interpretation {
         let mut facts = self.decoder.complete();
         facts.report.events = self.events.unwrap_or_default();
         facts.report.models = self.models.into_names();
-        let refusal = self.security.and_then(|security| security.refusal);
+        // Security sessions treat refusals as failures even on successful
+        // results. Ordinary sessions need the refusal only when the
+        // structured error would otherwise be eligible for routing.
+        let refusal = self.safeguard_refusal.filter(|_| {
+            self.security.is_some() || matches!(facts.outcome, TurnOutcome::HarnessError)
+        });
         if refusal.is_some() {
             facts.outcome = TurnOutcome::Failed;
         }

@@ -153,6 +153,24 @@ fi
 }
 
 #[test]
+fn security_routes_apply_when_opening_uses_the_same_harness() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[harness]\ndefault = 'grok'\n[security]\nharness = 'grok'\nroutes = ['claude']\n",
+    );
+    scenario.agent_does_for(7, &format!(r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}" ] && [ -f feature.txt ]; then
+    printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"errors":["Internal error"]}}' > "$FAKE_GROK_RESULT"
+    exit 1
+fi
+{}
+"#, reviewed_on_any_harness(OPENS_PR)));
+    let result = scenario.run(&[&scenario.issue_url(7), "security-review", "merge"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(claude_session_prompts(&scenario).len(), 1);
+}
+
+#[test]
 fn a_structured_grok_error_routes_the_security_review_to_the_next_harness() {
     let scenario = Scenario::new();
     scenario.user_config_is(

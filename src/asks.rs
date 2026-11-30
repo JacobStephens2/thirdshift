@@ -187,14 +187,17 @@ impl Flags {
     /// the Command's `harness`: `security.harness` in `config`, with that
     /// Harness's own Model and Effort, whatever the command's `harness`,
     /// `model` and `effort` words asked. None when no Security review is
-    /// asked, `security.harness` is blank or missing, or it comes to what
-    /// `harness` already runs on.
+    /// asked or `security.harness` is blank. A shared choice needs a
+    /// separate Security choice only when routes are configured.
     pub fn security_review_harness(&self, config: &UserConfig, harness: &Choice) -> Option<Choice> {
         if !self.security_review(config) {
             return None;
         }
-        Choice::of_security_review(config.security_harness, &config.harness)
-            .filter(|choice| !choice.runs_as(harness))
+        Choice::of_security_review(config.security_harness, &config.harness).filter(|choice| {
+            !choice.runs_as(harness)
+                || !config.routing.security_routes.is_empty()
+                || !config.routing.routes.is_empty()
+        })
     }
 
     pub fn security_fix_allowed(&self, config: &UserConfig) -> bool {

@@ -49,6 +49,31 @@ fn claude_sessions(scenario: &Scenario) -> Vec<Value> {
 const ROUTES: &str = "[harness]\nroutes = [\"claude\", \"codex\"]\n";
 
 #[test]
+fn safeguard_refusal_on_implement_does_not_route() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\nroutes = ['codex', 'grok']\n");
+    scenario.agent_does(&format!(
+        r#"
+if [ -n "${{FAKE_CODEX_ERROR:-}}" ]; then
+    printf '%s\n' 'Cybersecurity safeguard refused: Private refusal evidence' > "$FAKE_CODEX_ERROR"
+    exit 1
+fi
+{OPENS_PR}
+"#
+    ));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .all(|call| !call["prompt"].is_string()),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+}
+
+#[test]
 fn a_step_starts_on_its_first_route_below_its_reserve_ceiling() {
     let scenario = Scenario::new();
     scenario.user_config_is(&format!("{ROUTES}max_utilization = 85\n"));
@@ -457,12 +482,10 @@ exit 1
 fn a_security_review_on_harness_routes_does_not_route_on_a_startup_error() {
     let scenario = Scenario::new();
     scenario.user_config_is(ROUTES);
-    let error = json!({"type": "result", "subtype": "error_during_execution",
-        "is_error": true, "errors": ["Not signed in."]});
     scenario.agent_does(&format!(
         r#"
 if printf '%s' "$FAKE_CLAUDE_PROMPT" | grep -q 'guidance mode'; then
-    echo '{error}'
+    printf '%s\n' 'Not signed in.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
     exit 1
 fi
 {OPENS_PR}

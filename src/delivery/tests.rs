@@ -143,6 +143,7 @@ fn a_spec_delivery_opens_in_its_spec_review() {
 #[test]
 fn a_security_hold_whose_review_started_no_session_reports_the_most_recent_session_log() {
     let hold = SecurityOutcome::of(Err(anyhow!("no merge base")), None)
+        .unwrap()
         .hold()
         .unwrap();
     let failed = fail(

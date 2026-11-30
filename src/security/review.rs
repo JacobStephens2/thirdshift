@@ -11,7 +11,7 @@ use crate::github::{DraftAdvisory, FindingDraft, FindingProvenance, GitHub};
 use crate::harness::interpretation::{SafeguardRefusal, SessionFailure};
 use crate::issue::{IssueUrl, Repo};
 use crate::review::PullRequestUrl;
-use crate::session::{Kind, Purpose, Sessions};
+use crate::session::{HarnessRoutesFailed, Kind, Purpose, Sessions};
 use crate::worktree::{SkillWorktree, Worktree};
 use crate::{logs, progress, prompt};
 
@@ -587,11 +587,12 @@ impl Outcome {
         }
     }
 
-    /// The review that came to `result`, its session traceged to `log`, its
-    /// Resume's if it got one, if it started one.
-    pub fn of(result: Result<Review>, log: Option<PathBuf>) -> Self {
+    /// The review and its last Session trace. Exhausted Harness-error
+    /// routing fails the Command through its usual Recovery.
+    pub fn of(result: Result<Review>, log: Option<PathBuf>) -> Result<Self> {
         let ended = match result {
             Ok(review) => Ended::Complete(review),
+            Err(error) if error.is::<HarnessRoutesFailed>() => return Err(error),
             Err(error) => {
                 if let Some(refusal) = error.downcast_ref::<SafeguardRefusal>() {
                     Ended::Incomplete(format!("Security review refused: {refusal}"))
@@ -614,7 +615,7 @@ impl Outcome {
                 }
             }
         };
-        Self { ended, log }
+        Ok(Self { ended, log })
     }
 
     pub fn hold(&self) -> Option<Hold> {

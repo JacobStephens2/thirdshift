@@ -50,6 +50,14 @@ impl std::fmt::Display for HarnessRoutesFailed {
     }
 }
 
+fn is_routable_harness_error(error: &anyhow::Error, configured_routes: bool) -> bool {
+    configured_routes
+        && !error.is::<SafeguardRefusal>()
+        && error
+            .downcast_ref::<SessionFailure>()
+            .is_some_and(SessionFailure::is_harness_error)
+}
+
 #[cfg(test)]
 mod execution_tests;
 
@@ -496,7 +504,7 @@ impl<'a> Sessions<'a> {
                 return Err(error);
             };
             let plan_usage = failure.plan_usage_exhausted;
-            let harness_error = configured_routes && failure.is_harness_error();
+            let harness_error = is_routable_harness_error(&error, configured_routes);
             // A Security session that could not start on `security.harness`
             // falls back as a Security review always has.
             let started = !failure.before_first_turn;
@@ -689,12 +697,7 @@ impl<'a> Sessions<'a> {
             Ok(ended) => return Ok(ended),
             Err(error) => error,
         };
-        if configured_routes
-            && error
-                .downcast_ref::<SessionFailure>()
-                .is_some_and(SessionFailure::is_harness_error)
-            && !error.is::<SafeguardRefusal>()
-        {
+        if is_routable_harness_error(&error, configured_routes) {
             return Err(error.context(HarnessRoutesFailed));
         }
         if kind == Kind::SecurityReview

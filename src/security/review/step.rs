@@ -6,7 +6,7 @@ use super::{Outcome, run};
 use crate::delivery::UntrustedEdit;
 use crate::issue::IssueUrl;
 use crate::pull_request::PullRequest;
-use crate::session::{HarnessRoutesFailed, Kind, Sessions};
+use crate::session::{Kind, Sessions};
 use crate::worktree::Worktree;
 
 pub(crate) struct Step<'a> {
@@ -27,12 +27,10 @@ impl Step<'_> {
             Ok(review)
         })();
         let review = match review {
-            Err(error) if error.is::<UntrustedEdit>() || error.is::<HarnessRoutesFailed>() => {
-                return Err(error);
-            }
+            Err(error) if error.is::<UntrustedEdit>() => return Err(error),
             review => review,
         };
-        let outcome = Outcome::of(review, self.sessions.last_log_of(Kind::SecurityReview));
+        let outcome = Outcome::of(review, self.sessions.last_log_of(Kind::SecurityReview))?;
         pull_request.security_reviewed(outcome.unaddressed_count());
         Ok(outcome)
     }
