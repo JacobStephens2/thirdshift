@@ -162,8 +162,7 @@ pass_to_pass = [["true"]]
             .extend(selection.as_object().unwrap().clone());
         let response = request(options);
         assert_eq!(response.status(), 200, "{}", response.text().unwrap());
-        // The API starts detached work; wait for its retained terminal view before
-        // comparing a repeat CLI invocation, and before dropping the Scenario.
+        // Wait for the detached Experiment to publish its terminal view.
         let deadline = Instant::now() + support::WAIT_BOUND;
         let view = loop {
             let views = api::json(console.get("/api/v1/experiments"));
@@ -188,6 +187,25 @@ pass_to_pass = [["true"]]
         if let Some(native) = native {
             assert_eq!(view[native]["commit"], commit);
         }
+        // Completion is visible before the detached Command releases its lock.
+        // Wait for the lock before repeating the Experiment through the CLI.
+        let id = view["id"].as_str().unwrap();
+        let lock_path = scenario.path(&format!("home/.thirdshift/evals/experiments/{id}/lock"));
+        let lock = fs::File::open(lock_path).unwrap();
+        loop {
+            match lock.try_lock_shared() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(error) => panic!("could not lock Experiment {id}: {error}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Experiment {id} still holds its lock"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(lock);
+
         let mut args = vec!["experiment"];
         args.extend(flags);
         args.extend([
