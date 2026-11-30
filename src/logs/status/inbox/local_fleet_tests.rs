@@ -1,16 +1,26 @@
 use std::fs;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::super::{Read, rows::WireDocument};
-use super::DisplayRow;
+use super::{DisplayRow, DisplaySection, Inbox};
 use crate::config::{UserConfig, console::fleet::Entry};
 use crate::logs::{github, reading::Snapshot};
 
-#[test]
-fn local_and_fleet_present_the_owners_evaluated_inbox() {
+const PULL: &str = "https://github.com/acme/widgets/pull/18";
+const FINISH: &str = "2026-10-19T11:25:00-04:00";
+
+struct Fixture {
+    _home: tempfile::TempDir,
+    config: UserConfig,
+    read: Read,
+    session: PathBuf,
+}
+
+fn fixture() -> Fixture {
     let home = tempfile::tempdir().unwrap();
     let mut config = UserConfig::parse("", &home.path().join("config.toml"), home.path()).unwrap();
     config.logs_dir = home.path().join("logs");
@@ -19,7 +29,6 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
     let now = DateTime::parse_from_rfc3339("2026-10-19T12:00:00-04:00")
         .unwrap()
         .with_timezone(&Local);
-    let pull = "https://github.com/acme/widgets/pull/18";
     let record = |number, kind, name, started, ended, outcome| {
         json!({
             "version": 1, "kind": kind, "name": name, "repository": "acme/widgets",
@@ -29,7 +38,6 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
             "outcome": outcome
         })
     };
-    let finish = "2026-10-19T11:25:00-04:00";
     let session = folder.join("8-fixture-implement.logs.jsonl");
     fs::write(&session, "{}\n").unwrap();
     let mut dispatched = record(
@@ -37,10 +45,10 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
         "Spec run",
         "spec-8",
         "2026-10-19T11:05:00-04:00",
-        finish,
-        "ready for review",
+        Some(FINISH),
+        Some("ready for review"),
     );
-    dispatched["pull_request"] = json!(pull);
+    dispatched["pull_request"] = json!(PULL);
     dispatched["pull_request_title"] = json!("Recorded pull request title");
     dispatched["session_log"] = json!(session);
     dispatched["tickets"] = json!([
@@ -52,8 +60,8 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
         "Pickup run",
         "pickup-fixture",
         "2026-10-19T11:00:00-04:00",
-        "2026-10-19T11:30:00-04:00",
-        "picked up",
+        Some("2026-10-19T11:30:00-04:00"),
+        Some("picked up"),
     );
     outer["dispatched"] = json!([dispatched]);
     fs::write(folder.join("7-fixture.command.json"), outer.to_string()).unwrap();
@@ -63,14 +71,39 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
         "Run",
         "earlier-run",
         "2026-10-19T10:00:00-04:00",
-        "2026-10-19T10:30:00-04:00",
-        "failed",
+        Some("2026-10-19T10:30:00-04:00"),
+        Some("failed"),
     );
     failed["cause"] = json!("Earlier checks failed");
     fs::write(folder.join("7-earlier.command.json"), failed.to_string()).unwrap();
+    let failed = record(
+        11,
+        "Run",
+        "failed-run",
+        "2026-10-19T11:05:00-04:00",
+        Some(FINISH),
+        Some("failed"),
+    );
+    fs::write(folder.join("11-failed.command.json"), failed.to_string()).unwrap();
+    let pid = std::process::id();
+    let start = crate::logs::process_identity::start(pid).unwrap();
+    for (number, started) in [
+        (12, "2026-10-19T11:30:00-04:00"),
+        (13, "2026-10-19T11:40:00-04:00"),
+    ] {
+        let mut landing = record(number, "Run", "landing-run", started, None, None);
+        landing["process_id"] = json!(pid);
+        landing["process_start"] = json!(start);
+        landing["stages"] = json!([{"name": "CI watch", "began_at": started}]);
+        fs::write(
+            folder.join(format!("{number}-landing.command.json")),
+            landing.to_string(),
+        )
+        .unwrap();
+    }
     fs::write(
         config.logs_dir.join("github-inbox.json"),
-        json!({"version": 1, "subjects": {(pull): {
+        json!({"version": 1, "subjects": {(PULL): {
             "state": "Open", "ci": "red", "title": "Kept pull request title"
         }}})
         .to_string(),
@@ -82,39 +115,148 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
         snapshot: Snapshot::load(&config.logs_dir, now).unwrap(),
         kept,
         now,
-        reservations: Vec::new(),
+        reservations: ["first", "second"]
+            .into_iter()
+            .map(|reference| json!({
+                "source": "reservation", "group": "needs you", "needs_you_kind": "reservation",
+                "landing": false, "stopping": false, "count": 1,
+                "selector": format!("reservation:{reference}"), "repository": "acme/widgets",
+                "kind": "Reservation", "state": "held", "started_at": "2026-10-17T11:00:00-04:00",
+                "ended_at": FINISH,
+                "reservation": {"reference": reference}, "blocking": "Pickup run",
+                "owner_description": "Held", "release_command": "git push origin :reservation"
+            }))
+            .collect(),
     };
+    Fixture {
+        _home: home,
+        config,
+        read,
+        session,
+    }
+}
 
-    let mut inbox = read.inbox(&config).unwrap();
-    let document: WireDocument =
-        serde_json::from_value(read.json(&config, false).unwrap()).unwrap();
-    let document = document.admit_console("owner").unwrap();
+fn merge(inbox: &mut Inbox, wire: Value, machine: &str, failed: bool) {
+    let document = serde_json::from_value::<WireDocument>(wire)
+        .unwrap()
+        .admit_console(machine)
+        .unwrap();
     inbox.merge_remote(
         &document,
-        &Entry::link("owner".into(), "https://owner.example.test".into()),
+        &Entry::link(machine.into(), format!("https://{machine}.example.test")),
         false,
+        failed,
+    );
+}
+
+fn section<'a>(inbox: &'a Inbox, group: &str) -> DisplaySection<'a> {
+    inbox
+        .display_sections()
+        .into_iter()
+        .find(|section| section.group == group)
+        .unwrap()
+}
+
+#[test]
+fn local_and_fleet_present_the_owners_evaluated_inbox() {
+    let Fixture {
+        _home,
+        config,
+        read,
+        session,
+    } = fixture();
+    let mut inbox = read.inbox(&config).unwrap();
+    merge(
+        &mut inbox,
+        read.json(&config, false).unwrap(),
+        "owner",
         true,
     );
 
-    let section = |group| {
+    assert_eq!(
         inbox
             .display_sections()
-            .into_iter()
-            .find(|section| section.group == group)
-            .unwrap()
-            .rows
-    };
-    let ready = section("ready for review");
-    let [DisplayRow::PullRequest(pr, members)] = ready.as_slice() else {
+            .iter()
+            .map(|section| (section.group, section.title))
+            .collect::<Vec<_>>(),
+        [
+            ("needs you", "Needs you"),
+            ("ready for review", "Ready for review"),
+            ("landing", "Landing"),
+            ("working", "Working"),
+            ("done", "Done"),
+            ("resolved", "Resolved"),
+        ]
+    );
+    let landing = section(&inbox, "landing");
+    assert!(landing.rows.is_empty());
+    assert_eq!(
+        landing
+            .references
+            .iter()
+            .map(|reference| (reference.repository.as_str(), reference.text.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("acme/widgets", "acme/widgets#13 · Silent · see Needs you"),
+            ("acme/widgets", "acme/widgets#12 · Silent · see Needs you"),
+            (
+                "acme/widgets",
+                "[owner] acme/widgets#13 · silent · see Needs you"
+            ),
+            (
+                "acme/widgets",
+                "[owner] acme/widgets#12 · silent · see Needs you"
+            ),
+        ]
+    );
+
+    let needs_you = section(&inbox, "needs you");
+    let rows = needs_you
+        .rows
+        .iter()
+        .map(DisplayRow::heading)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        rows.iter()
+            .map(|row| (
+                row.machine.as_str(),
+                row.subject.as_str(),
+                row.state.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("", "acme/widgets#13", "Silent"),
+            ("owner", "acme/widgets#13", "Silent"),
+            ("", "acme/widgets#12", "Silent"),
+            ("owner", "acme/widgets#12", "Silent"),
+            ("", "acme/widgets#11", "Failed"),
+            ("", "acme/widgets", "Reservation"),
+            ("", "acme/widgets", "Reservation"),
+            ("owner", "acme/widgets#11", "Failed"),
+            ("owner", "acme/widgets", "Reservation"),
+            ("owner", "acme/widgets", "Reservation"),
+        ]
+    );
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.state == "Reservation")
+            .map(|row| (row.title.as_str(), row.release_command.as_deref()))
+            .collect::<Vec<_>>(),
+        ["first", "second", "first", "second"]
+            .map(|reference| (reference, Some("git push origin :reservation")))
+    );
+
+    let ready = section(&inbox, "ready for review");
+    let [DisplayRow::PullRequest(pr, members)] = ready.rows.as_slice() else {
         panic!("local and peer Commands should contribute to one PR heading");
     };
-    assert_eq!(pr.url, pull);
+    assert_eq!(pr.url, PULL);
     let [local, peer] = members.as_slice() else {
         panic!("the dispatch should be listed once per machine");
     };
     for row in members {
         assert_eq!(row.state, "Ready");
-        assert_eq!(row.subject_url.as_deref(), Some(pull));
+        assert_eq!(row.subject_url.as_deref(), Some(PULL));
         assert_eq!(row.title, "Kept pull request title");
         assert!(row.stale_github && row.can_dismiss);
         assert_eq!(row.pr_checks.as_ref().unwrap().ci().label(), "CI red");
@@ -122,7 +264,7 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
             row.fix_command.as_deref(),
             Some("thirdshift fix https://github.com/acme/widgets/pull/18")
         );
-        assert_eq!(row.timing.finish.as_ref().unwrap().datetime, finish);
+        assert_eq!(row.timing.finish.as_ref().unwrap().datetime, FINISH);
     }
     assert!(!local.stale && peer.stale);
     assert_ne!(local.id, peer.id);
@@ -136,9 +278,12 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
     assert_eq!(peer.logs_url, "https://owner.example.test/logs");
     assert!(peer.log_url().contains("machine=owner"));
 
-    let done = section("done");
-    let [outer, peer_outer, failed, peer_failed] =
-        done.iter().map(DisplayRow::heading).collect::<Vec<_>>()[..]
+    let done = section(&inbox, "done");
+    let [outer, peer_outer, failed, peer_failed] = done
+        .rows
+        .iter()
+        .map(DisplayRow::heading)
+        .collect::<Vec<_>>()[..]
     else {
         panic!("both machines should preserve the Pass and the earlier failure in order");
     };
@@ -162,4 +307,67 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
         assert_eq!(row.cause, "Earlier checks failed");
         assert!(!row.can_dismiss);
     }
+}
+
+#[test]
+fn fleet_dispatch_membership_is_per_machine_and_includes_unplaced_roots() {
+    let Fixture {
+        _home,
+        config,
+        read,
+        ..
+    } = fixture();
+    let mut inbox = read.inbox(&config).unwrap();
+    let mut wire = read.json(&config, false).unwrap();
+    let commands = wire["commands"].as_array_mut().unwrap();
+    let dispatch = commands
+        .iter()
+        .position(|row| row["name"] == "spec-8")
+        .unwrap();
+    commands
+        .iter_mut()
+        .find(|row| row["issue"]["number"] == 13)
+        .unwrap()["needs_you_kind"] = json!({"silent": null});
+    commands[dispatch]["group"] = json!({"ready for review": null});
+    merge(&mut inbox, wire.clone(), "older", false);
+
+    wire["commands"][dispatch]["group"] = json!("history");
+    merge(&mut inbox, wire.clone(), "archived", false);
+
+    wire["commands"].as_array_mut().unwrap().remove(dispatch);
+    merge(&mut inbox, wire, "unlisted", false);
+
+    let ready = section(&inbox, "ready for review");
+    let [DisplayRow::PullRequest(_, members)] = ready.rows.as_slice() else {
+        panic!("only the local dispatch should be visible at the top level");
+    };
+    let [local] = members.as_slice() else {
+        panic!("the checked object-form and History roots have no display section");
+    };
+    assert_eq!(local.machine, "");
+
+    let done = section(&inbox, "done");
+    let passes = done
+        .rows
+        .iter()
+        .map(DisplayRow::heading)
+        .take(4)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        passes
+            .iter()
+            .map(|row| (row.machine.as_str(), row.children.len()))
+            .collect::<Vec<_>>(),
+        [("", 0), ("older", 0), ("archived", 0), ("unlisted", 1)]
+    );
+    assert_eq!(passes[3].children[0].selector, local.selector);
+    for pass in passes {
+        let progress = pass.ticket_progress.unwrap();
+        assert_eq!((progress.complete, progress.total), (1, 2));
+    }
+    let landing = section(&inbox, "landing");
+    assert_eq!(
+        landing.references[2].text,
+        "[older] acme/widgets#13 · Needs you · see Needs you"
+    );
 }
