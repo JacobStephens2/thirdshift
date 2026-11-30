@@ -90,6 +90,10 @@ _Avoid_: instructions, system prompt
 The headless agent CLI that runs an agent session, named as its CLI is: Claude Code (`claude`), Codex (`codex`), Antigravity CLI (`agy`), Grok Build (`grok`), Muse Code (`muse`), OpenCode (`opencode`) or Kimi Code (`kimi`). One per **Step**, chosen by the Step, else the command, else the **User config**'s ordered routes (or `security.harness` and `security.routes` for a **Security run** and **Security review**) according to available **Plan usage**, else the User config's default Harness, else Claude Code; a **Resume** stays on its session's Harness.
 _Avoid_: agent, provider, backend
 
+**Harness error**:
+A session that ends with its **Harness**'s own structured execution error. **Plan-usage limits** and safeguard refusals are separate outcomes.
+_Avoid_: crash, Internal error (Grok's diagnostic)
+
 **Model**:
 The model a **Harness** runs a session on, such as Opus 5.5 or GPT-6.1-Sol. One per **Step**, defaulting to the **Command**'s resolved choice even when the Step names another Harness; the Command's choice comes from the command, else the **User config** for the Command's Harness, else the Harness's own default.
 

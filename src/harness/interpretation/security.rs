@@ -29,7 +29,6 @@ impl fmt::Display for SafeguardRefusal {
 impl std::error::Error for SafeguardRefusal {}
 
 pub(super) struct Security {
-    pub refusal: Option<SafeguardRefusal>,
     last_model: Option<String>,
     requested_model: Option<String>,
 }
@@ -37,7 +36,6 @@ pub(super) struct Security {
 impl Security {
     pub fn new(requested_model: Option<&str>) -> Self {
         Self {
-            refusal: None,
             last_model: None,
             requested_model: requested_model.map(String::from),
         }
@@ -45,10 +43,6 @@ impl Security {
 
     pub fn apply(&mut self, evidence: &Evidence) -> Option<String> {
         match evidence {
-            Evidence::SafeguardRefusal(refusal) => {
-                self.refusal = Some(*refusal);
-                None
-            }
             Evidence::RequestedModelFallback if self.last_model.is_none() => {
                 let model = self.requested_model.as_deref().unwrap_or("Harness default");
                 let basis = if self.requested_model.is_some() {
@@ -70,6 +64,7 @@ impl Security {
             | Evidence::PlanUsage(_)
             | Evidence::WorkStarted
             | Evidence::ObservedModel { .. }
+            | Evidence::SafeguardRefusal(_)
             | Evidence::RequestedModelFallback => None,
         }
     }

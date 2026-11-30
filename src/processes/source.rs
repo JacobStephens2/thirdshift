@@ -331,7 +331,7 @@ impl TicketSource {
                             let outcome = crate::security::review::Outcome::of(
                                 Ok(review),
                                 sessions.last_log_of(session::Kind::SecurityReview),
-                            );
+                            )?;
                             if let Some(hold) = outcome.hold() {
                                 return Err(hold.into());
                             }
@@ -1068,7 +1068,7 @@ pub(super) fn run_security_review(
     let review = match review {
         Ok(review) => review,
         Err(error) if error.is::<delivery::UntrustedEdit>() => return Err(error),
-        Err(error) => crate::security::review::Outcome::of(Err(error), log),
+        Err(error) => crate::security::review::Outcome::of(Err(error), log)?,
     };
     let entry = review.entry();
     issue_run.reviews.push(review);

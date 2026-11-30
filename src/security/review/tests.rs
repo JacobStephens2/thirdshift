@@ -24,7 +24,7 @@ fn top_level_severity_names_the_offending_field_in_the_outcome() {
     );
     // No field value from the private report leaks into the message.
     assert!(!format!("{error}").contains("fp-1"));
-    let outcome = Outcome::of(Err(error), None);
+    let outcome = Outcome::of(Err(error), None).unwrap();
     let expected =
         "Security review's private report is invalid: unknown field `severity` at finding 1";
     assert_eq!(outcome.hold().unwrap().to_string(), expected);
@@ -49,7 +49,7 @@ fn top_level_fix_size_and_invalid_reports_name_the_cause() {
             Err(error) => error,
         };
         assert_eq!(format!("{error}"), expected);
-        let outcome = Outcome::of(Err(error), None);
+        let outcome = Outcome::of(Err(error), None).unwrap();
         assert_eq!(outcome.hold().unwrap().to_string(), expected);
     }
 }
@@ -71,12 +71,12 @@ fn malformed_final_messages_produce_a_public_incomplete_hold() {
     ] {
         let result = Review::from_final_message(Some(final_message));
         assert!(result.is_err(), "accepted {final_message:?}");
-        let outcome = Outcome::of(result, None);
+        let outcome = Outcome::of(result, None).unwrap();
         let expected = "Security review incomplete: session failed, ended early or omitted a valid final line; see Session trace";
         assert_eq!(outcome.hold().unwrap().to_string(), expected);
         assert_eq!(outcome.entry(), format!("- {expected}\n"));
     }
-    let missing = Outcome::of(Review::from_final_message(None), None);
+    let missing = Outcome::of(Review::from_final_message(None), None).unwrap();
     assert!(missing.hold().is_some());
 }
 

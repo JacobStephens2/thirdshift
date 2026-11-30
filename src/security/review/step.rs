@@ -17,8 +17,8 @@ pub(crate) struct Step<'a> {
 }
 
 impl Step<'_> {
-    /// Session failures become an outcome that holds Self-merge after
-    /// publication. An untrusted issue edit stops the Process immediately.
+    /// Session failures can hold Self-merge after publication. Exhausted
+    /// Harness-error routing and untrusted issue edits stop the Process here.
     pub fn run(self, pull_request: &mut PullRequest, prompt: &str) -> Result<Outcome> {
         let review: Result<super::Review> = (|| {
             pull_request.ensure_actionable(false)?;
@@ -30,7 +30,7 @@ impl Step<'_> {
             Err(error) if error.is::<UntrustedEdit>() => return Err(error),
             review => review,
         };
-        let outcome = Outcome::of(review, self.sessions.last_log_of(Kind::SecurityReview));
+        let outcome = Outcome::of(review, self.sessions.last_log_of(Kind::SecurityReview))?;
         pull_request.security_reviewed(outcome.unaddressed_count());
         Ok(outcome)
     }

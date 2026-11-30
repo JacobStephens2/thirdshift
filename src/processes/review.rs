@@ -495,7 +495,7 @@ impl ReviewProcess {
                                     other => other,
                                 };
                                 guard.check_issues()?;
-                                let outcome = crate::security::review::Outcome::of(review, log);
+                                let outcome = crate::security::review::Outcome::of(review, log)?;
                                 let entry = outcome.entry();
                                 security_outcomes.push(outcome);
                                 let current_private_reports =

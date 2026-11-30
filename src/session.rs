@@ -39,6 +39,38 @@ use review_reports::ReviewReports;
 
 pub use kind::{Kind, Logged};
 
+/// A configured Step ran out of routes after a Harness error. Security
+/// review callers propagate this failure through Recovery.
+#[derive(Debug)]
+pub(crate) struct HarnessRoutesFailed;
+
+impl HarnessRoutesFailed {
+    fn after(purpose: Purpose, mut error: anyhow::Error) -> anyhow::Error {
+        // Recovery may push a failure commit. Security diagnostics belong
+        // in the Session trace, which already records the original error.
+        if purpose.is_security()
+            && let Some(failure) = error.downcast_mut::<SessionFailure>()
+        {
+            failure.diagnostic = None;
+        }
+        error.context(Self)
+    }
+}
+
+impl std::fmt::Display for HarnessRoutesFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("No other route is available after a Harness error")
+    }
+}
+
+fn is_routable_harness_error(error: &anyhow::Error, configured_routes: bool) -> bool {
+    configured_routes
+        && !error.is::<SafeguardRefusal>()
+        && error
+            .downcast_ref::<SessionFailure>()
+            .is_some_and(SessionFailure::is_harness_error)
+}
+
 #[cfg(test)]
 mod execution_tests;
 
@@ -411,8 +443,8 @@ impl<'a> Sessions<'a> {
         self.run_step(purpose, kind, prompt, None)
     }
 
-    /// Run an implement session as [`Sessions::run`] does. When Plan usage
-    /// moves it to another route after work began, `continuation` is asked,
+    /// Run an implement session as [`Sessions::run`] does. When the Step
+    /// moves to another route after work began, `continuation` is asked,
     /// given whether the session made commits, for the prompt it starts
     /// again with: the existing Continuation prompt, so no prompt says why.
     /// The prompt's launch policy holds even if report setup fails.
@@ -429,8 +461,8 @@ impl<'a> Sessions<'a> {
     /// One session Step: its session, and its Resume if it gets one. On a
     /// Command routed by the User config's routes, the Step starts on its
     /// first route that could take it now, and when a session stops on
-    /// structured Plan-usage evidence, starts again, as a fresh session, on
-    /// the next route it has not tried. A session that stopped after work
+    /// a Plan-usage limit or a Harness error, starts again, as a fresh
+    /// session, on the next route it has not tried. A session that stopped after work
     /// began has its uncommitted changes discarded first, its commits kept;
     /// an implement session starts again on what `continuation` gives. A
     /// cybersecurity safeguard refusal never routes.
@@ -457,10 +489,16 @@ impl<'a> Sessions<'a> {
             None
         };
         let security = purpose.is_security();
-        let routes = self.outside.borrow().routes(security);
+        let (routes, configured_routes) = {
+            let outside = self.outside.borrow();
+            (
+                outside.routes(security),
+                outside.has_configured_routes(security),
+            )
+        };
         if routes.len() < 2 {
             self.pause_if_exhausted(purpose, &label)?;
-            let ended = self.unrouted(purpose, kind, prompt, reports.as_ref());
+            let ended = self.unrouted(purpose, kind, prompt, reports.as_ref(), configured_routes);
             return self.paused_at_a_limit(&label, ended);
         }
         let at_start = self.outside.borrow_mut().worktree_at_start()?;
@@ -478,6 +516,8 @@ impl<'a> Sessions<'a> {
             let Some(failure) = error.downcast_ref::<SessionFailure>() else {
                 return Err(error);
             };
+            let plan_usage = failure.plan_usage_exhausted;
+            let harness_error = is_routable_harness_error(&error, configured_routes);
             // A Security session that could not start on `security.harness`
             // falls back as a Security review always has.
             let started = !failure.before_first_turn;
@@ -490,7 +530,7 @@ impl<'a> Sessions<'a> {
                     .as_deref()
                     .is_some_and(|text| !text.trim().is_empty());
             if error.is::<SafeguardRefusal>()
-                || !(failure.plan_usage_exhausted || unstarted_security)
+                || !(plan_usage || harness_error || unstarted_security)
             {
                 return Err(error);
             }
@@ -498,8 +538,10 @@ impl<'a> Sessions<'a> {
             let stopped = format!(
                 "{label}: {} {}",
                 from.harness.name(),
-                if failure.plan_usage_exhausted {
+                if plan_usage {
                     "stopped at its Plan usage limit"
+                } else if harness_error {
+                    "stopped at a Harness error"
                 } else {
                     "could not start"
                 }
@@ -509,14 +551,21 @@ impl<'a> Sessions<'a> {
                 .as_deref()
                 .unwrap_or_default()
                 .to_string();
-            let plan_usage = failure.plan_usage_exhausted;
             tried.push(current);
             let Some(next) = self.take_route(purpose, &label, &routes, &mut tried, true)? else {
                 self.step(format!("{stopped}; no other route is available"));
+                if harness_error {
+                    return Err(HarnessRoutesFailed::after(purpose, error));
+                }
                 return self.paused_at_a_limit(&label, Err(error));
             };
             let to = &routes[next];
-            if plan_usage || kind != Kind::SecurityReview {
+            if harness_error {
+                self.step(format!(
+                    "{label}: on {to}, routed after a Harness error on {}",
+                    from.harness.name()
+                ));
+            } else if plan_usage || kind != Kind::SecurityReview {
                 self.step(format!(
                     "{stopped}; starting the Step again as a fresh session on {to}"
                 ));
@@ -525,7 +574,9 @@ impl<'a> Sessions<'a> {
             } else {
                 crate::harness::warn_review_reroute(from.harness, to.harness, &reason);
             }
-            if started && let Some(at_start) = &at_start {
+            if (started || harness_error)
+                && let Some(at_start) = &at_start
+            {
                 let committed = self.outside.borrow_mut().reset(at_start)?;
                 self.step(format!(
                     "{label}: kept the session's commits and discarded its uncommitted changes"
@@ -652,13 +703,19 @@ impl<'a> Sessions<'a> {
         kind: Kind,
         prompt: &str,
         reports: Option<&ReviewReports>,
+        configured_routes: bool,
     ) -> Result<Ended> {
         let label = kind.token();
-        let first = self.attempt(purpose, &label, Logged::of(kind), prompt, reports);
-        if let Err(error) = &first
-            && kind == Kind::SecurityReview
+        let error = match self.attempt(purpose, &label, Logged::of(kind), prompt, reports) {
+            Ok(ended) => return Ok(ended),
+            Err(error) => error,
+        };
+        if is_routable_harness_error(&error, configured_routes) {
+            return Err(HarnessRoutesFailed::after(purpose, error));
+        }
+        if kind == Kind::SecurityReview
             && matches!(purpose, Purpose::SecurityReview)
-            && self.outside.borrow_mut().fallback_review(error)?
+            && self.outside.borrow_mut().fallback_review(&error)?
         {
             return self.attempt(
                 purpose,
@@ -668,7 +725,7 @@ impl<'a> Sessions<'a> {
                 reports,
             );
         }
-        first
+        Err(error)
     }
 
     /// One attempt at a Step on one route: the session logged as `logged`,
@@ -796,6 +853,9 @@ trait Outside {
     fn routes(&self, _security: bool) -> Vec<Choice> {
         Vec::new()
     }
+    fn has_configured_routes(&self, _security: bool) -> bool {
+        false
+    }
     /// The first route not in `tried` that could take a session now.
     fn pick(&mut self, _security: bool, _tried: &[usize]) -> Option<Picked> {
         None
@@ -914,6 +974,10 @@ impl Outside for OnMachine {
             .iter()
             .map(|candidate| candidate.choice.clone())
             .collect()
+    }
+
+    fn has_configured_routes(&self, security: bool) -> bool {
+        self.router.has_configured_routes(security)
     }
 
     fn pick(&mut self, security: bool, tried: &[usize]) -> Option<Picked> {

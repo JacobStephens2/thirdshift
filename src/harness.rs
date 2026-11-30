@@ -295,7 +295,18 @@ impl Choice {
         security_review: &mut Option<Choice>,
         default: Option<&mut Choice>,
     ) -> Result<()> {
+        let shared = security_review
+            .as_ref()
+            .filter(|review| review.runs_as(self))
+            .map(|review| review.chosen_by);
         self.check()?;
+        if let Some(chosen_by) = shared {
+            *security_review = Some(Self {
+                chosen_by,
+                ..self.clone()
+            });
+            return Ok(());
+        }
         let Some(default) = default else {
             return Ok(());
         };

@@ -285,7 +285,7 @@ impl Decoder for CodexProgress {
 
     fn complete(self: Box<Self>) -> Facts {
         let summary = self.summary();
-        let outcome = TurnOutcome::from_failed(self.failure.is_some());
+        let outcome = TurnOutcome::from_harness_error(self.failure.is_some());
         Facts {
             report: Report {
                 warnings: Vec::new(),
