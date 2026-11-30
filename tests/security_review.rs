@@ -221,7 +221,7 @@ fn harness_errors_on_every_security_route_fail_the_ticket_with_recovery() {
 if [ -n "${{FAKE_GROK_RESULT:-}}" ]; then
     printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1}}' > "$FAKE_GROK_RESULT"
 elif [ -n "${{FAKE_AGY_RESULT:-}}" ]; then
-    printf '%s\n' '{{"event":"result","result":{{"status":"ERROR","num_turns":1}}}}' > "$FAKE_AGY_RESULT"
+    printf '%s\n' '{{"event":"result","result":{{"status":"ERROR","num_turns":1,"error":"Private review diagnostic"}}}}' > "$FAKE_AGY_RESULT"
 else
     {OPENS_PR}
 fi
@@ -254,7 +254,13 @@ fi
         result.stderr
     );
     assert_eq!(scenario.issue_labels(7), ["agent-failed"]);
-    assert!(scenario.origin_log("issue-7").is_some());
+    let commits = scenario.origin_log("issue-7").unwrap();
+    assert!(
+        commits
+            .iter()
+            .all(|commit| !commit.contains("Private review diagnostic")),
+        "{commits:?}"
+    );
 }
 
 #[test]

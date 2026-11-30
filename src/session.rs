@@ -44,6 +44,19 @@ pub use kind::{Kind, Logged};
 #[derive(Debug)]
 pub(crate) struct HarnessRoutesFailed;
 
+impl HarnessRoutesFailed {
+    fn after(purpose: Purpose, mut error: anyhow::Error) -> anyhow::Error {
+        // Recovery may push a failure commit. Security diagnostics belong
+        // in the Session trace, which already records the original error.
+        if purpose.is_security()
+            && let Some(failure) = error.downcast_mut::<SessionFailure>()
+        {
+            failure.diagnostic = None;
+        }
+        error.context(Self)
+    }
+}
+
 impl std::fmt::Display for HarnessRoutesFailed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("No other route is available after a Harness error")
@@ -542,7 +555,7 @@ impl<'a> Sessions<'a> {
             let Some(next) = self.take_route(purpose, &label, &routes, &mut tried, true)? else {
                 self.step(format!("{stopped}; no other route is available"));
                 if harness_error {
-                    return Err(error.context(HarnessRoutesFailed));
+                    return Err(HarnessRoutesFailed::after(purpose, error));
                 }
                 return self.paused_at_a_limit(&label, Err(error));
             };
@@ -698,7 +711,7 @@ impl<'a> Sessions<'a> {
             Err(error) => error,
         };
         if is_routable_harness_error(&error, configured_routes) {
-            return Err(error.context(HarnessRoutesFailed));
+            return Err(HarnessRoutesFailed::after(purpose, error));
         }
         if kind == Kind::SecurityReview
             && matches!(purpose, Purpose::SecurityReview)
