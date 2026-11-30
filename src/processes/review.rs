@@ -486,7 +486,8 @@ impl ReviewProcess {
                                 last_log = log.clone();
                                 let review = match review {
                                     Err(error)
-                                        if crate::delivery::ClosingIssues::is_untrusted_closing_issue(
+                                        if error.is::<session::HarnessRoutesFailed>()
+                                            || crate::delivery::ClosingIssues::is_untrusted_closing_issue(
                                             &error,
                                         ) =>
                                     {

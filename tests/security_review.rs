@@ -153,6 +153,93 @@ fi
 }
 
 #[test]
+fn a_structured_grok_error_routes_the_security_review_to_the_next_harness() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[harness]\ndefault = 'codex'\n[security]\nharness = 'grok'\nroutes = ['claude']\n",
+    );
+    scenario.plan_usage_is(json!({}));
+    scenario.agent_does_for(
+        7,
+        &format!(
+            r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}" ]; then
+    printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"errors":["Internal error"]}}' > "$FAKE_GROK_RESULT"
+    exit 1
+fi
+{}
+"#,
+            reviewed_on_any_harness(OPENS_PR)
+        ),
+    );
+
+    let result = scenario.run(&[&scenario.issue_url(7), "security-review", "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(claude_session_prompts(&scenario).len(), 1);
+    assert!(
+        result.stderr.lines().any(|line| {
+            line.contains("security-review: on claude")
+                && line.ends_with("routed after a Harness error on grok")
+        }),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.saved_plan_usage()["harnesses"]["grok"]["cooldown"].is_null());
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "MERGED");
+}
+
+#[test]
+fn harness_errors_on_every_security_route_fail_the_ticket_with_recovery() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[harness]\ndefault = 'codex'\n[security]\nharness = 'grok'\nroutes = ['agy']\n",
+    );
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does_for(
+        7,
+        &format!(
+            r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}" ]; then
+    printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1}}' > "$FAKE_GROK_RESULT"
+elif [ -n "${{FAKE_AGY_RESULT:-}}" ]; then
+    printf '%s\n' '{{"event":"result","result":{{"status":"ERROR","num_turns":1}}}}' > "$FAKE_AGY_RESULT"
+else
+    {OPENS_PR}
+fi
+"#
+        ),
+    );
+
+    let result = scenario.run(&[&scenario.issue_url(7), "security-review", "merge"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_eq!(scenario.agy_calls().len(), 1);
+    assert_eq!(
+        scenario
+            .grok_calls()
+            .iter()
+            .filter(|call| call["prompt"].is_string())
+            .count(),
+        1
+    );
+    assert!(
+        result.stderr.contains("Stopped at: Security review"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result
+            .stderr
+            .contains("Recovery: thirdshift https://github.com/acme/widgets/issues/7"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(7), ["agent-failed"]);
+    assert!(scenario.origin_log("issue-7").is_some());
+}
+
+#[test]
 fn a_review_harness_error_before_any_work_retries_once_on_the_default_and_records_both_attempts() {
     let scenario = Scenario::new();
     scenario.user_config_is("[harness]\ndefault = 'codex'\n[harness.codex]\nmodel = 'gpt-6.1-sol'\neffort = 'high'\n[security]\nharness = 'grok'\n");
@@ -754,7 +841,7 @@ fn safeguard_refusals_hold_self_merge_without_publishing_private_diagnostics() {
     for (harness, script, cause) in [
         (
             "claude",
-            r#"printf '%s\n' 'API Error: [cyber] Private refusal evidence' > "$FAKE_CLAUDE_FINAL_MESSAGE""#,
+            r#"printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: [cyber] Private refusal evidence"}' > "$FAKE_CLAUDE_AFTER_RESULT""#,
             "Claude Code's [cyber] safeguard refusal",
         ),
         (
@@ -765,6 +852,9 @@ exit 1"#,
         ),
     ] {
         let scenario = Scenario::new();
+        scenario.user_config_is(&format!(
+            "[security]\nharness = '{harness}'\nroutes = ['grok']\n"
+        ));
         scenario.agent_does_in_session(1, OPENS_PR);
         scenario.agent_does_in_session(2, script);
         let result = scenario.run(&[
@@ -776,6 +866,12 @@ exit 1"#,
         ]);
         assert_eq!(result.code, Some(1), "{}", result.stderr);
         assert!(result.stderr.contains(cause), "{}", result.stderr);
+        assert!(
+            scenario
+                .grok_calls()
+                .iter()
+                .all(|call| !call["prompt"].is_string())
+        );
         let pr = &scenario.gh_state()["prs"][0];
         assert_eq!(pr["state"], "OPEN");
         assert_eq!(pr["isDraft"], false);

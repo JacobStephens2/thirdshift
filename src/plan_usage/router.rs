@@ -151,6 +151,14 @@ impl Router {
         }
     }
 
+    /// Whether this Step takes routes from the User config. A Security
+    /// Step can have an implicit default fallback even without routes.
+    pub fn has_configured_routes(&self, security: bool) -> bool {
+        !self.candidates(security).is_empty()
+            && (!self.routing.routes.is_empty()
+                || (security && !self.routing.security_routes.is_empty()))
+    }
+
     /// Every Harness a route names, so their Factory skills can be linked
     /// before a Step switches to one.
     pub fn harnesses(&self) -> Vec<Harness> {

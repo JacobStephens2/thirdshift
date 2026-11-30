@@ -117,12 +117,13 @@ impl Ended {
 pub(super) enum TurnOutcome {
     NotFailed,
     Failed,
+    HarnessError,
 }
 
 impl TurnOutcome {
-    pub(super) fn from_failed(failed: bool) -> Self {
+    pub(super) fn from_harness_error(failed: bool) -> Self {
         if failed {
-            Self::Failed
+            Self::HarnessError
         } else {
             Self::NotFailed
         }
@@ -196,6 +197,7 @@ enum Failure {
         refusal: Option<SafeguardRefusal>,
         before_first_turn: bool,
         session_id: Option<String>,
+        harness_error: bool,
         plan_usage_exhausted: bool,
         /// Boxed so the rarely-set limit doesn't bloat every `Result`.
         plan_usage_limit: Option<Box<limits::Limit>>,
@@ -214,6 +216,8 @@ pub struct SessionFailure {
     pub session_id: Option<String>,
     /// Kernel or manager evidence supplied by the Session's execution owner.
     pub oom_killed: bool,
+    /// The Harness's own structured execution error ended the session.
+    harness_error: bool,
     /// A structured Harness wire frame, never agent-writable text, said the
     /// subscription's Plan usage refused included work during the session:
     /// the failure a Step may be routed away from.
@@ -263,6 +267,10 @@ impl fmt::Display for SessionFailure {
 impl std::error::Error for SessionFailure {}
 
 impl SessionFailure {
+    pub fn is_harness_error(&self) -> bool {
+        self.harness_error && !self.plan_usage_exhausted
+    }
+
     /// How the session ended, without the Harness's diagnostic: the session's
     /// agent can write that, so it stays off GitHub.
     pub fn without_diagnostic(&self) -> String {
@@ -272,6 +280,7 @@ impl SessionFailure {
             before_first_turn: self.before_first_turn,
             session_id: None,
             oom_killed: self.oom_killed,
+            harness_error: self.harness_error,
             plan_usage_exhausted: self.plan_usage_exhausted,
             plan_usage_limit: None,
             status: self.status,
@@ -297,6 +306,7 @@ impl SessionFailure {
             before_first_turn: false,
             session_id: None,
             oom_killed: false,
+            harness_error: false,
             plan_usage_exhausted: false,
             plan_usage_limit: None,
             status: ExitStatus::from_raw(code << 8),
@@ -325,6 +335,7 @@ impl Failure {
                 refusal,
                 before_first_turn,
                 session_id,
+                harness_error,
                 plan_usage_exhausted,
                 plan_usage_limit,
             } => {
@@ -335,6 +346,7 @@ impl Failure {
                     before_first_turn,
                     session_id,
                     oom_killed: false,
+                    harness_error,
                     plan_usage_exhausted,
                     plan_usage_limit: plan_usage_limit.map(|limit| *limit),
                 });
@@ -544,7 +556,7 @@ impl Interpretation {
             .and_then(|status| recovered.map(|()| status))
             .map_err(Failure::Execution)
             .and_then(|status| {
-                if !status.success() || matches!(facts.outcome, TurnOutcome::Failed) {
+                if !status.success() || !matches!(facts.outcome, TurnOutcome::NotFailed) {
                     Err(Failure::Rejected {
                         status,
                         diagnostic: facts.diagnostic,
@@ -552,6 +564,7 @@ impl Interpretation {
                         before_first_turn: !self.work_started
                             && !facts.report.events.iter().any(work_started),
                         session_id: facts.ended.session_id,
+                        harness_error: matches!(facts.outcome, TurnOutcome::HarnessError),
                         plan_usage_exhausted: self.plan_usage_exhausted,
                         plan_usage_limit: self.plan_usage_limit.map(Box::new),
                     })

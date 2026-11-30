@@ -1067,7 +1067,12 @@ pub(super) fn run_security_review(
     );
     let review = match review {
         Ok(review) => review,
-        Err(error) if error.is::<delivery::UntrustedEdit>() => return Err(error),
+        Err(error)
+            if error.is::<delivery::UntrustedEdit>()
+                || error.is::<session::HarnessRoutesFailed>() =>
+        {
+            return Err(error);
+        }
         Err(error) => crate::security::review::Outcome::of(Err(error), log),
     };
     let entry = review.entry();
