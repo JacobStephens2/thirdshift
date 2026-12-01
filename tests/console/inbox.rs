@@ -3,6 +3,76 @@ use serde_json::Value;
 use std::path::Path;
 use std::{fs, process::Command};
 
+#[test]
+fn link_only_fleet_entry_has_no_copyable_status_command() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let page = console
+        .get("/?section=working&machine=other.example.test")
+        .text()
+        .unwrap();
+    assert!(!section(&page, "working").contains("data-copy-group-command="));
+}
+
+#[test]
+fn status_api_filters_the_same_inbox_groups_as_the_cli() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    for (number, days) in [(1, 0), (2, 2), (3, 40)] {
+        record(home.path(), number, Some("merged"), days);
+    }
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let path = "/api/v1/status?all=true&group=resolved&group=done&group=done";
+    let actual = super::api::json(console.get(path));
+    assert_eq!(actual["version"], 2);
+    let groups: Vec<_> = actual["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups, ["done", "resolved"], "{actual}");
+    let expected = super::api::cli(
+        home.path(),
+        &[
+            "status", "--local", "--all", "--json", "--group", "resolved", "--group", "done",
+        ],
+    );
+    super::api::assert_status_facts_equal(actual, expected);
+
+    for query in ["group=", "group=done&group=history"] {
+        let invalid = console.get(&format!("/api/v1/status?{query}"));
+        assert_eq!(invalid.status(), 400);
+        assert!(
+            invalid.json::<Value>().unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("unknown Inbox group")
+        );
+    }
+
+    let openapi = super::api::json(console.get("/api/v1/openapi.json"));
+    let group = openapi["paths"]["/api/v1/status"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["name"] == "group" && parameter["in"] == "query")
+        .unwrap();
+    assert_eq!(group["schema"]["type"], "array");
+    assert_eq!(
+        group["schema"]["items"]["enum"],
+        serde_json::json!([
+            "needs-you",
+            "ready-for-review",
+            "landing",
+            "working",
+            "done",
+            "resolved"
+        ])
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn inbox_keeps_distinct_non_utf8_records_selectable() {
@@ -417,17 +487,28 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
     let owning = Console::start(binary, owner.path());
     let token = super::tokens::create(owner.path(), "caller", &["--scopes", "read"]);
-    assert!(
-        super::fleet::add(caller.path(), "owner", &owning.address, &token)
-            .status
-            .success()
-    );
+    let local_status = super::api::cli(caller.path(), &["status", "--local", "--json"]);
+    let hostname = local_status["hostname"].as_str().unwrap();
+    let peer = if hostname == "owner" { "peer" } else { "owner" };
+    for machine in [peer, hostname] {
+        assert!(
+            super::fleet::add(caller.path(), machine, &owning.address, &token)
+                .status
+                .success()
+        );
+    }
     let console = Console::start(binary, caller.path());
     let _events = console.get("/events");
     let deadline = Instant::now() + Duration::from_secs(30);
+    let same_name_peer = format!(
+        "data-machine=\"{hostname}\" data-console=\"{}\"",
+        owning.address
+    );
+    let peer_row = format!("data-machine=\"{peer}\"");
     let fleet = loop {
         let html = console.get("/?section=done").text().unwrap();
-        if section(&html, "done").contains("acme/widgets#1") {
+        let done = section(&html, "done");
+        if done.contains(&same_name_peer) && done.contains(&peer_row) {
             break html;
         }
         assert!(Instant::now() < deadline, "Fleet rows never arrived");
@@ -436,8 +517,61 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     assert!(fleet.contains(">acme/local-only</option>"));
     assert!(fleet.contains(">acme/widgets</option>"));
     assert!(fleet.contains(">acme/gadgets</option>"));
+    let done_url = |machine: &str, repository: Option<&str>| {
+        let mut url = reqwest::Url::parse("http://localhost/?section=done").unwrap();
+        url.query_pairs_mut()
+            .append_pair("machine", machine)
+            .extend_pairs(repository.map(|value| ("repository", value)));
+        format!("/?{}", url.query().unwrap())
+    };
+    for (machine, suffix, included, excluded) in [
+        (
+            peer,
+            format!("--machine {peer}"),
+            "acme/widgets#1",
+            "acme/local-only#3",
+        ),
+        (
+            hostname,
+            "--local".into(),
+            "acme/local-only#3",
+            "acme/widgets#1",
+        ),
+    ] {
+        let html = console.get(&done_url(machine, None)).text().unwrap();
+        let done = section(&html, "done");
+        assert!(
+            done.contains(included) && !done.contains(excluded),
+            "{done}"
+        );
+        let document = scraper::Html::parse_fragment(done);
+        let copy = scraper::Selector::parse("[data-copy-group-command]").unwrap();
+        let command = document
+            .select(&copy)
+            .next()
+            .unwrap()
+            .attr("data-copy-group-command")
+            .unwrap();
+        assert_eq!(command, format!("thirdshift status --group done {suffix}"));
+        let args = shlex::split(command).unwrap();
+        let output = Command::new(binary)
+            .args(&args[1..])
+            .env("HOME", caller.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(included) && !stdout.contains(excluded),
+            "{stdout}"
+        );
+    }
     let html = console
-        .get("/?section=done&machine=owner&repository=acme%2Fwidgets")
+        .get(&done_url(peer, Some("acme/widgets")))
         .text()
         .unwrap();
     let done = section(&html, "done");
@@ -447,12 +581,12 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     assert!(done.contains("<span class=\"count\">1</span>"), "{done}");
     assert!(html.contains(">acme/gadgets</option>"));
     assert!(!html.contains(">acme/local-only</option>"));
-    assert!(html.contains("value=\"owner\" selected"));
-    assert!(
-        html.contains("href=\"/?section=working&#38;machine=owner&#38;repository=acme%2Fwidgets\"")
-    );
+    assert!(html.contains(&format!("value=\"{peer}\" selected")));
+    assert!(html.contains(&format!(
+        "href=\"/?section=working&#38;machine={peer}&#38;repository=acme%2Fwidgets\""
+    )));
     let empty = console
-        .get("/?section=done&machine=owner&repository=unused%2Frepository")
+        .get(&done_url(peer, Some("unused/repository")))
         .text()
         .unwrap();
     assert!(section(&empty, "done").contains("Nothing here."));

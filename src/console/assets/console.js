@@ -524,13 +524,14 @@ function inboxContext(row) {
 }
 
 document.addEventListener('click', async event => {
-  const copy = event.target.closest('[data-copy-context]');
+  const copy = event.target.closest('[data-copy-context], [data-copy-group-command]');
   if (!copy) return;
-  const row = copy.closest('.command');
-  const text = inboxContext(row);
+  const groupCommand = copy.dataset.copyGroupCommand;
+  const owner = copy.closest(groupCommand ? '.group' : '.command');
+  const text = groupCommand ?? inboxContext(owner);
   try {
     await navigator.clipboard.writeText(text);
-    document.getElementById(row.id)?.querySelector('[data-copy-status]')?.replaceChildren('Copied.');
+    document.getElementById(owner.id)?.querySelector('[data-copy-status]')?.replaceChildren('Copied.');
   } catch {
     // Keep a selectable snapshot outside the live Inbox so updates cannot erase it.
     const dialog = document.getElementById('copy-context');
@@ -641,7 +642,7 @@ document.addEventListener('click', event => {
     // One-line rows, in the Inbox, History and Security, open their Details.
     if (row.closest('.one-line')) showPeek(row);
   }
-  else if (event.target.closest('main .group > summary')) {
+  else if (!event.target.closest('button') && event.target.closest('main .group > summary')) {
     const summary = event.target.closest('summary');
     if (summary.parentElement.open || !selected?.matches('.command') || !summary.parentElement.contains(selected)) select(summary);
   }

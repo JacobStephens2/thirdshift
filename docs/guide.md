@@ -153,6 +153,16 @@ Other-account Commands carry their OS account name in every Inbox section (inclu
 
 ### Inbox
 
+Run `thirdshift status --group needs-you` to see just the Needs you group. The
+group names are `needs-you`, `ready-for-review`, `landing`, `working`, `done`
+and `resolved`. Repeat `--group` to select several groups. The selected groups
+keep their usual Inbox order. Combine the filter with `--local` or
+`--machine <name>` to select a machine, and with `--json` to keep only the
+selected groups in the versioned `commands` array. Active-run counts still
+cover the selected machines. An unknown group name exits with code 2.
+The owning machine's API accepts the same names as repeated query parameters,
+for example `GET /api/v1/status?group=needs-you&group=landing`.
+
 `thirdshift status` names this host and shows the **Inbox** across every repository in the selected log sources and every live [Fleet](#fleet) entry. It counts active runs across those machines, such as `2 active runs`, with a per-machine breakdown. Each owning machine decides which section holds each Command. The count takes each Command with live work anywhere in it once, whatever its section: a Spec run with two parallel Tickets is one, and a Pass with the Spec run or Ticket run it dispatched, their Tickets and any Base fix, is one. A live child still counts when its outer record has ended or died; ended, died, ready and skipped work counts none. The Inbox sections come in this order:
 
 - **Needs you:** live Silent Ticket runs, then step-2 Slow Ticket runs (at least twice the top of their Usual range and at least five minutes past it), then ended problems newest first: Died, Failed, Paused (a plan-limit stop), Triage (a Stop without requeue), or a Security finding waiting on a decision. An ended problem leaves when a later Command on the same issue starts on this machine, or when GitHub shows its issue closed or its pull request merged. A Triage row also leaves once its issue loses `needs-triage`; Resolved counts from the first read showing the label gone. Architect and Security runs use the issue and pull request of the Spec run or Ticket run they dispatched. A failed Ticket run whose pull request closed unmerged stays while its issue is open. GitHub settlement does not move live Silent or step-2 Slow rows. A row GitHub can speak for no longer ages out; rows with no issue or pull request, no Command record, no read yet or nothing GitHub can find still age out after `inbox.days` (7 by default), straight to History. Reopening an issue brings back a row still in Done or Resolved. Dismissals hold across GitHub changes; Undo uses the latest kept facts. Failures with the same nonempty cause collapse into one item with a count; unknown causes stay separate.
@@ -516,6 +526,14 @@ Open the localhost address it prints. The Console shows the same Inbox as `third
 Choose **Machine** and **Repository** above the Inbox to narrow every section and its count, including Done. Repository choices come from the Inbox rows on the selected Machine, or the whole Fleet when no Machine is chosen. For example, `/?section=done&repository=acme/widgets` shows that repository's Done rows. Section links keep both filters; **Every repository** clears the repository choice. The active-runs count still includes all repositories on the selected Machine or Fleet. These filters work without JavaScript and apply only to the Console page.
 
 Click the serving machine's name in the Console header to return to Overview (`/?section=overview`) from another page or section, clearing the Machine and Repository filters.
+
+Choose **Copy CLI command** on any Inbox group heading in Overview or in its
+folder to share that group's `thirdshift status --group` command. The button
+includes `--machine <name>` for a selected Fleet machine or `--local` for the
+serving machine. Whole Fleet uses the group flag alone. Repository and Ready for
+review controls filter the Console page. A link-only Machine offers a link to
+its own Console. If the browser cannot write to the clipboard, the Console
+selects the command in a dialog for manual copying.
 
 Inbox Command rows offer **Copy** in Overview and individual folders. In Ready for review, open a grouped PR to copy the context for an individual Command. The copied context includes the section, owning machine, Command selector, repository, displayed title, state, any CI and Merge conflict facts, causes and Tickets, with absolute issue, pull request, Details and log links. It includes `thirdshift show '<command>' --json`, qualified with `--machine '<name>'` for Fleet rows. Copy works by mouse or keyboard without changing Command details or fetching logs or additional GitHub data. If clipboard access is refused or unavailable, the **Inbox information** dialog selects a snapshot for copying by keyboard and keeps it through live updates.
 
