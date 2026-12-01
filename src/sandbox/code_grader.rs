@@ -315,6 +315,7 @@ fn launch(repository: &Path, packet: &Path, args: &[String], caps: &Caps) -> Res
                 .to_vec(),
             stderr: None,
             seccomp: None,
+            credential_masks: None,
         };
         let mut launched = launch.scoped_command(&args[1..], repository, caps)?;
         // SAFETY: fcntl is async-signal-safe. The status file remains owned

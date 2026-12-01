@@ -886,22 +886,23 @@ fn token_info(expires_in_hours: i64, issues_permission: &str) -> String {
     .to_string()
 }
 
+fn write_token_info(token: &std::path::Path, info: String) {
+    fs::write(token.with_added_extension("info"), info).unwrap();
+}
+
 #[test]
 fn triage_reads_the_repositories_app_token_again_for_the_correction_session() {
     let scenario = Scenario::new();
     scenario.repo_has_labels(&["bug"]);
     scenario.user_config_is(
-        "[triage.read_token_file]\n'Acme/Widgets' = '~/read-token'\n'acme/other' = '~/other-token'\n",
+        "[triage.read_token_file]\n'Acme/Widgets' = '~/app.token'\n'acme/other' = '~/other-token'\n",
     );
-    let token = scenario.path("home/read-token");
+    let token = scenario.path("home/app.token");
     fs::write(&token, "first-app-token\n").unwrap();
-    fs::write(scenario.path("home/read-token.info"), token_info(1, "read")).unwrap();
-    fs::write(scenario.path("home/other-token"), "other-repository-token").unwrap();
-    fs::write(
-        scenario.path("home/other-token.info"),
-        token_info(1, "read"),
-    )
-    .unwrap();
+    write_token_info(&token, token_info(1, "read"));
+    let other = scenario.path("home/other-token");
+    fs::write(&other, "other-repository-token").unwrap();
+    write_token_info(&other, token_info(1, "read"));
     let no_operator_credentials = r#"test -z "${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}${SSH_AUTH_SOCK+x}""#;
     scenario.agent_does_in_session(
         1,
@@ -987,7 +988,7 @@ fn triage_runs_without_github_credentials_when_the_app_token_is_unusable_or_unse
             fs::create_dir(&token).unwrap();
         }
         if let Some(info) = info {
-            fs::write(token.with_extension("info"), info).unwrap();
+            write_token_info(&token, info);
         }
         scenario.agent_does(&format!(
             r#"test -z "${{GH_TOKEN+x}}${{GITHUB_TOKEN+x}}${{GH_ENTERPRISE_TOKEN+x}}${{GITHUB_ENTERPRISE_TOKEN+x}}${{SSH_AUTH_SOCK+x}}"
@@ -1015,6 +1016,138 @@ fn triage_runs_without_github_credentials_when_the_app_token_is_unusable_or_unse
                 result.stderr
             );
         }
+    }
+}
+
+#[test]
+fn triage_refreshes_read_machine_masks_for_later_sessions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.user_config_is(
+        "[triage.read_token_file]\n'acme/other' = '~/fixture-token-files/read-token'\n",
+    );
+    let token = scenario.path("home/fixture-token-files/read-token");
+    fs::create_dir(token.parent().unwrap()).unwrap();
+    let observed = scenario.path("mount-plan.txt");
+    let bwrap = scenario.path("bin/bwrap");
+    fs::write(
+        &bwrap,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then printf '%s\n' 'bubblewrap fixture'; exit 0; fi
+covered=no
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --ro-bind|--ro-bind-try)
+            if [ "$3" != / ]; then
+                case "$TRIAGE_FIXTURE_TOKEN" in "$3"|"$3"/*) covered=yes;; esac
+            fi
+            shift 3;;
+        --tmpfs)
+            case "$TRIAGE_FIXTURE_TOKEN" in "$2"|"$2"/*) covered=yes;; esac
+            shift 2;;
+        --) shift; break;;
+        *) shift;;
+    esac
+done
+[ "$1" != /bin/true ] || exit 0
+printf '%s\n' "$covered" >> "$TRIAGE_FIXTURE_MOUNTS"
+exec bash -c 'exec -a claude "$@"' bash "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(bwrap, fs::Permissions::from_mode(0o755)).unwrap();
+    scenario.agent_does_in_session(1, &format!(
+        "printf '%s\\n' fixture > {token:?}\nprintf '%s\\n' 'Needs a correction' > \"$FAKE_CLAUDE_FINAL_MESSAGE\""
+    ));
+    scenario.agent_does_in_session(2, &recommendation_script(RECOMMENDATION));
+    let report = scenario.path("report.txt");
+    fs::write(&report, REPORT).unwrap();
+    let result = scenario.run_with_env(
+        &[
+            "triage",
+            "--read-machine",
+            "--recommend-only",
+            "--file",
+            report.to_str().unwrap(),
+        ],
+        &[
+            ("TRIAGE_FIXTURE_TOKEN", token.to_str().unwrap()),
+            ("TRIAGE_FIXTURE_MOUNTS", observed.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let plans = fs::read_to_string(observed).unwrap();
+    assert_eq!(plans.lines().count(), 2, "{plans}");
+    assert_eq!(plans.lines().last(), Some("yes"), "{plans}");
+}
+
+#[test]
+fn correction_masks_files_created_by_the_first_mint() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.user_config_is("[triage]\nread_token_file = '~/read-token'\n");
+    let token = scenario.path("home/read-token");
+    let metadata = token.with_added_extension("info");
+    let capture = scenario.path("mount-arguments");
+    support::write_executable(
+        &scenario.path("bin/bwrap"),
+        r#"#!/bin/sh
+set -eu
+if [ "${1-}" = --version ]; then printf '%s\n' 'bubblewrap 0.11.0'; exit 0; fi
+printf '%s\n' "$@" > "$FAKE_BWRAP_CAPTURE.pending"
+while [ "$1" != -- ]; do shift; done
+shift
+if [ "$1" = /bin/true ]; then exit 0; fi
+mv "$FAKE_BWRAP_CAPTURE.pending" "$FAKE_BWRAP_CAPTURE"
+exec bash -c 'exec -a claude "$@"' bash "$@"
+"#,
+    );
+    scenario.agent_does_in_session(1, &format!(
+        "test -z \"${{GH_TOKEN+x}}\"\n{}\nprintf '%s\\n' 'Needs a correction' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"",
+        waits_on("first-mint")
+    ));
+    scenario.agent_does_in_session(
+        2,
+        &format!(
+            "test \"$GH_TOKEN\" = synthetic-installation-token\n{}",
+            recommendation_script(RECOMMENDATION)
+        ),
+    );
+    let report = scenario.path("report.txt");
+    fs::write(&report, REPORT).unwrap();
+    let held = scenario.run_until(
+        &[
+            "triage",
+            "--recommend-only",
+            "--read-machine",
+            "--file",
+            report.to_str().unwrap(),
+        ],
+        &[("FAKE_BWRAP_CAPTURE", capture.to_str().unwrap())],
+        "started-first-mint",
+    );
+    fs::write(&metadata, token_info(1, "read")).unwrap();
+    fs::write(&token, "synthetic-installation-token\n").unwrap();
+    release(&scenario, "first-mint");
+    let result = held.finish();
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let capture = fs::read_to_string(capture).unwrap();
+    let args: Vec<_> = capture.lines().take_while(|arg| *arg != "--").collect();
+    for file in [token, metadata] {
+        let file = file.canonicalize().unwrap();
+        let file_mask = args
+            .windows(3)
+            .any(|args| args[0] == "--ro-bind" && std::path::Path::new(args[2]) == file.as_path());
+        let directory_mask = args
+            .windows(2)
+            .any(|args| args[0] == "--tmpfs" && file.starts_with(args[1]));
+        assert!(
+            file_mask || directory_mask,
+            "no Bubblewrap mask for {}",
+            file.display()
+        );
     }
 }
 
@@ -1052,7 +1185,7 @@ fn triage_isolates_github_credentials_and_still_publishes() {
         if has_app_token {
             scenario.user_config_is("[triage]\nread_token_file = '~/read-token'\n");
             fs::write(&token, "app-installation-token\n").unwrap();
-            fs::write(token.with_extension("info"), token_info(1, "read")).unwrap();
+            write_token_info(&token, token_info(1, "read"));
         }
         for path in [
             ".config/gh/hosts.yml",

@@ -48,12 +48,11 @@ impl ReadTokenFiles {
     }
 
     /// All token files are credentials, including those for other repositories.
-    pub(crate) fn existing_paths(&self) -> impl Iterator<Item = PathBuf> {
+    pub(crate) fn paths(&self) -> impl Iterator<Item = PathBuf> {
         self.shared
             .iter()
             .chain(self.by_repository.values())
             .flat_map(|file| [file.0.clone(), file.info_path()])
-            .filter(|path| path.is_file())
     }
 }
 
@@ -75,7 +74,7 @@ impl ReadTokenFile {
 
     /// The minting job rotates the file independently of the Command.
     pub(crate) fn read(&self) -> Option<String> {
-        match self.verified_token() {
+        match self.token_with_checked_metadata() {
             Ok(token) => Some(token),
             Err(error) => {
                 crate::progress::step(format_args!(
@@ -87,7 +86,9 @@ impl ReadTokenFile {
         }
     }
 
-    fn verified_token(&self) -> Result<String> {
+    // The minting job keeps the token and its sidecar paired. Check the
+    // permissions and expiry it records without exposing either file in errors.
+    fn token_with_checked_metadata(&self) -> Result<String> {
         let token = fs::read_to_string(&self.0).context("could not read token")?;
         let token = token.trim();
         ensure!(!token.is_empty(), "token file is empty");

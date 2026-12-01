@@ -6,7 +6,6 @@ use std::fs::{self, File};
 #[cfg(test)]
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-#[cfg(test)]
 use std::process::Command;
 
 #[cfg(test)]
@@ -1158,45 +1157,27 @@ impl Outside for OnMachine {
         };
         let command = launched.command();
         command.current_dir(&self.worktree);
-        if matches!(purpose, Purpose::SecurityPublishing | Purpose::Triage(_)) {
-            for name in [
-                "GH_TOKEN",
-                "GITHUB_TOKEN",
-                "GH_ENTERPRISE_TOKEN",
-                "GITHUB_ENTERPRISE_TOKEN",
-            ] {
-                command.env_remove(name);
+        let github_config = match purpose {
+            Purpose::Triage(read_token_file) => {
+                let config = isolate_github_cli(command, self.sandbox.is_some())?;
+                for name in ["SSH_AUTH_SOCK", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
+                    command.env_remove(name);
+                }
+                command
+                    .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                    .env("GIT_CONFIG_NOSYSTEM", "1")
+                    .env("GIT_OPTIONAL_LOCKS", "0");
+                if let Some(token) = read_token_file.and_then(|file| file.read()) {
+                    command.env("GH_TOKEN", token);
+                }
+                config
             }
-        }
-        if matches!(purpose, Purpose::Triage(_)) {
-            for name in ["SSH_AUTH_SOCK", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
-                command.env_remove(name);
-            }
-            command.env("GIT_CONFIG_GLOBAL", "/dev/null");
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_OPTIONAL_LOCKS", "0");
-        }
-        // The sandbox supplies a read-only empty config. Other launches hold
-        // a fresh empty directory until the process and descendants finish.
-        let github_config = if matches!(purpose, Purpose::SecurityPublishing)
-            || (matches!(purpose, Purpose::Triage(_)) && self.sandbox.is_none())
-        {
-            let config = tempfile::Builder::new()
-                .prefix("thirdshift-gh-")
-                .tempdir()
-                .context("could not prepare an unauthenticated GitHub config")?;
-            command
-                .env("GH_CONFIG_DIR", config.path())
-                .env("GH_PROMPT_DISABLED", "1");
-            Some(config)
-        } else {
-            None
+            Purpose::SecurityPublishing => isolate_github_cli(command, false)?,
+            Purpose::Ordinary
+            | Purpose::CodeReview
+            | Purpose::Security
+            | Purpose::SecurityReview => None,
         };
-        if let Purpose::Triage(Some(file)) = purpose
-            && let Some(token) = file.read()
-        {
-            command.env("GH_TOKEN", token);
-        }
         let ended = self.recording.run(
             label,
             harness,
@@ -1216,6 +1197,33 @@ impl Outside for OnMachine {
     fn step(&mut self, line: String) {
         progress::step(line);
     }
+}
+
+/// Strip inherited tokens. A Triage sandbox supplies its own read-only,
+/// empty config. Other launches hold an empty config until their work ends.
+fn isolate_github_cli(
+    command: &mut Command,
+    sandbox_supplies_config: bool,
+) -> Result<Option<tempfile::TempDir>> {
+    for name in [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ] {
+        command.env_remove(name);
+    }
+    if sandbox_supplies_config {
+        return Ok(None);
+    }
+    let config = tempfile::Builder::new()
+        .prefix("thirdshift-gh-")
+        .tempdir()
+        .context("could not prepare an unauthenticated GitHub config")?;
+    command
+        .env("GH_CONFIG_DIR", config.path())
+        .env("GH_PROMPT_DISABLED", "1");
+    Ok(Some(config))
 }
 
 /// Name earlier killed work ahead of a later failure, leaving success alone.
