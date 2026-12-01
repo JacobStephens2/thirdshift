@@ -1,11 +1,14 @@
 //! Pull request eligibility and the evidence handed to a Review session.
 
+use std::time::Instant;
+
 use anyhow::{Context, Result, ensure};
 
-use super::GitHub;
+use super::{GitHub, Mergeable, PrSnapshot, PrState};
 use crate::ci;
 use crate::config::SignOffHold;
 use crate::issue::IssueUrl;
+use crate::poll;
 use crate::review::PullRequestUrl;
 use crate::trust::trusted_association;
 
@@ -91,29 +94,44 @@ impl GitHub {
         if !fix_candidate(pr, &node, base, author, reserved)? {
             return Ok(None);
         }
-        let Some(snapshot) = self.pr_snapshot_requiring_label(
-            &pr.issue,
-            &pr.issue.number.to_string(),
-            sign_off_hold.map(|hold| hold.label.as_str()),
-        )?
-        else {
+        let selector = pr.issue.number.to_string();
+        let head = node["head"]["sha"].as_str();
+        let observe = |label| -> Result<Option<PrSnapshot>> {
+            Ok(self
+                .pr_snapshot_requiring_label(&pr.issue, &selector, label)?
+                .filter(|snapshot| {
+                    snapshot.pr.state == PrState::Open
+                        && !snapshot.pr.is_draft
+                        && !snapshot.from_fork
+                        && snapshot.pr.base == base
+                        && Some(snapshot.head_commit.as_str()) == head
+                }))
+        };
+        let Some(snapshot) = observe(None)? else {
             return Ok(None);
         };
-        if snapshot.pr.state != super::PrState::Open
-            || snapshot.pr.is_draft
-            || snapshot.from_fork
-            || snapshot.pr.base != base
-            || node["head"]["sha"].as_str() != Some(&snapshot.head_commit)
-        {
-            return Ok(None);
-        }
-        if snapshot.mergeable != super::Mergeable::No {
+        if snapshot.mergeable != Mergeable::No {
             let checks = self.checks_on(&pr.issue, &snapshot.head_commit)?;
-            if !ci::needs_repair(&checks)
-                || (snapshot.has_required_label
-                    && sign_off_hold.is_some_and(|hold| ci::only_sign_off_is_red(&checks, hold)))
-            {
+            if !ci::needs_repair(&checks) {
                 return Ok(None);
+            }
+            if let Some(hold) = sign_off_hold.filter(|hold| ci::only_sign_off_is_red(&checks, hold))
+            {
+                // Confirm the label after reading CI, on the same head. A
+                // conflict still needs Repair, so let GitHub settle Unknown.
+                let deadline = Instant::now() + poll::grace_period();
+                loop {
+                    let Some(current) = observe(Some(hold.label.as_str()))? else {
+                        return Ok(None);
+                    };
+                    if current.mergeable == Mergeable::No || !current.has_required_label {
+                        break;
+                    }
+                    if current.mergeable == Mergeable::Yes || Instant::now() >= deadline {
+                        return Ok(None);
+                    }
+                    poll::pause()?;
+                }
             }
         }
         for issue in self.closing_issues(pr)? {

@@ -233,7 +233,8 @@ fn targeted_at(
         };
         let snapshot = github.fix_pull_request(&pr)?;
         started_command.pull_request(&pr, &snapshot.title);
-        if !pass && occupy_slot {
+        let explicit = !pass && occupy_slot;
+        if explicit {
             crate::command_limit::hold_slot(&repo);
         }
         harness.check()?;
@@ -297,7 +298,7 @@ fn targeted_at(
             repair_cap: asks.delivery_limits.repair_cap,
             protected_paths: &asks.delivery_limits.protected_paths,
         }
-        .fix_run(worktree, &mut target, &pr, steps);
+        .fix_run(worktree, &mut target, &pr, steps, explicit);
         base_fix = Some(repair_base);
         result.map_err(|mut failed| {
             if let Some(recovery) = &mut failed.recovery {

@@ -30,6 +30,7 @@ fn explicit_fix_waits_for_sign_off_ready_for_review() {
     scenario.origin_has_branch("held", "main", &["Feature"]);
     let url = scenario.github_has_pr("held", "main", "OPEN");
     let head = scenario.origin_git(&["rev-parse", "held"]);
+    scenario.origin_has_commit("main", "base-only.txt", "base", "Unrelated base change");
     let mut state = scenario.gh_state();
     state["prs"][0]["closingIssuesReferences"] = json!([{"url": scenario.issue_url(7)}]);
     state["labels"]["1"] = json!(["needs-sign-off"]);
@@ -48,6 +49,7 @@ fn explicit_fix_waits_for_sign_off_ready_for_review() {
         result.stderr
     );
     assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.origin_git(&["rev-parse", "held"]), head);
     assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
     assert!(scenario.issue_labels(7).is_empty());
     let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/fix");

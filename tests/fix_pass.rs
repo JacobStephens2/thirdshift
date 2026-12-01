@@ -81,6 +81,40 @@ fn pass_repairs_ci_red_alongside_a_sign_off_hold() {
 }
 
 #[test]
+fn pass_repairs_a_red_check_after_the_sign_off_label_is_removed() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.origin_has_branch("held", "main", &["Feature"]);
+    scenario.github_has_pr("held", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "held"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    state["labels"]["1"] = json!(["needs-sign-off"]);
+    state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"success"}]);
+    state["on_ci_read"] = json!({
+        "times": 1,
+        "seen": [base.trim()],
+        "script": r#"
+gh fake labels 1 '[]'
+gh fake checks "$FAKE_CI_SHA" '[{"name":"Visual sign-off","conclusion":"failure"}]'
+"#,
+    });
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+
+    let result = scenario.run(&["fix", "no-base-fix", "no-email"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.issue_labels(1).is_empty());
+    assert_eq!(
+        scenario.origin_file("held", "ci-fix.txt").as_deref(),
+        Some("repaired\n"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn pass_repairs_a_merge_conflict_alongside_a_sign_off_hold() {
     let scenario = Scenario::new();
     scenario.user_config_is(SIGN_OFF_CONFIG);
@@ -91,6 +125,7 @@ fn pass_repairs_a_merge_conflict_alongside_a_sign_off_hold() {
     let head = scenario.origin_git(&["rev-parse", "conflict"]);
     let mut state = scenario.gh_state();
     state["prs"][0]["mergeable"] = "CONFLICTING".into();
+    state["prs"][0]["unknown_polls"] = 1.into();
     state["labels"]["1"] = json!(["needs-sign-off"]);
     state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"failure"}]);
     scenario.write_gh_state(&state);

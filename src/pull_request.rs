@@ -385,6 +385,17 @@ impl<A: Adapter> PullRequest<A> {
         }
     }
 
+    /// Confirm a Sign-off hold's label, exact head and mergeability together.
+    pub fn is_mergeable_head_with_label(&mut self, head: &str, label: &str) -> Result<bool> {
+        let snapshot = self
+            .observe_with_label(false, Some(label))?
+            .context("no PR found")?;
+        self.validate(&snapshot, true)?;
+        Ok(snapshot.head_commit == head
+            && snapshot.has_required_label
+            && snapshot.mergeable == Mergeable::Yes)
+    }
+
     /// Failed run preservation must never resurrect a terminal PR's branch.
     /// Completion reads still finish after interruption. A failed observation
     /// leaves publication uncertain, so the caller retains local work.
