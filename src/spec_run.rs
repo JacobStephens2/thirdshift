@@ -1000,6 +1000,7 @@ mod tests {
             });
             match delivered {
                 Ok(()) => Ok(Reached {
+                    merge_label: None,
                     resolution: crate::run::Resolution::PullRequest {
                         url: SPEC_PR.to_string(),
                         goal: Goal::ReadyForReview,

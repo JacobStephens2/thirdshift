@@ -4543,6 +4543,37 @@ fn pr_from(scenario: &Scenario, head: &str) -> serde_json::Value {
 }
 
 #[test]
+fn a_published_ticket_honors_the_issue_merge_label() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[merge]\nalways = false\nlabel_from = { \"acme/widgets\" = [\"acme\"] }\n",
+    );
+    let mut state = scenario.gh_state();
+    state["trust_events"]["8"] = serde_json::json!([
+        {"id": 1, "created_at": "2020-01-02T00:00:00Z", "event": "labeled", "label": {"name": "merge"}, "actor": {"login": "acme"}}
+    ]);
+    scenario.write_gh_state(&state);
+    write_process(&scenario, "publish", PUBLISH_THEN_RUN);
+    scenario.agent_does_in_session(
+        1,
+        r#"
+url=$(gh issue create --title Ticket --body 'Do the thing')
+gh fake labels "${url##*/}" '["merge"]'
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+    let result = scenario.run(&["process", "publish"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
+    let (_, saved) = saved_notification(&scenario, "process");
+    assert!(
+        saved.contains("Self-merge requested by the merge label applied by acme"),
+        "{saved}"
+    );
+}
+
+#[test]
 fn a_published_ticket_gets_a_ticket_run_under_the_process() {
     let scenario = Scenario::new();
     write_process(&scenario, "publish", PUBLISH_THEN_RUN);

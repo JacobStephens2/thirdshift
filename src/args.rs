@@ -350,7 +350,7 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
 /// is valid only on a Spec; Launch directory/Base branch are stated separately.
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
     let flags = Flags {
-        goal: Some(asks.goal),
+        goal: asks.merge_label_from.is_empty().then_some(asks.goal),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
         // A Command routed by `harness.routes` continues routed, not pinned
@@ -2086,6 +2086,7 @@ mod tests {
                     },
                 ] {
                     let asks = Asks {
+                        merge_label_from: Vec::new(),
                         delivery_limits: crate::delivery::Limits::default(),
                         security_review_harness: None,
                         security_review_default: None,

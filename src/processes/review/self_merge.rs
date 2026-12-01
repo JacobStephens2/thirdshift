@@ -44,6 +44,7 @@ impl SelfMerge<'_> {
             issue: &pr.issue,
             base: &snapshot.base,
             goal: Goal::Merged,
+            merge_label: None,
             base_fix: &mut base_fix,
             logs,
             started,

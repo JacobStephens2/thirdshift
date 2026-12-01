@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::{CommandFailure, GitHub};
 use crate::issue::IssueUrl;
 use crate::labels::READY_FOR_AGENT;
+use crate::merge_label::{MERGE, MergeLabel};
 use crate::trust::{Action, Author, IssueText, Reads, trusted_association};
 
 impl GitHub {
@@ -27,6 +28,45 @@ impl GitHub {
                 .context("gh api output has no issue author login")?
                 .to_string(),
         ))
+    }
+
+    /// Return the current merge labelling, including its event identity so
+    /// a removal and reapplication cannot revive the authorization.
+    pub(crate) fn merge_labelling(&self, issue: &IssueUrl) -> Result<Option<MergeLabel>> {
+        if !self.issue_labels(issue)?.has(MERGE) {
+            return Ok(None);
+        }
+        let events = self.issue_events(issue)?;
+        let Some(event) = events.iter().rev().find(|event| {
+            matches!(event["event"].as_str(), Some("labeled" | "unlabeled"))
+                && event["label"]["name"]
+                    .as_str()
+                    .is_some_and(|name| MERGE.is_named(name))
+        }) else {
+            return Ok(None);
+        };
+        if event["event"] != "labeled" {
+            return Ok(None);
+        }
+        let Action { actor, at } = action(event, "created_at")?;
+        let Some(actor) = actor else {
+            return Ok(None);
+        };
+        let id = event["id"]
+            .as_u64()
+            .context("merge labelling has no event ID")?;
+        Ok(Some(MergeLabel { id, actor, at }))
+    }
+
+    fn issue_events(&self, issue: &IssueUrl) -> Result<Vec<Value>> {
+        self.gh_api_items(
+            &format!(
+                "repos/{}/issues/{}/events?per_page=100",
+                issue.repo_slug(),
+                issue.number
+            ),
+            "",
+        )
     }
 }
 
@@ -48,14 +88,7 @@ impl Reads for GitHub {
     /// A Claim removes the label, but its historical event still matters.
     /// Every page is read: a later reapplication supersedes an earlier one.
     fn ready_labellings(&self, issue: &IssueUrl) -> Result<Vec<Action>> {
-        let events = self.gh_api_items(
-            &format!(
-                "repos/{}/issues/{}/events?per_page=100",
-                issue.repo_slug(),
-                issue.number
-            ),
-            "",
-        )?;
+        let events = self.issue_events(issue)?;
         events
             .iter()
             .filter(|event| {
