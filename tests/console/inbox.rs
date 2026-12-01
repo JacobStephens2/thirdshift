@@ -489,7 +489,8 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     let token = super::tokens::create(owner.path(), "caller", &["--scopes", "read"]);
     let local_status = super::api::cli(caller.path(), &["status", "--local", "--json"]);
     let hostname = local_status["hostname"].as_str().unwrap();
-    for machine in ["owner", hostname] {
+    let peer = if hostname == "owner" { "peer" } else { "owner" };
+    for machine in [peer, hostname] {
         assert!(
             super::fleet::add(caller.path(), machine, &owning.address, &token)
                 .status
@@ -503,10 +504,11 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
         "data-machine=\"{hostname}\" data-console=\"{}\"",
         owning.address
     );
+    let peer_row = format!("data-machine=\"{peer}\"");
     let fleet = loop {
         let html = console.get("/?section=done").text().unwrap();
         let done = section(&html, "done");
-        if done.contains(&same_name_peer) && done.contains("data-machine=\"owner\"") {
+        if done.contains(&same_name_peer) && done.contains(&peer_row) {
             break html;
         }
         assert!(Instant::now() < deadline, "Fleet rows never arrived");
@@ -515,19 +517,28 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     assert!(fleet.contains(">acme/local-only</option>"));
     assert!(fleet.contains(">acme/widgets</option>"));
     assert!(fleet.contains(">acme/gadgets</option>"));
+    let done_url = |machine: &str, repository: Option<&str>| {
+        let mut url = reqwest::Url::parse("http://localhost/?section=done").unwrap();
+        url.query_pairs_mut()
+            .append_pair("machine", machine)
+            .extend_pairs(repository.map(|value| ("repository", value)));
+        format!("/?{}", url.query().unwrap())
+    };
     for (machine, suffix, included, excluded) in [
         (
-            "owner",
-            "--machine owner",
+            peer,
+            format!("--machine {peer}"),
             "acme/widgets#1",
             "acme/local-only#3",
         ),
-        (hostname, "--local", "acme/local-only#3", "acme/widgets#1"),
+        (
+            hostname,
+            "--local".into(),
+            "acme/local-only#3",
+            "acme/widgets#1",
+        ),
     ] {
-        let html = console
-            .get(&format!("/?section=done&machine={machine}"))
-            .text()
-            .unwrap();
+        let html = console.get(&done_url(machine, None)).text().unwrap();
         let done = section(&html, "done");
         assert!(
             done.contains(included) && !done.contains(excluded),
@@ -560,7 +571,7 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
         );
     }
     let html = console
-        .get("/?section=done&machine=owner&repository=acme%2Fwidgets")
+        .get(&done_url(peer, Some("acme/widgets")))
         .text()
         .unwrap();
     let done = section(&html, "done");
@@ -570,12 +581,12 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     assert!(done.contains("<span class=\"count\">1</span>"), "{done}");
     assert!(html.contains(">acme/gadgets</option>"));
     assert!(!html.contains(">acme/local-only</option>"));
-    assert!(html.contains("value=\"owner\" selected"));
-    assert!(
-        html.contains("href=\"/?section=working&#38;machine=owner&#38;repository=acme%2Fwidgets\"")
-    );
+    assert!(html.contains(&format!("value=\"{peer}\" selected")));
+    assert!(html.contains(&format!(
+        "href=\"/?section=working&#38;machine={peer}&#38;repository=acme%2Fwidgets\""
+    )));
     let empty = console
-        .get("/?section=done&machine=owner&repository=unused%2Frepository")
+        .get(&done_url(peer, Some("unused/repository")))
         .text()
         .unwrap();
     assert!(section(&empty, "done").contains("Nothing here."));
