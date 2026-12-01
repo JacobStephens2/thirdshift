@@ -76,6 +76,7 @@ fn hostname() -> String {
 /// The machine identity and look shared by the Console's reader pages.
 struct PageContext {
     scopes: Vec<Scope>,
+    start_access: bool,
     hostname: String,
     consoles: Vec<crate::config::console::fleet::Entry>,
     theme: String,
@@ -85,15 +86,34 @@ struct PageContext {
 }
 
 impl PageContext {
-    fn new(config: &UserConfig, scopes: &[Scope]) -> Self {
+    fn new(config: &UserConfig, viewer: &auth::Viewer) -> Self {
+        let start_access = viewer.scopes.contains(&Scope::Run)
+            || viewer.scopes.contains(&Scope::Admin)
+            || !fleet_control::controls(config, viewer).is_empty();
+        Self::with_start_access(config, viewer, start_access)
+    }
+
+    fn with_start_access(config: &UserConfig, viewer: &auth::Viewer, start_access: bool) -> Self {
         Self {
-            scopes: scopes.to_vec(),
+            scopes: viewer.scopes.clone(),
+            start_access,
             hostname: hostname(),
             consoles: config.console.fleet.clone(),
             theme: config.console.theme.clone(),
             resources: resources::Status::new(config),
             plan_usage: plan_usage::Warning::new(config),
         }
+    }
+
+    fn with_machine_controls(
+        config: &UserConfig,
+        viewer: &auth::Viewer,
+        permitted: impl FnMut(&fleet_control::Target) -> bool,
+    ) -> (Self, Vec<fleet_control::Target>) {
+        let mut targets = fleet_control::controls(config, viewer);
+        let page = Self::with_start_access(config, viewer, !targets.is_empty());
+        targets.retain(permitted);
+        (page, targets)
     }
 
     fn can_act(&self) -> bool {
@@ -104,6 +124,9 @@ impl PageContext {
     }
     fn can_admin(&self) -> bool {
         self.scopes.contains(&Scope::Admin)
+    }
+    fn can_start(&self) -> bool {
+        self.start_access
     }
     fn can_security(&self) -> bool {
         self.scopes.contains(&Scope::Security)
@@ -243,6 +266,7 @@ enum View {
     ApproveEvalTask,
     CronJobs,
     LaunchDirectories,
+    StartPage,
     StartRun,
     StartOptions,
     FleetRun,
@@ -535,6 +559,17 @@ const PAGES: &[PageRoute] = &[
         cli: &["thirdshift launch-directories --json"],
         method: Method::GET,
         view: View::LaunchDirectories,
+    },
+    PageRoute {
+        path: "/start",
+        api: "",
+        scope: None,
+        cli: &[
+            "thirdshift start acme/widgets 7",
+            "thirdshift release 1.2.3",
+        ],
+        method: Method::GET,
+        view: View::StartPage,
     },
     PageRoute {
         path: "/api/v1/start-options",
@@ -1200,6 +1235,7 @@ fn router(no_sign_in: bool, changes: changes::Receiver) -> Router {
             (View::ApproveEvalTask, Method::POST) => post(experiments::approve),
             (View::CronJobs, Method::GET) => get(cronjobs::show),
             (View::LaunchDirectories, Method::GET) => get(known_launch_directories),
+            (View::StartPage, Method::GET) => get(start_controls::show),
             (View::StartRun, Method::POST) => post(start::submit),
             (View::StartOptions, Method::GET) => get(start_controls::options),
             (View::FleetRun, Method::POST) => post(fleet_control::submit),
@@ -1770,7 +1806,7 @@ async fn render_page(
             ready_review.apply(&mut sections);
         }
         let targets = fleet_control::controls(&config, &viewer);
-        let page = PageContext::new(&config, &viewer.scopes);
+        let page = PageContext::with_start_access(&config, &viewer, !targets.is_empty());
         let group_machine_args = match machine.as_str() {
             "" => Some(String::new()),
             name if name == page.hostname => Some(" --local".into()),
@@ -1783,11 +1819,8 @@ async fn render_page(
         };
         let html = InboxPage {
             page,
-            start: if archive_page.is_none() {
-                start_controls::Form::fleet(&config, &viewer, &targets)
-            } else {
-                None
-            },
+            start: (archive_page.is_none() && targets.iter().any(|target| target.run))
+                .then(|| start_controls::Form::fleet(&config, &viewer, &targets)),
             csrf: viewer.csrf,
             targets,
             hidden_sections: config.console.hidden_sections.clone(),

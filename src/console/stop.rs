@@ -27,7 +27,7 @@ pub(super) async fn show(
             let config = UserConfig::load()?;
             Ok(Html(
                 super::fleet_actions::Page {
-                    page: super::PageContext::new(&config, &viewer.scopes),
+                    page: super::PageContext::new(&config, &viewer),
                     csrf: viewer.csrf,
                     machine,
                     command,
@@ -41,21 +41,19 @@ pub(super) async fn show(
         })
         .await;
     }
-    let scopes = viewer.scopes.clone();
-    let csrf = viewer.csrf;
     match tokio::task::spawn_blocking(move || -> Result<Option<String>> {
         let config = UserConfig::load()?;
         let inspection = stop::inspect(&config, &command)?;
         // The confirmation page embeds the same Command details as Peek.
         // Act may stop the run; it does not reveal a Security run.
-        if inspection.security_details && !scopes.contains(&super::Scope::Security) {
+        if inspection.security_details && !viewer.scopes.contains(&super::Scope::Security) {
             return Ok(None);
         }
         Ok(Some(
             StopPage {
-                page: super::PageContext::new(&config, &scopes),
-                csrf: csrf.clone(),
-                details: Peek::new(command, inspection, csrf, &config),
+                page: super::PageContext::new(&config, &viewer),
+                csrf: viewer.csrf.clone(),
+                details: Peek::new(command, inspection, viewer.csrf, &config),
             }
             .render()?,
         ))

@@ -224,7 +224,7 @@ pub(super) async fn show(
         };
         Ok(axum::response::Html(
             Page {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 csrf: viewer.csrf,
                 machines,
                 summary: HarnessSummary::all(&logins),

@@ -51,7 +51,7 @@ pub(super) async fn show(
             let inventory = cronjobs::fleet::load(&config, viewer.fleet_person());
             return format.render(inventory, |inventory| {
                 Ok(FleetPage {
-                    page: super::PageContext::new(&config, &viewer.scopes),
+                    page: super::PageContext::new(&config, &viewer),
                     inventory,
                 }
                 .render()?)
@@ -101,9 +101,11 @@ pub(super) async fn show(
             } else {
                 (Vec::new(), None)
             };
+            let (page, targets) =
+                super::PageContext::with_machine_controls(&config, &viewer, |target| target.run);
             Ok(CronJobsPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
-                targets: super::fleet_control::targets(&config, &viewer, super::Scope::Run),
+                page,
+                targets,
                 machine: selection.machine,
                 can_run,
                 show_jobs,

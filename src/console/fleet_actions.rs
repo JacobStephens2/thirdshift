@@ -105,7 +105,7 @@ pub(super) async fn submit_then(
             on_success(&destination, person.as_deref(), &command);
         }
         let html = Page {
-            page: super::PageContext::new(&config, &viewer.scopes),
+            page: super::PageContext::new(&config, &viewer),
             csrf: viewer.csrf,
             machine,
             command,

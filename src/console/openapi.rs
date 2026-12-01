@@ -417,7 +417,8 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
             object(json!({"suite": text, "task": text, "state": {"const": "approved"}}))
         }
         View::Look | View::Theme | View::Sections => record,
-        View::FleetRun
+        View::StartPage
+        | View::FleetRun
         | View::Changes
         | View::LogStream
         | View::Account
@@ -604,6 +605,7 @@ fn action_body(view: View) -> Value {
         | View::ExperimentPair
         | View::CronJobs
         | View::LaunchDirectories
+        | View::StartPage
         | View::StartOptions
         | View::FleetRun
         | View::Resources
