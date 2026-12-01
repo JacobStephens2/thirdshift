@@ -58,7 +58,7 @@ export function initStarts(refresh) {
     if (sending) return;
     update();
     if (!dialog) return;
-    pending = { body, machine };
+    pending = { request, body, machine };
     const releaseMode = request.command === 'release' && !request.version ? (request.bump ? ` --${request.bump}` : ' automatic minor or patch Pass') : '';
     dialog.querySelector('[data-start-description]').textContent = `${request.command ?? 'ticket'}${request.version ? ` ${request.version}` : releaseMode} on ${request.repository}${request.issue ? ` issue ${request.issue}` : ''}${request.pull_request ? ` pull request ${request.pull_request}` : ''}, ${harness ? `with Harness ${harness}` : 'using User config and CLI defaults'}${machineName ? ` on machine ${machineName}` : ''}.`;
     // A server-supplied threshold may exceed JavaScript's exact integer range.
