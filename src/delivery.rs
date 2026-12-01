@@ -229,9 +229,17 @@ impl Delivery<'_> {
         pull_request: &mut PullRequest,
         pr: &crate::review::PullRequestUrl,
         steps: Vec<Step>,
+        check_existing_hold: bool,
     ) -> Result<Reached, FailedRun> {
         let closing_issues = ClosingIssues::new(pr.clone(), self.started, "Fix run");
-        self.fix_pr(worktree, pull_request, pr, &closing_issues, steps)
+        self.fix_pr(
+            worktree,
+            pull_request,
+            pr,
+            &closing_issues,
+            steps,
+            check_existing_hold,
+        )
     }
 
     /// Continue an already-delivered Review PR through shared Self-merge,
@@ -245,7 +253,7 @@ impl Delivery<'_> {
         closing_issues: &ClosingIssues,
         steps: Vec<Step>,
     ) -> Result<Reached, FailedRun> {
-        self.fix_pr(worktree, pull_request, pr, closing_issues, steps)
+        self.fix_pr(worktree, pull_request, pr, closing_issues, steps, false)
     }
 
     fn fix_pr(
@@ -255,6 +263,7 @@ impl Delivery<'_> {
         pr: &crate::review::PullRequestUrl,
         closing_issues: &ClosingIssues,
         steps: Vec<Step>,
+        check_existing_hold: bool,
     ) -> Result<Reached, FailedRun> {
         if !matches!(steps.as_slice(), [Step::Delivery, Step::SelfMerge]) {
             return Err(anyhow::anyhow!("fix-run must deliver then self-merge").into());
@@ -278,6 +287,9 @@ impl Delivery<'_> {
                 outside.push()?;
                 outside.stage(Stage::PullRequestReadiness);
                 let pr = outside.mark_pr_ready(None)?;
+                if check_existing_hold && let Some(hold) = outside.existing_sign_off_hold()? {
+                    return Ok(Resolution::delivered(pr.url, goal, Some(hold)));
+                }
                 let hold = outside.take_to_goal(&pr.url, goal)?;
                 if goal == Goal::Merged && hold.is_none() {
                     delete_branch_after_merge(outside, worktree.branch());
@@ -1386,6 +1398,28 @@ struct InWorktree<'a> {
     repair_cap: usize,
     protected_paths: &'a [String],
     scope: prompt::TicketScope,
+}
+
+impl InWorktree<'_> {
+    /// A targeted Fix can hand off an already mergeable, held head before
+    /// merging in a newer Base branch commit that would replace its checks.
+    fn existing_sign_off_hold(&mut self) -> Result<Option<SignOffHold>> {
+        let Some(hold) = &self.child_asks.sign_off_hold else {
+            return Ok(None);
+        };
+        let head = self.worktree.head()?;
+        let checks = ci::checks_with_retry(self.issue, &head)?;
+        if !ci::only_sign_off_is_red(&checks, hold) {
+            return Ok(None);
+        }
+        if let Some(closing_issues) = self.context.closing_issues() {
+            closing_issues.check(&GitHub::new())?;
+        }
+        Ok(self
+            .pull_request
+            .is_mergeable_head_with_label(&head, &hold.label)?
+            .then(|| hold.clone()))
+    }
 }
 
 impl Outside for InWorktree<'_> {

@@ -128,6 +128,7 @@ pub(crate) struct PullRequest<A = GitHub> {
 #[derive(Clone, Copy)]
 enum Readiness<'h> {
     Delivery,
+    SignOff { head: &'h str, label: &'h str },
     Review { head: &'h str },
 }
 
@@ -385,6 +386,14 @@ impl<A: Adapter> PullRequest<A> {
         }
     }
 
+    /// Confirm a Sign-off hold's label, exact head and mergeability together.
+    pub fn is_mergeable_head_with_label(&mut self, head: &str, label: &str) -> Result<bool> {
+        let snapshot = self.settled_ready_snapshot(Readiness::SignOff { head, label })?;
+        Ok(snapshot.head_commit == head
+            && snapshot.has_required_label
+            && snapshot.mergeable == Mergeable::Yes)
+    }
+
     /// Failed run preservation must never resurrect a terminal PR's branch.
     /// Completion reads still finish after interruption. A failed observation
     /// leaves publication uncertain, so the caller retains local work.
@@ -592,19 +601,22 @@ impl<A: Adapter> PullRequest<A> {
             self.ensure_review_eligible(readiness)?;
             let snapshot = self.ready_snapshot(readiness)?;
             self.ensure_review_eligible(readiness)?;
-            match (snapshot.mergeable, readiness) {
-                (Mergeable::Unknown, Readiness::Review { .. }) => {}
-                (Mergeable::Unknown, Readiness::Delivery)
-                    if std::time::Instant::now() < deadline =>
-                {
-                    if waiting_line.should_report(()) {
-                        progress::step(format!(
-                            "waiting for GitHub to calculate mergeability of PR {}",
-                            snapshot.pr.url
-                        ));
-                    }
+            let before_deadline = std::time::Instant::now() < deadline;
+            let wait = match readiness {
+                Readiness::Delivery => before_deadline,
+                Readiness::SignOff { head, .. } => {
+                    before_deadline && snapshot.has_required_label && snapshot.head_commit == head
                 }
-                (Mergeable::Yes | Mergeable::No | Mergeable::Unknown, _) => return Ok(snapshot),
+                Readiness::Review { .. } => true,
+            };
+            if snapshot.mergeable != Mergeable::Unknown || !wait {
+                return Ok(snapshot);
+            }
+            if !matches!(readiness, Readiness::Review { .. }) && waiting_line.should_report(()) {
+                progress::step(format!(
+                    "waiting for GitHub to calculate mergeability of PR {}",
+                    snapshot.pr.url
+                ));
             }
             let state = (snapshot.head_commit, snapshot.mergeable);
             self.adapter
@@ -617,7 +629,13 @@ impl<A: Adapter> PullRequest<A> {
     /// reports a merged target as a failed check.
     fn ready_snapshot(&mut self, readiness: Readiness) -> Result<PrSnapshot> {
         let Readiness::Review { head } = readiness else {
-            let snapshot = self.observe(false)?.context("no PR found")?;
+            let label = match readiness {
+                Readiness::SignOff { label, .. } => Some(label),
+                Readiness::Delivery | Readiness::Review { .. } => None,
+            };
+            let snapshot = self
+                .observe_with_label(false, label)?
+                .context("no PR found")?;
             self.validate(&snapshot, true)?;
             return Ok(snapshot);
         };

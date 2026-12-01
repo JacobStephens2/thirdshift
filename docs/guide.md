@@ -56,7 +56,7 @@ From a clone of the issue's repository, `thirdshift <Issue URL>`:
 
 CI watch quota exhaustion follows the [Command's Quota wait policy](#delivery-and-pull-request-identity): reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.
 
-A **Sign-off hold** leaves a mergeable Ticket or Spec PR ready for review when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, takes off the Claim, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
+A **Sign-off hold** leaves a mergeable PR ready for review after a Ticket, Spec or Fix run when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
 
 With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.
 
@@ -3730,7 +3730,12 @@ A successful Self-merge closes open
 `CI red on <base>` reports and Base fix issues naming that Base branch.
 
 The Pass selects the first PR with a Merge conflict or CI red on its current
-head. It skips `in-progress` PRs, pending CI without a Merge conflict, and
+head. A Fix Pass skips a PR held only by a Sign-off hold and continues to the
+next candidate. A Merge conflict or other settled CI red keeps the PR eligible,
+with the held check left out of the Repair's failure list. An explicit Fix run
+on a PR held only by a Sign-off hold succeeds ready for review and names the
+check and label it is waiting on.
+The Pass also skips `in-progress` PRs, pending CI without a Merge conflict, and
 mergeable PRs with green or absent CI. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the

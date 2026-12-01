@@ -52,6 +52,7 @@ pub(crate) fn run(
             };
             let github = GitHub::new();
             let base = launch.base.name();
+            let sign_off_hold = config.sign_off_hold(&launch.repo);
             if author.is_none() {
                 match base_ci::run(&launch, command, config, harness, started)? {
                     base_ci::Outcome::Clear => {}
@@ -65,8 +66,13 @@ pub(crate) fn run(
             }
             let mut passed_over = Vec::new();
             for pr in github.fix_candidates(&launch.repo, base, author.as_deref())? {
-                let Some(branch) =
-                    github.fix_candidate_branch(&pr, base, author.as_deref(), false)?
+                let Some(branch) = github.fix_candidate_branch(
+                    &pr,
+                    base,
+                    author.as_deref(),
+                    false,
+                    sign_off_hold,
+                )?
                 else {
                     continue;
                 };
@@ -85,7 +91,7 @@ pub(crate) fn run(
                     continue;
                 };
                 if github
-                    .fix_candidate_branch(&pr, base, author.as_deref(), true)?
+                    .fix_candidate_branch(&pr, base, author.as_deref(), true, sign_off_hold)?
                     .is_none()
                 {
                     continue;
@@ -227,7 +233,8 @@ fn targeted_at(
         };
         let snapshot = github.fix_pull_request(&pr)?;
         started_command.pull_request(&pr, &snapshot.title);
-        if !pass && occupy_slot {
+        let explicit = !pass && occupy_slot;
+        if explicit {
             crate::command_limit::hold_slot(&repo);
         }
         harness.check()?;
@@ -291,7 +298,7 @@ fn targeted_at(
             repair_cap: asks.delivery_limits.repair_cap,
             protected_paths: &asks.delivery_limits.protected_paths,
         }
-        .fix_run(worktree, &mut target, &pr, steps);
+        .fix_run(worktree, &mut target, &pr, steps, explicit);
         base_fix = Some(repair_base);
         result.map_err(|mut failed| {
             if let Some(recovery) = &mut failed.recovery {
