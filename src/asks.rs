@@ -293,11 +293,10 @@ pub fn choice(asked: &harness::Asked, config: &UserConfig) -> Choice {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::Path;
 
     use super::*;
     use crate::child_run::Kind;
-    use crate::config::EmailSettings;
     use crate::harness::{ChosenBy, Harness, ModelAndEffort};
 
     const URL: &str = "https://github.com/acme/widgets/issues/7";
@@ -317,63 +316,22 @@ mod tests {
     /// A User config that sets nothing: three Tickets at once is its own
     /// default.
     fn no_settings() -> UserConfig {
-        UserConfig {
-            launch_directories: Vec::new(),
-            review: crate::config::review::Settings::default(),
-            scoring: crate::config::scoring::Settings::default(),
-            resources: crate::resources::Limits::default(),
-            console: crate::config::ConsoleSettings::default(),
-            merge_always: false,
-            base_fix: false,
-            launch_pull: false,
-            logs_dir: PathBuf::from("/home/me/.thirdshift/logs"),
-            otlp_endpoint: None,
-            waiting_line_interval: std::time::Duration::from_secs(5 * 60),
-            silent_interval: std::time::Duration::from_secs(10 * 60),
-            inbox_days: 7,
-            quiet_skips: false,
-            email: EmailSettings::default(),
-            spec_parallel: n(3),
-            pickup_failure_limit: n(3),
-            command_limit: n(1),
-            pickup_wait: chrono::TimeDelta::minutes(30),
-            pickup_order: crate::ready::PickupOrder::LowestFirst,
-            harness: harness::Settings::default(),
-            security_harness: None,
-            routing: crate::plan_usage::Routing::default(),
-            security_fix: None,
-            security_close: None,
-            security_review: false,
-            triage_allow_ready_for_agent: false,
-            triage_read_machine: Default::default(),
-            trust: Default::default(),
-            trial_caps: crate::scope::Caps::default(),
-            warnings: Vec::new(),
-        }
+        UserConfig::parse("", Path::new("config.toml"), Path::new("/home/me")).unwrap()
     }
 
     /// A User config that sets every default a Run can be asked by.
     fn every_setting() -> UserConfig {
-        UserConfig {
-            merge_always: true,
-            base_fix: true,
-            launch_pull: true,
-            email: EmailSettings {
-                always: true,
-                unless_merged: false,
-                to: Some("config@example.com".to_string()),
-                from: None,
-                ..EmailSettings::default()
-            },
-            spec_parallel: n(5),
-            harness: harness::Settings {
-                default: Some(Harness::Codex),
-                claude: model_and_effort("opus", "high"),
-                codex: model_and_effort("gpt-6.1-sol", "max"),
-                ..harness::Settings::default()
-            },
-            ..no_settings()
-        }
+        let mut config = no_settings();
+        config.merge_always = true;
+        config.base_fix = true;
+        config.launch_pull = true;
+        config.email.always = true;
+        config.email.to = Some("config@example.com".to_string());
+        config.spec_parallel = n(5);
+        config.harness.default = Some(Harness::Codex);
+        config.harness.claude = model_and_effort("opus", "high");
+        config.harness.codex = model_and_effort("gpt-6.1-sol", "max");
+        config
     }
 
     fn model_and_effort(model: &str, effort: &str) -> ModelAndEffort {
@@ -405,16 +363,11 @@ mod tests {
 
     #[test]
     fn only_a_command_that_asks_nothing_takes_the_first_route_and_may_route() {
-        let config = UserConfig {
-            routing: crate::plan_usage::Routing {
-                routes: vec![
-                    crate::plan_usage::route::Route::named(Harness::Claude),
-                    crate::plan_usage::route::Route::named(Harness::Codex),
-                ],
-                ..crate::plan_usage::Routing::default()
-            },
-            ..every_setting()
-        };
+        let mut config = every_setting();
+        config.routing.routes = vec![
+            crate::plan_usage::route::Route::named(Harness::Claude),
+            crate::plan_usage::route::Route::named(Harness::Codex),
+        ];
         let routed = Flags::default().harness(&config);
         assert_eq!(
             routed,
@@ -957,14 +910,10 @@ mod tests {
     /// A User config with `email.unless_merged` set, and `email.always` as
     /// `always` says.
     fn unless_merged_with_always(always: bool) -> UserConfig {
-        UserConfig {
-            email: EmailSettings {
-                always,
-                unless_merged: true,
-                ..EmailSettings::default()
-            },
-            ..no_settings()
-        }
+        let mut config = no_settings();
+        config.email.always = always;
+        config.email.unless_merged = true;
+        config
     }
 
     #[test]
@@ -992,10 +941,11 @@ mod tests {
     #[test]
     fn a_security_review_runs_on_security_harness_with_its_own_settings_whatever_the_command_asked()
     {
-        let reviewed = || UserConfig {
-            security_review: true,
-            security_harness: Some(Harness::Claude),
-            ..every_setting()
+        let reviewed = || {
+            let mut config = every_setting();
+            config.security_review = true;
+            config.security_harness = Some(Harness::Claude);
+            config
         };
         let on_claude = Choice {
             harness: Harness::Claude,
@@ -1031,22 +981,14 @@ mod tests {
             },
             ..Flags::default()
         };
+        let mut no_harness = reviewed();
+        no_harness.security_harness = None;
+        let mut no_review = reviewed();
+        no_review.security_review = false;
         for (flags, config) in [
             (&same, reviewed()),
-            (
-                &on_codex,
-                UserConfig {
-                    security_harness: None,
-                    ..reviewed()
-                },
-            ),
-            (
-                &on_codex,
-                UserConfig {
-                    security_review: false,
-                    ..reviewed()
-                },
-            ),
+            (&on_codex, no_harness),
+            (&on_codex, no_review),
         ] {
             let asks = Asks::of_run(&issue(), flags, &config);
             assert_eq!(asks.security_review_harness, None, "{flags:?}");
