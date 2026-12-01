@@ -125,6 +125,8 @@ const COPY_IN_USE: &str = "copy-in-use";
 
 /// The file in a scenario's root that says the copy has been replaced.
 const COPY_REPLACED: &str = "copy-replaced";
+const BWRAP_WITHOUT_USER_NAMESPACES: &str =
+    "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n";
 
 pub mod check;
 pub mod child_lifetime;
@@ -977,6 +979,12 @@ test -f {root}/{COPY_REPLACED}
         symlink(bwrap.canonicalize().unwrap(), self.path("bin/bwrap")).unwrap();
     }
 
+    /// A launcher that runs Triage as a child needs the same fallback as a
+    /// direct Triage Scenario when its fake Harness records outside the worktree.
+    pub fn use_triage_sandbox_fallback(&self) {
+        write_executable(&self.path("bin/bwrap"), BWRAP_WITHOUT_USER_NAMESPACES);
+    }
+
     /// Like [`Scenario::command`], running the thirdshift at `executable`.
     fn command_running(&self, executable: &Path, args: &[&str]) -> Command {
         let host_path = std::env::var_os("PATH").unwrap();
@@ -985,10 +993,7 @@ test -f {root}/{COPY_REPLACED}
             let tools = self.triage_tools.get_or_init(|| {
                 let tools = self.path("triage-tools");
                 fs::create_dir(&tools).unwrap();
-                write_executable(
-                    &tools.join("bwrap"),
-                    "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n",
-                );
+                write_executable(&tools.join("bwrap"), BWRAP_WITHOUT_USER_NAMESPACES);
                 tools
             });
             paths.push(tools.clone());
