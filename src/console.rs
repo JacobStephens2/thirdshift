@@ -105,6 +105,17 @@ impl PageContext {
         }
     }
 
+    fn with_machine_controls(
+        config: &UserConfig,
+        viewer: &auth::Viewer,
+        permitted: impl FnMut(&fleet_control::Target) -> bool,
+    ) -> (Self, Vec<fleet_control::Target>) {
+        let mut targets = fleet_control::controls(config, viewer);
+        let page = Self::with_start_access(config, viewer, !targets.is_empty());
+        targets.retain(permitted);
+        (page, targets)
+    }
+
     fn can_act(&self) -> bool {
         self.scopes.contains(&Scope::Act)
     }

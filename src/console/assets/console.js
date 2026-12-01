@@ -206,7 +206,7 @@ if (document.querySelector('[data-watch-start]')) {
     const response = await fetch(location.href, { cache: 'no-store' });
     if (response.redirected || (!response.ok && response.status !== 403)) throw new Error('Start work unavailable');
     updateStarts(new DOMParser().parseFromString(await response.text(), 'text/html'));
-  });
+  }, { fleet: false });
 }
 
 function stopPeekUpdates() {

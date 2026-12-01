@@ -1,9 +1,10 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
-const { mkdtemp, rmdir, utimes, writeFile } = require('node:fs/promises');
+const { appendFile, mkdtemp, rmdir, utimes, writeFile } = require('node:fs/promises');
 const { hostname, tmpdir } = require('node:os');
 const { basename, join } = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { record: traceRecord } = require('./session-trace.cjs');
 const { startFixture } = require('./start-fixture.cjs');
 const { keepInboxSubscribed } = require('./playwright.cjs');
@@ -330,6 +331,76 @@ test('Start work uses the owning Fleet machine’s run or admin scope', async t 
       assert.match(await page.getByRole('dialog', { name: 'Confirm start', exact: true }).innerText(), /machine owner/);
     }
   }
+});
+
+test('Start work removes a revoked Fleet repository while preserving issue input', async t => {
+  const owner = await startFixture();
+  t.after(() => owner.close());
+  const caller = await startFixture();
+  t.after(() => caller.close());
+  const token = owner.cli(['console', 'token', 'create', 'caller', '--scopes', 'read,run']).trim();
+  caller.cli(['console', 'fleet', 'add', 'owner', owner.origin], `${token}\n`);
+  const page = await caller.page();
+  t.after(() => page.context().close());
+  await page.getByRole('link', { name: 'Start work', exact: true }).click();
+  const repository = page.getByLabel('Repository', { exact: true });
+  await repository.selectOption({ label: 'acme/widgets · owner' });
+  const issue = page.getByLabel('Issue number or URL', { exact: true });
+  await issue.fill('27');
+  await page.getByRole('button', { name: 'Review start', exact: true }).click();
+  const confirm = page.getByRole('dialog', { name: 'Confirm start', exact: true });
+  assert.match(await confirm.innerText(), /machine owner/);
+  owner.scopes('read');
+  await caller.readyPullRequest();
+  await repository.locator('option[data-machine="owner"]').waitFor({ state: 'detached', timeout: 15000 });
+  await confirm.waitFor({ state: 'hidden' });
+  assert.equal(await issue.inputValue(), '27');
+  assert.equal(await repository.locator('option:checked').getAttribute('data-machine'), '');
+});
+
+test('Console pages reuse Fleet scopes and Start work alone leaves Fleet Inbox polling idle', async t => {
+  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  t.after(() => caller.close());
+  let scopeReads = 0;
+  let statusReads = 0;
+  const peer = createServer((request, response) => {
+    const path = new URL(request.url, 'http://127.0.0.1').pathname;
+    response.setHeader('Content-Type', 'application/json');
+    if (path === '/api/v1/whoami') {
+      scopeReads++;
+      return response.end(JSON.stringify({
+        version: 1, api_version: 'v1', hostname: 'peer', thirdshift_version: '0.0.0',
+        scopes: ['read', 'run', 'admin'],
+      }));
+    }
+    if (path === '/api/v1/status') statusReads++;
+    response.writeHead(404).end('{}');
+  });
+  await new Promise(resolve => peer.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => {
+    peer.closeAllConnections();
+    peer.close(resolve);
+  }));
+  await appendFile(join(caller.home, '.thirdshift/config.toml'),
+    `fleet = [{ name = "peer", address = "http://127.0.0.1:${peer.address().port}" }]\n`);
+  await writeFile(join(caller.home, '.thirdshift/credentials.toml'), '[fleet]\npeer = "fixture"\n', { mode: 0o600 });
+  caller.scopes('read');
+  const login = await caller.page({ javaScriptEnabled: false });
+  for (const route of ['/cronjobs', '/config']) {
+    scopeReads = 0;
+    assert.equal((await login.goto(caller.origin + route)).status(), 200);
+    assert.equal(scopeReads, 1, route);
+  }
+  const storageState = await login.context().storageState();
+  await login.context().close();
+  const page = await caller.browser.newPage({ storageState });
+  t.after(() => page.context().close());
+  const connected = page.waitForResponse(response => new URL(response.url()).pathname === '/events');
+  assert.equal((await page.goto(caller.origin + '/start')).status(), 200);
+  assert.equal((await connected).status(), 200);
+  // Observe several of the configured Fleet polling intervals.
+  await delay(1200);
+  assert.equal(statusReads, 0);
 });
 
 test('a Fleet name matching the local hostname keeps config changes on the owner', async t => {

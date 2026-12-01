@@ -91,9 +91,11 @@ pub(super) async fn show(
             (settings::read()?, viewer.scopes.contains(&Scope::Admin))
         };
         format.render(settings, |settings| {
+            let (page, targets) =
+                PageContext::with_machine_controls(&config, &viewer, |target| target.admin);
             Ok(ConfigPage {
-                page: PageContext::new(&config, &viewer),
-                targets: super::fleet_control::targets(&config, &viewer, Scope::Admin),
+                page,
+                targets,
                 machine: if selection.machine.is_empty() {
                     super::hostname()
                 } else {

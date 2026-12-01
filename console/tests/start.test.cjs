@@ -356,6 +356,7 @@ test('Start requires confirmation, names its Harness and shows the Command in In
       assert.equal(await inbox.getAttribute('href'), `/?command=acme%2Fwidgets%23${viewport.width}`);
       await inbox.click();
       await page.locator('#inbox .command').filter({ hasText: `#${viewport.width}` }).waitFor();
+      assert.equal(await page.locator('#peek').isVisible(), false);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     });
   }
@@ -401,6 +402,23 @@ test('read and act sessions see neither Start nor Run now', async t => {
       assert.equal(await page.getByRole('button', { name: 'Run now', exact: true }).count(), 0);
       assert.equal(await page.locator('[data-start-area], #start-confirm').count(), 0);
     } finally { await page.context().close(); }
+  }
+});
+
+test('a run-only session can start work and sees the Command result without read-only shortcuts', async t => {
+  const page = await fixture.page();
+  t.after(() => page.context().close());
+  t.after(() => fixture.scopes('read,security,act,run,admin'));
+  fixture.scopes('run');
+  await page.goto(`${fixture.origin}/account`);
+  await page.getByRole('link', { name: 'Start work', exact: true }).click();
+  await page.waitForURL(`${fixture.origin}/start`);
+  await page.getByLabel('Issue number or URL', { exact: true }).fill('2389');
+  await page.getByRole('button', { name: 'Review start', exact: true }).click();
+  await page.getByRole('button', { name: 'Start now', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Started Command acme/widgets#2389.' }).waitFor();
+  for (const name of ['Run a Pass now', 'Open Inbox']) {
+    assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0, name);
   }
 });
 

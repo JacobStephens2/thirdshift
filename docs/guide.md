@@ -986,9 +986,9 @@ choose a repository from the known Launch directories and enter an issue number
 or URL. **Shared options** offers merge, email, Harness, Model, Effort, parallel
 Tickets, Base fix, Security review, Security fix and closing Security findings.
 **Review start** shows the request and its Harness; only **Start now** submits
-it. Cancel or Escape starts nothing. The result names the new Command and links
-to it with **Open Inbox**, or explains a refused start. Check Inbox and logs before
-retrying after a lost response.
+it. Cancel or Escape starts nothing. The result names the new Command and offers
+**Open Inbox** when you have `read`, or explains a refused start. Check Inbox and
+logs before retrying after a lost response.
 
 On **Cron jobs**, **Run now** offers the same confirmation for each recognizable
 Pass, preserving its CLI arguments. Literal `cd` directories and Pass arguments

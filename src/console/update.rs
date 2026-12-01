@@ -47,9 +47,11 @@ pub(super) async fn show(
                 }
                 Err(error) => (None, Some(error.to_string())),
             };
+            let (page, targets) =
+                PageContext::with_machine_controls(&config, &viewer, |target| target.admin);
             return Ok(axum::response::Html(
                 UpdatePage {
-                    page: PageContext::new(&config, &viewer),
+                    page,
                     csrf: viewer.csrf.clone(),
                     machine: selection.machine.clone(),
                     suffix: selection.suffix(),
@@ -57,7 +59,7 @@ pub(super) async fn show(
                     latest,
                     failure,
                     result: None,
-                    targets: super::fleet_control::targets(&config, &viewer, super::Scope::Admin),
+                    targets,
                 }
                 .render()?,
             )
@@ -77,9 +79,12 @@ pub(super) async fn show(
             Ok(versions) => (Some(versions.latest), None),
             Err(error) => (None, Some(error.to_string())),
         };
+        let config = UserConfig::load()?;
+        let (page, targets) =
+            PageContext::with_machine_controls(&config, &viewer, |target| target.admin);
         Ok(axum::response::Html(
             UpdatePage {
-                page: PageContext::new(&UserConfig::load()?, &viewer),
+                page,
                 csrf: viewer.csrf.clone(),
                 latest,
                 failure,
@@ -87,7 +92,7 @@ pub(super) async fn show(
                 machine: super::hostname(),
                 suffix: String::new(),
                 current: env!("CARGO_PKG_VERSION").into(),
-                targets: super::fleet_control::targets(&config, &viewer, super::Scope::Admin),
+                targets,
             }
             .render()?,
         )
@@ -108,9 +113,11 @@ pub(super) async fn run(
         let config = UserConfig::load()?;
         if let Some(remote) = selection.remote(&config, &viewer, format)? {
             let result = remote.post_form("/update", &[])?;
+            let (page, targets) =
+                PageContext::with_machine_controls(&config, &viewer, |target| target.admin);
             return Ok(axum::response::Html(
                 UpdatePage {
-                    page: PageContext::new(&config, &viewer),
+                    page,
                     csrf: viewer.csrf.clone(),
                     machine: selection.machine.clone(),
                     suffix: selection.suffix(),
@@ -123,7 +130,7 @@ pub(super) async fn run(
                             .map(str::to_owned)
                             .unwrap_or_else(|| result.to_string()),
                     ),
-                    targets: super::fleet_control::targets(&config, &viewer, super::Scope::Admin),
+                    targets,
                 }
                 .render()?,
             )
@@ -140,8 +147,11 @@ pub(super) async fn run(
         let result = crate::update::update()?;
         accounts.record(&viewer.caller_label, EventKind::Updated)?;
         format.render(result, |result| {
+            let config = UserConfig::load()?;
+            let (page, targets) =
+                PageContext::with_machine_controls(&config, &viewer, |target| target.admin);
             Ok(UpdatePage {
-                page: PageContext::new(&UserConfig::load()?, &viewer),
+                page,
                 csrf: viewer.csrf.clone(),
                 latest: None,
                 failure: None,
@@ -149,7 +159,7 @@ pub(super) async fn run(
                 machine: super::hostname(),
                 suffix: String::new(),
                 current: env!("CARGO_PKG_VERSION").into(),
-                targets: super::fleet_control::targets(&config, &viewer, super::Scope::Admin),
+                targets,
             }
             .render()?)
         })

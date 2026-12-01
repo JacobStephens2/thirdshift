@@ -101,9 +101,11 @@ pub(super) async fn show(
             } else {
                 (Vec::new(), None)
             };
+            let (page, targets) =
+                super::PageContext::with_machine_controls(&config, &viewer, |target| target.run);
             Ok(CronJobsPage {
-                page: super::PageContext::new(&config, &viewer),
-                targets: super::fleet_control::targets(&config, &viewer, super::Scope::Run),
+                page,
+                targets,
                 machine: selection.machine,
                 can_run,
                 show_jobs,
