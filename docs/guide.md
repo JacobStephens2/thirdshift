@@ -1235,9 +1235,26 @@ thirdshift merge https://github.com/acme/widgets/issues/7
 
 `thirdshift --merge <Issue URL>` does the same, and either goes before or after the URL. The agent gets the same implement prompt either way; the differences are the Self-merge at the end and the review of [Foreign commits](#foreign-commits-in-a-ticket-run-that-self-merges). To have every Ticket run on a machine Self-merge, set `merge.always` in the [User config](#user-config); `no-merge` (or `--no-merge`), before or after the URL, then makes one Ticket run end ready for review instead. Giving a flag twice, or `merge` together with `no-merge`, is an argument error.
 
-A Ticket run that Self-merges ends in one of four ways:
+A repository can also opt in to a `merge` label on its issues through
+[`merge.label_from`](#user-config). If the label is on the issue at the Claim
+and the login that last applied it is listed for the repository, it requests
+Self-merge even with `merge.always = false`. On a Spec, it requests Self-merge
+of the Spec PR. `no-merge` and `--no-merge` override the label. A
+`merge` label on a pull request has no effect.
+
+A Ticket run asked to Self-merge can end in five ways:
 
 - **Merged**: exit `0`, the pull request's URL on stdout, and `PR <url> is merged` as stderr's last line.
+- **Ready for review**: thirdshift checks the issue again immediately before
+  requesting Self-merge. If the authorization came from the label and it was
+  removed or reapplied, could not be verified, or an account that is not a
+  Trusted account edited the issue title or body after the labelling, the run
+  exits `0` and leaves the pull request ready for review. The usual Self-merge
+  guards apply, including merge holds, protected paths, Security findings and
+  required reviews. When the label authorizes a completed Self-merge, the
+  Command log and Run notification name the login that applied it. GitHub
+  records times to the second, so an untrusted edit with the same timestamp
+  as the labelling also cancels it.
 - **Review required**: the PR's `reviewDecision` is `REVIEW_REQUIRED` or `CHANGES_REQUESTED` just before a Self-merge attempt. Exit `1`, the PR URL on stdout, and `PR <url> needs an approving review before it can merge; it is ready for review` on stderr and in the Run notification. The Run notification and Activity log summary name `review required`. The PR stays ready, the Claim is kept, and no merge attempt or further Repair round runs. An empty or `APPROVED` decision, or a failed read, leaves the existing merge behavior in place.
 - **Policy refusal**: GitHub refused the merge and a round of merging the Base branch and watching CI found nothing left to fix. Exit `1`, the pull request's URL on stdout, and GitHub's error on stderr. The pull request stays open and ready for review, not a draft, for you to merge by hand or to change the repository's settings. thirdshift never reads GitHub's error text to decide this.
 - **Any other failure**: a [Failed ticket run](#failed-ticket-runs), as for a Ticket run without `merge`.
@@ -2858,6 +2875,16 @@ skipped. While the repository is at its [Command limit](#the-command-limit), a P
 
 A **User config** at `~/.thirdshift/config.toml` sets this machine's defaults for every Ticket run. It is optional: with no file, or one that says nothing about a setting, a Ticket run does only what its command asks for.
 
+To let particular GitHub logins request Self-merge with an issue's `merge`
+label, add them to the existing `[merge]` section, keyed by quoted
+`owner/repo`. Set it on every host that runs Pickup for that repository.
+Repositories with a missing or empty list ignore the label.
+
+```toml
+[merge]
+label_from = { "owner/repo" = ["maintainer-login"] }
+```
+
 After saving the User config and any entered Credentials, `thirdshift setup`
 checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
 `ffmpeg` on `PATH`, and an installed Playwright Chromium executable. It checks
@@ -3006,6 +3033,7 @@ launch_directories = []  # additional known Launch directories for API starts; c
 
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
+label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by "owner/repo"; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false
@@ -3636,7 +3664,7 @@ An Unready Ticket's checklist and Command log line also name its open blockers, 
 
 The **Spec review** session reviews the whole Spec branch against the Base branch and the Spec, captures unified `Before` (`refs/remotes/origin/<base>`) and `After` (`HEAD`) **Visual evidence** via `thirdshift-verify-ui` when the Spec modifies rendered UI files, and attaches them to the Spec PR via `gh pr edit --attach` (child Ticket runs run interactive UI verification locally in their **Worktree** without calling `gh` or uploading attachments for child Ticket PRs). Once it is marked ready, the Spec PR goes through the same step 6 as a Ticket run's pull request, with the Spec as the issue and the Spec branch as the Issue branch: the Base branch is merged in (never rebased), CI watched, and a conflict or red CI handed to a Repair, within the same budgets, with the same Check re-run after a CI-fix Repair that leaves the head unchanged. Inherited failures are told apart the same way everywhere: the Spec PR's against the Base branch, and a Ticket's against the Spec branch, its Base branch, with the cause shown on the Ticket's line of the checklist.
 
-Tickets always merge into the Spec branch, whatever the command or the User config says. `merge` (or `--merge`, or `merge.always = true` without `no-merge`) applies to the Spec PR alone: the Spec run ends with the Self-merge of the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. Without it, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
+Tickets always merge into the Spec branch, whatever the command or the User config says. A merge request applies to the Spec PR alone, whether it comes from `merge`, `--merge`, `merge.always = true` or the Spec issue's authorized `merge` label. `no-merge` leaves the Spec PR ready for review. On Self-merge, the Spec run merges the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. Without a merge request, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
 
 A Spec run takes every Ticket it can reach. A Ticket runs once it is open, has every blocker closed, and is not an **Unready Ticket**: an open Ticket labelled `ready-for-human`, `needs-info`, `wontfix` or `needs-triage`. An open Ticket with no triage label is taken. A Ticket with sub-issues of its own is never run either, and is reported as unready. A blocker outside the Spec counts once it is closed. The graph is read again from GitHub whenever a Ticket run ends, so removing a label, adding a Ticket or closing one by hand takes effect in the same Spec run.
 
@@ -4493,7 +4521,7 @@ PATH=/home/you/.local/bin:/home/you/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 
 For one Architect run a night instead of every few minutes, put the nightly line from [On a schedule](#on-a-schedule) in place of the frequent Architect run line: a repository needs one or the other, since both lines start Architect runs at different intervals. Adding a repository is adding its lines. Add the lines with `crontab -e` rather than by joining files, and end each with a newline: a line run together with the comment after it, such as `... 2>&1# Edit this file`, is a shell syntax error, so cron fires it but the pass never starts and nothing reaches its log.
 
-The command's flags and the User config decide what a pass does with the issue it takes, as for a hand-typed `thirdshift <Issue URL>`: with `merge.always` it merges the pull request, and without it the pull request is left for review. This is the cautious variant, whatever the User config says:
+Pickup uses the same Self-merge settings as a hand-typed `thirdshift <Issue URL>`. An authorized `merge` label on the issue can request Self-merge even with `merge.always = false`. To leave every pull request from a Pickup line ready for review, pass `no-merge`:
 
 ```
 */30 * * * * cd ~/repos/widgets && thirdshift pickup base main no-merge >> ~/.thirdshift/logs/cron.log 2>&1

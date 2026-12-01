@@ -570,6 +570,7 @@ fn completing_an_existing_file_replaces_it_atomically_keeps_permissions_and_then
     let original = "# my machine\n[logs]\ndir = '/var/log/ts' # custom\n\
                     waiting_line_minutes = 2 # waiting\n\
                     [merge]\nalways = true # merge\n\
+                    label_from = { 'Acme/Widgets' = ['maintainer'] } # merge-label approval\n\
                     [pickup]\nwait_minutes = 60 # time to attach Tickets\n";
     let path = scenario.user_config_is(original);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();

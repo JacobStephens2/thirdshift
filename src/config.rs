@@ -37,6 +37,8 @@ pub struct UserConfig {
     pub resources: crate::resources::Limits,
     /// `merge.always`: every Run is a Merge run unless told `no-merge`.
     pub merge_always: bool,
+    /// `merge.label_from`: logins allowed to request Self-merge per repository.
+    pub merge_label_from: BTreeMap<String, Vec<String>>,
     /// `base.fix`: every Run may start a Base fix unless told `no-base-fix`.
     pub base_fix: bool,
     /// `launch.pull`: every Run fast-forwards the Launch directory's
@@ -199,6 +201,7 @@ impl UserConfig {
             resources: crate::resources::Limits::default(),
             console: ConsoleSettings::default(),
             merge_always: false,
+            merge_label_from: BTreeMap::new(),
             base_fix: false,
             launch_pull: false,
             logs_dir: home.join(".thirdshift/logs"),
@@ -331,6 +334,9 @@ impl UserConfig {
             for (key, value) in settings {
                 match (section.as_str(), key.as_str(), value) {
                     ("merge", "always", Value::Boolean(always)) => config.merge_always = *always,
+                    ("merge", "label_from", value) => {
+                        config.merge_label_from = merge_label_logins(value, &file)?;
+                    }
                     ("triage", "allow_ready_for_agent", Value::Boolean(allow)) => {
                         config.triage_allow_ready_for_agent = *allow
                     }
@@ -552,6 +558,24 @@ fn repository_recipients(value: &Value, file: &str) -> Result<BTreeMap<String, S
         recipients.insert(repo, to.to_string());
     }
     Ok(recipients)
+}
+
+fn merge_label_logins(value: &Value, file: &str) -> Result<BTreeMap<String, Vec<String>>> {
+    let repositories: BTreeMap<String, Vec<String>> =
+        value.clone().try_into().with_context(|| {
+            format!("merge.label_from must map owner/repo keys to lists of logins in {file}")
+        })?;
+    let repositories = repository_keys(repositories, "merge.label_from")
+        .with_context(|| format!("invalid merge.label_from in {file}"))?;
+    for (repo, logins) in &repositories {
+        anyhow::ensure!(
+            logins
+                .iter()
+                .all(|login| !login.is_empty() && !login.contains(char::is_whitespace)),
+            "merge.label_from[{repo:?}] must contain GitHub logins in {file}"
+        );
+    }
+    Ok(repositories)
 }
 
 fn fix_thresholds(value: &Value, file: &str) -> Result<BTreeMap<String, u64>> {
@@ -1206,6 +1230,7 @@ pub const DEFAULTS: &str = r#"launch_directories = []  # additional known Launch
 
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
+label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by "owner/repo"; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false
@@ -1576,6 +1601,7 @@ mod tests {
             [
                 "launch_directories",
                 "merge.always",
+                "merge.label_from",
                 "base.fix",
                 "launch.pull",
                 "email.always",
@@ -2434,7 +2460,11 @@ mod tests {
         let rendered = document(text).render(Some(changes));
         assert!(
             without_launch_directories_default(&rendered)
-                .starts_with("# top\n[merge]\n# before\nalways = true    # merge\n# after\n"),
+                .starts_with("# top\n[merge]\n# before\nalways = true    # merge\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("\n# after\n\n[harness.codex]\n"),
             "{rendered}"
         );
         assert!(
@@ -2488,6 +2518,10 @@ mod tests {
             assert_eq!(config.email.from.as_deref(), Some("ts@example.com"));
             assert_eq!(config.harness.default, Some(Harness::Codex));
             let table: toml::Table = rendered.parse().unwrap();
+            assert_eq!(
+                table["merge"]["label_from"].as_table(),
+                Some(&toml::Table::new())
+            );
             assert_eq!(table["harness"]["codex"]["model"].as_str(), Some(""));
             assert_eq!(table["harness"]["codex"]["effort"].as_str(), Some(""));
             for harness in Harness::ALL.into_iter().filter(|h| *h != Harness::Codex) {
@@ -2516,7 +2550,10 @@ mod tests {
                 );
             } else if text.contains("harness = {") {
                 assert!(
-                    rendered.contains("merge = { always = true }\n"),
+                    rendered.lines().any(|line| {
+                        line.starts_with("merge = { always = true")
+                            && line.ends_with("label_from = {} }")
+                    }),
                     "{rendered}"
                 );
                 assert!(!rendered.contains("[harness]"), "{rendered}");

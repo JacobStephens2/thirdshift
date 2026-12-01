@@ -20,6 +20,7 @@ use crate::interrupt;
 use crate::issue::IssueUrl;
 use crate::launch::LaunchDirectory;
 use crate::logs::{self, Work};
+use crate::merge_label::MergeLabel;
 use crate::progress;
 #[cfg(test)]
 use crate::prompt;
@@ -103,6 +104,8 @@ impl Resolution {
 /// A Ticket run, or a Spec run, that completed without failure.
 pub struct Reached {
     pub resolution: Resolution,
+    /// The issue labelling that authorized a completed Self-merge.
+    pub(crate) merge_label: Option<Box<MergeLabel>>,
     /// The most recent session's log, if a session was started.
     pub log: Option<PathBuf>,
     /// In a Spec run, a line on each Ticket it landed; empty in a Run.
@@ -273,6 +276,8 @@ fn run(
         directory: &directory,
         issue,
         goal: asks.goal,
+        merge_label_from: &asks.merge_label_from,
+        merge_label: None,
         security_review: child_asks.security_review,
         child_asks: &child_asks,
         base_fix,
@@ -525,6 +530,8 @@ struct LaunchAndGitHub<'a> {
     directory: &'a LaunchDirectory,
     issue: &'a IssueUrl,
     goal: Goal,
+    merge_label_from: &'a [String],
+    merge_label: Option<MergeLabel>,
     /// Whether the Run runs its own Security review.
     security_review: bool,
     child_asks: &'a ChildAsks,
@@ -584,7 +591,12 @@ impl LaunchAndGitHub<'_> {
             child_asks: self.child_asks,
             issue: self.issue,
             base,
-            goal: self.goal,
+            goal: if self.merge_label.is_some() {
+                Goal::Merged
+            } else {
+                self.goal
+            },
+            merge_label: self.merge_label.clone(),
             base_fix: self.base_fix,
             logs: &self.logs,
             started: self.started,
@@ -633,6 +645,9 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn make_claim(&mut self) -> Result<()> {
+        let github = GitHub::new();
+        let merge_label = MergeLabel::before_claim(&github, self.issue, self.merge_label_from);
+        interrupt::check()?;
         self.claim = Some(claim::make(
             self.issue,
             self.directory.git(),
@@ -640,7 +655,14 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
                 .as_deref()
                 .expect("branch selected before Claim"),
         )?);
-        logs::issue_title(GitHub::new().issue_title(self.issue).ok());
+        match merge_label {
+            Ok(label) => self.merge_label = label,
+            Err(error) => progress::warn(
+                &error,
+                format_args!("could not check the merge label on #{}", self.issue.number),
+            ),
+        }
+        logs::issue_title(github.issue_title(self.issue).ok());
         Ok(())
     }
 
@@ -809,6 +831,7 @@ mod tests {
                 .into());
             }
             Ok(Reached {
+                merge_label: None,
                 resolution: Resolution::PullRequest {
                     url: PR_URL.to_string(),
                     goal: self.goal,
@@ -987,6 +1010,7 @@ mod tests {
     /// What a Run started by its command is asked, by default.
     fn asks() -> Asks {
         Asks {
+            merge_label_from: Vec::new(),
             delivery_limits: crate::delivery::Limits::default(),
             security_review_harness: None,
             security_review_default: None,

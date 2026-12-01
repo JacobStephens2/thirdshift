@@ -110,6 +110,7 @@ pub(super) fn run(
         issue: &repository,
         base,
         goal: asks.goal,
+        merge_label: None,
         base_fix: &mut repair_base,
         logs: &logs,
         started: Utc::now() - crate::run::STARTED_MARGIN,

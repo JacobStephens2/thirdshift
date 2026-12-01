@@ -117,6 +117,8 @@ pub(crate) struct PullRequest<A = GitHub> {
     spec_pr: Option<SpecPr>,
     /// An adopted head needs recorded agent review before Self-merge.
     merge_hold: Option<String>,
+    merge_label: Option<Box<crate::merge_label::MergeLabel>>,
+    merged_by_label: bool,
     require_unstacked_base: bool,
     adapter: A,
 }
@@ -148,6 +150,8 @@ impl<A: Adapter> PullRequest<A> {
             security_review_count: None,
             spec_pr: None,
             merge_hold: None,
+            merge_label: None,
+            merged_by_label: false,
             require_unstacked_base: false,
             adapter,
         }
@@ -170,6 +174,25 @@ impl<A: Adapter> PullRequest<A> {
 
     pub fn hold_self_merge(&mut self, reason: String) {
         self.merge_hold = Some(reason);
+    }
+
+    pub(crate) fn use_merge_label(&mut self, label: Option<crate::merge_label::MergeLabel>) {
+        self.merge_label = label.map(Box::new);
+    }
+
+    pub(crate) fn check_merge_label(&self) -> Result<()> {
+        if let Some(label) = &self.merge_label {
+            self.adapter.check_merge_label(&self.issue, label)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn take_merged_label(&mut self) -> Option<Box<crate::merge_label::MergeLabel>> {
+        if self.merged_by_label {
+            self.merge_label.take()
+        } else {
+            None
+        }
     }
 
     /// Review runs opt into checking this again immediately before each merge.
@@ -680,23 +703,35 @@ impl<A: Adapter> PullRequest<A> {
             .as_ref()
             .expect("gate captured identity")
             .number;
-        self.check_merge_policy(number)?;
+        let label_gated = self.merge_label.is_some();
+        if !label_gated {
+            self.check_merge_policy(number)?;
+        }
         let issue = self.issue.clone();
         // The request's transport retries after quota waits. Use another
         // handle so the gate can re-observe the captured PR before a retry.
         let mut transport = self.adapter.clone();
         let mut first_attempt = true;
         let error = match transport.merge(&issue, number, watched, &mut || {
-            let mut gate = || {
-                if !std::mem::take(&mut first_attempt) {
+            let mut gate = || -> Result<bool> {
+                self.check_merge_label()?;
+                // Label reads can wait or retry. Reobserve the PR and Base
+                // after them before sending the guarded merge request.
+                if label_gated || !std::mem::take(&mut first_attempt) {
                     self.ensure_ready_and_mergeable()?;
                     self.check_merge_policy(number)?;
                 }
-                base_current()
+                let current = base_current()?;
+                if current {
+                    // That reobservation is its own wait. A removal or an
+                    // untrusted edit during it still cancels the request.
+                    self.check_merge_label()?;
+                }
+                Ok(current)
             };
             gate().context(SelfMergeGate)
         }) {
-            Ok(true) => return Ok(MergeAttempt::Merged),
+            Ok(true) => return Ok(self.confirm_self_merge()),
             Ok(false) => return Ok(MergeAttempt::BaseMoved),
             Err(error) if error.is::<SelfMergeGate>() => return Err(error),
             Err(error) => error,
@@ -708,9 +743,17 @@ impl<A: Adapter> PullRequest<A> {
             && snapshot.pr.base == self.base
             && snapshot.head_commit == watched
         {
-            return Ok(MergeAttempt::Merged);
+            return Ok(self.confirm_self_merge());
         }
         Ok(MergeAttempt::Refused(error))
+    }
+
+    fn confirm_self_merge(&mut self) -> MergeAttempt {
+        if let Some(label) = &self.merge_label {
+            self.merged_by_label = true;
+            crate::progress::step(crate::merge_label::requested_by(&label.actor));
+        }
+        MergeAttempt::Merged
     }
 
     fn check_merge_policy(&mut self, number: u64) -> Result<()> {
@@ -901,6 +944,11 @@ pub(crate) trait Adapter: Clone {
         body: &str,
     ) -> Result<String>;
     fn review_blocks_merge(&mut self, issue: &IssueUrl, number: u64) -> bool;
+    fn check_merge_label(
+        &self,
+        issue: &IssueUrl,
+        label: &crate::merge_label::MergeLabel,
+    ) -> Result<()>;
     fn base_is_open_pr(&mut self, issue: &IssueUrl, base: &str) -> Result<bool>;
     fn merge(
         &mut self,
@@ -983,6 +1031,13 @@ impl Adapter for GitHub {
     }
     fn review_blocks_merge(&mut self, issue: &IssueUrl, number: u64) -> bool {
         GitHub::review_blocks_merge(self, issue, number)
+    }
+    fn check_merge_label(
+        &self,
+        issue: &IssueUrl,
+        label: &crate::merge_label::MergeLabel,
+    ) -> Result<()> {
+        label.check(self, issue)
     }
     fn base_is_open_pr(&mut self, issue: &IssueUrl, base: &str) -> Result<bool> {
         self.review_base_is_open_pr(issue, base)
@@ -1243,6 +1298,13 @@ mod tests {
         }
         fn review_blocks_merge(&mut self, _: &IssueUrl, _: u64) -> bool {
             false
+        }
+        fn check_merge_label(
+            &self,
+            _: &IssueUrl,
+            _: &crate::merge_label::MergeLabel,
+        ) -> Result<()> {
+            Ok(())
         }
         fn base_is_open_pr(&mut self, _: &IssueUrl, _: &str) -> Result<bool> {
             Ok(false)
