@@ -948,7 +948,10 @@ pub(super) fn run_issue_branch(
             pull_request: PullRequest::new(&issue, &branch, &base, GitHub::new()),
             reviews: Vec::new(),
             spec_tickets: None,
-            child_asks: ChildAsks::default(),
+            child_asks: ChildAsks {
+                sign_off_hold: config.sign_off_hold(&repo).cloned(),
+                ..ChildAsks::default()
+            },
             failure: None,
         };
         let result = execute_issue_steps(name, &prepared, &mut issue_run);
@@ -1002,15 +1005,24 @@ pub(super) fn run_issue_branch(
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
     drop(held);
-    logs::ended(outcome);
-    if let Ok(comment_url) = &result
+    if result.is_ok()
+        && let Some(delivered) = completed.last_delivery()
+        && let Some(hold) = delivered.sign_off_hold()
+    {
+        let line = crate::run_ending::sign_off_ready(delivered.url(), hold);
+        progress::step(&line);
+        logs::ended(&line);
+        logs::complete(Goal::ReadyForReview.outcome(), Some(&hold.to_string()));
+    } else if let Ok(comment_url) = &result
         && not_reproduced
     {
+        logs::ended(outcome);
         logs::complete(
             "bug not reproduced",
             Some(&format!("bug not reproduced: {comment_url}")),
         );
     } else {
+        logs::ended(outcome);
         logs::complete(
             outcome,
             cause.as_deref().or(completed.architecture_end.as_deref()),
@@ -1154,22 +1166,16 @@ pub(super) fn run_delivery(
             .map(|tickets| tickets.checklist.as_str()),
     );
     match published {
-        Ok(url) => {
+        Ok(resolution) => {
+            let url = resolution.url().to_owned();
             issue_run.delivered = true;
-            issue_run.merged = merge;
+            issue_run.merged = resolution.goal() == Some(Goal::Merged);
             prepared
                 .completed
                 .lock()
                 .expect("completed Runs")
                 .resolutions
-                .push(crate::run::Resolution::PullRequest {
-                    url: url.clone(),
-                    goal: if merge {
-                        Goal::Merged
-                    } else {
-                        Goal::ReadyForReview
-                    },
-                });
+                .push(resolution);
             let merge_result = if !merge_follows {
                 None
             } else if asked && forbid {

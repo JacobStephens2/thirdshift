@@ -53,6 +53,266 @@ const GREEN: &str =
 const RED: &str =
     r#"[{"name": "test", "conclusion": "failure", "url": "https://ci.example/test"}]"#;
 
+const SIGN_OFF_CONFIG: &str = r#"
+[delivery]
+sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }
+"#;
+const SIGN_OFF_LABEL: &str = "gh fake labels 1 '[\"Needs-Sign-Off\"]'\n";
+const SIGN_OFF_RED: &str = r#"[{"name":"Visual sign-off","conclusion":"failure"}]"#;
+
+#[test]
+fn sign_off_hold_ends_ready_for_review() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(SIGN_OFF_RED),
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert_eq!(state["prs"][0]["state"], "OPEN");
+    assert_eq!(state["prs"][0]["isDraft"], false);
+    assert!(scenario.issue_labels(7).is_empty());
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(rerun_requests(&scenario).is_empty());
+    assert!(!result.stderr.contains("Recovery"), "{}", result.stderr);
+    assert_eq!(scenario.origin_log("issue-7").unwrap().len(), 2);
+
+    let (log, notification) = support::resend::saved_notification(&scenario, "issue");
+    let details = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
+    for text in [
+        result.stderr,
+        std::fs::read_to_string(log).unwrap(),
+        notification,
+    ] {
+        assert!(text.contains(details), "{text}");
+        assert!(text.contains("ready for review"), "{text}");
+    }
+    let inbox = scenario.run(&["status"]);
+    assert_eq!(inbox.code, Some(0), "{}", inbox.stderr);
+    assert!(
+        inbox.stdout.contains("Ready for review"),
+        "{}",
+        inbox.stdout
+    );
+    assert!(inbox.stdout.contains(details), "{}", inbox.stdout);
+}
+
+#[test]
+fn sign_off_hold_requires_the_repository_entry_exact_check_and_pr_label() {
+    for (config, labels, checks) in [
+        (SIGN_OFF_CONFIG, "", SIGN_OFF_RED),
+        (
+            SIGN_OFF_CONFIG,
+            SIGN_OFF_LABEL,
+            r#"[{"name":"visual sign-off","conclusion":"failure"}]"#,
+        ),
+        (
+            SIGN_OFF_CONFIG
+                .replace("Acme/Widgets", "acme/other")
+                .as_str(),
+            SIGN_OFF_LABEL,
+            SIGN_OFF_RED,
+        ),
+    ] {
+        let scenario = Scenario::new();
+        scenario.user_config_is(config);
+        scenario.agent_does(&format!(
+            "{AGENT_OPENS_PR}{labels}{}",
+            checks_on_head(checks)
+        ));
+        scenario.agent_does_in_session(2, &format!("{}{}", commits_fix(1), checks_on_head(GREEN)));
+
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert_one_repair(&scenario, &result);
+        assert!(
+            !result.stderr.contains("waiting for Sign-off hold"),
+            "{}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
+fn sign_off_hold_waits_for_pending_checks_and_holds_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(
+            r#"[{"name":"Visual sign-off","conclusion":"failure"},
+            {"name":"test","conclusion":"success","pending_polls":3}]"#
+        ),
+    ));
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("1 still running out of 2 checks"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("holds the Self-merge"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(scenario.issue_labels(7).is_empty());
+}
+
+#[test]
+fn sign_off_hold_is_left_out_of_the_repair_and_check_re_run() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}{}",
+        checks_on_head(&format!(
+            "[{}, {}]",
+            actions_failure("Visual sign-off", 800, 1, RERUN_PASSES),
+            actions_failure("test", 900, 2, RERUN_PASSES),
+        )),
+        scoped_runs_on("HEAD", &[800, 900]),
+    ));
+    scenario.agent_does_in_session(2, "true\n");
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    let calls = scenario.claude_calls();
+    let prompt = calls[1]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Failed checks:\n- test:"), "{prompt}");
+    assert!(!prompt.contains("Visual sign-off"), "{prompt}");
+    assert_eq!(rerun_requests(&scenario), ["900"]);
+    assert!(
+        result.stderr.contains("waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn sign_off_hold_is_not_re_run_as_a_failed_job_in_the_same_workflow() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}{}",
+        checks_on_head(&format!(
+            "[{}, {}]",
+            actions_failure("Visual sign-off", 900, 1, RERUN_PASSES),
+            actions_failure("test", 900, 2, RERUN_PASSES),
+        )),
+        scoped_runs_on("HEAD", &[900]),
+    ));
+    scenario.agent_does_in_session(2, "true\n");
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    assert!(rerun_requests(&scenario).is_empty());
+    assert!(
+        scenario
+            .issue_labels(7)
+            .contains(&"agent-failed".to_owned())
+    );
+}
+
+#[test]
+fn sign_off_hold_is_rechecked_after_a_repair_on_the_same_head() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!("{AGENT_OPENS_PR}{}", checks_on_head(SIGN_OFF_RED)));
+    scenario.agent_does_in_session(2, SIGN_OFF_LABEL);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    assert!(rerun_requests(&scenario).is_empty());
+    assert!(
+        result.stderr.contains("waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn sign_off_hold_cannot_turn_a_disappearing_failure_into_ready() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!("{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}", checks_on_head(r#"[{"name":"Visual sign-off","conclusion":"failure"},{"name":"test","conclusion":"failure"}]"#)));
+    scenario.agent_does_in_session(2, &checks_on_head(SIGN_OFF_RED));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        !result
+            .stderr
+            .contains("is ready for review waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_missing_previous_failure_under_a_sign_off_config_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}",
+        checks_on_head(
+            r#"[{"name":"build","conclusion":"failure"},
+                {"name":"lint","conclusion":"success"}]"#
+        ),
+    ));
+    scenario.agent_does_in_session(
+        2,
+        &checks_on_head(r#"[{"name":"lint","conclusion":"success"}]"#),
+    );
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_same_named_result_from_another_check_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    let green = r#"{"name":"build","conclusion":"success","url":"https://github.com/acme/widgets/actions/runs/900/job/1"}"#;
+    let red = r#"{"name":"build","conclusion":"failure","url":"https://build.example/red"}"#;
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}{}",
+        checks_on_head(&format!("[{red},{green}]")),
+        scoped_runs_on("HEAD", &[900]),
+    ));
+    scenario.agent_does_in_session(2, &checks_on_head(&format!("[{green}]")));
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
 fn actions_jobs_on_head(conclusion: &str) -> String {
     format!(
         r#"

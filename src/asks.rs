@@ -40,6 +40,7 @@ pub struct Flags {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Asks {
     pub delivery_limits: crate::delivery::Limits,
+    pub sign_off_hold: Option<crate::config::SignOffHold>,
     /// Whether it is a Merge run.
     pub goal: Goal,
     /// What it is asked about its Run notification.
@@ -89,6 +90,7 @@ impl Asks {
         Asks {
             goal,
             delivery_limits: crate::delivery::Limits::default(),
+            sign_off_hold: config.sign_off_hold(&issue.repo()).cloned(),
             notification: flags.notification(config),
             tickets_at_once: flags.parallel.unwrap_or(config.spec_parallel),
             parallel_asked: flags.parallel.is_some(),
@@ -110,12 +112,13 @@ impl Asks {
     /// Run notification, leaves the Launch directory alone, and asks about a
     /// Base fix what it was given, running its sessions on the Harness,
     /// Model and Effort it was given. Neither its flags nor `config` decide
-    /// any of that: those are for what started it. As it runs no Tickets,
-    /// `config` says only how many it would run at once.
-    pub fn of_child_run(given: &Given, config: &UserConfig) -> Asks {
+    /// any of that: those are for what started it. The Sign-off hold is
+    /// read from this host's User config for the child's own repository.
+    pub fn of_child_run(issue: &IssueUrl, given: &Given, config: &UserConfig) -> Asks {
         Asks {
             goal: Goal::Merged,
             delivery_limits: given.asks.delivery_limits.clone(),
+            sign_off_hold: config.sign_off_hold(&issue.repo()).cloned(),
             notification: NotificationAsk::Skip,
             tickets_at_once: config.spec_parallel,
             parallel_asked: false,
@@ -325,6 +328,7 @@ mod tests {
             console: crate::config::ConsoleSettings::default(),
             merge_always: false,
             base_fix: false,
+            sign_off_holds: Default::default(),
             launch_pull: false,
             logs_dir: PathBuf::from("/home/me/.thirdshift/logs"),
             otlp_endpoint: None,
@@ -472,6 +476,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -496,6 +501,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -529,6 +535,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -560,6 +567,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -613,7 +621,7 @@ mod tests {
             for config in [no_settings(), every_setting()] {
                 let given = given(child.clone(), BaseFixAsk::Forbid);
 
-                let asks = Asks::of_child_run(&given, &config);
+                let asks = Asks::of_child_run(&issue(), &given, &config);
 
                 assert_eq!(asks.goal, Goal::Merged, "{child:?}");
                 assert_eq!(asks.notification, NotificationAsk::Skip, "{child:?}");
@@ -627,7 +635,7 @@ mod tests {
     #[test]
     fn a_child_run_runs_its_sessions_on_what_it_was_given_whatever_the_user_config_says() {
         for config in [no_settings(), every_setting()] {
-            let asks = Asks::of_child_run(&given(ticket(), BaseFixAsk::Forbid), &config);
+            let asks = Asks::of_child_run(&issue(), &given(ticket(), BaseFixAsk::Forbid), &config);
 
             assert_eq!(asks.harness, sonnet(None));
         }
@@ -640,7 +648,7 @@ mod tests {
         };
         for asked in [BaseFixAsk::Allow, offer] {
             for config in [no_settings(), every_setting()] {
-                let asks = Asks::of_child_run(&given(ticket(), asked.clone()), &config);
+                let asks = Asks::of_child_run(&issue(), &given(ticket(), asked.clone()), &config);
 
                 assert_eq!(asks.base_fix, asked);
             }
@@ -737,6 +745,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -759,6 +768,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -783,6 +793,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -805,6 +816,7 @@ mod tests {
             asks,
             Asks {
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,

@@ -449,6 +449,28 @@ test('Paused rows and Command details copy the saved resume command', async t =>
   }
 });
 
+test('A Sign-off hold names its check and label in Ready for review', async t => {
+  const path = join(home, '.thirdshift/logs/acme/widgets/commands/issue/1-fixture.command.json');
+  const original = await readFile(path, 'utf8');
+  const cause = 'Sign-off hold for "Visual sign-off" (label "needs-sign-off")';
+  const pullRequest = 'https://github.com/acme/widgets/pull/224';
+  try {
+    await replaceRecord(path, JSON.stringify({
+      ...JSON.parse(original), outcome: 'ready for review', pull_request: pullRequest, cause, tickets: [],
+    }));
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await pageFor(t, { viewport });
+      await page.goto(origin);
+      await folder(page, 'ready for review').click();
+      const row = page.locator('#inbox [data-group="ready for review"] li.command[data-state="Ready"]')
+        .filter({ has: page.locator('a[href="' + pullRequest + '"]') });
+      await row.getByText(cause, { exact: true }).waitFor();
+    }
+  } finally {
+    await replaceRecord(path, original);
+  }
+});
+
 test('Copy fix command works on ready Inbox rows and in Command details', async t => {
   const logs = join(home, '.thirdshift/logs');
   const path = join(logs, 'acme/widgets/commands/issue/1-fixture.command.json');

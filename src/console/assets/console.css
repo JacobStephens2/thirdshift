@@ -308,7 +308,8 @@ body:is(.mailbox, .archive-page).peek-open { max-width: 1600px; grid-template-co
 @media (scripting: enabled) {
   .one-line .command { position: relative; padding: 0; cursor: pointer; }
   .one-line .command > :not(.row-head) { display: none; }
-  .one-line .command[data-state="Paused"] > .cause { display: block; }
+  .one-line .command:is([data-state="Paused"], [data-state="Ready"]) > .cause { display: block; }
+  .one-line .command[data-state="Ready"] > .cause { margin: 0 10px 8px; }
   .one-line .command[data-state="Paused"] > .peek-cli { display: flex; }
   .one-line .command[data-state="Reservation"] > .now { display: block; white-space: normal; margin: 8px 10px; }
   .one-line .command[data-state="Reservation"] > .peek-cli { display: flex; flex-wrap: wrap; margin: 8px 10px; }

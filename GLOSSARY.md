@@ -47,6 +47,7 @@ _Avoid_: lock (a lock is per machine and ends with its process), assignment
 
 **Failure limit**:
 The number of open issues the factory failed on, labelled `agent-failed`, at which a **Pickup run** or a **Triage run** started as a **Pass** takes no more, set in the **User config**. thirdshift puts the label on in place of the **Claim** when a **Failed ticket run**, a **Failed spec run** or a failed **Custom process** on an issue leaves work on `origin`, or when a Triage run on an existing issue fails, whatever started it. A failed Triage run also leaves `ready-for-human`, which still waits for the Day shift. A held **Self-merge** that leaves its pull request ready gets none, and neither does a **Stop**, a **Paused Command**, a Spec run that is only waiting, or a Run that failed because the host ran out of disk space. The label comes off when the **Day shift** acts on the failure: by putting `ready-for-agent` back, by taking `agent-failed` off to take the issue over, or by closing it, which the **Sweep** clears; removing `ready-for-human` alone is not acknowledgement. The next Claim also takes it off. It keeps a broken **Base branch** or **Harness** from failing every **Ready issue** or `needs-triage` issue in turn. A pull request that is ready for review or merged never counts, so the factory keeps working while reviews wait.
+A **Sign-off hold** ends ready for review and adds nothing to the Failure limit.
 _Avoid_: Claim limit (former name), WIP limit, concurrency (it counts issues waiting on the **Day shift**, not Commands in flight)
 
 **Command limit**:
@@ -260,6 +261,8 @@ The step at the end of a **Ticket run** asked to merge in which thirdshift itsel
 **Repair loop**:
 The rounds a **Delivery** goes through until the pull request's head is mergeable with the **Base branch** and its CI is green or absent. Each round merges the Base branch in (and, in a **Ticket run** asked to merge, any **Foreign commits**), pushes, watches CI, and starts a **Repair** for a conflict or for the branch's own red checks. When the Base branch moved while green or absent CI ran, a Ticket run asked to merge goes round again to merge it in. A Delivery that leaves the pull request ready for review stops on that head if GitHub reports the pull request mergeable, and the move is not counted; otherwise it goes round again. Repairs and upstream moves have fixed budgets. A **Custom process** may set a lower Repair cap. It cannot set a higher one.
 
+A **Sign-off hold** can end the loop ready for review once the pull request is mergeable.
+
 **Repair**:
 A follow-up agent session a **Ticket run** starts after the pull request exists, or a **Spec run** starts on its **Spec PR** after the **Spec review**: to resolve a merge conflict with the **Base branch** or the **Issue branch** on `origin`, to fix failing CI checks, or, in a **Ticket run** asked to merge, to review and fix **Foreign commits**.
 
@@ -272,8 +275,16 @@ A **Self-merge** blocked by a required review, or a merge it tried that failed w
 **Declined CI fix**:
 A CI-fix **Repair** that found nothing on the branch to fix, for example because the failure is not the branch's but was not recognised as an **Inherited failure**, since the **Base branch** commit had no finished result for that check: once the Repair ends and the **Base branch** is merged in again, the head of the **Issue branch** is still the commit whose CI just failed. That head gets its one **Check re-run** for the **Delivery**; if its own checks are red again, or they cannot be re-run, the **Ticket run** is a **Failed ticket run** with the cause `CI red on <short sha> and the Repair found nothing to fix on the branch`, rather than spending its remaining Repairs. Own checks found red on that head in any later round, including after a refused **Self-merge**, fail with the same cause without another CI-fix Repair or Check re-run. Inherited-only failures keep their usual handling, and a different head may receive its own CI-fix Repair and Check re-run.
 
+A head whose only red check is a **Sign-off hold** ends ready for review, including when the hold label appeared during the Repair.
+
 **CI watch**:
 Observing CI on a full **Issue branch** head against its selected **Base branch** commit, including eligible **Abandoned job** re-runs and **Check re-runs**, with allowances remembered across one **Delivery**. CI watch reports CI outcomes or a **Declined CI fix** and starts neither **Repairs** nor **Base fixes**.
+
+**CI red**:
+Settled CI with a failing check. **CI watch** identifies which failures belong to the branch and which are **Inherited failures**. A **Sign-off hold** alongside other failures still leaves CI red, and its check is left out of the CI-fix **Repair** and **Check re-run**.
+
+**Sign-off hold**:
+A named check and hold label for a repository in the **User config**. When **CI watch** sees that check red, the open pull request carries the label on the watched head, and every other check has settled green, a **Ticket run** or **Spec run** ends ready for review. The **Claim** comes off and a requested **Self-merge** waits for the **Day shift**. The check and label appear in the **Inbox**, **Run notification** and **Command log**. Each machine that runs on the repository needs its own entry.
 
 **Check re-run**:
 The [one re-run](docs/guide.md#check-re-run-allowance) of a branch's own failed checks allowed per head commit within a **Delivery**, after a CI-fix **Repair** leaves that head unchanged and before a **Declined CI fix**. It gives a transient CI failure one chance to pass without another Repair. It is separate from the re-run of **Abandoned jobs**, which comes before any Repair.
@@ -382,6 +393,7 @@ Inbox, without adding to its count of active Commands.
 Ready for review shows one row per validated pull request across the visible
 **Commands**, including across the **Fleet**. A grouped pull request keeps its
 contributing Commands available individually.
+An ending at a **Sign-off hold** appears in Ready for review with its check and label.
 _Avoid_: dashboard, feed, queue
 
 **Needs you**:

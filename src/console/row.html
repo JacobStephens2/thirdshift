@@ -25,7 +25,7 @@
   {% if !row.harness.is_empty() %}<p class="harness">{{ row.harness }}</p>{% endif %}
   {% if !row.pull_request.is_empty() %}<p class="pr">{{ row.pull_request|linkify }}</p>{% endif %}
   {% match row.release_link %}{% when Some with (release) %}<p class="release"><a href="{{ release.url }}">Release v{{ release.version }}</a></p>{% when None %}{% endmatch %}
-  {% if row.count > 1 %}<p>{{ row.count }} Commands with this cause: {{ row.cause|linkify }}</p>{% else if !row.cause.is_empty() %}<p{% if row.state == "Paused" %} class="cause"{% endif %}>{{ row.cause|linkify }}</p>{% endif %}
+  {% if row.count > 1 %}<p>{{ row.count }} Commands with this cause: {{ row.cause|linkify }}</p>{% else if !row.cause.is_empty() %}<p{% if row.state == "Paused" || row.state == "Ready" %} class="cause"{% endif %}>{{ row.cause|linkify }}</p>{% endif %}
   {% if !row.left.is_empty() %}<p class="left">{{ row.left|readable }}</p>{% endif %}
   {% if !row.tickets.is_empty() %}<ul class="plan" aria-label="Tickets">{% for ticket in row.tickets %}<li>{{ ticket|linkify }}</li>{% endfor %}</ul>{% endif %}
   {% if row.release_command.is_none() %}<div class="row-actions"><p><a class="peek-link" href="{{ row.peek_url() }}">Details</a> · <a href="{{ row.log_url() }}">Full log</a></p></div>{% endif %}

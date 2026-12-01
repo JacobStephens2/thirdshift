@@ -112,6 +112,8 @@ running; Passes on other machines carry on.</p>
 </li>
 </ol>
 <p>CI watch quota exhaustion follows the <a href="#delivery-and-pull-request-identity">Command&#39;s Quota wait policy</a>: reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.</p>
+<p>A <strong>Sign-off hold</strong> leaves a mergeable Ticket or Spec PR ready for review when its only red check is the one named in the <a href="#user-config">User config</a> and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, takes off the Claim, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.</p>
+<p>With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.</p>
 <details class="fold"><summary><h3>Worktree ownership and cleanup</h3></summary>
 <div class="manual-content" id="worktree-ownership-and-cleanup">
 <p>A factory-owned checkout, on an <strong>Issue branch</strong> for a <strong>Ticket run</strong> or detached for an <strong>Architecture review</strong>.</p>
@@ -2817,6 +2819,7 @@ skipped. While the repository is at its <a href="#the-command-limit">Command lim
 <details class="fold"><summary><h3>User config</h3></summary>
 <div class="manual-content" id="user-config">
 <p>A <strong>User config</strong> at <code>~/.thirdshift/config.toml</code> sets this machine&#39;s defaults for every Ticket run. It is optional: with no file, or one that says nothing about a setting, a Ticket run does only what its command asks for.</p>
+<p>Configure one <strong>Sign-off hold</strong> per repository with <code>delivery.sign_off_hold</code>. Repository keys and label names match without regard to case. Check names match exactly. A blank check or label, or two keys for the same repository with different case, fails config validation before work starts. Add the entry on each machine that runs on the repository.</p>
 <p>After saving the User config and any entered Credentials, <code>thirdshift setup</code>
 checks the host tools for pull request <strong>Visual evidence</strong>: <code>gh &gt;= 2.103.2</code>,
 <code>ffmpeg</code> on <code>PATH</code>, and an installed Playwright Chromium executable. It checks
@@ -2842,6 +2845,7 @@ thirdshift config spec.parallel 6
 thirdshift config harness.codex.model gpt-6.1-sol --json
 thirdshift config console.hidden_sections &#39;[&quot;done&quot;, &quot;resolved&quot;]&#39;
 thirdshift config email.to_by_repo &#39;{ &quot;acme/widgets&quot; = &quot;team@example.com&quot; }&#39;
+thirdshift config delivery.sign_off_hold &#39;{ &quot;acme/widgets&quot; = { check = &quot;Visual sign-off&quot;, label = &quot;needs-sign-off&quot; } }&#39;
 </code></pre>
 <p>All three forms accept <code>--json</code>, before or after their arguments. The whole
 config returns <code>{&quot;version&quot;:1,&quot;settings&quot;:[...]}</code>; a read or write of one key
@@ -2882,6 +2886,9 @@ always = true   # every Ticket run Self-merges, without the merge word
 
 [base]
 fix = true      # every Ticket run may start a Base fix, without the base-fix word
+
+[delivery]
+sign_off_hold = { &quot;acme/widgets&quot; = { check = &quot;Visual sign-off&quot;, label = &quot;needs-sign-off&quot; } }
 
 [launch]
 pull = true     # every Ticket run first fast-forwards your checkout of the Base branch
