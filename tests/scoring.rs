@@ -14,6 +14,25 @@ mod grading;
 mod calibration;
 
 #[test]
+fn a_security_fix_issue_named_by_a_noncanonical_branch_stays_out_of_the_sample() {
+    let scenario = scenario();
+    scenario.issue_is(8, "CLOSED");
+    scenario.issue_labelled(8, &["security-fix"]);
+    let mut candidate = pr(1, "acme/widgets", "codex", "model", false);
+    candidate["headRefName"] = "issue-8-branch-typo".into();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([candidate]);
+    scenario.write_gh_state(&state);
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        saved_weeks(&scenario)[0]["sample"],
+        serde_json::json!([]),
+        "work whose branch names a security-fix issue must stay out of the sample"
+    );
+}
+
+#[test]
 fn a_base_fix_without_an_issue_does_not_stop_scoring_the_sample() {
     let scenario = scenario();
     let mut base_fix = pr(2312, "acme/widgets", "codex", "model", false);

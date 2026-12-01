@@ -169,6 +169,28 @@ impl GitHub {
                     if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
                         continue;
                     }
+                    // A noncanonical branch supplies no originating issue, but
+                    // exclusion keeps the wider reading: work whose branch
+                    // still names a security-fix issue stays out of the sample,
+                    // as it did before branch inference required the canonical
+                    // shape. An issue named only this way that cannot be read
+                    // keeps its candidate out rather than failing the run.
+                    if branch_issue.is_none()
+                        && let Some(issue) =
+                            loosely_named_issue(&pr.repository.name_with_owner, &pr.head_ref_name)
+                    {
+                        match self.scoring_branch_labels(&issue) {
+                            Ok(Some(labels)) if labels.has(SECURITY_FIX) => continue,
+                            Ok(_) => {}
+                            Err(error) => {
+                                progress::step(format_args!(
+                                    "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
+                                    pr.url, issue.url
+                                ));
+                                continue;
+                            }
+                        }
+                    }
                     if let Some(issue) = branch_issue {
                         match self.scoring_branch_labels(&issue)? {
                             Some(labels) if labels.has(SECURITY_FIX) => continue,
@@ -233,6 +255,17 @@ impl GitHub {
             Err(error) => Err(error),
         }
     }
+}
+
+/// The issue a branch names under the pre-canonical reading, for exclusion
+/// only: `issue-<n>` with any `-branch-` suffix. It never supplies an
+/// originating issue for inclusion or for a packet.
+fn loosely_named_issue(repository: &str, branch: &str) -> Option<IssueUrl> {
+    let number = branch.strip_prefix("issue-")?.split("-branch-").next()?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    IssueUrl::parse(&format!("https://github.com/{repository}/issues/{number}")).ok()
 }
 
 /// GitHub does not always supply closing links for a non-default Base branch.
