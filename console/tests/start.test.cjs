@@ -10,6 +10,27 @@ let fixture;
 before(async () => { fixture = await startFixture(); });
 after(async () => { await fixture?.close(); });
 
+test('Run now confirms and submits the exact Fix Pass threshold', async t => {
+  const cron = await startFixture();
+  t.after(() => cron.close());
+  const threshold = '18446744073709551615';
+  await writeFile(join(cron.home, 'crontab'),
+    `@daily cd '${cron.repo}' && thirdshift fix behind ${threshold} no-email\n`);
+  const page = await cron.page();
+  await page.route('**/api/v1/runs', route =>
+    route.fulfill({ json: { outcome: 'skipped', reason: 'no eligible pull request' } }));
+  await page.goto(`${cron.origin}/cronjobs`);
+  await page.getByRole('button', { name: 'Run now', exact: true }).click();
+  const confirmation = page.getByRole('dialog', { name: 'Confirm start', exact: true });
+  const exact = /"behind"\s*:\s*18446744073709551615\s*[,}]/;
+  assert.match(await confirmation.locator('pre').textContent(), exact);
+  const submitted = page.waitForRequest(request =>
+    request.method() === 'POST' && request.url().endsWith('/api/v1/runs'));
+  await confirmation.getByRole('button', { name: 'Start now', exact: true }).click();
+  assert.match((await submitted).postData(), exact);
+  await page.locator('[data-start-result]').filter({ hasText: 'Pass skipped: no eligible pull request' }).waitFor();
+});
+
 test('Release start requires admin, confirms an explicit version and preserves release options', async t => {
   const release = await startFixture({}, 'JacobStephens2/thirdshift');
   t.after(() => release.close());

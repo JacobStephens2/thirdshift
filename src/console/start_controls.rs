@@ -320,11 +320,11 @@ fn pass_choices<'a>(
                 let crate::fix::Target::Pass { base, author } = &fix.target else {
                     continue;
                 };
-                (
-                    json!({"command":"fix", "base":base, "author":author}),
-                    fix.flags.clone(),
-                    false,
-                )
+                let mut request = json!({"command":"fix", "base":base, "author":author});
+                if let Some(behind) = fix.behind {
+                    request["behind"] = json!(behind);
+                }
+                (request, fix.flags.clone(), false)
             }
             args::Command::Process(args::ProcessAction::Run(process))
                 if process.issue.is_none() && process.pull_request.is_none() =>

@@ -54,14 +54,16 @@ export function initStarts(refresh) {
   }
   update();
 
-  function review(request, harness, machine = '', machineName = machine) {
+  function review(request, harness, machine = '', machineName = machine, body = JSON.stringify(request)) {
     if (sending) return;
     update();
     if (!dialog) return;
-    pending = { request, machine };
+    pending = { body, machine };
     const releaseMode = request.command === 'release' && !request.version ? (request.bump ? ` --${request.bump}` : ' automatic minor or patch Pass') : '';
     dialog.querySelector('[data-start-description]').textContent = `${request.command ?? 'ticket'}${request.version ? ` ${request.version}` : releaseMode} on ${request.repository}${request.issue ? ` issue ${request.issue}` : ''}${request.pull_request ? ` pull request ${request.pull_request}` : ''}, ${harness ? `with Harness ${harness}` : 'using User config and CLI defaults'}${machineName ? ` on machine ${machineName}` : ''}.`;
-    dialog.querySelector('[data-start-summary]').textContent = JSON.stringify(request, null, 2);
+    // A server-supplied threshold may exceed JavaScript's exact integer range.
+    const largeThreshold = Number.isInteger(request.behind) && !Number.isSafeInteger(request.behind);
+    dialog.querySelector('[data-start-summary]').textContent = largeThreshold ? body : JSON.stringify(request, null, 2);
     dialog.showModal();
   }
   document.addEventListener('submit', event => {
@@ -93,8 +95,11 @@ export function initStarts(refresh) {
   // Delegation includes rows introduced or replaced by the Inbox's live morph.
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-start-request]');
-    if (button) review(JSON.parse(button.dataset.startRequest), button.dataset.startHarness,
-      button.dataset.startMachine ?? area?.dataset.machine, button.dataset.startMachineName);
+    if (button) {
+      const body = button.dataset.startRequest;
+      review(JSON.parse(body), button.dataset.startHarness,
+        button.dataset.startMachine ?? area?.dataset.machine, button.dataset.startMachineName, body);
+    }
     if (event.target.closest('[data-start-cancel]')) dialog.close();
   });
   document.addEventListener('close', event => {
@@ -103,7 +108,7 @@ export function initStarts(refresh) {
   document.addEventListener('click', async event => {
     if (!event.target.closest('[data-start-accept]')) return;
     if (!pending || sending) return;
-    const { request, machine } = pending;
+    const { body, machine } = pending;
     sending = true;
     for (const button of buttons()) button.disabled = true;
     accept.disabled = true;
@@ -112,7 +117,7 @@ export function initStarts(refresh) {
     try {
       const response = await fetch(machine ? `/fleet/runs?machine=${encodeURIComponent(machine)}` : '/api/v1/runs', {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': area.dataset.csrf },
-        body: JSON.stringify(request)
+        body
       });
       const value = await response.json();
       if (!response.ok) throw new Error(value.error ?? `Start failed (${response.status}).`);
