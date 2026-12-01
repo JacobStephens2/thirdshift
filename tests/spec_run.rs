@@ -489,6 +489,7 @@ fn a_spec_stops_before_starting_a_ticket_written_by_an_untrusted_account() {
     let scenario = linear_spec();
     let mut state = scenario.gh_state();
     state["author_associations"] = serde_json::json!({"21": "CONTRIBUTOR"});
+    state["issue_authors"] = serde_json::json!({"21": "outsider"});
     scenario.write_gh_state(&state);
 
     let result = scenario.run(&[&spec_url(&scenario)]);

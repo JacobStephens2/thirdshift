@@ -88,6 +88,7 @@ fn a_direct_run_warns_about_an_untrusted_author_and_still_delivers_its_pr() {
     scenario.agent_does(AGENT_COMMITS_AND_OPENS_PR);
     let mut state = scenario.gh_state();
     state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "outsider"});
     scenario.write_gh_state(&state);
 
     let result = scenario.run(&[&scenario.issue_url(7)]);

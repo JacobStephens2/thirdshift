@@ -2821,6 +2821,7 @@ fn an_untrusted_ready_issue_does_not_skip_the_architecture_review() {
     ready_issue(&scenario, 7, "Untrusted work", &[]);
     let mut state = scenario.gh_state();
     state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "outsider"});
     scenario.write_gh_state(&state);
     scenario.agent_does(AGENT_PUBLISHES_A_TICKET);
 
