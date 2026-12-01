@@ -1271,7 +1271,7 @@ allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issu
 read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
 
 [trust]
-authors = {}                     # Triage authors keyed by "owner/repo"
+authors = {}                     # Triage authors keyed by "owner/repo"; default empty
 author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default ["ready-for-human"]
 
 [security]
@@ -1596,6 +1596,8 @@ mod tests {
                 "harness.kimi.effort",
                 "triage.allow_ready_for_agent",
                 "triage.read_machine",
+                "trust.authors",
+                "trust.author_triage_roles",
                 "security.fix",
                 "security.close",
                 "security.review",
