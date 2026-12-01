@@ -151,8 +151,12 @@ impl GitHub {
                     }
                     // GitHub does not infer closing links for every non-default
                     // Base branch. A factory Issue branch still names its issue.
-                    if let Some(issue) =
-                        issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?
+                    let branch_issue =
+                        issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?;
+                    if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
+                        continue;
+                    }
+                    if let Some(issue) = branch_issue
                         && self.issue_labels(&issue)?.has(SECURITY_FIX)
                     {
                         continue;

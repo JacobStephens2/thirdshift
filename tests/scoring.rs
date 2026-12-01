@@ -14,6 +14,44 @@ mod grading;
 mod calibration;
 
 #[test]
+fn a_base_fix_without_an_issue_does_not_stop_scoring_the_sample() {
+    let scenario = scenario();
+    let mut base_fix = pr(2312, "acme/widgets", "codex", "model", false);
+    base_fix["title"] = "Fix CI on main: console-test".into();
+    base_fix["headRefName"] = "fix-main-3c6e094".into();
+    base_fix["body"] = "Built with codex · model · high <!-- thirdshift:built-with -->\n".into();
+    base_fix["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut ticket = pr(1, "acme/widgets", "codex", "model", false);
+    ticket["headRefName"] = "issue-7".into();
+    ticket["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([base_fix, ticket]);
+    scenario.write_gh_state(&state);
+
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        scenario
+            .gh_calls_of("api", "graphql")
+            .iter()
+            .filter(|call| call
+                .iter()
+                .any(|arg| arg.starts_with("query=query ScoringPacket(")))
+            .count(),
+        1,
+        "the issue-less pull request must leave the draw before packet construction"
+    );
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 1);
+    assert_eq!(
+        sample[0]["assessment"]["scores"].as_array().unwrap().len(),
+        5
+    );
+}
+
+#[test]
 fn packets_read_actions_jobs_when_check_runs_are_forbidden() {
     let scenario = scenario();
     let head = scenario
@@ -438,31 +476,62 @@ fn packets_are_blind_and_keep_the_issue_and_repository_at_merge() {
 }
 
 #[test]
-fn deleted_merge_time_revision_fails_without_advancing_the_window() {
+fn a_deleted_merge_time_revision_skips_the_pull_request_and_saves_the_rest() {
     let scenario = scenario();
-    let candidate = pr(1, "acme/widgets", "codex", "model", false);
+    let mut candidate = pr(1, "acme/widgets", "codex", "model", false);
+    candidate["closingIssuesReferences"]["nodes"][0]["url"] =
+        "https://github.com/acme/widgets/issues/8".into();
     let at = candidate["mergedAt"].as_str().unwrap();
     let mut state = scenario.gh_state();
-    state["scoring_prs"] = serde_json::json!([candidate.clone()]);
-    state["edits"] = serde_json::json!({"7": [
+    state["scoring_prs"] =
+        serde_json::json!([candidate, pr(2, "acme/widgets", "codex", "model", false)]);
+    state["edits"] = serde_json::json!({"8": [
         {"kind":"body", "at":"2020-01-01T00:00:00Z", "diff":"Obsolete request"},
         {"kind":"body", "at":at, "diff":null, "deletedAt":at}
     ]});
     scenario.write_gh_state(&state);
     let run = scenario.run(&["score"]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(
-        run.stderr.contains("revision was deleted"),
+        run.stderr
+            .lines()
+            .any(|line| line.contains("/pull/1:")
+                && line.contains("Scoring issue revision was deleted")),
         "{}",
         run.stderr
     );
-    assert!(weeks(&scenario).is_empty());
-    assert_eq!(
-        std::fs::read_dir(scenario.path("home/.thirdshift/evals/scoring"))
-            .unwrap()
-            .count(),
-        0
-    );
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 2);
+    assert!(sample[0]["assessment"].is_object());
+}
+
+#[test]
+fn a_failed_packet_fetch_does_not_publish_a_partial_checkout() {
+    let scenario = scenario();
+    let mut missing_merge = pr(1, "acme/widgets", "codex", "model", false);
+    missing_merge["mergeCommit"] = serde_json::json!({"oid": "a".repeat(40)});
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([
+        missing_merge,
+        pr(2, "acme/widgets", "codex", "model", false)
+    ]);
+    scenario.write_gh_state(&state);
+
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("/pull/1: git fetch"), "{}", run.stderr);
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 2);
+    assert!(sample[0]["assessment"].is_object());
+    let packets = scenario
+        .path("home/.thirdshift/evals/scoring")
+        .join(week["packets"].as_str().unwrap());
+    assert_eq!(std::fs::read_dir(&packets).unwrap().count(), 1);
+    assert!(packets.join("0/packet.json").is_file());
 }
 
 #[test]
