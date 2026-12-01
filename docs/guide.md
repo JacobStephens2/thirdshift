@@ -4532,9 +4532,11 @@ Add `--read-machine`, or name the repository in `read_machine` under `[triage]` 
 `thirdshift score` starts a Scoring run from any directory. It searches the
 configured GitHub owners for merged pull requests whose bodies contain the
 `<!-- thirdshift:built-with -->` marker, excluding work whose issue carries
-`security-fix`. Its first window looks back seven days; each later window starts
-at the previous saved window's end and ends at this Command's start. Boundaries
-are inclusive at the start and exclusive at the end, so work is sampled once.
+`security-fix` and pull requests without an originating issue. An Issue branch
+can identify the issue when GitHub supplies no closing link. The first window
+looks back seven days. Each later window starts at the previous saved window's
+end and ends at this Command's start. Boundaries are inclusive at the start and
+exclusive at the end, so work is sampled once.
 
 Configure the owners before the first run. Setup writes these defaults and
 preserves existing values; it does not ask Scoring questions:
@@ -4560,10 +4562,10 @@ issue title and body from its edit history at merge time, the merged diff, the
 pull request title and body, and CI check names and conclusions. Built-with and
 Claude Code's Generated-with lines are removed from this text for every Harness.
 The repository contains the merge commit's files with Git metadata and
-attribution lines removed, so
-neither commit messages nor later history reach the Grader. Unavailable
-historical issue text fails the Command rather than substituting a later
-revision.
+attribution lines removed, so neither commit messages nor later history reach
+the Grader. If Scoring cannot build a packet, including when historical issue
+text is unavailable, it logs the reason and skips that pull request. It grades
+the remaining packets.
 
 A model Grader scores each packet in the Experiment sandbox, with the repository
 read-only. It gives five independent pass/fail Scores with reasons: Correct,

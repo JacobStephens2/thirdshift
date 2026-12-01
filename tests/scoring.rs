@@ -14,6 +14,240 @@ mod grading;
 mod calibration;
 
 #[test]
+fn a_security_fix_issue_named_by_a_noncanonical_branch_stays_out_of_the_sample() {
+    let scenario = scenario();
+    scenario.issue_is(8, "CLOSED");
+    scenario.issue_labelled(8, &["security-fix"]);
+    let mut candidate = pr(1, "acme/widgets", "codex", "model", false);
+    candidate["headRefName"] = "issue-8-branch-typo".into();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([candidate]);
+    scenario.write_gh_state(&state);
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        saved_weeks(&scenario)[0]["sample"],
+        serde_json::json!([]),
+        "work whose branch names a security-fix issue must stay out of the sample"
+    );
+}
+
+#[test]
+fn a_base_fix_without_an_issue_does_not_stop_scoring_the_sample() {
+    let scenario = scenario();
+    let mut base_fix = pr(2312, "acme/widgets", "codex", "model", false);
+    base_fix["title"] = "Fix CI on main: console-test".into();
+    base_fix["headRefName"] = "fix-main-3c6e094".into();
+    base_fix["body"] = "Built with codex · model · high <!-- thirdshift:built-with -->\n".into();
+    base_fix["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut ticket = pr(1, "acme/widgets", "codex", "model", false);
+    ticket["headRefName"] = "issue-7".into();
+    ticket["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([base_fix, ticket]);
+    scenario.write_gh_state(&state);
+
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        scenario
+            .gh_calls_of("api", "graphql")
+            .iter()
+            .filter(|call| call
+                .iter()
+                .any(|arg| arg.starts_with("query=query ScoringPacket(")))
+            .count(),
+        1,
+        "the issue-less pull request must leave the draw before packet construction"
+    );
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 1);
+    assert_eq!(
+        sample[0]["assessment"]["scores"].as_array().unwrap().len(),
+        5
+    );
+}
+
+#[test]
+fn a_noncanonical_issue_branch_does_not_supply_an_originating_issue() {
+    let scenario = scenario();
+    scenario.issue_labelled(7, &[]);
+    let mut candidate = pr(1, "acme/widgets", "codex", "model", false);
+    candidate["headRefName"] = "issue-7-branch-typo".into();
+    candidate["body"] = "Built with codex · model · high <!-- thirdshift:built-with -->\n".into();
+    candidate["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([candidate]);
+    scenario.write_gh_state(&state);
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(saved_weeks(&scenario)[0]["sample"], serde_json::json!([]));
+}
+
+#[test]
+fn a_missing_branch_issue_does_not_stop_scoring_the_sample() {
+    let scenario = scenario();
+    let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+    orphan["headRefName"] = "issue-999".into();
+    orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] =
+        serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+    scenario.write_gh_state(&state);
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("skipping Scoring candidate https://github.com/acme/widgets/pull/1"),
+        "{}",
+        run.stderr
+    );
+    let week = saved_weeks(&scenario).remove(0);
+    let kept = week["sample"].as_array().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["number"], 2);
+    assert!(kept[0]["assessment"].is_object());
+}
+
+#[test]
+fn a_branch_without_an_issue_in_an_issues_disabled_repo_does_not_stop_scoring() {
+    let scenario = scenario();
+    let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+    orphan["headRefName"] = "issue-999".into();
+    orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] =
+        serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+    scenario.write_gh_state(&state);
+
+    let gh = scenario.path("bin/gh");
+    let delegate = scenario.path("delegate/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&gh, &delegate).unwrap();
+    support::write_executable(
+        &gh,
+        r#"#!/bin/sh
+if [ "$1 $2 $3" = 'issue view 999' ]; then
+    printf '%s\n' "the 'acme/widgets' repository has disabled issues" >&2
+    exit 1
+fi
+exec "$SCORING_GH_DELEGATE" "$@"
+"#,
+    );
+    let run = scenario.run_with_env(
+        &["score"],
+        &[("SCORING_GH_DELEGATE", delegate.to_str().unwrap())],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 2);
+    assert!(sample[0]["assessment"].is_object());
+}
+
+#[test]
+fn a_branch_number_that_belongs_to_a_pull_request_is_excluded_before_the_draw() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scenario = scenario();
+    let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+    orphan["headRefName"] = "issue-1".into();
+    orphan["body"] = "Built with codex · model · high <!-- thirdshift:built-with -->\n".into();
+    orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] =
+        serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+    scenario.write_gh_state(&state);
+
+    let gh = scenario.path("bin/gh");
+    std::fs::create_dir(scenario.path("bin/original")).unwrap();
+    std::fs::rename(&gh, scenario.path("bin/original/gh")).unwrap();
+    std::fs::write(&gh, r#"#!/bin/sh
+if [ "$1" = issue ] && [ "$2" = view ] && [ "$3" = 1 ]; then
+    case "$7" in
+        *url*) printf '%s\n' '{"labels":[],"url":"https://github.com/acme/widgets/pull/1"}' ;;
+        *) printf '%s\n' '{"labels":[]}' ;;
+    esac
+    exit 0
+fi
+if [ "$1" = api ] && [ "$2" = graphql ]; then
+    case "$*" in
+        *'query=query ScoringBody('*'number=1'*)
+            printf '%s\n' 'GraphQL: Could not resolve to an Issue with the number of 1. (repository.issue)' >&2
+            exit 1 ;;
+    esac
+fi
+exec "$(dirname "$0")/original/gh" "$@"
+"#).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        scenario
+            .gh_calls_of("api", "graphql")
+            .iter()
+            .filter(|call| call
+                .iter()
+                .any(|arg| arg.starts_with("query=query ScoringPacket(")))
+            .count(),
+        1,
+        "{}",
+        run.stderr
+    );
+    assert_eq!(saved_weeks(&scenario)[0]["sample"][0]["number"], 2);
+}
+
+#[test]
+fn an_issue_shaped_branch_requires_an_actual_issue() {
+    for lookup in ["disabled", "pull-request"] {
+        let scenario = scenario();
+        let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+        orphan["headRefName"] = "issue-999".into();
+        orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+        let mut state = scenario.gh_state();
+        state["scoring_prs"] =
+            serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+        scenario.write_gh_state(&state);
+
+        let gh = scenario.path("bin/gh");
+        let delegate = scenario.path("delegate/gh");
+        std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+        std::fs::rename(&gh, &delegate).unwrap();
+        support::write_executable(
+            &gh,
+            r#"#!/bin/sh
+if [ "$1 $2 $3" = 'issue view 999' ]; then
+    if [ "$SCORING_LOOKUP" = disabled ]; then
+        printf '%s\n' "the 'acme/widgets' repository has disabled issues" >&2
+        exit 1
+    fi
+    printf '%s\n' '{"labels":[]}'
+    exit 0
+fi
+exec "$SCORING_GH_DELEGATE" "$@"
+"#,
+        );
+        let run = scenario.run_with_env(
+            &["score"],
+            &[
+                ("SCORING_GH_DELEGATE", delegate.to_str().unwrap()),
+                ("SCORING_LOOKUP", lookup),
+            ],
+        );
+        assert_eq!(run.code, Some(0), "{lookup}: {}", run.stderr);
+        let week = saved_weeks(&scenario).remove(0);
+        let sample = week["sample"].as_array().unwrap();
+        assert_eq!(sample.len(), 1, "{lookup}: {sample:?}");
+        assert_eq!(sample[0]["number"], 2);
+        assert!(sample[0]["assessment"].is_object());
+    }
+}
+
+#[test]
 fn packets_read_actions_jobs_when_check_runs_are_forbidden() {
     let scenario = scenario();
     let head = scenario
@@ -438,31 +672,112 @@ fn packets_are_blind_and_keep_the_issue_and_repository_at_merge() {
 }
 
 #[test]
-fn deleted_merge_time_revision_fails_without_advancing_the_window() {
+fn a_deleted_merge_time_revision_skips_the_pull_request_and_saves_the_rest() {
     let scenario = scenario();
-    let candidate = pr(1, "acme/widgets", "codex", "model", false);
+    let mut candidate = pr(1, "acme/widgets", "codex", "model", false);
+    candidate["closingIssuesReferences"]["nodes"][0]["url"] =
+        "https://github.com/acme/widgets/issues/8".into();
     let at = candidate["mergedAt"].as_str().unwrap();
     let mut state = scenario.gh_state();
-    state["scoring_prs"] = serde_json::json!([candidate.clone()]);
-    state["edits"] = serde_json::json!({"7": [
+    state["scoring_prs"] =
+        serde_json::json!([candidate, pr(2, "acme/widgets", "codex", "model", false)]);
+    state["edits"] = serde_json::json!({"8": [
         {"kind":"body", "at":"2020-01-01T00:00:00Z", "diff":"Obsolete request"},
         {"kind":"body", "at":at, "diff":null, "deletedAt":at}
     ]});
     scenario.write_gh_state(&state);
     let run = scenario.run(&["score"]);
-    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
     assert!(
-        run.stderr.contains("revision was deleted"),
+        run.stderr
+            .lines()
+            .any(|line| line.contains("/pull/1:")
+                && line.contains("Scoring issue revision was deleted")),
         "{}",
         run.stderr
     );
-    assert!(weeks(&scenario).is_empty());
-    assert_eq!(
-        std::fs::read_dir(scenario.path("home/.thirdshift/evals/scoring"))
-            .unwrap()
-            .count(),
-        0
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 2);
+    assert!(sample[0]["assessment"].is_object());
+}
+
+#[test]
+fn a_failed_packet_fetch_does_not_publish_a_partial_checkout() {
+    let scenario = scenario();
+    let mut missing_merge = pr(1, "acme/widgets", "codex", "model", false);
+    missing_merge["mergeCommit"] = serde_json::json!({"oid": "a".repeat(40)});
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([
+        missing_merge,
+        pr(2, "acme/widgets", "codex", "model", false)
+    ]);
+    scenario.write_gh_state(&state);
+
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(run.stderr.contains("/pull/1: git fetch"), "{}", run.stderr);
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 2);
+    assert!(sample[0]["assessment"].is_object());
+    let packets = scenario
+        .path("home/.thirdshift/evals/scoring")
+        .join(week["packets"].as_str().unwrap());
+    assert_eq!(std::fs::read_dir(&packets).unwrap().count(), 1);
+    assert!(packets.join("0/packet.json").is_file());
+}
+
+#[test]
+fn a_packet_cleanup_failure_does_not_stop_scoring_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([
+        pr(1, "acme/widgets", "codex", "model", false),
+        pr(2, "acme/widgets", "codex", "model", false)
+    ]);
+    scenario.write_gh_state(&state);
+
+    let template = scenario.path("git-template");
+    let hook = template.join("hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        r#"#!/bin/sh
+[ -e "$FAILED_CHECKOUT" ] && exit 0
+printf '%s\n' "$PWD" > "$FAILED_CHECKOUT"
+chmod 555 .
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let failed_checkout = scenario.path("failed-checkout-path");
+    let run = scenario.run_with_env(
+        &["score"],
+        &[
+            ("GIT_TEMPLATE_DIR", template.to_str().unwrap()),
+            ("FAILED_CHECKOUT", failed_checkout.to_str().unwrap()),
+        ],
     );
+    let path = std::fs::read_to_string(failed_checkout).unwrap();
+    let path = std::path::Path::new(path.trim_end());
+    if path.exists() {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let week = saved_weeks(&scenario).remove(0);
+    let kept = week["sample"].as_array().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0]["assessment"].is_object());
+    let packets = scenario
+        .path("home/.thirdshift/evals/scoring")
+        .join(week["packets"].as_str().unwrap());
+    assert_eq!(std::fs::read_dir(&packets).unwrap().count(), 1);
 }
 
 #[test]

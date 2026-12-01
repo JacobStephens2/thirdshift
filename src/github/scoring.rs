@@ -3,8 +3,11 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 
-use super::GitHub;
-use crate::issue::IssueUrl;
+use super::{GitHub, check_read::ReadFailure, named};
+use crate::branch::issue_of_branch;
+use crate::issue::{IssueUrl, Repo};
+use crate::labels::Labels;
+use crate::progress;
 use crate::scoring::PullRequest;
 use crate::security::fixing::SECURITY_FIX;
 
@@ -62,6 +65,16 @@ const SEARCH: &str = r#"query ScoringPullRequests($search: String!, $after: Stri
         nodes { url labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
       }
     } }
+  }
+}"#;
+
+const BRANCH_LABELS: &str = r#"query ScoringBranchIssue($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $number) {
+      labels(first: 100, after: $after) {
+        nodes { name } pageInfo { hasNextPage endCursor }
+      }
+    }
   }
 }"#;
 
@@ -151,11 +164,45 @@ impl GitHub {
                     }
                     // GitHub does not infer closing links for every non-default
                     // Base branch. A factory Issue branch still names its issue.
-                    if let Some(issue) =
-                        issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?
-                        && self.issue_labels(&issue)?.has(SECURITY_FIX)
-                    {
+                    let branch_issue =
+                        issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?;
+                    if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
                         continue;
+                    }
+                    // A noncanonical branch supplies no originating issue, but
+                    // exclusion keeps the wider reading: work whose branch
+                    // still names a security-fix issue stays out of the sample,
+                    // as it did before branch inference required the canonical
+                    // shape. An issue named only this way that cannot be read
+                    // keeps its candidate out rather than failing the run.
+                    if branch_issue.is_none()
+                        && let Some(issue) =
+                            loosely_named_issue(&pr.repository.name_with_owner, &pr.head_ref_name)
+                    {
+                        match self.scoring_branch_labels(&issue) {
+                            Ok(Some(labels)) if labels.has(SECURITY_FIX) => continue,
+                            Ok(_) => {}
+                            Err(error) => {
+                                progress::step(format_args!(
+                                    "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
+                                    pr.url, issue.url
+                                ));
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(issue) = branch_issue {
+                        match self.scoring_branch_labels(&issue)? {
+                            Some(labels) if labels.has(SECURITY_FIX) => continue,
+                            Some(_) => {}
+                            None => {
+                                progress::step(format_args!(
+                                    "skipping Scoring candidate {}: no originating issue at {}",
+                                    pr.url, issue.url
+                                ));
+                                continue;
+                            }
+                        }
                     }
                     if let Some(pr) = PullRequest::from_body(
                         pr.repository.name_with_owner,
@@ -184,14 +231,54 @@ impl GitHub {
         }
         Ok(prs)
     }
+
+    fn scoring_branch_labels(&self, issue: &IssueUrl) -> Result<Option<Labels>> {
+        // GitHub CLI's `issue view` can also resolve a pull request number.
+        let missing = format!(
+            "gh: Could not resolve to an Issue with the number of {}.",
+            issue.number
+        );
+        match self.paged_nodes(
+            issue,
+            BRANCH_LABELS,
+            "labels",
+            "Scoring branch issue labels",
+        ) {
+            Ok((_, labels)) => Ok(Some(named(&labels))),
+            Err(error)
+                if error
+                    .downcast_ref::<ReadFailure>()
+                    .is_some_and(|failure| failure.stderr == missing) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+/// The issue a branch names under the pre-canonical reading, for exclusion
+/// only: `issue-<n>` with any `-branch-` suffix. It never supplies an
+/// originating issue for inclusion or for a packet.
+fn loosely_named_issue(repository: &str, branch: &str) -> Option<IssueUrl> {
+    let number = branch.strip_prefix("issue-")?.split("-branch-").next()?;
+    if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    IssueUrl::parse(&format!("https://github.com/{repository}/issues/{number}")).ok()
 }
 
 /// GitHub does not always supply closing links for a non-default Base branch.
 fn issue_branch(repository: &str, branch: &str) -> Result<Option<IssueUrl>> {
-    branch
-        .strip_prefix("issue-")
-        .and_then(|name| name.split("-branch-").next())
-        .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        .map(|number| IssueUrl::parse(&format!("https://github.com/{repository}/issues/{number}")))
-        .transpose()
+    let (owner, name) = repository
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .with_context(|| format!("invalid Scoring repository: {repository}"))?;
+    Ok(issue_of_branch(
+        &Repo {
+            owner: owner.into(),
+            name: name.into(),
+        },
+        branch,
+    ))
 }
