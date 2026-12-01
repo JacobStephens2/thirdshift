@@ -1,5 +1,6 @@
 //! Own checked synchronization, preservation and disposal of the acquired instance.
 
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
 
-use super::acquisition::registrations;
+use super::acquisition::{Registration, registrations};
 use super::{Merge, OriginCommit, PendingMerge, local_head, lock_launch};
 use crate::git::Git;
 use crate::host;
@@ -17,9 +18,9 @@ use crate::progress;
 
 #[path = "review_recovery.rs"]
 mod review_recovery;
-pub(super) use review_recovery::pull_request_conflict;
+pub(super) use review_recovery::conflict_fingerprint;
 pub(super) use review_recovery::{Publication, recover as recover_review};
-pub(super) use review_recovery::{clean_retained, restart_retained, retained_pull_request};
+pub(super) use review_recovery::{RetainedReview, restart_retained};
 
 const OPERATION_MARKERS: [&str; 6] = [
     "MERGE_HEAD",
@@ -41,8 +42,14 @@ pub(super) struct Checkout {
 impl Checkout {
     /// Called while acquisition recovery is armed and its lock is held.
     pub(super) fn capture(launch: &Git, path: &Path, branch: Option<&str>) -> Result<Self> {
+        let owner = Self::pin(launch, path, branch)?;
+        owner.inspect(launch)?;
+        Ok(owner)
+    }
+
+    fn pin(launch: &Git, path: &Path, branch: Option<&str>) -> Result<Self> {
         let git = Git::new(path).completion();
-        let owner = Self {
+        Ok(Self {
             root: Directory::open(path.to_path_buf())?,
             admin: Directory::open(PathBuf::from(
                 git.run(&["rev-parse", "--absolute-git-dir"])?,
@@ -50,9 +57,7 @@ impl Checkout {
             common: Directory::open(launch.common_dir()?.canonicalize()?)?,
             branch: branch.map(str::to_string),
             preserve_local_branch: false,
-        };
-        owner.inspect(launch)?;
-        Ok(owner)
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -331,13 +336,41 @@ impl Checkout {
     }
 
     pub(super) fn inspect(&self, launch: &Git) -> Result<String> {
+        self.inspect_current(launch, false)
+    }
+
+    fn inspect_for_retained_review(&self, launch: &Git) -> Result<String> {
+        self.inspect_current(launch, true)
+    }
+
+    fn inspect_current(&self, launch: &Git, require_sole_checkout: bool) -> Result<String> {
+        self.inspect_with(
+            launch,
+            || {
+                let mut entries = registrations(launch)?;
+                let index = entries
+                    .iter()
+                    .position(|entry| entry.path == self.root.path)
+                    .context("original checkout registration is missing")?;
+                if require_sole_checkout {
+                    entries[index].require_sole_checkout(&entries)?;
+                }
+                Ok(entries.swap_remove(index))
+            },
+            |branch| local_head(launch, branch),
+        )
+    }
+
+    fn inspect_with<Entry: Borrow<Registration>, Head: AsRef<str>>(
+        &self,
+        launch: &Git,
+        registration: impl FnOnce() -> Result<Entry>,
+        local: impl FnOnce(&str) -> Result<Option<Head>>,
+    ) -> Result<String> {
         self.verify_directory_identity()?;
         self.verify_repository(launch)?;
-        let entries = registrations(launch)?;
-        let entry = entries
-            .iter()
-            .find(|entry| entry.path == self.root.path)
-            .context("original checkout registration is missing")?;
+        let entry = registration()?;
+        let entry = entry.borrow();
         if entry.locked {
             bail!("checkout registration is locked");
         }
@@ -381,7 +414,7 @@ impl Checkout {
             bail!("checkout and registration ownership evidence is inconsistent");
         }
         if let Some(branch) = &self.branch
-            && local_head(launch, branch)?.as_deref() != Some(&head)
+            && local(branch)?.as_ref().map(AsRef::as_ref) != Some(head.as_str())
         {
             bail!("attached Issue ref does not match checkout HEAD");
         }
@@ -389,6 +422,18 @@ impl Checkout {
         self.verify_repository(launch)?;
         self.verify_directory_identity()?;
         Ok(head)
+    }
+
+    fn ensure_registration_unlocked(&self) -> Result<()> {
+        if self.admin.path == self.common.path {
+            return Ok(());
+        }
+        let lock = self.admin.path.join("locked");
+        match fs::symlink_metadata(&lock) {
+            Ok(_) => bail!("checkout registration is locked"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("cannot inspect {}", lock.display())),
+        }
     }
 
     pub(super) fn verify_removed(
