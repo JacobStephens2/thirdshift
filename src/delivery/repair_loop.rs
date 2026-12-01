@@ -89,7 +89,9 @@ pub(super) trait Outside {
     /// Base branch. Mergeability it has not worked out in time is not.
     fn pr_mergeable(&mut self) -> Result<bool>;
     /// Fail unless the pull request is open, ready for review and mergeable.
-    fn ensure_pr_ready_and_mergeable(&mut self) -> Result<String>;
+    fn ensure_pr_ready_and_mergeable(&mut self) -> Result<()>;
+    /// Confirm the watched head is ready, mergeable and still labelled.
+    fn sign_off_is_ready(&mut self, head: &str, label: &str) -> Result<bool>;
     /// Merge the pull request at `head`.
     fn merge(&mut self, watched: &WatchedHead) -> Result<MergeAttempt>;
     /// A reason to hold Self-merge, checked on the head about to be merged.
@@ -132,21 +134,16 @@ pub(super) fn take_to_goal(
     let mut watched = repair_loop.rounds()?;
     loop {
         let outside = &mut *repair_loop.outside;
-        let held = matches!(watched.ci, WatchedCi::SignOffHold(_));
-        outside.stage(if goal == Goal::Merged && !held {
-            Stage::SelfMerge
-        } else {
-            Stage::PullRequestReadiness
-        });
-        let ready_head = outside.ensure_pr_ready_and_mergeable()?;
-        if outside.interrupt_requested() {
-            bail!("interrupted");
-        }
         if let WatchedCi::SignOffHold(hold) = watched.ci {
-            if ready_head != watched.commit {
+            outside.stage(Stage::PullRequestReadiness);
+            let ready = outside.sign_off_is_ready(&watched.commit, &hold.label)?;
+            if outside.interrupt_requested() {
+                bail!("interrupted");
+            }
+            if !ready {
                 repair_loop
                     .budgets
-                    .count_upstream_move("Issue branch on origin")?;
+                    .count_upstream_move("Sign-off hold readiness")?;
                 watched = repair_loop.rounds()?;
                 continue;
             }
@@ -154,6 +151,15 @@ pub(super) fn take_to_goal(
                 outside.progress(format!("{hold} holds the Self-merge"));
             }
             return Ok(Some(hold));
+        }
+        outside.stage(if goal == Goal::Merged {
+            Stage::SelfMerge
+        } else {
+            Stage::PullRequestReadiness
+        });
+        outside.ensure_pr_ready_and_mergeable()?;
+        if outside.interrupt_requested() {
+            bail!("interrupted");
         }
         if goal == Goal::ReadyForReview {
             return Ok(None);
@@ -799,9 +805,13 @@ mod tests {
             Ok(self.script.mergeable.pop_front().unwrap_or(true))
         }
 
-        fn ensure_pr_ready_and_mergeable(&mut self) -> Result<String> {
+        fn ensure_pr_ready_and_mergeable(&mut self) -> Result<()> {
             self.did.push(Did::CheckPr);
-            Ok(String::new())
+            Ok(())
+        }
+
+        fn sign_off_is_ready(&mut self, _: &str, _: &str) -> Result<bool> {
+            panic!("no Sign-off hold was configured")
         }
 
         fn merge(&mut self, watched: &WatchedHead) -> Result<MergeAttempt> {

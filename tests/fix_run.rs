@@ -22,6 +22,35 @@ fn recorded_review(scenario: &Scenario, branch: &str) {
 }
 
 #[test]
+fn fix_does_not_create_a_sign_off_hold_with_its_reservation_label() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[delivery]\nsign_off_hold = { 'acme/widgets' = { check = 'Visual sign-off', label = 'In-Progress' } }\n");
+    scenario.origin_has_branch("colleague", "main", &["Feature"]);
+    let url = scenario.github_has_pr("colleague", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "colleague"]);
+    let mut state = scenario.gh_state();
+    state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"failure"}]);
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["fix", &url]);
+
+    assert!(
+        !result.stderr.contains("waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("cannot use the factory reservation label"),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.gh_calls().is_empty());
+}
+
+#[test]
 fn explicit_fix_waits_for_sign_off_ready_for_review() {
     for reads in [
         json!({}),

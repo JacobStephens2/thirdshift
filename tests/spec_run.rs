@@ -1162,10 +1162,9 @@ sign_off_hold = { "acme/widgets" = { check = "test", label = "needs-sign-off" } 
 }
 
 #[test]
-fn a_held_child_ticket_does_not_count_as_landed_or_fail_the_spec() {
+fn a_spec_child_ticket_still_repairs_red_ci_with_the_sign_off_label() {
     let scenario = linear_spec();
     scenario.user_config_is("[delivery]\nsign_off_hold = { 'acme/widgets' = { check = 'test', label = 'needs-sign-off' } }\n");
-    scenario.issue_labelled(SPEC, &["ready-for-agent"]);
     scenario.agent_does_for(
         21,
         &format!(
@@ -1174,16 +1173,14 @@ fn a_held_child_ticket_does_not_count_as_landed_or_fail_the_spec() {
             checks_on_head(RED)
         ),
     );
-    let result = scenario.run(&[&spec_url(&scenario)]);
-    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
-    assert!(!result.stderr.contains("#21 landed"), "{}", result.stderr);
-    assert!(
-        !scenario
-            .issue_labels(SPEC)
-            .contains(&"agent-failed".to_owned()),
-        "{}",
-        result.stderr
+    scenario.agent_does_for_in_session(
+        21,
+        2,
+        &format!("{}{}", commits_fix(1), checks_on_head(GREEN)),
     );
+    let result = scenario.run(&[&spec_url(&scenario)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "MERGED");
 }
 
 #[test]

@@ -60,6 +60,115 @@ sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "needs-s
 const SIGN_OFF_LABEL: &str = "gh fake labels 1 '[\"Needs-Sign-Off\"]'\n";
 const SIGN_OFF_RED: &str = r#"[{"name":"Visual sign-off","conclusion":"failure"}]"#;
 
+fn install_sign_off_gh_wrapper(scenario: &Scenario, body: &str) {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let wrapper = scenario.path("bin/gh");
+    let delegate = scenario.path("bin/delegate");
+    fs::create_dir(&delegate).unwrap();
+    fs::rename(&wrapper, delegate.join("gh")).unwrap();
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/bash\nset -eu\ndelegate=\"$(dirname \"$0\")/delegate/gh\"\n{body}\nexec \"$delegate\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_held_check_disappearing_during_rerun_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    install_sign_off_gh_wrapper(
+        &scenario,
+        r#"
+if [[ "${1-} ${2-} ${3-}" == "run rerun 900" ]]; then
+    "$delegate" "$@"
+    head="$(git --git-dir="${FAKE_GH_STATE%/*}/origin.git" rev-parse refs/heads/issue-7)"
+    "$delegate" fake statuses "$head" '[]'
+    exit 0
+fi
+"#,
+    );
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}{}\
+         gh fake statuses \"$(git rev-parse HEAD)\" \
+         '[{{\"context\":\"Visual sign-off\",\"state\":\"failure\"}}]'\n",
+        checks_on_head(&format!(
+            "[{}]",
+            actions_failure("test", 900, 1, RERUN_PASSES)
+        )),
+        scoped_runs_on("HEAD", &[900]),
+    ));
+    scenario.agent_does_in_session(2, "true\n");
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+    assert_one_repair(&scenario, &result);
+    assert_eq!(rerun_requests(&scenario), ["900"]);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn removing_the_sign_off_label_before_final_readiness_restores_ci_repair() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    install_sign_off_gh_wrapper(
+        &scenario,
+        r#"
+if [[ "${1-} ${2-}" == "pr view" && "$*" == *",headRefOid,isCrossRepository"* ]]; then
+    marker="${FAKE_GH_STATE}.sign-off-observed"
+    if [[ -f "$marker" && ! -f "$marker.removed" ]]; then
+        "$delegate" fake labels 1 '[]'
+        : > "$marker.removed"
+    elif [[ " $* " == *",headRefOid,isCrossRepository,labels "* ]]; then
+        : > "$marker"
+    fi
+fi
+"#,
+    );
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(SIGN_OFF_RED),
+    ));
+    scenario.agent_does_in_session(2, &format!("{}{}", commits_fix(1), checks_on_head(GREEN)));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    assert!(
+        !result.stderr.contains("waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_disappearing_sign_off_check_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(r#"[{"name":"Visual sign-off","conclusion":"failure"},{"name":"test","conclusion":"failure","url":"https://ci.example/test"}]"#),
+    ));
+    scenario.agent_does_in_session(2, &checks_on_head(GREEN));
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
 #[test]
 fn sign_off_hold_ends_ready_for_review() {
     let scenario = Scenario::new();

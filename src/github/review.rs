@@ -1,14 +1,12 @@
 //! Pull request eligibility and the evidence handed to a Review session.
 
-use std::time::Instant;
-
 use anyhow::{Context, Result, ensure};
 
 use super::{GitHub, Mergeable, PrSnapshot, PrState};
 use crate::ci;
 use crate::config::SignOffHold;
 use crate::issue::IssueUrl;
-use crate::poll;
+use crate::pull_request::settled_sign_off_snapshot;
 use crate::review::PullRequestUrl;
 use crate::trust::trusted_association;
 
@@ -119,18 +117,13 @@ impl GitHub {
             {
                 // Confirm the label after reading CI, on the same head. A
                 // conflict still needs Repair, so let GitHub settle Unknown.
-                let deadline = Instant::now() + poll::grace_period();
-                loop {
-                    let Some(current) = observe(Some(hold.label.as_str()))? else {
-                        return Ok(None);
-                    };
-                    if current.mergeable == Mergeable::No || !current.has_required_label {
-                        break;
-                    }
-                    if current.mergeable == Mergeable::Yes || Instant::now() >= deadline {
-                        return Ok(None);
-                    }
-                    poll::pause()?;
+                let current = settled_sign_off_snapshot(&snapshot.head_commit, || {
+                    observe(Some(hold.label.as_str()))
+                })?;
+                if current.is_none_or(|current| {
+                    current.has_required_label && current.mergeable != Mergeable::No
+                }) {
+                    return Ok(None);
                 }
             }
         }

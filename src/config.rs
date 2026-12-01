@@ -562,6 +562,11 @@ fn sign_off_holds(value: &Value) -> Result<BTreeMap<String, SignOffHold>> {
             !hold.check.trim().is_empty() && !hold.label.trim().is_empty(),
             "{SETTING}[{repo:?}] requires a nonblank check and label"
         );
+        anyhow::ensure!(
+            !crate::claim::IN_PROGRESS.is_named(&hold.label),
+            "{SETTING}[{repo:?}] cannot use the factory reservation label {label:?}",
+            label = crate::claim::IN_PROGRESS.name(),
+        );
     }
     Ok(holds)
 }

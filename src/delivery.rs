@@ -50,7 +50,7 @@ use crate::ci::{self, Ci, FailedChecks};
 use crate::config::SignOffHold;
 use crate::failed_run::{FailedRun, interrupted_or, is_hold};
 use crate::git::Git;
-use crate::github::GitHub;
+use crate::github::{GitHub, Mergeable};
 use crate::harness::Choice;
 use crate::interrupt;
 use crate::issue::IssueUrl;
@@ -1415,10 +1415,10 @@ impl InWorktree<'_> {
         if let Some(closing_issues) = self.context.closing_issues() {
             closing_issues.check(&GitHub::new())?;
         }
-        Ok(self
+        let mergeability = self
             .pull_request
-            .is_mergeable_head_with_label(&head, &hold.label)?
-            .then(|| hold.clone()))
+            .sign_off_mergeability(&head, &hold.label)?;
+        Ok((mergeability == Some(Mergeable::Yes)).then(|| hold.clone()))
     }
 }
 
@@ -1785,9 +1785,21 @@ impl repair_loop::Outside for RunOutside<'_> {
         self.pull_request.is_mergeable()
     }
 
-    fn ensure_pr_ready_and_mergeable(&mut self) -> Result<String> {
+    fn ensure_pr_ready_and_mergeable(&mut self) -> Result<()> {
         self.check_closing_issues()?;
         self.pull_request.ensure_ready_and_mergeable()
+    }
+
+    fn sign_off_is_ready(&mut self, head: &str, label: &str) -> Result<bool> {
+        self.check_closing_issues()?;
+        match self.pull_request.sign_off_mergeability(head, label)? {
+            Some(Mergeable::Yes) => Ok(true),
+            None | Some(Mergeable::No) => Ok(false),
+            Some(Mergeable::Unknown) => anyhow::bail!(
+                "GitHub has not worked out whether PR {} is mergeable",
+                self.pr_url
+            ),
+        }
     }
 
     fn merge(&mut self, watched: &repair_loop::WatchedHead) -> Result<MergeAttempt> {

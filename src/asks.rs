@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 
 use crate::args;
 use crate::base_fix::BaseFixAsk;
-use crate::child_run::Given;
+use crate::child_run::{self, Given};
 use crate::config::{EmailSettings, UserConfig};
 use crate::harness::{self, Choice};
 use crate::issue::IssueUrl;
@@ -112,13 +112,17 @@ impl Asks {
     /// Run notification, leaves the Launch directory alone, and asks about a
     /// Base fix what it was given, running its sessions on the Harness,
     /// Model and Effort it was given. Neither its flags nor `config` decide
-    /// any of that: those are for what started it. The Sign-off hold is
-    /// read from this host's User config for the child's own repository.
+    /// any of that: those are for what started it. A Sign-off hold can apply
+    /// to a Base fix. A Ticket lands into the Spec branch, whose changes
+    /// reach sign-off on the Spec PR.
     pub fn of_child_run(issue: &IssueUrl, given: &Given, config: &UserConfig) -> Asks {
         Asks {
             goal: Goal::Merged,
             delivery_limits: given.asks.delivery_limits.clone(),
-            sign_off_hold: config.sign_off_hold(&issue.repo()).cloned(),
+            sign_off_hold: match &given.kind {
+                child_run::Kind::Ticket { .. } => None,
+                child_run::Kind::BaseFix { .. } => config.sign_off_hold(&issue.repo()).cloned(),
+            },
             notification: NotificationAsk::Skip,
             tickets_at_once: config.spec_parallel,
             parallel_asked: false,

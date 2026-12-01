@@ -363,7 +363,7 @@ impl Outside for ChildRunsAndGitHub<'_> {
                     format!("#{number} Architecture review ended: {reason}")
                 }
                 Ended::SignOffHeld { pr_url, hold } => {
-                    format!("#{number} waiting for {hold} on {pr_url}")
+                    format!("#{number} did not land: {hold} on {pr_url}")
                 }
                 Ended::Reached { .. } => format!("#{number} landed"),
                 Ended::Interrupted { .. } => format!("#{number} interrupted"),

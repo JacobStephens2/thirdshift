@@ -372,7 +372,7 @@
 
       <aside class="misprint" aria-labelledby="misprint-title">
         <h3 id="misprint-title">When a Ticket run fails</h3>
-        <p>A Ticket run that ends, including by interruption, without an open pull request from its Issue branch that targets the Base branch, is mergeable, and has passing CI is a Failed ticket run. Nothing is lost: its work, uncommitted changes included, is committed and pushed to the Issue branch (or, if the push fails, its worktree and local Issue branch are kept), and its open pull request, if any, goes back to draft. Repeat the same command to continue it.</p>
+        <p>A Ticket run that fails to complete Delivery, including by interruption, is a Failed ticket run. thirdshift commits and pushes its work, including uncommitted changes, to the Issue branch. If the push fails, it keeps the worktree and local Issue branch. An open pull request usually goes back to draft. Repeat the same command to continue it.</p>
         <p class="illustrative"><b>Illustrative.</b> These are the last stderr lines of a standalone Ticket run whose CI is still failing after 5 Repairs, with its work pushed and no notification requested. The Recovery command assumes Claude Code, no Model or Effort override, no Security review or fix, and no Base fix choice. The lines and their order come from the ending renderer and Recovery code, not a real Ticket run.</p>
         <ol class="stderr-lines" aria-label="stderr lines from an illustrative Failed ticket run">
           <li><span class="prefix">thirdshift: &lt;time&gt;</span> CI failed on &lt;commit&gt;: &lt;check&gt;</li>
@@ -397,7 +397,7 @@
     <div class="wrap">
       <div class="sec-head"><p class="eyebrow">Results</p><h2 id="offpress-title">What you get back</h2></div>
       <div class="offpress">
-        <div style="--ink:var(--c)"><h3>Ready for review</h3><p>An open pull request from the Issue branch to the Base branch. It is mergeable, its CI passes, and it has been reviewed against your repository's documented coding standards and against the issue. Otherwise thirdshift doesn't call it ready.</p></div>
+        <div style="--ink:var(--c)"><h3>Ready for review</h3><p>An open, mergeable pull request from the Issue branch to the Base branch with green CI, no checks or a Sign-off hold. The change has been reviewed against your repository's documented coding standards and against the issue.</p></div>
         <div style="--ink:var(--y)"><h3>Unaddressed findings</h3><p>Every Standards finding and Spec finding the agent chose not to fix is listed as an Unaddressed finding in the pull request body, with the code, plan decision, ADR or focused run that refutes it. A decision left to the Day shift links a <code>needs-triage</code> issue.</p></div>
         <div style="--ink:var(--m)"><h3>Failed ticket runs keep their work</h3><p>A Failed ticket run still pushes its work, so nothing is lost (if the push fails, it keeps the worktree instead), and its pull request goes back to draft. Repeat the same command to continue it.</p></div>
       </div>

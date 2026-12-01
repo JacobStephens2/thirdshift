@@ -305,7 +305,7 @@ A **Ticket run** asked to merge into a **Ticket run**'s **Base branch** that thi
 _Avoid_: hotfix, base repair (a **Repair** works on the Issue branch)
 
 **Failed ticket run**:
-A **Ticket run** that ends, including by interruption, without an open pull request from its **Issue branch** that targets the **Base branch**, is mergeable, and has passing CI, or a confirmed completed merge as described under **Delivery**. For a **Ticket run** asked to merge, it is also a Ticket run that ends without its pull request merged. Even after Command interruption, any unfinished merge is aborted and its work is still pushed so nothing is lost (or, if the push fails, its worktree and local **Issue branch** are kept), and its open pull request, if any, is converted back to a draft through the same finishing path, unless the pull request is ready, mergeable and green and only the **Self-merge** could not happen. It ends with its **Recovery**.
+A **Ticket run** that fails to deliver its pull request, including by interruption. A successful Delivery leaves the pull request open, ready for review and mergeable, with passing CI, no checks or a **Sign-off hold**, or confirms the completed **Self-merge**. A requested Self-merge can fail while leaving the pull request ready for review. Even after Command interruption, any unfinished merge is aborted and its work is still pushed so nothing is lost (or, if the push fails, its worktree and local **Issue branch** are kept), and its open pull request, if any, is converted back to a draft through the same finishing path, unless the pull request is ready, mergeable and green and only the Self-merge could not happen. It ends with its **Recovery**.
 _Avoid_: Failed run (former name)
 
 **Recovery**:

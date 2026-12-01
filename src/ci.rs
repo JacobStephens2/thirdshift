@@ -70,6 +70,7 @@ impl FailedChecks {
 pub struct Watch<'a> {
     issue: &'a IssueUrl,
     sign_off_hold: Option<&'a SignOffHold>,
+    observed_hold: Option<(String, Check)>,
     handed_to_repair: Option<(String, FailedChecks)>,
     consumed: HashSet<String>,
     abandoned_jobs_rerun: HashSet<String>,
@@ -80,6 +81,7 @@ impl<'a> Watch<'a> {
         Self {
             issue,
             sign_off_hold: None,
+            observed_hold: None,
             handed_to_repair: None,
             consumed: HashSet::new(),
             abandoned_jobs_rerun: HashSet::new(),
@@ -114,16 +116,20 @@ impl<'a> Watch<'a> {
         actionable: &mut dyn FnMut(Option<&str>) -> Result<Option<String>>,
         head_moved: &mut dyn FnMut(&str) -> Result<bool>,
     ) -> Result<Ci> {
-        self.assess_through(
+        let mut observed_hold = self.observed_hold.take().filter(|(sha, _)| sha == head);
+        let result = self.assess_through(
             &mut OnGitHub {
                 issue: self.issue,
                 sign_off_hold: self.sign_off_hold,
+                observed_hold: &mut observed_hold,
                 actionable,
                 head_moved,
             },
             head,
             base_commit,
-        )
+        );
+        self.observed_hold = observed_hold;
+        result
     }
 
     fn assess_through(
@@ -252,6 +258,9 @@ trait Outside {
 struct OnGitHub<'a> {
     issue: &'a IssueUrl,
     sign_off_hold: Option<&'a SignOffHold>,
+    // A held failure still has to remain observable on this head through
+    // reassessment and Check re-runs. It is never a Repair target.
+    observed_hold: &'a mut Option<(String, Check)>,
     actionable: &'a mut dyn FnMut(Option<&str>) -> Result<Option<String>>,
     head_moved: &'a mut dyn FnMut(&str) -> Result<bool>,
 }
@@ -261,10 +270,20 @@ impl Outside for OnGitHub<'_> {
 
     fn checks_on(&mut self, sha: &str) -> Result<CheckObservation> {
         let head = (self.actionable)(None)?;
-        Ok(CheckObservation {
-            head,
-            checks: GitHub::new().checks_on(self.issue, sha)?,
-        })
+        let checks = GitHub::new().checks_on(self.issue, sha)?;
+        if let Some((held_head, held)) = &*self.observed_hold
+            && held_head == sha
+        {
+            ensure!(
+                checks
+                    .iter()
+                    .any(|check| check.name == held.name && same_check_origin(check, held)),
+                "CI checks disappeared on {}; cannot verify CI (Sign-off hold check {:?})",
+                short(sha),
+                held.name,
+            );
+        }
+        Ok(CheckObservation { head, checks })
     }
 
     fn sign_off_hold(
@@ -278,9 +297,11 @@ impl Outside for OnGitHub<'_> {
         let Some(index) = sign_off_check(checks, hold) else {
             return Ok(None);
         };
-        Ok((self.actionable)(Some(&hold.label))?
-            .filter(|head| head == sha)
-            .map(|_| (index, hold.clone())))
+        if (self.actionable)(Some(&hold.label))?.as_deref() != Some(sha) {
+            return Ok(None);
+        }
+        *self.observed_hold = Some((sha.to_owned(), checks[index].clone()));
+        Ok(Some((index, hold.clone())))
     }
 
     fn job_run(&mut self, check_run: u64) -> Result<Result<JobRun>> {

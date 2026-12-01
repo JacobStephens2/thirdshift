@@ -502,6 +502,7 @@ fn pr_view(state: &mut Json, positional: &[String], flags: &Flags) {
         let number = pr.at("number").python();
         let labels = issue_labels(state, &number)
             .iter()
+            .chain(pr.get("labels").map(Json::items).unwrap_or_default())
             .map(|label| object([("name", label.clone())]))
             .collect();
         fields.set("labels", Array(labels));
