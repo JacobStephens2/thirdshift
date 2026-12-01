@@ -851,8 +851,16 @@ by later Console API tickets appear when they are served.
 | Plan usage | `/api/v1/plan-usage` (`fleet=true`, `machine=<name>` or `local=true`); the Fleet by default once a Fleet machine is paired, saved or reported | `plan-usage` (`--fleet`, `--machine <name>`, `--local`) |
 | Cron jobs, Resources, Console log, Theme export | `/api/v1/cronjobs`, `/api/v1/resources`, `/api/v1/console-log`, `/api/v1/themes/<name>` | `cronjobs`, `resources`, `console log`, `console theme export <name>` (already JSON) |
 | Known Launch directories | `/api/v1/launch-directories` | `launch-directories` |
-| Selected Theme and hidden sections | `/api/v1/look` | `console sections` |
+| Theme in effect and hidden sections | `/api/v1/look` | `console sections` |
 | Available Themes | `/api/v1/themes` | `console theme list` |
+
+The Console uses `focus-auto` if the selected Theme is missing or invalid.
+The CLI warns on stderr when it loads User config with an unavailable Theme.
+The running Console records the fallback and its reason in the Console log
+when the warning first appears or changes. The saved `console.theme` stays in
+place, so restoring a valid Theme file brings it back. To change the saved
+selection, use the Themes picker or run `thirdshift console theme focus-auto`.
+Selecting an unavailable Theme is still refused.
 
 Finite log reads support `--json`, returning `{"version":1,"contents":"..."}`;
 `--follow` stays a separate streaming option. Other-account Commands retain
@@ -949,7 +957,7 @@ CLI-only. Updates, imports and judgments name their requester
 in the Console log.
 
 Every attempted API change records its holder or session address, endpoint and
-HTTP outcome in the Console log; reads add no events. Activity log lines for
+HTTP outcome in the Console log. Activity log lines for
 token Stops and Dismissals say `by token <holder>`, alongside the CLI and
 Console callers already recorded there. A token naming a person records
 `by <person> from the Console on <holder>`, naming both. Token secrets and action bodies are
