@@ -1456,6 +1456,7 @@ to = \"me@example.com\"  # my inbox
 launch_directories = []
 [merge]
 always = true
+label_from = { \"Acme/Widgets\" = [\"maintainer\"] }
 
 [base]
 fix = true
