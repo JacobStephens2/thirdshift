@@ -4,6 +4,18 @@ use std::path::Path;
 use std::{fs, process::Command};
 
 #[test]
+fn link_only_fleet_entry_has_no_copyable_status_command() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let page = console
+        .get("/?section=working&machine=other.example.test")
+        .text()
+        .unwrap();
+    assert!(!section(&page, "working").contains("data-copy-group-command="));
+}
+
+#[test]
 fn status_api_filters_the_same_inbox_groups_as_the_cli() {
     let home = tempfile::tempdir().unwrap();
     configure(home.path());
@@ -475,17 +487,26 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
     let owning = Console::start(binary, owner.path());
     let token = super::tokens::create(owner.path(), "caller", &["--scopes", "read"]);
-    assert!(
-        super::fleet::add(caller.path(), "owner", &owning.address, &token)
-            .status
-            .success()
-    );
+    let local_status = super::api::cli(caller.path(), &["status", "--local", "--json"]);
+    let hostname = local_status["hostname"].as_str().unwrap();
+    for machine in ["owner", hostname] {
+        assert!(
+            super::fleet::add(caller.path(), machine, &owning.address, &token)
+                .status
+                .success()
+        );
+    }
     let console = Console::start(binary, caller.path());
     let _events = console.get("/events");
     let deadline = Instant::now() + Duration::from_secs(30);
+    let same_name_peer = format!(
+        "data-machine=\"{hostname}\" data-console=\"{}\"",
+        owning.address
+    );
     let fleet = loop {
         let html = console.get("/?section=done").text().unwrap();
-        if section(&html, "done").contains("acme/widgets#1") {
+        let done = section(&html, "done");
+        if done.contains(&same_name_peer) && done.contains("data-machine=\"owner\"") {
             break html;
         }
         assert!(Instant::now() < deadline, "Fleet rows never arrived");
@@ -494,6 +515,50 @@ fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
     assert!(fleet.contains(">acme/local-only</option>"));
     assert!(fleet.contains(">acme/widgets</option>"));
     assert!(fleet.contains(">acme/gadgets</option>"));
+    for (machine, suffix, included, excluded) in [
+        (
+            "owner",
+            "--machine owner",
+            "acme/widgets#1",
+            "acme/local-only#3",
+        ),
+        (hostname, "--local", "acme/local-only#3", "acme/widgets#1"),
+    ] {
+        let html = console
+            .get(&format!("/?section=done&machine={machine}"))
+            .text()
+            .unwrap();
+        let done = section(&html, "done");
+        assert!(
+            done.contains(included) && !done.contains(excluded),
+            "{done}"
+        );
+        let document = scraper::Html::parse_fragment(done);
+        let copy = scraper::Selector::parse("[data-copy-group-command]").unwrap();
+        let command = document
+            .select(&copy)
+            .next()
+            .unwrap()
+            .attr("data-copy-group-command")
+            .unwrap();
+        assert_eq!(command, format!("thirdshift status --group done {suffix}"));
+        let args = shlex::split(command).unwrap();
+        let output = Command::new(binary)
+            .args(&args[1..])
+            .env("HOME", caller.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(included) && !stdout.contains(excluded),
+            "{stdout}"
+        );
+    }
     let html = console
         .get("/?section=done&machine=owner&repository=acme%2Fwidgets")
         .text()

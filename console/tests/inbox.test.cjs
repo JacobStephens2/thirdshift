@@ -720,6 +720,15 @@ const shownGroup = page => page.locator('#inbox > .group:not([hidden])');
 const shownGroups = page => shownGroup(page).evaluateAll(groups => groups.map(group => group.dataset.group));
 const overviewGroups = ['needs you', 'ready for review', 'landing', 'working', 'done', 'resolved'];
 
+test('Copied status command is unavailable for a link-only Machine', async t => {
+  const page = await pageFor(t);
+  await page.goto(`${origin}/?section=working&machine=other.example.test`);
+  const button = page.getByRole('button', { name: 'Copy CLI command for Working' });
+  await button.waitFor();
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await button.getAttribute('data-copy-group-command'), null);
+});
+
 test('Copy CLI command follows the displayed Inbox group and Machine', async t => {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     const page = await pageFor(t, { viewport });
@@ -753,12 +762,11 @@ test('Copy CLI command follows the displayed Inbox group and Machine', async t =
     assert.equal(await done.getAttribute('open'), '');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 
-    await page.goto(`${origin}/?section=working&machine=other.example.test`);
     await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
-    await page.locator('#inbox > [data-group="working"]').getByRole('button', { name: /^Copy CLI command/ }).click();
+    await button.click();
     const dialog = page.getByRole('dialog', { name: 'Inbox information' });
     await dialog.waitFor();
-    assert.equal(await dialog.locator('textarea').inputValue(), 'thirdshift status --group working --machine other.example.test');
+    assert.equal(await dialog.locator('textarea').inputValue(), 'thirdshift status --group done --local');
     await page.keyboard.press('Escape');
     await dialog.waitFor({ state: 'hidden' });
   }

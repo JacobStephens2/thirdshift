@@ -530,9 +530,10 @@ Click the serving machine's name in the Console header to return to Overview (`/
 Choose **Copy CLI command** on any Inbox group heading in Overview or in its
 folder to share that group's `thirdshift status --group` command. The button
 includes `--machine <name>` for a selected Fleet machine or `--local` for the
-serving machine. Whole Fleet uses the group flag alone. If the browser cannot
-write to the clipboard, the Console selects the command in a dialog for manual
-copying.
+serving machine. Whole Fleet uses the group flag alone. Repository and Ready for
+review controls filter the Console page. A link-only Machine offers a link to
+its own Console. If the browser cannot write to the clipboard, the Console
+selects the command in a dialog for manual copying.
 
 Inbox Command rows offer **Copy** in Overview and individual folders. In Ready for review, open a grouped PR to copy the context for an individual Command. The copied context includes the section, owning machine, Command selector, repository, displayed title, state, any CI and Merge conflict facts, causes and Tickets, with absolute issue, pull request, Details and log links. It includes `thirdshift show '<command>' --json`, qualified with `--machine '<name>'` for Fleet rows. Copy works by mouse or keyboard without changing Command details or fetching logs or additional GitHub data. If clipboard access is refused or unavailable, the **Inbox information** dialog selects a snapshot for copying by keyboard and keeps it through live updates.
 

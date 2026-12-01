@@ -41,7 +41,7 @@
     </details>
     {% when None %}
     <form method="get" class="machine-filter" data-inbox-filter>
-      <label>Machine <select name="machine"><option value="">Whole Fleet</option><option value="{{ page.hostname }}"{% if machine == page.hostname %} selected{% endif %}>{{ page.hostname }}</option>{% for item in page.consoles %}<option value="{{ item.name }}"{% if machine == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+      <label>Machine <select name="machine"><option value="">Whole Fleet</option><option value="{{ page.hostname }}"{% if machine == page.hostname %} selected{% endif %}>{{ page.hostname }}</option>{% for item in page.consoles %}{% if item.name != page.hostname %}<option value="{{ item.name }}"{% if machine == item.name %} selected{% endif %}>{{ item.name }}</option>{% endif %}{% endfor %}</select></label>
       <label>Repository <select name="repository"><option value="">Every repository</option>{% for value in repositories %}<option {% if value.eq_ignore_ascii_case(repository) %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
       <input type="hidden" name="section" value="{{ self.slug(self.folder()) }}">
       {% for (name, value) in ready_review.query_pairs() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
@@ -79,9 +79,7 @@
     {% for section in sections %}
     <details id="group-{{ loop.index }}" class="group" data-group="{{ section.group }}" aria-label="{{ section.title }}"{% if self.folded_in_overview(section.group) %} data-overview-folded{% endif %}{% if !self.shown(section.group) %} hidden{% endif %}{% if self.opens(section.group) %} open{% endif %}>
       <summary><h3>{{ section.title }} <span class="count">{{ section.rows.len() }}</span></h3>
-        {% if let Some(command) = self.group_command(section.group) %}
-        <span class="group-copy"><button type="button" id="group-{{ loop.index }}-copy" data-copy-group-command="{{ command }}" aria-label="Copy CLI command for {{ section.title }}">Copy CLI command</button><span data-copy-status role="status"></span></span>
-        {% endif %}
+        <span class="group-copy"><button type="button" id="group-{{ loop.index }}-copy" aria-label="Copy CLI command for {{ section.title }}"{% if let Some(command) = self.group_command(section) %} data-copy-group-command="{{ command }}"{% else %} disabled title="Select a local or paired Machine to copy a status command"{% endif %}>Copy CLI command</button><span data-copy-status role="status"></span></span>
       </summary>
       {% if section.is_ready_for_review() %}
       <form method="get" class="ready-review-filter" data-inbox-filter>

@@ -958,7 +958,7 @@ const PAGES: &[PageRoute] = &[
         cli: &[
             "thirdshift status --local",
             "thirdshift status --local --json",
-            "thirdshift status --local --group <group> --json",
+            "thirdshift status --local --group needs-you --json",
         ],
         method: Method::GET,
         view: View::Inbox,
@@ -1411,6 +1411,7 @@ struct InboxPage<'a> {
     /// The `section` the URL asked for, as its slug.
     section: String,
     machine: String,
+    group_machine_args: Option<String>,
     machines: Vec<fleet_inbox::Machine>,
     ready_review: ReadyReview,
 }
@@ -1449,15 +1450,10 @@ impl InboxPage<'_> {
         slug(group)
     }
 
-    fn group_command(&self, group: &str) -> Option<String> {
-        let mut command = format!("thirdshift status --group {}", slug(group));
-        if self.machine == self.page.hostname {
-            command.push_str(" --local");
-        } else if !self.machine.is_empty() {
-            command.push_str(" --machine ");
-            command.push_str(&shlex::try_quote(&self.machine).ok()?);
-        }
-        Some(command)
+    fn group_command(&self, section: &status::DisplaySection<'_>) -> Option<String> {
+        let group = section.status_group()?;
+        let machine = self.group_machine_args.as_deref()?;
+        Some(format!("thirdshift status --group {group}{machine}"))
     }
 
     fn folder_url(&self, group: &str) -> String {
@@ -1773,8 +1769,19 @@ async fn render_page(
             ready_review.apply(&mut sections);
         }
         let targets = fleet_control::controls(&config, &viewer);
+        let page = PageContext::new(&config, &viewer.scopes);
+        let group_machine_args = match machine.as_str() {
+            "" => Some(String::new()),
+            name if name == page.hostname => Some(" --local".into()),
+            name if archive_page.is_none() && fleet::PairedMachine::load(&config, name).is_ok() => {
+                shlex::try_quote(name)
+                    .ok()
+                    .map(|name| format!(" --machine {name}"))
+            }
+            _ => None,
+        };
         let html = InboxPage {
-            page: PageContext::new(&config, &viewer.scopes),
+            page,
             start: if archive_page.is_none() {
                 start_controls::Form::fleet(&config, &viewer, &targets)
             } else {
@@ -1797,6 +1804,7 @@ async fn render_page(
             drilldown: metrics::drilldown(&query)?,
             section: query_value(&query, "section"),
             machine,
+            group_machine_args,
             machines,
             ready_review,
         }

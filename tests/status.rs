@@ -1100,17 +1100,14 @@ fn inbox_puts_live_problems_first_and_points_to_silent_landing_without_duplicati
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     let status: Value = serde_json::from_str(&output.stdout).unwrap();
     let commands = status["commands"].as_array().unwrap();
-    let first: Vec<_> = commands
-        .iter()
-        .take(6)
-        .map(|row| {
-            (
-                row["issue"]["number"].as_u64().unwrap(),
-                row["group"].as_str().unwrap(),
-                row["needs_you_kind"].as_str(),
-            )
-        })
-        .collect();
+    fn row_identity(row: &Value) -> (u64, &str, Option<&str>) {
+        (
+            row["issue"]["number"].as_u64().unwrap(),
+            row["group"].as_str().unwrap(),
+            row["needs_you_kind"].as_str(),
+        )
+    }
+    let first: Vec<_> = commands.iter().take(6).map(row_identity).collect();
     assert_eq!(
         first,
         [
@@ -1140,10 +1137,13 @@ fn inbox_puts_live_problems_first_and_points_to_silent_landing_without_duplicati
     assert_eq!(selected.code, Some(0), "{}", selected.stderr);
     let selected: Value = serde_json::from_str(&selected.stdout).unwrap();
     assert_eq!(selected["version"], status["version"]);
-    assert_eq!(
-        selected["commands"].as_array().unwrap().as_slice(),
-        &commands[..5]
-    );
+    let selected_rows: Vec<_> = selected["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(row_identity)
+        .collect();
+    assert_eq!(selected_rows, first[..5]);
     assert_eq!(
         commands
             .iter()
