@@ -999,7 +999,7 @@ which also starts a Spec run when the issue has Tickets. Every request names
 | `pickup` | Optional `base`, `order` (`lowest-first` or `highest-first`), `skip_authors` (login array); shared run options, `parallel`, `security_close` |
 | `secure` | Optional `base`; shared run options, `parallel`, `security_close` |
 | `review` | Required `pull_request` URL or `author` login; optional `recommend_only`, `email`, `harness`, `model`, `effort`, `security_review` |
-| `fix` | Optional `pull_request` URL for a targeted Fix run, or `base` and `author` for a Fix Pass; optional `merge`, `base_fix`, `email`, `harness`, `model`, `effort` |
+| `fix` | Optional `pull_request` URL for a targeted Fix run, or `base`, `author` and nonnegative integer `behind` for a Fix Pass. Also accepts `merge`, `base_fix`, `email`, `harness`, `model` and `effort`. |
 | `process` | Required `name`; optional `issue` or `pull_request` URL, `plan_only`, `merge`, `email`, `harness`, `model`, `effort`, `security_review`, `security_fix`, `security_close` |
 | `skill` | Required `name`; optional `issue` |
 | `score` | No options; uses the CLI's machine-wide Scoring lock and fixed Scoring repository |
@@ -2872,7 +2872,7 @@ for `email.to`. A write validates exactly as `setup` does and preserves the
 other settings, comments and layout. An invalid value leaves the file intact.
 
 To let [Fix Passes](#fix-runs) on this machine update a repository's older
-pull requests, set a threshold in commits behind its Base branch:
+pull requests, set a threshold in commits behind its Base branch.
 
 ```toml
 [fix]

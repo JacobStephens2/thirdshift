@@ -125,6 +125,66 @@ fn pass_updates_the_furthest_behind_pull_request_first() {
 }
 
 #[test]
+fn pass_skips_a_locally_occupied_head_before_comparing_distance() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("occupied", "main", &["Occupied feature"]);
+    scenario.github_has_pr("occupied", "main", "OPEN");
+    scenario.origin_has_branch("available", "main", &["Available feature"]);
+    scenario.github_has_pr("available", "main", "OPEN");
+    advance_base(&scenario, 2);
+    scenario.launch_git(&["fetch", "-q", "origin"]);
+    scenario.launch_checks_out("occupied");
+
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let occupied = scenario.origin_git(&["rev-parse", "occupied"]);
+    let available = scenario.origin_git(&["rev-parse", "available"]);
+    let mut state = scenario.gh_state();
+    state["comparisons"][format!(
+        "repos/acme/widgets/compare/{}...{}?per_page=1",
+        occupied.trim(),
+        base.trim()
+    )] = json!({});
+    record_behind(&mut state, available.trim(), base.trim(), 2);
+    scenario.write_gh_state(&state);
+
+    let result = fix_pass(&scenario, &["behind", "1"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.origin_git(&["rev-parse", "available^2"]), base);
+    assert_eq!(scenario.origin_git(&["rev-parse", "occupied"]), occupied);
+}
+
+#[test]
+fn pass_still_updates_a_behind_pr_when_ci_recovers_during_reservation() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    scenario.github_has_pr("feature", "main", "OPEN");
+    advance_base(&scenario, 2);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let mut state = scenario.gh_state();
+    state["checks"][head.trim()] = json!([{
+        "id": 2,
+        "name": "test",
+        "conclusion": "success",
+        "stale": {"id": 1, "polls": 1, "conclusion": "failure"}
+    }]);
+    record_behind(&mut state, head.trim(), base.trim(), 2);
+    scenario.write_gh_state(&state);
+
+    let result = fix_pass(&scenario, &["behind", "1"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        !result.stderr.contains("no eligible pull request"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.origin_git(&["rev-parse", "feature^2"]), base);
+    assert!(scenario.claude_calls().is_empty());
+}
+
+#[test]
 fn pass_stops_before_using_an_unusable_closing_issue() {
     for (association, edits, message) in [
         (
@@ -760,6 +820,10 @@ fn targeted_prs_reject_pass_filters_and_missing_or_repeated_values() {
         vec!["fix", "--base", "--merge"],
         vec!["fix", "author", "colleague", "--author", "colleague"],
         vec!["fix", "base", "main", "--base", "main"],
+        vec!["fix", "1", "behind", "0"],
+        vec!["fix", "--behind"],
+        vec!["fix", "behind", "-1"],
+        vec!["fix", "behind", "5", "--behind", "0"],
     ] {
         let result = scenario.run(&args);
         assert_eq!(result.code, Some(2), "{args:?}: {}", result.stderr);

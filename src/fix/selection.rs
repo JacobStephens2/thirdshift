@@ -5,6 +5,7 @@ use std::{cmp::Reverse, num::NonZeroU64};
 use anyhow::Result;
 
 use crate::github::GitHub;
+use crate::github::review::FixCandidate;
 use crate::launch::Launch;
 use crate::review::{PullRequestUrl, Reservation};
 use crate::worktree::Worktree;
@@ -16,56 +17,28 @@ pub(super) fn take(
     behind: Option<NonZeroU64>,
     passed_over: &mut Vec<String>,
 ) -> Result<Option<(PullRequestUrl, Reservation)>> {
-    let base = launch.base.name();
-    let mut reserve = |pr: &PullRequestUrl, branch: &str, behind: Option<NonZeroU64>| {
-        if github.fix_has_claimed_issue(pr)? {
-            return Ok(None);
-        }
-        let git = launch.directory.git();
-        if let Some(path) = Worktree::occupying_checkout(git, branch)? {
-            let reason = format!(
-                "passed over {}: head branch {} is checked out at {}",
-                pr.url,
-                branch,
-                path.display()
-            );
-            crate::progress::step(&reason);
-            passed_over.push(reason);
-            return Ok(None);
-        }
-        let Some(held) = Reservation::take(git, github, pr)? else {
-            return Ok(None);
-        };
-        let Some(current) = github.observe_fix_candidate(pr, base, author, true)? else {
-            return Ok(None);
-        };
-        if current.branch != branch {
-            return Ok(None);
-        }
-        if !current.needs_repair {
-            let Some(behind) = behind else {
-                return Ok(None);
-            };
-            if github.fix_commits_behind(pr, &current)? < behind.get() {
-                return Ok(None);
-            }
-        }
-        if github.fix_has_claimed_issue(pr)? {
-            return Ok(None);
-        }
-        Ok::<_, anyhow::Error>(Some(held))
+    let mut pass = Pass {
+        launch,
+        github,
+        author,
+        passed_over,
     };
 
     let mut without_repairs = Vec::new();
+    let base = launch.base.name();
     for pr in github.fix_candidates(&launch.repo, base, author)? {
         let Some(candidate) = github.observe_fix_candidate(&pr, base, author, false)? else {
             continue;
         };
         if candidate.needs_repair {
-            if let Some(held) = reserve(&pr, &candidate.branch, None)? {
-                return Ok(Some((pr, held)));
+            match pass.reserve(&pr, &candidate.branch, None)? {
+                Recheck::Held(held) => return Ok(Some((pr, held))),
+                Recheck::Recovered(current) if behind.is_some() => {
+                    without_repairs.push((pr, current));
+                }
+                Recheck::Recovered(_) | Recheck::Unavailable => {}
             }
-        } else if behind.is_some() {
+        } else if behind.is_some() && pass.checkout_is_free(&pr, &candidate.branch)? {
             without_repairs.push((pr, candidate));
         }
     }
@@ -82,9 +55,78 @@ pub(super) fn take(
     }
     further_behind.sort_by_key(|(distance, pr, _)| (Reverse(*distance), pr.issue.number));
     for (_, pr, branch) in further_behind {
-        if let Some(held) = reserve(&pr, &branch, Some(behind))? {
+        if let Recheck::Held(held) = pass.reserve(&pr, &branch, Some(behind))? {
             return Ok(Some((pr, held)));
         }
     }
     Ok(None)
+}
+
+struct Pass<'a> {
+    launch: &'a Launch,
+    github: &'a GitHub,
+    author: Option<&'a str>,
+    passed_over: &'a mut Vec<String>,
+}
+
+enum Recheck {
+    Held(Reservation),
+    Recovered(FixCandidate),
+    Unavailable,
+}
+
+impl Pass<'_> {
+    fn checkout_is_free(&mut self, pr: &PullRequestUrl, branch: &str) -> Result<bool> {
+        let git = self.launch.directory.git();
+        let Some(path) = Worktree::occupying_checkout(git, branch)? else {
+            return Ok(true);
+        };
+        let reason = format!(
+            "passed over {}: head branch {} is checked out at {}",
+            pr.url,
+            branch,
+            path.display()
+        );
+        crate::progress::step(&reason);
+        self.passed_over.push(reason);
+        Ok(false)
+    }
+
+    fn reserve(
+        &mut self,
+        pr: &PullRequestUrl,
+        branch: &str,
+        behind: Option<NonZeroU64>,
+    ) -> Result<Recheck> {
+        if self.github.fix_has_claimed_issue(pr)? || !self.checkout_is_free(pr, branch)? {
+            return Ok(Recheck::Unavailable);
+        }
+        let git = self.launch.directory.git();
+        let Some(held) = Reservation::take(git, self.github, pr)? else {
+            return Ok(Recheck::Unavailable);
+        };
+        let base = self.launch.base.name();
+        let Some(current) = self
+            .github
+            .observe_fix_candidate(pr, base, self.author, true)?
+        else {
+            return Ok(Recheck::Unavailable);
+        };
+        if current.branch != branch {
+            return Ok(Recheck::Unavailable);
+        }
+        if !current.needs_repair {
+            let Some(behind) = behind else {
+                // Its CI or mergeability changed since we decided which tier to try.
+                return Ok(Recheck::Recovered(current));
+            };
+            if self.github.fix_commits_behind(pr, &current)? < behind.get() {
+                return Ok(Recheck::Unavailable);
+            }
+        }
+        if self.github.fix_has_claimed_issue(pr)? {
+            return Ok(Recheck::Unavailable);
+        }
+        Ok(Recheck::Held(held))
+    }
 }

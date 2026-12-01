@@ -1124,7 +1124,7 @@ which also starts a Spec run when the issue has Tickets. Every request names
 </tr>
 <tr>
 <td><code>fix</code></td>
-<td>Optional <code>pull_request</code> URL for a targeted Fix run, or <code>base</code> and <code>author</code> for a Fix Pass; optional <code>merge</code>, <code>base_fix</code>, <code>email</code>, <code>harness</code>, <code>model</code>, <code>effort</code></td>
+<td>Optional <code>pull_request</code> URL for a targeted Fix run, or <code>base</code>, <code>author</code> and nonnegative integer <code>behind</code> for a Fix Pass. Also accepts <code>merge</code>, <code>base_fix</code>, <code>email</code>, <code>harness</code>, <code>model</code> and <code>effort</code>.</td>
 </tr>
 <tr>
 <td><code>process</code></td>
@@ -2851,7 +2851,7 @@ bare text or TOML quotes; arrays and maps use TOML. <code>null</code> means no d
 for <code>email.to</code>. A write validates exactly as <code>setup</code> does and preserves the
 other settings, comments and layout. An invalid value leaves the file intact.</p>
 <p>To let <a href="#fix-runs">Fix Passes</a> on this machine update a repository&#39;s older
-pull requests, set a threshold in commits behind its Base branch:</p>
+pull requests, set a threshold in commits behind its Base branch.</p>
 <pre><code class="language-toml">[fix]
 behind = { &quot;acme/widgets&quot; = 25 }
 </code></pre>
