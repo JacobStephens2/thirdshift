@@ -11,9 +11,15 @@ pub(super) struct BaseComparison {
 }
 
 fn commit_id(value: &Value) -> Option<&str> {
-    value
-        .as_str()
-        .filter(|sha| sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    value.as_str().filter(|sha| valid_commit_id(sha))
+}
+
+fn valid_commit_id(sha: &str) -> bool {
+    sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn compare_tips_path(repo: &str, head: &str, base: &str) -> String {
+    format!("repos/{repo}/compare/{head}...{base}?per_page=1")
 }
 
 impl BaseComparison {
@@ -43,6 +49,21 @@ impl BaseComparison {
 }
 
 impl GitHub {
+    /// Count the commits reachable from Base that the PR head lacks.
+    pub(super) fn commits_behind(&self, repo: &str, head: &str, base: &str) -> Result<u64> {
+        anyhow::ensure!(
+            valid_commit_id(head) && valid_commit_id(base),
+            "GitHub did not report valid pull request and Base branch commit IDs"
+        );
+        if head == base {
+            return Ok(0);
+        }
+        let comparison = self.gh_json(&["api", &compare_tips_path(repo, head, base)])?;
+        comparison["ahead_by"]
+            .as_u64()
+            .context("GitHub comparison did not report how many commits the Base branch is ahead")
+    }
+
     /// Refresh the comparison independently of the other pull request facts.
     pub(crate) fn refresh_inbox_base(
         &self,
@@ -100,10 +121,8 @@ impl GitHub {
 
     fn first_parent_behind(&self, repo: &str, tips: &BaseComparison) -> Result<Option<usize>> {
         let prefix = format!("repos/{repo}/compare");
-        let Some(comparison) = self.comparison_page(&format!(
-            "{prefix}/{}...{}?per_page=1",
-            tips.head, tips.base
-        ))?
+        let Some(comparison) =
+            self.comparison_page(&compare_tips_path(repo, &tips.head, &tips.base))?
         else {
             return Ok(None);
         };

@@ -193,7 +193,7 @@ usage: thirdshift <Issue URL>                         Run the factory on the iss
        thirdshift secure                              Audit and record findings privately
        thirdshift secure base <branch>                Use <branch> as the Base branch
        thirdshift review <PR URL> | --author <login> [merge | no-merge]  Review and fix one PR; --recommend-only posts findings
-       thirdshift fix [<PR URL or number>]           Repair conflicts and CI; no target selects a PR Pass (Pass-only merge-base-fix: Self-merge new Base CI repairs)
+       thirdshift fix [<PR URL or number>]           Repair a PR or run a Fix Pass with optional behind <n> and merge-base-fix
        thirdshift triage [<Issue URL or number>] [base <branch>] [--file <path>]  Triage an issue, Report or backlog Pass; --recommend-only writes nothing
        thirdshift release [<version> | --major | --minor | --patch] [--with-experiment] [--review]  Release or resume green shipped changes; no version runs a Pass
        thirdshift skill <skill> [issue <issue>]        Run one skill and print its final message

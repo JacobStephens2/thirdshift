@@ -92,6 +92,7 @@ pub(super) struct Request {
     security_close: Option<bool>,
     parallel: Option<std::num::NonZeroUsize>,
     base: Option<String>,
+    behind: Option<u64>,
     focus: Option<String>,
     plan_only: Option<bool>,
     order: Option<Order>,
@@ -182,7 +183,7 @@ impl Kind {
             Self::Pickup => &["base", "order", "skip_authors"],
             Self::Secure => &["base"],
             Self::Review => &["pull_request", "author", "recommend_only"],
-            Self::Fix => &["pull_request", "base", "author"],
+            Self::Fix => &["pull_request", "base", "author", "behind"],
             Self::Process => &["name", "issue", "pull_request", "plan_only"],
             Self::Skill => &["name", "issue"],
             Self::Score => &[],
@@ -305,6 +306,9 @@ impl Request {
         if let Some(base) = &self.base {
             args.extend(["--base".into(), base.clone()]);
         }
+        if let Some(behind) = self.behind {
+            args.extend(["--behind".into(), behind.to_string()]);
+        }
         if let Some(focus) = &self.focus {
             args.push(focus.clone());
         }
@@ -376,6 +380,7 @@ impl Request {
             (self.pull_request.is_some(), "pull_request"),
             (self.author.is_some(), "author"),
             (self.base.is_some(), "base"),
+            (self.behind.is_some(), "behind"),
             (self.focus.is_some(), "focus"),
             (self.plan_only.is_some(), "plan_only"),
             (self.order.is_some(), "order"),

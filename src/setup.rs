@@ -1475,6 +1475,9 @@ to_by_repo = {}
 merge = false
 commands_by_repo = { \"Acme/Widgets\" = [\"cargo test --test slow\"] }
 
+[fix]
+behind = { \"Acme/Widgets\" = 25 }
+
 [logs]
 dir = \"/var/log/thirdshift\"
 waiting_line_minutes = 5

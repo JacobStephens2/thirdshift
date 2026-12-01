@@ -68,7 +68,7 @@
 <li><strong><a href="#pickup-runs">Pickup run</a></strong>, <code>thirdshift pickup</code>: takes the lowest-numbered <strong>Ready issue</strong> by default, the highest-numbered with <code>pickup.order = &quot;highest-first&quot;</code> or <code>highest-first</code> on the command, and runs it.</li>
 <li><strong><a href="#security-runs">Security run</a></strong>, <code>thirdshift secure</code>: audits the <strong>Base branch</strong> and records each <strong>Security finding</strong> privately. It is report-only by default; with fixing allowed, it fixes one finding it reproduced.</li>
 <li><strong><a href="#review-runs">Review run</a></strong>, <code>thirdshift review &lt;PR URL&gt;</code>: reviews an existing pull request, addresses its Standards and Spec findings and posts one comment. Add <code>merge</code> for an opt-in Self-merge, or <code>--recommend-only</code> to get findings without fixes.</li>
-<li><strong><a href="#fix-runs">Fix run</a></strong>, <code>thirdshift fix [&lt;PR URL or number&gt;]</code>: takes an existing pull request through Delivery and the Repair loop against its own Base branch, without repeating implementation or initial code review. With no target, a Pass first checks Base branch CI unless scoped by author, then selects the lowest-numbered eligible non-draft PR with a Merge conflict or CI red.</li>
+<li><strong><a href="#fix-runs">Fix run</a></strong>, <code>thirdshift fix [&lt;PR URL or number&gt;]</code>: takes an existing pull request through Delivery and the Repair loop against its own Base branch, without repeating implementation or initial code review. With no target, a Pass first checks Base branch CI unless scoped by author, then gives eligible PRs with a Merge conflict or CI red priority. A configured threshold or <code>behind &lt;n&gt;</code> also lets it update PRs that are behind.</li>
 <li><strong><a href="#triage-runs">Triage run</a></strong>, <code>thirdshift triage</code>: investigates a <strong>Report</strong> and files shaped issues, or recommends them with <code>--recommend-only</code>.</li>
 </ul>
 <p>Architect, Pickup and Security runs, <code>review --author &lt;login&gt;</code>, and <code>fix</code> with no PR target are <strong>Passes</strong>, as is a Custom process started with no issue and no Issue-branch worktree: they take no Issue URL, so your operating system&#39;s scheduler can start them. A Custom process started with an issue is not a Pass. A file that declares an Issue-branch worktree is refused when no issue is given, before any session, rather than skipped. See <a href="#a-pickup-run-on-a-schedule">A Pickup run on a schedule</a>, <a href="#architect-runs-every-few-minutes">Architect runs every few minutes</a> for Architect runs, and <a href="#security-runs-on-a-schedule-with-fixing-allowed">Security runs on a schedule, with fixing allowed</a> for Security runs.</p>
@@ -1147,7 +1147,7 @@ which also starts a Spec run when the issue has Tickets. Every request names
 </tr>
 <tr>
 <td><code>fix</code></td>
-<td>Optional <code>pull_request</code> URL for a targeted Fix run, or <code>base</code> and <code>author</code> for a Fix Pass; optional <code>merge</code>, <code>base_fix</code>, <code>email</code>, <code>harness</code>, <code>model</code>, <code>effort</code></td>
+<td>Optional <code>pull_request</code> URL for a targeted Fix run, or <code>base</code>, <code>author</code> and nonnegative integer <code>behind</code> for a Fix Pass. Also accepts <code>merge</code>, <code>base_fix</code>, <code>email</code>, <code>harness</code>, <code>model</code> and <code>effort</code>.</td>
 </tr>
 <tr>
 <td><code>process</code></td>
@@ -2888,6 +2888,7 @@ thirdshift config spec.parallel 6
 thirdshift config harness.codex.model gpt-6.1-sol --json
 thirdshift config console.hidden_sections &#39;[&quot;done&quot;, &quot;resolved&quot;]&#39;
 thirdshift config email.to_by_repo &#39;{ &quot;acme/widgets&quot; = &quot;team@example.com&quot; }&#39;
+thirdshift config fix.behind &#39;{ &quot;acme/widgets&quot; = 25 }&#39;
 </code></pre>
 <p>All three forms accept <code>--json</code>, before or after their arguments. The whole
 config returns <code>{&quot;version&quot;:1,&quot;settings&quot;:[...]}</code>; a read or write of one key
@@ -2895,6 +2896,15 @@ returns its <code>key</code>, <code>value</code>, <code>default</code>, <code>ed
 bare text or TOML quotes; arrays and maps use TOML. <code>null</code> means no default
 for <code>email.to</code>. A write validates exactly as <code>setup</code> does and preserves the
 other settings, comments and layout. An invalid value leaves the file intact.</p>
+<p>To let <a href="#fix-runs">Fix Passes</a> on this machine update a repository&#39;s older
+pull requests, set a threshold in commits behind its Base branch.</p>
+<pre><code class="language-toml">[fix]
+behind = { &quot;acme/widgets&quot; = 25 }
+</code></pre>
+<p>The map uses quoted, case-insensitive <code>owner/repo</code> keys and whole numbers from
+zero up. No entry means the repository has no threshold. A <code>behind &lt;n&gt;</code> word
+on a Fix Pass overrides its entry for that invocation, including <code>behind 0</code> to
+switch off selection by distance.</p>
 <p>Open <strong>User config</strong> in the Console navigation (<code>/config</code>) to see the same
 inventory. A session with <code>admin</code> can save one setting at a time; a <code>read</code>
 session sees values and defaults without edit controls. Saving returns to that
@@ -3001,6 +3011,9 @@ to_by_repo = {}                 # Run notification recipients keyed by &quot;own
 [review]
 merge = false          # Review runs Self-merge only with this opt-in or a merge command word; default false
 commands_by_repo = {}   # extra validation commands for each &quot;owner/repo&quot; in every Review run; default empty
+
+[fix]
+behind = {}   # minimum commits behind the Base branch for each &quot;owner/repo&quot; in a Fix Pass; default empty
 
 [logs]
 dir = &quot;~/.thirdshift/logs&quot;   # the root of the logs, each repository&#39;s in &lt;owner&gt;/&lt;repo&gt;/; default ~/.thirdshift/logs
@@ -3532,6 +3545,7 @@ thirdshift fix 42 merge
 thirdshift fix 42 --no-merge base-fix harness codex model gpt-6.1-sol effort high
 thirdshift fix
 thirdshift fix base main --author colleague
+thirdshift fix base main behind 25
 thirdshift fix base master no-merge merge-base-fix
 </code></pre>
 <p>A Fix run accepts an open pull request by a Trusted account, ready or draft,
@@ -3540,12 +3554,12 @@ untrusted-author checks happen before work. The Launch directory&#39;s checked-o
 branch does not choose the Base branch: the pull request does.</p>
 <p>With no pull request target, <code>thirdshift fix</code> is a <strong>Pass</strong>. It searches open,
 non-draft, same-repository pull requests targeting the Launch directory&#39;s
-checked-out branch, or <code>base &lt;branch&gt;</code> / <code>--base &lt;branch&gt;</code>, in ascending number
-order. Only Trusted accounts are eligible; <code>--author &lt;login&gt;</code> / <code>author &lt;login&gt;</code>
+checked-out branch, or <code>base &lt;branch&gt;</code> / <code>--base &lt;branch&gt;</code>. Only Trusted
+accounts are eligible; <code>--author &lt;login&gt;</code> / <code>author &lt;login&gt;</code>
 restricts selection to that account, which must itself be trusted. It skips
 <code>release-*</code> pull requests targeting <code>main</code>, leaving those version bumps to
 <code>thirdshift release</code>; an explicit <code>thirdshift fix &lt;pr-url&gt;</code> still repairs them.
-Neither <code>base</code> nor <code>author</code> can be combined with a targeted PR.</p>
+<code>base</code>, <code>author</code> and <code>behind</code> apply only to a Fix Pass.</p>
 <p>Without <code>--author</code>, the Pass first checks the selected Base branch&#39;s tip on
 <code>origin</code>. A failed first push-workflow attempt with failed jobs gets one
 failed-jobs re-run; the Pass logs it on stderr and continues to PR selection
@@ -3591,9 +3605,16 @@ share the Base branch CI reservation without holding back unrelated PR fixes.
 A Pass that starts a Base branch CI repair ends with that Run&#39;s outcome.
 A successful Self-merge closes open
 <code>CI red on &lt;base&gt;</code> reports and Base fix issues naming that Base branch.</p>
-<p>The Pass selects the first PR with a Merge conflict or CI red on its current
-head. It skips <code>in-progress</code> PRs, pending CI without a Merge conflict, and
-mergeable PRs with green or absent CI. It reserves and rechecks each candidate;
+<p>The Pass takes PRs with a Merge conflict or CI red on their current head first,
+in ascending PR number. Add <code>behind &lt;n&gt;</code> or <code>--behind &lt;n&gt;</code> to a cron line to
+also take PRs that are at least that many commits behind their Base branch,
+furthest behind first. The word overrides <code>fix.behind</code> from the
+<a href="#user-config">User config</a> for that Pass. <code>behind 0</code> switches off this extra
+eligibility, and without a word or a configured threshold, only a Merge conflict
+or CI red qualifies. Delivery merges and pushes the Base branch, then watches CI.
+A PR selected for being behind needs a Repair session only if a conflict or red
+CI occurs.</p>
+<p>The Pass skips <code>in-progress</code> PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the
 PR if any carries an <code>in-progress</code> Claim, including a Spec or standalone Ticket run
@@ -3644,7 +3665,8 @@ review</strong> (exit <code>0</code>), with a logged explanation of the review h
 Fix run whose merge goal comes only from <code>merge.always = true</code> does the same.
 An explicit <code>thirdshift fix &lt;PR URL or number&gt; merge</code> still exits non-zero with
 the Self-merge hold, because that command asked to merge that specific PR.
-Once the repaired PR is mergeable and green, a later Fix Pass skips it. Run
+Once the repaired PR is mergeable and green, a later Fix Pass can take it again
+if it falls behind the configured threshold. Run
 <code>thirdshift review &lt;PR URL&gt;</code> before retrying the Fix run with <code>merge</code>; a Fix run
 never adds an opening review session for an existing PR. A newly authored Base
 branch CI fix has its own CI-fix session instead of adopting another PR&#39;s head.

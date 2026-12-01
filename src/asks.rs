@@ -347,6 +347,7 @@ mod tests {
             inbox_days: 7,
             quiet_skips: false,
             email: EmailSettings::default(),
+            fix_behind: Default::default(),
             spec_parallel: n(3),
             pickup_failure_limit: n(3),
             command_limit: n(1),

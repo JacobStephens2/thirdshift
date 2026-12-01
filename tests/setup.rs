@@ -228,6 +228,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             "[launch]",
             "[email]",
             "[review]",
+            "[fix]",
             "[logs]",
             "[otlp]",
             "[inbox]",
@@ -261,6 +262,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             .unwrap()
             .is_empty()
     );
+    assert!(config["fix"]["behind"].as_table().unwrap().is_empty());
     assert_eq!(config["email"]["always"].as_bool(), Some(false));
     assert_eq!(
         config["email"]["from"].as_str(),
@@ -450,6 +452,7 @@ effort = 'high' # my Effort
             "[harness.claude]",
             "[harness.codex]",
             "[review]",
+            "[fix]",
             "[otlp]",
             "[inbox]",
             "[console]",
