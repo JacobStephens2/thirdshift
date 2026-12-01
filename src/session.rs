@@ -77,11 +77,12 @@ mod execution_tests;
 /// The session's launch policy, retained by its Resume independently of
 /// the label used for logs and progress.
 #[derive(Clone, Copy)]
-pub enum Purpose {
+pub enum Purpose<'a> {
     Ordinary,
     CodeReview,
-    /// Triage keeps the ordinary Harness protocol and drops GitHub auth.
-    Triage,
+    /// Triage keeps the ordinary Harness protocol and replaces inherited
+    /// GitHub auth with an optional read-only App token.
+    Triage(Option<&'a crate::config::triage::ReadTokenFile>),
     Security,
     /// Public fix publishing uses Security's protocol without inherited
     /// GitHub credentials. Its Resume retains the same launch policy.
@@ -90,14 +91,14 @@ pub enum Purpose {
     SecurityReview,
 }
 
-impl Purpose {
+impl Purpose<'_> {
     /// A Security run's, Security fix publishing's or Security review's
     /// session: it walks the Security routes, and ends incomplete with
     /// killed work.
     fn is_security(self) -> bool {
         match self {
             Self::Security | Self::SecurityPublishing | Self::SecurityReview => true,
-            Self::Ordinary | Self::CodeReview | Self::Triage => false,
+            Self::Ordinary | Self::CodeReview | Self::Triage(_) => false,
         }
     }
 
@@ -1005,7 +1006,7 @@ impl Outside for OnMachine {
         match purpose {
             Purpose::SecurityReview => self.security_review = Some((checked, adapter)),
             Purpose::Ordinary
-            | Purpose::Triage
+            | Purpose::Triage(_)
             | Purpose::CodeReview
             | Purpose::Security
             | Purpose::SecurityPublishing => {
@@ -1130,7 +1131,7 @@ impl Outside for OnMachine {
                 ),
                 recording::Policy::Security,
             ),
-            Purpose::Ordinary | Purpose::Triage => (
+            Purpose::Ordinary | Purpose::Triage(_) => (
                 adapter.session(harness, resume, prompt),
                 recording::Policy::Ordinary,
             ),
@@ -1157,7 +1158,7 @@ impl Outside for OnMachine {
         };
         let command = launched.command();
         command.current_dir(&self.worktree);
-        if matches!(purpose, Purpose::SecurityPublishing | Purpose::Triage) {
+        if matches!(purpose, Purpose::SecurityPublishing | Purpose::Triage(_)) {
             for name in [
                 "GH_TOKEN",
                 "GITHUB_TOKEN",
@@ -1167,7 +1168,7 @@ impl Outside for OnMachine {
                 command.env_remove(name);
             }
         }
-        if matches!(purpose, Purpose::Triage) {
+        if matches!(purpose, Purpose::Triage(_)) {
             for name in ["SSH_AUTH_SOCK", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
                 command.env_remove(name);
             }
@@ -1178,7 +1179,7 @@ impl Outside for OnMachine {
         // The sandbox supplies a read-only empty config. Other launches hold
         // a fresh empty directory until the process and descendants finish.
         let github_config = if matches!(purpose, Purpose::SecurityPublishing)
-            || (matches!(purpose, Purpose::Triage) && self.sandbox.is_none())
+            || (matches!(purpose, Purpose::Triage(_)) && self.sandbox.is_none())
         {
             let config = tempfile::Builder::new()
                 .prefix("thirdshift-gh-")
@@ -1191,6 +1192,11 @@ impl Outside for OnMachine {
         } else {
             None
         };
+        if let Purpose::Triage(Some(file)) = purpose
+            && let Some(token) = file.read()
+        {
+            command.env("GH_TOKEN", token);
+        }
         let ended = self.recording.run(
             label,
             harness,

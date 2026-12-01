@@ -856,13 +856,177 @@ fn a_cross_link_failure_still_notifies_every_issue_filed_with_its_questionnaire(
     );
 }
 
+const OPERATOR_GITHUB_ENV: &[(&str, &str)] = &[
+    ("GH_TOKEN", "operator-token"),
+    ("GITHUB_TOKEN", "operator-token"),
+    ("GH_ENTERPRISE_TOKEN", "operator-token"),
+    ("GITHUB_ENTERPRISE_TOKEN", "operator-token"),
+    ("SSH_AUTH_SOCK", "/fixture/ssh-agent"),
+];
+
+fn triage_with_operator_credentials(scenario: &Scenario) -> support::RunResult {
+    let report = scenario.path("report.txt");
+    fs::write(&report, REPORT).unwrap();
+    scenario.run_with_env(
+        &[
+            "triage",
+            "--recommend-only",
+            "--file",
+            report.to_str().unwrap(),
+        ],
+        OPERATOR_GITHUB_ENV,
+    )
+}
+
+fn token_info(expires_in_hours: i64, issues_permission: &str) -> String {
+    serde_json::json!({
+        "expires_at": (chrono::Utc::now() + chrono::TimeDelta::hours(expires_in_hours)).to_rfc3339(),
+        "permissions": {"contents": "read", "issues": issues_permission, "metadata": "read", "pull_requests": "read"}
+    })
+    .to_string()
+}
+
+#[test]
+fn triage_reads_the_repositories_app_token_again_for_the_correction_session() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.user_config_is(
+        "[triage.read_token_file]\n'Acme/Widgets' = '~/read-token'\n'acme/other' = '~/other-token'\n",
+    );
+    let token = scenario.path("home/read-token");
+    fs::write(&token, "first-app-token\n").unwrap();
+    fs::write(scenario.path("home/read-token.info"), token_info(1, "read")).unwrap();
+    fs::write(scenario.path("home/other-token"), "other-repository-token").unwrap();
+    fs::write(
+        scenario.path("home/other-token.info"),
+        token_info(1, "read"),
+    )
+    .unwrap();
+    let no_operator_credentials = r#"test -z "${GITHUB_TOKEN+x}${GH_ENTERPRISE_TOKEN+x}${GITHUB_ENTERPRISE_TOKEN+x}${SSH_AUTH_SOCK+x}""#;
+    scenario.agent_does_in_session(
+        1,
+        &format!(
+            r#"{no_operator_credentials}
+test "$GH_TOKEN" = first-app-token
+printf '%s\n' second-app-token > {token:?}
+printf '%s\n' 'Needs a correction' > "$FAKE_CLAUDE_FINAL_MESSAGE""#,
+        ),
+    );
+    scenario.agent_does_in_session(
+        2,
+        &format!(
+            "{no_operator_credentials}\ntest \"$GH_TOKEN\" = second-app-token\n{}",
+            recommendation_script(RECOMMENDATION)
+        ),
+    );
+    let result = triage_with_operator_credentials(&scenario);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 2);
+}
+
+#[test]
+fn triage_runs_without_github_credentials_when_the_app_token_is_unusable_or_unset() {
+    for (case, contents, info, warning) in [
+        (
+            "missing",
+            None,
+            Some(token_info(1, "read")),
+            Some("could not read token"),
+        ),
+        (
+            "unreadable",
+            None,
+            Some(token_info(1, "read")),
+            Some("could not read token"),
+        ),
+        (
+            "empty",
+            Some(" \n"),
+            Some(token_info(1, "read")),
+            Some("token file is empty"),
+        ),
+        (
+            "expired",
+            Some("expired-app-token"),
+            Some(token_info(-1, "read")),
+            Some("token has expired"),
+        ),
+        (
+            "write",
+            Some("writable-app-token"),
+            Some(token_info(1, "write")),
+            Some("permissions are not read-only"),
+        ),
+        (
+            "unknown",
+            Some("unverified-app-token"),
+            None,
+            Some("could not read token metadata"),
+        ),
+        (
+            "malformed metadata",
+            Some("unverified-app-token"),
+            Some("unverified-app-token".into()),
+            Some("token metadata is invalid"),
+        ),
+        ("unset", None, None, None),
+        ("unmatched", None, None, None),
+    ] {
+        let scenario = Scenario::new();
+        scenario.repo_has_labels(&["bug"]);
+        scenario.user_config_is(match case {
+            "unset" => "",
+            "unmatched" => "[triage.read_token_file]\n'acme/other' = '~/read-token'\n",
+            _ => "[triage]\nread_token_file = '~/read-token'\n",
+        });
+        let token = scenario.path("home/read-token");
+        if let Some(contents) = contents {
+            fs::write(&token, contents).unwrap();
+        }
+        if case == "unreadable" {
+            fs::create_dir(&token).unwrap();
+        }
+        if let Some(info) = info {
+            fs::write(token.with_extension("info"), info).unwrap();
+        }
+        scenario.agent_does(&format!(
+            r#"test -z "${{GH_TOKEN+x}}${{GITHUB_TOKEN+x}}${{GH_ENTERPRISE_TOKEN+x}}${{GITHUB_ENTERPRISE_TOKEN+x}}${{SSH_AUTH_SOCK+x}}"
+{}"#,
+            recommendation_script(RECOMMENDATION)
+        ));
+        let result = triage_with_operator_credentials(&scenario);
+        assert_eq!(result.code, Some(0), "{case}: {}", result.stderr);
+        let token_warning = result
+            .stderr
+            .lines()
+            .find(|line| line.contains("warning:") && line.contains("triage.read_token_file"));
+        match warning {
+            Some(expected) => assert!(
+                token_warning.is_some_and(|line| line.contains(expected)),
+                "{case}: {}",
+                result.stderr
+            ),
+            None => assert!(token_warning.is_none(), "{case}: {}", result.stderr),
+        }
+        if let Some(contents) = contents.filter(|contents| !contents.trim().is_empty()) {
+            assert!(
+                !result.stderr.contains(contents),
+                "{case}: {}",
+                result.stderr
+            );
+        }
+    }
+}
+
 #[test]
 fn triage_isolates_github_credentials_and_still_publishes() {
     if !bwrap_starts_or_skip("Triage GitHub credential isolation") {
         return;
     }
     let mut failures = Vec::new();
-    for read_machine in [false, true] {
+    for (read_machine, has_app_token) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
         let scenario = Scenario::new();
         scenario.repo_has_labels(&["bug"]);
         scenario.use_real_triage_sandbox();
@@ -881,6 +1045,15 @@ fn triage_isolates_github_credentials_and_still_publishes() {
         .unwrap();
         let outside = scenario.path("host-evidence");
         fs::write(&outside, "host evidence").unwrap();
+        let app_key = home.join(".config/thirdshift-app/fleet/private-key.pem");
+        fs::create_dir_all(app_key.parent().unwrap()).unwrap();
+        fs::write(&app_key, "fixture app key").unwrap();
+        let token = home.join("read-token");
+        if has_app_token {
+            scenario.user_config_is("[triage]\nread_token_file = '~/read-token'\n");
+            fs::write(&token, "app-installation-token\n").unwrap();
+            fs::write(token.with_extension("info"), token_info(1, "read")).unwrap();
+        }
         for path in [
             ".config/gh/hosts.yml",
             "custom-gh/hosts.yml",
@@ -910,7 +1083,12 @@ fn triage_isolates_github_credentials_and_still_publishes() {
 set -eu
 if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
 if [ "$HOME" = {home:?} ]; then echo 'Triage is using the operator home' >&2; exit 31; fi
-test -z "${{GH_TOKEN+x}}${{GITHUB_TOKEN+x}}${{GH_ENTERPRISE_TOKEN+x}}${{GITHUB_ENTERPRISE_TOKEN+x}}${{SSH_AUTH_SOCK+x}}"
+if [ {has_app_token} = true ]; then
+    test "$GH_TOKEN" = app-installation-token
+else
+    test -z "${{GH_TOKEN+x}}"
+fi
+test -z "${{GITHUB_TOKEN+x}}${{GH_ENTERPRISE_TOKEN+x}}${{GITHUB_ENTERPRISE_TOKEN+x}}${{SSH_AUTH_SOCK+x}}"
 test -d "$GH_CONFIG_DIR"
 test -z "$(ls -A "$GH_CONFIG_DIR")"
 for path in .config/gh .ssh .gitconfig .git-credentials .config/git; do
@@ -919,6 +1097,8 @@ done
 for path in .config/gh/hosts.yml custom-gh/hosts.yml .ssh/id_ed25519 .git-credentials .config/git/credentials .thirdshift/credentials.toml; do
     test -z "$(cat {home:?}/"$path" 2>/dev/null || true)"
 done
+test ! -s {app_key:?}
+test ! -s {token:?}
 if [ {read_machine} = true ]; then
     test "$(cat {outside:?})" = 'host evidence'
     test ! -s {custom_store:?}
@@ -950,7 +1130,10 @@ printf '%s\n' '{event}'
         if result.code == Some(0) {
             assert_eq!(scenario.issue_labels(8), ["bug", "needs-triage"]);
         } else {
-            failures.push(format!("read_machine={read_machine}: {}", result.stderr));
+            failures.push(format!(
+                "read_machine={read_machine}, has_app_token={has_app_token}: {}",
+                result.stderr
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

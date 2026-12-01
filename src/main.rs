@@ -705,6 +705,7 @@ fn triage(args: args::TriageArgs) -> ExitCode {
         // Without an origin the run fails at once, before any session.
         read_machine: args.read_machine
             || launch::repo().is_ok_and(|repo| config.triage_reads_machine(&repo)),
+        read_token_files: &config.triage_read_token_files,
     };
     let ending = match input {
         Some(input) => Ending::Triage(triage::run(

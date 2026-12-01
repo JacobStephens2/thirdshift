@@ -23,6 +23,7 @@ pub mod console;
 pub mod review;
 pub mod scoring;
 pub mod settings;
+pub(crate) mod triage;
 pub use console::{ConsoleAccess, ConsoleSettings};
 
 /// The settings a User config can hold. Each is what a Run does when its
@@ -98,6 +99,8 @@ pub struct UserConfig {
     /// `triage.read_machine`: repositories, as lowercase `owner/repo`, whose
     /// Triage runs read the whole machine as `--read-machine` lets them.
     pub triage_read_machine: BTreeSet<String>,
+    /// `triage.read_token_file`: paths to fleet GitHub App installation tokens.
+    pub triage_read_token_files: triage::ReadTokenFiles,
     /// The `[trial]` memory caps for each Trial and Grader scope.
     pub trial_caps: crate::scope::Caps,
     /// What every Command warns of about the file: a setting it accepts
@@ -196,6 +199,7 @@ impl UserConfig {
             security_review: false,
             triage_allow_ready_for_agent: false,
             triage_read_machine: BTreeSet::new(),
+            triage_read_token_files: triage::ReadTokenFiles::default(),
             trial_caps: crate::scope::Caps::default(),
             warnings: Vec::new(),
         }
@@ -313,6 +317,10 @@ impl UserConfig {
                     ("triage", "read_machine", value) => {
                         config.triage_read_machine =
                             repository_list(value, "triage.read_machine", &file)?
+                    }
+                    ("triage", "read_token_file", value) => {
+                        config.triage_read_token_files = triage::ReadTokenFiles::parse(value, home)
+                            .with_context(|| format!("invalid triage.read_token_file in {file}"))?;
                     }
                     ("merge", "always", _) => bail!("merge.always must be true or false in {file}"),
                     ("base", "fix", Value::Boolean(fix)) => config.base_fix = *fix,
@@ -1248,6 +1256,7 @@ effort = ""   # leave blank: Kimi Code takes its thinking from its own config; d
 [triage]
 allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issues; default false
 read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
+read_token_file = {}   # App-minted read-only GitHub token file, as a path or an "owner/repo" map; default none
 
 [security]
 fix = false   # Security runs may fix reproduced findings; default false
@@ -1571,6 +1580,7 @@ mod tests {
                 "harness.kimi.effort",
                 "triage.allow_ready_for_agent",
                 "triage.read_machine",
+                "triage.read_token_file",
                 "security.fix",
                 "security.close",
                 "security.review",

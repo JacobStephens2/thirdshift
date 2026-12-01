@@ -346,6 +346,7 @@ mod tests {
             security_review: false,
             triage_allow_ready_for_agent: false,
             triage_read_machine: Default::default(),
+            triage_read_token_files: Default::default(),
             trial_caps: crate::scope::Caps::default(),
             warnings: Vec::new(),
         }

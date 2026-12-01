@@ -241,20 +241,21 @@ fn publish(
 
 /// What a Triage run may do beyond investigating: its flags, with the User
 /// config's permissions already added.
-pub struct Options {
+pub struct Options<'a> {
     /// `--recommend-only`: check what filing would do, then write nothing to GitHub.
     pub recommend_only: bool,
     /// Keep a recommended `ready-for-agent` on the issues it files.
     pub allow_ready_for_agent: bool,
     /// Run the session in the read-only whole-machine sandbox.
     pub read_machine: bool,
+    pub read_token_files: &'a crate::config::triage::ReadTokenFiles,
 }
 
 /// A Triage run always takes a Command slot, even above the Command limit.
 pub fn run(
     input: &Input,
     base: Option<&str>,
-    options: Options,
+    options: Options<'_>,
     harness: &mut Choice,
 ) -> Result<Ended, FailedRun> {
     let repo = launch::repo()?;
@@ -285,7 +286,7 @@ pub fn run(
 
 fn investigate(
     input: &Input,
-    options: Options,
+    options: Options<'_>,
     harness: &mut Choice,
     repo: &Repo,
     launch: &Git,
@@ -339,7 +340,12 @@ fn investigate(
             input,
             allow_ready_for_agent: options.allow_ready_for_agent,
         };
-        let mut recommendation = correction::recommendation(sessions, &session_prompt, &captured)?;
+        let mut recommendation = correction::recommendation(
+            sessions,
+            &session_prompt,
+            &captured,
+            options.read_token_files.for_repo(repo),
+        )?;
         let github = GitHub::new();
         let publication = check_comment_targets(&recommendation, repo, &github).and_then(|()| {
             if let Some(target) = target {
@@ -380,6 +386,7 @@ fn investigate(
             harness.harness,
             &bwrap,
             options.read_machine,
+            options.read_token_files,
         )?;
         session::Sessions::within_sandboxed(
             &session_logs,

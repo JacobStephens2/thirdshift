@@ -32,7 +32,7 @@ fn skipped(repo: &Repo, reason: impl std::fmt::Display) -> Outcome {
 
 pub fn run(
     base: Option<&str>,
-    options: Options,
+    options: Options<'_>,
     flags: &Flags,
     config: &UserConfig,
     harness: &mut crate::harness::Choice,

@@ -15,6 +15,7 @@ use super::{
     Binds, Environment, Launch, codex_release, find_bwrap, has_package_manifest, node_into,
     resolve_binary, system_binds,
 };
+use crate::config::triage::ReadTokenFiles;
 use crate::git::Git;
 use crate::harness::Harness;
 
@@ -67,12 +68,15 @@ pub(crate) fn prepare(
     harness: Harness,
     bwrap: &Path,
     read_machine: bool,
+    read_token_files: &ReadTokenFiles,
 ) -> Result<Launch> {
     let program = resolve_binary(harness.name())?;
     let user_home = crate::config::home()
         .context("Triage sandbox failed to prepare its writable Harness home")?;
-    let credential_stores = if read_machine {
-        configured_git_stores(launch, &user_home)?
+    let credential_paths = if read_machine {
+        let mut paths = configured_git_stores(launch, &user_home)?;
+        paths.extend(read_token_files.existing_paths());
+        paths
     } else {
         Vec::new()
     };
@@ -83,7 +87,7 @@ pub(crate) fn prepare(
         program,
         &user_home,
         read_machine,
-        credential_stores,
+        credential_paths,
     )
 }
 
@@ -96,7 +100,7 @@ fn prepare_around(
     program: PathBuf,
     user_home: &Path,
     read_machine: bool,
-    credential_stores: Vec<PathBuf>,
+    credential_paths: Vec<PathBuf>,
 ) -> Result<Launch> {
     let worktree = worktree.canonicalize()?;
     let mut binds = Binds::default();
@@ -147,7 +151,7 @@ fn prepare_around(
     );
     // Apply masks after all other mounts so a wider bind cannot uncover them.
     if read_machine {
-        mask_host_credentials(&mut argv, user_home, &tmp, credential_stores)?;
+        mask_host_credentials(&mut argv, user_home, &tmp, credential_paths)?;
     }
     let github_config = tmp.join("github-config");
     fs::create_dir(&github_config)?;
@@ -333,12 +337,16 @@ fn mask_host_credentials(
         from_environment("GH_CONFIG_DIR", xdg_config.join("gh")),
     ]);
     for config in [default_config, xdg_config] {
-        paths.extend([config.join("gh"), config.join("git/credentials")]);
+        paths.extend([
+            config.join("gh"),
+            config.join("git/credentials"),
+            config.join("thirdshift-app"),
+        ]);
     }
 
     let blank = tmp.join("empty-credential");
     fs::write(&blank, "")?;
-    let mut masked = std::collections::HashSet::new();
+    let mut masked = std::collections::BTreeSet::new();
     for path in paths {
         let path = match path.canonicalize() {
             Ok(path) => path,
@@ -347,12 +355,20 @@ fn mask_host_credentials(
                 return Err(error).with_context(|| format!("could not mask {}", path.display()));
             }
         };
-        if masked.insert(path.clone()) {
-            if path.is_dir() {
-                read_only_tmpfs(argv, &path);
-            } else {
-                argv.extend(["--ro-bind".into(), blank.as_path().into(), path.into()]);
-            }
+        masked.insert(path);
+    }
+    for path in &masked {
+        if path
+            .ancestors()
+            .skip(1)
+            .any(|parent| masked.contains(parent))
+        {
+            continue;
+        }
+        if path.is_dir() {
+            read_only_tmpfs(argv, path);
+        } else {
+            argv.extend(["--ro-bind".into(), blank.as_path().into(), path.into()]);
         }
     }
     Ok(())

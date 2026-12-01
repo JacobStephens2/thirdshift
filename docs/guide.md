@@ -3001,6 +3001,9 @@ to_by_repo = {}                 # Run notification recipients keyed by "owner/re
 merge = false          # Review runs Self-merge only with this opt-in or a merge command word; default false
 commands_by_repo = {}   # extra validation commands for each "owner/repo" in every Review run; default empty
 
+[triage]
+read_token_file = {}   # App-minted read-only GitHub token file, as a path or an "owner/repo" map; default none
+
 [logs]
 dir = "~/.thirdshift/logs"   # the root of the logs, each repository's in <owner>/<repo>/; default ~/.thirdshift/logs
 waiting_line_minutes = 5   # repeat unchanged CI watch, Self-merge and Trial waiting lines; default 5 minutes
@@ -4545,7 +4548,30 @@ The Command record, Activity log, `status` and Run notification name it a **Tria
 
 Every Triage session runs in Bubblewrap when `bwrap` and Linux user namespaces are available. The throwaway worktree and a private Command scratch directory are writable. By default the session sees those directories, its Harness files and the system paths it needs. The private home holds copies of the Harness login and settings. The session drops GitHub and GitHub Enterprise token variables and the SSH agent socket, and GitHub CLI starts with an empty config directory. The network stays available for the Harness, and Unix-domain sockets are refused. thirdshift publishes the proposed issues and comments unless `--recommend-only` was given.
 
-Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores and thirdshift Credentials file. If `bwrap` is missing or Linux user namespaces are unavailable, thirdshift names the missing capability in a one-line warning and proceeds without filesystem isolation. The environment still drops the token variables and SSH agent socket in that fallback.
+Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores, fleet App directory and thirdshift Credentials file. If `bwrap` is missing or Linux user namespaces are unavailable, thirdshift names the missing capability in a one-line warning and proceeds without filesystem isolation. It still resets GitHub CLI's environment in that fallback.
+
+To read GitHub issues and code during Triage, set `read_token_file` under `[triage]` in the [User config](#user-config). Give an absolute path or use `~/` for the operator's home.
+
+```toml
+[triage]
+read_token_file = "~/.config/thirdshift-app/thirdshift-fleet/read-token"
+```
+
+On a host that serves two owners, give a map instead. Repository keys match without regard to case. If your config already has a `read_token_file = {}` line, remove it before adding the table.
+
+```toml
+[triage.read_token_file]
+"acme/widgets" = "~/.config/thirdshift-app/acme-fleet/read-token"
+"example/tools" = "~/.config/thirdshift-app/example-fleet/read-token"
+```
+
+The fleet's GitHub App installation token expires after one hour. On a host provisioned with the fleet's minting script, this crontab line refreshes it at minutes 7 and 37.
+
+```cron
+7,37 * * * * "$HOME/bin/thirdshift-app-token.sh"
+```
+
+The script atomically writes the token as a mode-600 file. Its adjacent `read-token.info` supplies the expiry and the read permissions for contents, issues, pull requests and metadata. thirdshift rereads the file before each Triage session, including correction turns and Resumes, and passes the token as `GH_TOKEN` for GitHub CLI. If it cannot read or verify the file, or the token has expired or has write permission, it warns and starts the session without GitHub credentials. An unset setting or a repository absent from the map also leaves the session without GitHub credentials.
 
 ## Scoring runs
 
