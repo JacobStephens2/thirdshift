@@ -93,6 +93,142 @@ fn a_missing_branch_issue_does_not_stop_scoring_the_sample() {
 }
 
 #[test]
+fn a_branch_without_an_issue_in_an_issues_disabled_repo_does_not_stop_scoring() {
+    let scenario = scenario();
+    let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+    orphan["headRefName"] = "issue-999".into();
+    orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] =
+        serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+    scenario.write_gh_state(&state);
+
+    let gh = scenario.path("bin/gh");
+    let delegate = scenario.path("delegate/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&gh, &delegate).unwrap();
+    support::write_executable(
+        &gh,
+        r#"#!/bin/sh
+if [ "$1 $2 $3" = 'issue view 999' ]; then
+    printf '%s\n' "the 'acme/widgets' repository has disabled issues" >&2
+    exit 1
+fi
+exec "$SCORING_GH_DELEGATE" "$@"
+"#,
+    );
+    let run = scenario.run_with_env(
+        &["score"],
+        &[("SCORING_GH_DELEGATE", delegate.to_str().unwrap())],
+    );
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let week = saved_weeks(&scenario).remove(0);
+    let sample = week["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 1);
+    assert_eq!(sample[0]["number"], 2);
+    assert!(sample[0]["assessment"].is_object());
+}
+
+#[test]
+fn a_branch_number_that_belongs_to_a_pull_request_is_excluded_before_the_draw() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scenario = scenario();
+    let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+    orphan["headRefName"] = "issue-1".into();
+    orphan["body"] = "Built with codex · model · high <!-- thirdshift:built-with -->\n".into();
+    orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] =
+        serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+    scenario.write_gh_state(&state);
+
+    let gh = scenario.path("bin/gh");
+    std::fs::create_dir(scenario.path("bin/original")).unwrap();
+    std::fs::rename(&gh, scenario.path("bin/original/gh")).unwrap();
+    std::fs::write(&gh, r#"#!/bin/sh
+if [ "$1" = issue ] && [ "$2" = view ] && [ "$3" = 1 ]; then
+    case "$7" in
+        *url*) printf '%s\n' '{"labels":[],"url":"https://github.com/acme/widgets/pull/1"}' ;;
+        *) printf '%s\n' '{"labels":[]}' ;;
+    esac
+    exit 0
+fi
+if [ "$1" = api ] && [ "$2" = graphql ]; then
+    case "$*" in
+        *'query=query ScoringBody('*'number=1'*)
+            printf '%s\n' 'GraphQL: Could not resolve to an Issue with the number of 1. (repository.issue)' >&2
+            exit 1 ;;
+    esac
+fi
+exec "$(dirname "$0")/original/gh" "$@"
+"#).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(
+        scenario
+            .gh_calls_of("api", "graphql")
+            .iter()
+            .filter(|call| call
+                .iter()
+                .any(|arg| arg.starts_with("query=query ScoringPacket(")))
+            .count(),
+        1,
+        "{}",
+        run.stderr
+    );
+    assert_eq!(saved_weeks(&scenario)[0]["sample"][0]["number"], 2);
+}
+
+#[test]
+fn an_issue_shaped_branch_requires_an_actual_issue() {
+    for lookup in ["disabled", "pull-request"] {
+        let scenario = scenario();
+        let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+        orphan["headRefName"] = "issue-999".into();
+        orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+        let mut state = scenario.gh_state();
+        state["scoring_prs"] =
+            serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+        scenario.write_gh_state(&state);
+
+        let gh = scenario.path("bin/gh");
+        let delegate = scenario.path("delegate/gh");
+        std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+        std::fs::rename(&gh, &delegate).unwrap();
+        support::write_executable(
+            &gh,
+            r#"#!/bin/sh
+if [ "$1 $2 $3" = 'issue view 999' ]; then
+    if [ "$SCORING_LOOKUP" = disabled ]; then
+        printf '%s\n' "the 'acme/widgets' repository has disabled issues" >&2
+        exit 1
+    fi
+    printf '%s\n' '{"labels":[]}'
+    exit 0
+fi
+exec "$SCORING_GH_DELEGATE" "$@"
+"#,
+        );
+        let run = scenario.run_with_env(
+            &["score"],
+            &[
+                ("SCORING_GH_DELEGATE", delegate.to_str().unwrap()),
+                ("SCORING_LOOKUP", lookup),
+            ],
+        );
+        assert_eq!(run.code, Some(0), "{lookup}: {}", run.stderr);
+        let week = saved_weeks(&scenario).remove(0);
+        let sample = week["sample"].as_array().unwrap();
+        assert_eq!(sample.len(), 1, "{lookup}: {sample:?}");
+        assert_eq!(sample[0]["number"], 2);
+        assert!(sample[0]["assessment"].is_object());
+    }
+}
+
+#[test]
 fn packets_read_actions_jobs_when_check_runs_are_forbidden() {
     let scenario = scenario();
     let head = scenario

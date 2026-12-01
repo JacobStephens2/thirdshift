@@ -3,9 +3,10 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 
-use super::{GitHub, check_read::ReadFailure};
+use super::{GitHub, check_read::ReadFailure, named};
 use crate::branch::issue_of_branch;
 use crate::issue::{IssueUrl, Repo};
+use crate::labels::Labels;
 use crate::progress;
 use crate::scoring::PullRequest;
 use crate::security::fixing::SECURITY_FIX;
@@ -64,6 +65,16 @@ const SEARCH: &str = r#"query ScoringPullRequests($search: String!, $after: Stri
         nodes { url labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
       }
     } }
+  }
+}"#;
+
+const BRANCH_LABELS: &str = r#"query ScoringBranchIssue($owner: String!, $repo: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    issue(number: $number) {
+      labels(first: 100, after: $after) {
+        nodes { name } pageInfo { hasNextPage endCursor }
+      }
+    }
   }
 }"#;
 
@@ -159,17 +170,16 @@ impl GitHub {
                         continue;
                     }
                     if let Some(issue) = branch_issue {
-                        match self.issue_labels(&issue) {
-                            Ok(labels) if labels.has(SECURITY_FIX) => continue,
-                            Ok(_) => {}
-                            Err(error) if missing_issue(&error, issue.number) => {
+                        match self.scoring_branch_labels(&issue)? {
+                            Some(labels) if labels.has(SECURITY_FIX) => continue,
+                            Some(_) => {}
+                            None => {
                                 progress::step(format_args!(
-                                    "skipping Scoring candidate {}: {error:#}",
-                                    pr.url
+                                    "skipping Scoring candidate {}: no originating issue at {}",
+                                    pr.url, issue.url
                                 ));
                                 continue;
                             }
-                            Err(error) => return Err(error),
                         }
                     }
                     if let Some(pr) = PullRequest::from_body(
@@ -199,6 +209,30 @@ impl GitHub {
         }
         Ok(prs)
     }
+
+    fn scoring_branch_labels(&self, issue: &IssueUrl) -> Result<Option<Labels>> {
+        // GitHub CLI's `issue view` can also resolve a pull request number.
+        let missing = format!(
+            "gh: Could not resolve to an Issue with the number of {}.",
+            issue.number
+        );
+        match self.paged_nodes(
+            issue,
+            BRANCH_LABELS,
+            "labels",
+            "Scoring branch issue labels",
+        ) {
+            Ok((_, labels)) => Ok(Some(named(&labels))),
+            Err(error)
+                if error
+                    .downcast_ref::<ReadFailure>()
+                    .is_some_and(|failure| failure.stderr == missing) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
 }
 
 /// GitHub does not always supply closing links for a non-default Base branch.
@@ -214,17 +248,4 @@ fn issue_branch(repository: &str, branch: &str) -> Result<Option<IssueUrl>> {
         },
         branch,
     ))
-}
-
-fn missing_issue(error: &anyhow::Error, number: u64) -> bool {
-    error.downcast_ref::<ReadFailure>().is_some_and(|failure| {
-        let diagnostic = failure
-            .stderr
-            .strip_suffix(" (repository.issue)")
-            .unwrap_or(&failure.stderr);
-        diagnostic
-            == format!(
-                "GraphQL: Could not resolve to an issue or pull request with the number of {number}."
-            )
-    })
 }
