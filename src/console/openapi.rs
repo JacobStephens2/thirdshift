@@ -653,6 +653,7 @@ fn start_schema() -> Value {
         "allow_ready_for_agent": boolean, "merge": boolean, "base_fix": boolean,
         "security_review": boolean, "security_fix": boolean, "security_close": boolean,
         "parallel": {"type":"integer","minimum":1},
+        "behind": {"type":"integer","minimum":0},
         "harness": {"enum":["claude","codex","agy","grok","muse","opencode","kimi"]},
         "model": text, "effort": text,
         "email": {"oneOf":[
@@ -695,7 +696,8 @@ fn start_schema() -> Value {
         } else if command == "fix" {
             variant["not"] = json!({"anyOf":[
                 {"required":["pull_request","base"]},
-                {"required":["pull_request","author"]}
+                {"required":["pull_request","author"]},
+                {"required":["pull_request","behind"]}
             ]});
         }
         variants.push(variant);
