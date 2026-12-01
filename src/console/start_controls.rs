@@ -1,5 +1,11 @@
 //! Page choices for the existing structured start API.
 use anyhow::Result;
+use askama::Template;
+use axum::{
+    Extension,
+    http::StatusCode,
+    response::{Html, IntoResponse, Response},
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -7,7 +13,35 @@ use crate::{
     args, asks::Flags, config::UserConfig, harness::Harness, notification::NotificationAsk,
 };
 
-use super::start::Request;
+use super::{PageContext, api, auth::Viewer, fleet_control, start::Request};
+
+#[derive(Template)]
+#[template(path = "console/start_page.html")]
+struct StartPage {
+    page: PageContext,
+    start: Option<Form>,
+    csrf: String,
+}
+
+pub(super) async fn show(Extension(viewer): Extension<Viewer>) -> Response {
+    api::read(api::Format::Html, move || {
+        let config = UserConfig::load()?;
+        let targets = fleet_control::controls(&config, &viewer);
+        let can_start = !targets.is_empty();
+        let page = StartPage {
+            page: PageContext::with_start_access(&config, &viewer, can_start),
+            start: can_start.then(|| Form::fleet(&config, &viewer, &targets)),
+            csrf: viewer.csrf,
+        };
+        let status = if can_start {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        Ok((status, Html(page.render()?)).into_response())
+    })
+    .await
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct Repository {
@@ -131,10 +165,7 @@ impl Form {
         config: &UserConfig,
         viewer: &super::auth::Viewer,
         targets: &[super::fleet_control::Target],
-    ) -> Option<Self> {
-        if !targets.iter().any(|target| target.run || target.admin) {
-            return None;
-        }
+    ) -> Self {
         let mut form = Self::load(config);
         form.restrict(&viewer.scopes);
         for target in targets
@@ -167,14 +198,7 @@ impl Form {
                 Err(error) => form.error = Some(error.to_string()),
             }
         }
-        if !targets.iter().any(|target| target.run)
-            && form.release_repositories.is_empty()
-            && form.error.is_none()
-        {
-            None
-        } else {
-            Some(form)
-        }
+        form
     }
 }
 

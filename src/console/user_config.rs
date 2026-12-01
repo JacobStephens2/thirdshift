@@ -92,7 +92,7 @@ pub(super) async fn show(
         };
         format.render(settings, |settings| {
             Ok(ConfigPage {
-                page: PageContext::new(&config, &viewer.scopes),
+                page: PageContext::new(&config, &viewer),
                 targets: super::fleet_control::targets(&config, &viewer, Scope::Admin),
                 machine: if selection.machine.is_empty() {
                     super::hostname()

@@ -201,6 +201,13 @@ function startUpdates() {
 const observesCommands = document.getElementById('inbox') || timePage;
 if (observesCommands) startUpdates();
 const updateStarts = initStarts(() => observesCommands ? refresh() : Promise.resolve());
+if (document.querySelector('[data-watch-start]')) {
+  watchCommands(async () => {
+    const response = await fetch(location.href, { cache: 'no-store' });
+    if (response.redirected || (!response.ok && response.status !== 403)) throw new Error('Start work unavailable');
+    updateStarts(new DOMParser().parseFromString(await response.text(), 'text/html'));
+  });
+}
 
 function stopPeekUpdates() {
   if (observesCommands) return;
@@ -486,7 +493,7 @@ function items() {
 
 const sectionLetters = { overview: 'u', 'needs you': 'n', 'ready for review': 'r', landing: 'l', working: 'w', done: 'd', resolved: 'v' };
 const targets = new Map();
-for (const link of document.querySelectorAll('nav[aria-label="Pages"] a')) {
+for (const link of document.querySelectorAll('nav[aria-label="Pages"] a[data-jump]')) {
   targets.set(link.dataset.jump, { label: link.textContent.replace(/^\d+ /, ''), go: () => link.click() });
 }
 for (const link of document.querySelectorAll('#inbox .folders a[data-group]')) {

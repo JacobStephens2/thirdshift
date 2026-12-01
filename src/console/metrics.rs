@@ -403,7 +403,7 @@ pub(super) async fn show(
                 .load(&asked)?;
             return format.render(fleet, |fleet| {
                 Ok(FleetPage {
-                    page: super::PageContext::new(&config, &viewer.scopes),
+                    page: super::PageContext::new(&config, &viewer),
                     fleet,
                     error,
                     form: Form::of(&asked),
@@ -424,7 +424,7 @@ pub(super) async fn show(
         };
         format.render(crate::logs::metrics::trends(&config, &asked)?, |trends| {
             Ok(MetricsPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 trends,
                 error,
                 form: Form::of(&asked),

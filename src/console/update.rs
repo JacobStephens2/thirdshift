@@ -49,7 +49,7 @@ pub(super) async fn show(
             };
             return Ok(axum::response::Html(
                 UpdatePage {
-                    page: PageContext::new(&config, &viewer.scopes),
+                    page: PageContext::new(&config, &viewer),
                     csrf: viewer.csrf.clone(),
                     machine: selection.machine.clone(),
                     suffix: selection.suffix(),
@@ -79,7 +79,7 @@ pub(super) async fn show(
         };
         Ok(axum::response::Html(
             UpdatePage {
-                page: PageContext::new(&UserConfig::load()?, &viewer.scopes),
+                page: PageContext::new(&UserConfig::load()?, &viewer),
                 csrf: viewer.csrf.clone(),
                 latest,
                 failure,
@@ -110,7 +110,7 @@ pub(super) async fn run(
             let result = remote.post_form("/update", &[])?;
             return Ok(axum::response::Html(
                 UpdatePage {
-                    page: PageContext::new(&config, &viewer.scopes),
+                    page: PageContext::new(&config, &viewer),
                     csrf: viewer.csrf.clone(),
                     machine: selection.machine.clone(),
                     suffix: selection.suffix(),
@@ -141,7 +141,7 @@ pub(super) async fn run(
         accounts.record(&viewer.caller_label, EventKind::Updated)?;
         format.render(result, |result| {
             Ok(UpdatePage {
-                page: PageContext::new(&UserConfig::load()?, &viewer.scopes),
+                page: PageContext::new(&UserConfig::load()?, &viewer),
                 csrf: viewer.csrf.clone(),
                 latest: None,
                 failure: None,

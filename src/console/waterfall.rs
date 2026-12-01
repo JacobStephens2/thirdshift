@@ -101,7 +101,7 @@ pub(super) async fn show(
             .replace('>', "\\u003e");
         format.render(serde_json::to_value(&view.tree)?, |_| {
             Ok(WaterfallPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 view,
                 data,
                 owning_console: owning_console(&config, &query),

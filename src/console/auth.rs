@@ -741,7 +741,7 @@ pub(super) async fn account(Extension(viewer): Extension<Viewer>) -> Response {
         tokio::task::spawn_blocking(move || -> Result<String> {
             let config = UserConfig::load()?;
             Ok(AccountPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 email: viewer.caller_label,
                 csrf: viewer.csrf,
                 signed_in: viewer.token.is_some(),
@@ -789,7 +789,7 @@ pub(super) async fn log(
         let config = UserConfig::load()?;
         format.render(Accounts::load()?.events()?, |events| {
             Ok(LogPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 events,
                 resources: super::resources::Status::new(&config),
                 theme: config.console.theme,

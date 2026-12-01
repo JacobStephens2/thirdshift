@@ -521,7 +521,7 @@ To open this machine's Inbox locally, run:
 thirdshift console --no-sign-in
 ```
 
-Open the localhost address it prints. The Console shows the same Inbox as `thirdshift status`, with live stages, logs and Session traces. It opens on Overview, showing Needs you, Ready for review, Landing and Working together under labeled headings with counts, with Done and Resolved folded below them: open either to see what finished without leaving the page. The folders beside the one-line rows filter to an individual section; `/?section=done` opens Done and `/?section=overview` returns to Overview. Hidden sections stay hidden in Overview, and these views work without JavaScript. A clicked row's Command details open alongside on a wide screen. Ended rows show their relative age, with the recorded finish in this machine's time zone on hover, or in full without JavaScript, for example **Ended 2026-10-23 19:03 EDT · 52 min ago**. Every date and time the Console shows reads this way, to the minute. This is time since finish, not run duration. Nested Ticket runs and History use each Command's own finish time; missing or invalid finish times say **End time unknown**. The finish information also works without JavaScript. With `run`, use **Start work** on Inbox or **Run now** on Cron jobs to request a Command with confirmation. The Console starts work only when asked; the CLI and operating system's scheduler remain available too.
+Open the localhost address it prints. The Console shows the same Inbox as `thirdshift status`, with live stages, logs and Session traces. It opens on Overview, showing Needs you, Ready for review, Landing and Working together under labeled headings with counts, with Done and Resolved folded below them: open either to see what finished without leaving the page. The folders beside the one-line rows filter to an individual section; `/?section=done` opens Done and `/?section=overview` returns to Overview. Hidden sections stay hidden in Overview, and these views work without JavaScript. A clicked row's Command details open alongside on a wide screen. Ended rows show their relative age, with the recorded finish in this machine's time zone on hover, or in full without JavaScript, for example **Ended 2026-10-23 19:03 EDT · 52 min ago**. Every date and time the Console shows reads this way, to the minute. This is time since finish, not run duration. Nested Ticket runs and History use each Command's own finish time; missing or invalid finish times say **End time unknown**. The finish information also works without JavaScript. With `run`, use **Start work** in Pages or **Run now** on Cron jobs to request a Command with confirmation. The Console starts work only when asked; the CLI and operating system's scheduler remain available too.
 
 Choose **Machine** and **Repository** above the Inbox to narrow every section and its count, including Done. Repository choices come from the Inbox rows on the selected Machine, or the whole Fleet when no Machine is chosen. For example, `/?section=done&repository=acme/widgets` shows that repository's Done rows. Section links keep both filters; **Every repository** clears the repository choice. The active-runs count still includes all repositories on the selected Machine or Fleet. These filters work without JavaScript and apply only to the Console page.
 
@@ -981,13 +981,13 @@ An account without `crontab` can use the config list alone.
 
 A client with `run` starts work with structured JSON:
 
-On the Console's Inbox, a signed-in person with `run` can open **Start work**,
+From the Console's **Pages** navigation, a signed-in person with `run` can open **Start work**,
 choose a repository from the known Launch directories and enter an issue number
 or URL. **Shared options** offers merge, email, Harness, Model, Effort, parallel
 Tickets, Base fix, Security review, Security fix and closing Security findings.
 **Review start** shows the request and its Harness; only **Start now** submits
-it. Cancel or Escape starts nothing. The result names the new Command, which
-appears in the Inbox, or explains a refused start. Check Inbox and logs before
+it. Cancel or Escape starts nothing. The result names the new Command and links
+to it with **Open Inbox**, or explains a refused start. Check Inbox and logs before
 retrying after a lost response.
 
 On **Cron jobs**, **Run now** offers the same confirmation for each recognizable
@@ -995,8 +995,9 @@ Pass, preserving its CLI arguments. Literal `cd` directories and Pass arguments
 are supported; shell expressions and per-invocation environment wrappers remain
 display-only. The result names a Command
 or gives the Pass's skip reason, with a link to Inbox for started work.
-Both controls require JavaScript and are hidden without `run`. Each confirmed
-start uses the same scoped, CSRF-protected API as a client.
+Issue starts and Run now require JavaScript and `run`. The Start work page
+also offers Release starts with `admin`. Each confirmed start uses the same
+scoped, CSRF-protected API as a client.
 
 ```sh
 curl -H "Authorization: Bearer $THIRDSHIFT_TOKEN" \

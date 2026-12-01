@@ -6,8 +6,8 @@ export function initStarts(refresh) {
   const buttons = () => document.querySelectorAll('[data-start-enable]');
 
   function update(next) {
-    const current = document.getElementById('inbox-start');
-    const replacement = next?.getElementById('inbox-start');
+    const current = document.querySelector('[data-live-start]');
+    const replacement = next?.querySelector('[data-live-start]');
     // A scope change can introduce or remove the confirmation controls.
     // Otherwise keep the person's form edits and the submission result.
     const permission = node => {
@@ -17,6 +17,12 @@ export function initStarts(refresh) {
     if (current && replacement && !sending && permission(current) !== permission(replacement)) {
       current.replaceChildren(...replacement.childNodes);
       pending = undefined;
+    }
+    if (next) {
+      const currentLink = document.querySelector('[data-start-link]');
+      const nextLink = next.querySelector('[data-start-link]');
+      if (currentLink && !nextLink) currentLink.remove();
+      if (!currentLink && nextLink) document.querySelector('nav[aria-label="Pages"] a[href="/account"]').before(nextLink);
     }
     area = document.querySelector('[data-start-area]');
     dialog = document.getElementById('start-confirm');

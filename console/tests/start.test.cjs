@@ -16,7 +16,7 @@ test('Release start requires admin, confirms an explicit version and preserves r
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     const page = await release.page({ viewport });
     t.after(() => page.context().close());
-    await page.getByText('Start work', { exact: true }).click();
+    await page.getByRole('link', { name: 'Start work', exact: true }).click();
     await page.getByText('Start Release run', { exact: true }).click();
     const form = page.locator('[data-start-form="release"]');
     await form.getByLabel('Version', { exact: true }).fill('1.2.3');
@@ -60,7 +60,6 @@ test('Release start requires admin, confirms an explicit version and preserves r
     assert.equal(denied, 403);
     release.scopes('read,admin');
     await page.locator('[data-start-release="true"]').waitFor({ state: 'attached' });
-    await page.getByText('Start work', { exact: true }).click();
     await page.getByText('Start Release run', { exact: true }).waitFor();
     assert.equal(await page.getByLabel('Issue number or URL', { exact: true }).count(), 0);
     await page.context().close();
@@ -74,7 +73,7 @@ test('Release start confirms automatic and pinned Passes and rejects version plu
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     const page = await release.page({ viewport });
     t.after(() => page.context().close());
-    await page.getByText('Start work', { exact: true }).click();
+    await page.getByRole('link', { name: 'Start work', exact: true }).click();
     await page.getByText('Start Release run', { exact: true }).click();
     const form = page.locator('[data-start-form="release"]');
     for (const bump of ['', 'major', 'minor', 'patch']) {
@@ -99,47 +98,21 @@ test('Release start confirms automatic and pinned Passes and rejects version plu
   }
 });
 
-test('closed Start work is one line across Themes and keeps native keyboard and pointer operation', async t => {
+test('Inbox opens Start work from Pages without showing the start forms', async t => {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     const page = await fixture.page({ viewport });
     t.after(() => page.context().close());
-    const panel = page.getByRole('region', { name: 'Start work', exact: true });
-    const summary = panel.getByText('Start work', { exact: true });
-    const issue = panel.getByLabel('Issue number or URL', { exact: true });
-    for (const family of ['focus', 'plain', 'press', 'signal', 'garden', 'factory']) {
-      for (const mode of ['light', 'dark']) {
-        await t.test(`${family}-${mode} at ${viewport.width}px`, async () => {
-          await page.evaluate(async theme => {
-            document.documentElement.dataset.theme = theme;
-            await document.fonts.ready;
-          }, `${family}-${mode}`);
-          const closed = await panel.boundingBox();
-          assert.ok(closed.height <= 50, `closed Start work height ${closed.height}px exceeds one line`);
-          assert.ok((await summary.boundingBox()).height >= 44, 'summary retains a comfortable hit area');
-          assert.equal(await issue.isVisible(), false);
-          await summary.focus();
-          await summary.press('Enter');
-          await issue.waitFor();
-          assert.equal(await summary.evaluate(element => {
-            const style = getComputedStyle(element);
-            return element === document.activeElement && style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0;
-          }), true, 'keyboard focus stays visible');
-          const expanded = await panel.boundingBox();
-          const input = await issue.boundingBox();
-          const submit = await panel.getByRole('button', { name: 'Review start', exact: true }).boundingBox();
-          assert.ok(input.x - expanded.x >= 12 && expanded.x + expanded.width - input.x - input.width >= 12);
-          assert.ok(expanded.y + expanded.height - submit.y - submit.height >= 12, 'expanded controls keep bottom spacing');
-          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-          await summary.press('Space');
-          await issue.waitFor({ state: 'hidden' });
-          await summary.click();
-          await issue.waitFor();
-          await summary.click();
-          await issue.waitFor({ state: 'hidden' });
-          assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-        });
-      }
-    }
+    assert.equal(await page.getByRole('region', { name: 'Start work', exact: true }).count(), 0);
+    assert.equal(await page.getByLabel('Issue number or URL', { exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const link = page.getByRole('navigation', { name: 'Pages', exact: true })
+      .getByRole('link', { name: 'Start work', exact: true });
+    await link.focus();
+    await link.press('Enter');
+    await page.waitForURL(`${fixture.origin}/start`);
+    await page.getByRole('heading', { name: 'Start work', exact: true }).waitFor();
+    await page.getByLabel('Issue number or URL', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.context().close();
   }
 });
@@ -258,10 +231,13 @@ test('Start Fix run works after live row and permission changes and preserves un
   const page = await fixture.page();
   t.after(() => page.context().close());
   const start = page.locator('.command[data-command$="42-fixture.command.json"]').getByRole('button', { name: 'Start Fix run', exact: true });
+  const startLink = page.getByRole('link', { name: 'Start work', exact: true });
   assert.equal(await start.count(), 0);
+  assert.equal(await startLink.count(), 0);
   fixture.scopes('read,run');
   await fixture.readyPullRequest(42, {}, { ci: 'green', mergeable: 'conflicting' });
   await start.waitFor();
+  await startLink.waitFor();
   await start.click();
   const confirm = page.getByRole('dialog', { name: 'Confirm start', exact: true });
   await confirm.waitFor();
@@ -300,6 +276,7 @@ test('Start Fix run works after live row and permission changes and preserves un
   await confirm.waitFor({ state: 'hidden' });
   fixture.scopes('read');
   await start.waitFor({ state: 'detached' });
+  await startLink.waitFor({ state: 'detached' });
 });
 
 test('Start Fix run forwards only to the owning machine with its current run permission', async t => {
@@ -357,7 +334,7 @@ test('Start requires confirmation, names its Harness and shows the Command in In
       t.after(() => page.context().close());
       const requests = [];
       page.on('request', request => { if (request.method() === 'POST' && request.url().endsWith('/api/v1/runs')) requests.push(request.postDataJSON()); });
-      await page.getByText('Start work', { exact: true }).click();
+      await page.getByRole('link', { name: 'Start work', exact: true }).click();
       await page.getByLabel('Repository', { exact: true }).selectOption('acme/widgets');
       await page.getByLabel('Issue number or URL', { exact: true }).fill(String(viewport.width));
       await page.getByRole('button', { name: 'Review start', exact: true }).click();
@@ -375,6 +352,9 @@ test('Start requires confirmation, names its Harness and shows the Command in In
       assert.equal(requests.length, 1);
       assert.equal(requests[0].repository, 'acme/widgets');
       assert.equal(requests[0].issue, String(viewport.width));
+      const inbox = page.getByRole('link', { name: 'Open Inbox', exact: true });
+      assert.equal(await inbox.getAttribute('href'), `/?command=acme%2Fwidgets%23${viewport.width}`);
+      await inbox.click();
       await page.locator('#inbox .command').filter({ hasText: `#${viewport.width}` }).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     });
@@ -412,7 +392,10 @@ test('read and act sessions see neither Start nor Run now', async t => {
     fixture.scopes(scopes);
     const page = await fixture.page();
     try {
+      assert.equal(await page.getByRole('link', { name: 'Start work', exact: true }).count(), 0);
       assert.equal(await page.locator('[data-start-area], #start-confirm').count(), 0);
+      const denied = await page.goto(`${fixture.origin}/start`);
+      assert.equal(denied.status(), 403);
       await page.goto(`${fixture.origin}/cronjobs`);
       await page.getByRole('heading', { name: 'Cron jobs', exact: true }).waitFor();
       assert.equal(await page.getByRole('button', { name: 'Run now', exact: true }).count(), 0);
@@ -424,7 +407,7 @@ test('read and act sessions see neither Start nor Run now', async t => {
 test('Start reviews every shared option before submission and remains inert without JavaScript', async t => {
   const page = await fixture.page({ viewport: { width: 390, height: 844 } });
   t.after(() => page.context().close());
-  await page.getByText('Start work', { exact: true }).click();
+  await page.getByRole('link', { name: 'Start work', exact: true }).click();
   await page.getByText('Shared options', { exact: true }).click();
   await page.getByLabel('Issue number or URL', { exact: true }).fill('https://github.com/acme/widgets/issues/7');
   await page.getByLabel('Harness', { exact: true }).selectOption('claude');
@@ -450,9 +433,9 @@ test('Start reviews every shared option before submission and remains inert with
   await confirm.getByRole('button', { name: 'Cancel', exact: true }).click();
   const noScript = await fixture.page({ javaScriptEnabled: false });
   t.after(() => noScript.context().close());
-  await noScript.getByText('Start work', { exact: true }).click();
-  assert.equal(await noScript.getByRole('button', { name: 'Review start', exact: true }).isDisabled(), true);
   assert.equal(await noScript.getByRole('button', { name: 'Start Fix run', exact: true }).isDisabled(), true);
+  await noScript.getByRole('link', { name: 'Start work', exact: true }).click();
+  assert.equal(await noScript.getByRole('button', { name: 'Review start', exact: true }).isDisabled(), true);
   await noScript.goto(`${fixture.origin}/cronjobs`);
   assert.equal(await noScript.getByRole('button', { name: 'Run now', exact: true }).isDisabled(), true);
 });

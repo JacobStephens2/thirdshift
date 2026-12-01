@@ -21,7 +21,16 @@
   {% include "console/header.html" %}
   {% include "console/nav.html" %}
   {% if !page.consoles.is_empty() %}{% include "console/machine_controls.html" %}{% endif %}
-  <div id="inbox-start">{% if let Some(start) = start %}{% include "console/start_form.html" %}{% include "console/start_confirm.html" %}{% endif %}</div>
+  {% if title == "Inbox" %}
+  <div data-live-start>
+    {% if let Some(start) = start %}
+    {% if !start.repositories.is_empty() %}
+    <div data-start-area data-csrf="{{ csrf }}"><div data-start-result role="status" aria-live="polite"></div></div>
+    {% include "console/start_confirm.html" %}
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
   <main {% if title == "Inbox" %}id="inbox" class="one-line"{% else if archive.is_some() %}class="one-line"{% endif %}>
     <div class="page-title"><h2>{{ title }}</h2><code>{{ cli }}</code></div>
     {% match archive %}{% when Some with (archive) %}
