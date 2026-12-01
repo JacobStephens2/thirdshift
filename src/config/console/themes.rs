@@ -63,14 +63,14 @@ impl Resolved {
     pub(crate) fn warning(&self) -> Option<&str> {
         match self {
             Self::Fallback { warning } => Some(warning),
-            _ => None,
+            Self::BuiltIn(_) | Self::Custom(_) => None,
         }
     }
 
     pub(crate) fn document(self) -> Result<Theme> {
         match self {
             Self::Custom(theme) => Ok(theme),
-            _ => Theme::export(self.name()),
+            Self::BuiltIn(_) | Self::Fallback { .. } => Theme::export(self.name()),
         }
     }
 }
