@@ -134,7 +134,7 @@ pub(crate) fn run_custom(
     };
     Ok(crate::run::Reached {
         resolution,
-        merge_label_actor: issue_run.pull_request.merged_by_label(),
+        merge_label: issue_run.pull_request.take_merged_label(),
         log: None,
         ticket_lines: Vec::new(),
     })

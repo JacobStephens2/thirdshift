@@ -313,12 +313,12 @@ impl Delivery<'_> {
             &tracker,
             |resolution, log| Reached {
                 resolution,
-                merge_label_actor: None,
+                merge_label: None,
                 log,
                 ticket_lines: Vec::new(),
             },
             |merged, log| Reached {
-                merge_label_actor: None,
+                merge_label: None,
                 resolution: Resolution::PullRequest {
                     url: merged.pr.url.clone(),
                     goal: Goal::Merged,
@@ -432,12 +432,12 @@ impl Delivery<'_> {
             &tracker,
             |resolution, log| Reached {
                 resolution,
-                merge_label_actor: None,
+                merge_label: None,
                 log,
                 ticket_lines: Vec::new(),
             },
             |merged, log| Reached {
-                merge_label_actor: None,
+                merge_label: None,
                 resolution: Resolution::PullRequest {
                     url: merged.pr.url.clone(),
                     goal: Goal::Merged,
@@ -472,7 +472,7 @@ impl Delivery<'_> {
                 route.process_steps(&mut outside, &opening, steps, checklist)
             },
         )?;
-        reached.merge_label_actor = pull_request.merged_by_label();
+        reached.merge_label = pull_request.take_merged_label();
         Ok(reached)
     }
 

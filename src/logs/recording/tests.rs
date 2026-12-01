@@ -570,7 +570,7 @@ fn a_command_record_write_failure_warns_once_and_keeps_the_outcome() {
     memory.0.lock().unwrap().record_write_fails = false;
     let ended = crate::run::Ended {
         outcome: Ok(crate::run::Reached {
-            merge_label_actor: None,
+            merge_label: None,
             resolution: crate::run::Resolution::PullRequest {
                 url: "https://github.com/acme/widgets/pull/1".into(),
                 goal: crate::run::Goal::ReadyForReview,
@@ -667,7 +667,7 @@ fn completion_metrics_place_each_stage_against_repository_history() {
     memory.0.lock().unwrap().now = Some(time("2026-10-03T12:10:00-04:00"));
     let ended = crate::run::Ended {
         outcome: Ok(crate::run::Reached {
-            merge_label_actor: None,
+            merge_label: None,
             resolution: crate::run::Resolution::PullRequest {
                 url: "https://github.com/acme/widgets/pull/1".into(),
                 goal: crate::run::Goal::ReadyForReview,
@@ -955,7 +955,7 @@ fn session_commands_save_their_run_metrics_at_completion() {
         memory.0.lock().unwrap().now = Some(time("2026-10-03T12:08:00-04:00"));
         let ended = crate::run::Ended {
             outcome: Ok(crate::run::Reached {
-                merge_label_actor: None,
+                merge_label: None,
                 resolution: crate::run::Resolution::PullRequest {
                     url: "https://github.com/acme/widgets/pull/1".into(),
                     goal: crate::run::Goal::ReadyForReview,

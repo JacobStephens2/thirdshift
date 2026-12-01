@@ -455,7 +455,7 @@ struct Prepared {
 #[derive(Default)]
 struct CompletedRuns {
     resolutions: Vec<crate::run::Resolution>,
-    merge_label_actors: Vec<String>,
+    merge_labels: Vec<crate::merge_label::MergeLabel>,
     failed: bool,
     /// Direct branch Processes retain the same failure facts as dispatched Runs.
     failed_run: Option<crate::failed_run::FailedRun>,
@@ -880,7 +880,7 @@ fn notify(
         advice: &[],
         base_fix: None,
         log: failed.and_then(|failed| failed.log.as_deref()),
-        merge_label_actors: &completed.merge_label_actors,
+        merge_labels: &completed.merge_labels,
         ticket_lines: failed.map_or(&[], |failed| failed.ticket_lines.as_slice()),
         triage: None,
         review: completed
@@ -1696,9 +1696,9 @@ fn run_published(
             let url = reached.resolution.url().to_string();
             let mut completed = run.completed.lock().expect("completed Runs");
             completed.resolutions.push(reached.resolution);
-            completed
-                .merge_label_actors
-                .extend(reached.merge_label_actor);
+            if let Some(label) = reached.merge_label {
+                completed.merge_labels.push(*label);
+            }
             Ok(url)
         }
         Err(failed) => {

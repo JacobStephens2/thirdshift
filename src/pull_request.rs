@@ -117,7 +117,7 @@ pub(crate) struct PullRequest<A = GitHub> {
     spec_pr: Option<SpecPr>,
     /// An adopted head needs recorded agent review before Self-merge.
     merge_hold: Option<String>,
-    merge_label: Option<crate::merge_label::MergeLabel>,
+    merge_label: Option<Box<crate::merge_label::MergeLabel>>,
     merged_by_label: bool,
     require_unstacked_base: bool,
     adapter: A,
@@ -177,7 +177,7 @@ impl<A: Adapter> PullRequest<A> {
     }
 
     pub(crate) fn use_merge_label(&mut self, label: Option<crate::merge_label::MergeLabel>) {
-        self.merge_label = label;
+        self.merge_label = label.map(Box::new);
     }
 
     pub(crate) fn check_merge_label(&self) -> Result<()> {
@@ -187,11 +187,12 @@ impl<A: Adapter> PullRequest<A> {
         Ok(())
     }
 
-    pub(crate) fn merged_by_label(&self) -> Option<String> {
-        self.merge_label
-            .as_ref()
-            .filter(|_| self.merged_by_label)
-            .map(|label| label.actor.clone())
+    pub(crate) fn take_merged_label(&mut self) -> Option<Box<crate::merge_label::MergeLabel>> {
+        if self.merged_by_label {
+            self.merge_label.take()
+        } else {
+            None
+        }
     }
 
     /// Review runs opt into checking this again immediately before each merge.

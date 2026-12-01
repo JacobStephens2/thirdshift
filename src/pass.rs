@@ -1260,7 +1260,7 @@ mod in_memory {
     pub fn ready_for_review() -> Ended {
         Ended {
             outcome: Ok(Reached {
-                merge_label_actor: None,
+                merge_label: None,
                 resolution: crate::run::Resolution::PullRequest {
                     url: PR_URL.to_string(),
                     goal: Goal::ReadyForReview,

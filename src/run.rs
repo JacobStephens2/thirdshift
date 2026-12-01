@@ -104,8 +104,8 @@ impl Resolution {
 /// A Ticket run, or a Spec run, that completed without failure.
 pub struct Reached {
     pub resolution: Resolution,
-    /// The login whose issue label authorized a completed Self-merge.
-    pub merge_label_actor: Option<String>,
+    /// The issue labelling that authorized a completed Self-merge.
+    pub(crate) merge_label: Option<Box<MergeLabel>>,
     /// The most recent session's log, if a session was started.
     pub log: Option<PathBuf>,
     /// In a Spec run, a line on each Ticket it landed; empty in a Run.
@@ -831,7 +831,7 @@ mod tests {
                 .into());
             }
             Ok(Reached {
-                merge_label_actor: None,
+                merge_label: None,
                 resolution: Resolution::PullRequest {
                     url: PR_URL.to_string(),
                     goal: self.goal,
