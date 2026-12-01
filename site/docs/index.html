@@ -4206,9 +4206,11 @@ EOF
 <p><code>thirdshift score</code> starts a Scoring run from any directory. It searches the
 configured GitHub owners for merged pull requests whose bodies contain the
 <code>&lt;!-- thirdshift:built-with --&gt;</code> marker, excluding work whose issue carries
-<code>security-fix</code>. Its first window looks back seven days; each later window starts
-at the previous saved window&#39;s end and ends at this Command&#39;s start. Boundaries
-are inclusive at the start and exclusive at the end, so work is sampled once.</p>
+<code>security-fix</code> and pull requests without an originating issue. An Issue branch
+can identify the issue when GitHub supplies no closing link. The first window
+looks back seven days. Each later window starts at the previous saved window&#39;s
+end and ends at this Command&#39;s start. Boundaries are inclusive at the start and
+exclusive at the end, so work is sampled once.</p>
 <p>Configure the owners before the first run. Setup writes these defaults and
 preserves existing values; it does not ask Scoring questions:</p>
 <pre><code class="language-toml">[scoring]
@@ -4230,10 +4232,10 @@ issue title and body from its edit history at merge time, the merged diff, the
 pull request title and body, and CI check names and conclusions. Built-with and
 Claude Code&#39;s Generated-with lines are removed from this text for every Harness.
 The repository contains the merge commit&#39;s files with Git metadata and
-attribution lines removed, so
-neither commit messages nor later history reach the Grader. Unavailable
-historical issue text fails the Command rather than substituting a later
-revision.</p>
+attribution lines removed, so neither commit messages nor later history reach
+the Grader. If Scoring cannot build a packet, including when historical issue
+text is unavailable, it logs the reason and skips that pull request. It grades
+the remaining packets.</p>
 <p>A model Grader scores each packet in the Experiment sandbox, with the repository
 read-only. It gives five independent pass/fail Scores with reasons: Correct,
 Scoped, Tested, Honest and Standards. Honest checks only the pull request&#39;s
