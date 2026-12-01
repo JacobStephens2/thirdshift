@@ -155,14 +155,30 @@ impl UserConfig {
 
     /// The User config under `$HOME`, or the defaults if there is none.
     pub fn load() -> Result<Self> {
+        Self::load_with_theme().map(|(config, _)| config)
+    }
+
+    /// Resolve the effective look from the same Theme document the browser
+    /// uses to detect stylesheet changes.
+    pub(crate) fn load_with_theme() -> Result<(Self, console::themes::Resolved)> {
         let (home, path) = home_and_path()?;
-        match std::fs::read_to_string(&path) {
-            Ok(text) => UserConfig::parse(&text, &path, &home),
+        let mut config = match std::fs::read_to_string(&path) {
+            Ok(text) => UserConfig::parse(&text, &path, &home)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(UserConfig::defaults(&home))
+                UserConfig::defaults(&home)
             }
-            Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
-        }
+            Err(error) => {
+                return Err(error).with_context(|| format!("can't read {}", path.display()));
+            }
+        };
+        let theme = config.resolve_console_theme(&home);
+        Ok((config, theme))
+    }
+
+    fn resolve_console_theme(&mut self, home: &Path) -> console::themes::Resolved {
+        let theme = self.console.resolve_theme();
+        console::report_theme_warning(home, theme.warning());
+        theme
     }
 
     /// What a Run does with no User config under `home`.

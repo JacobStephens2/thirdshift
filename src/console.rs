@@ -1084,6 +1084,7 @@ const PAGES: &[PageRoute] = &[
 ];
 
 pub fn serve(no_sign_in: bool) -> Result<()> {
+    crate::config::console::set_theme_warning_reporter(look::log_theme_fallback);
     let config = UserConfig::load()?;
     ensure!(
         no_sign_in || !config.console.allowed_emails.is_empty(),
@@ -2004,28 +2005,20 @@ fn user_asset(path: &str) -> Response {
             _ => StatusCode::NOT_FOUND.into_response(),
         };
     }
-    match themes::names() {
-        Ok(names) => {
-            let css: String = names
-                .iter()
-                .filter(|name| !crate::config::console::theme_names().contains(name))
-                .filter_map(|name| Theme::export(name).ok())
-                .map(|theme| theme.stylesheet())
-                .collect();
-            (
-                [
-                    (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                css,
-            )
-                .into_response()
-        }
-        Err(error) => {
-            eprintln!("thirdshift Console: Theme stylesheet failed: {error:#}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    let css: String = look::available_theme_names()
+        .iter()
+        .filter(|name| !crate::config::console::is_builtin_theme(name))
+        .filter_map(|name| Theme::export(name).ok())
+        .map(|theme| theme.stylesheet())
+        .collect();
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        css,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

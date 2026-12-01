@@ -2,6 +2,9 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::OnceLock;
 
 use crate::console::Scope;
 
@@ -10,6 +13,8 @@ pub mod report;
 pub mod themes;
 
 pub const THEME_FAMILIES: &[&str] = &["focus", "plain", "press", "signal", "garden", "factory"];
+const THEME_MODES: &[&str] = &["auto", "light", "dark"];
+pub(super) const DEFAULT_THEME: &str = "focus-auto";
 pub const SECTIONS: &[&str] = &[
     "needs-you",
     "ready-for-review",
@@ -22,8 +27,34 @@ pub const SECTIONS: &[&str] = &[
 pub fn theme_names() -> Vec<String> {
     THEME_FAMILIES
         .iter()
-        .flat_map(|family| ["auto", "light", "dark"].map(|mode| format!("{family}-{mode}")))
+        .flat_map(|family| {
+            THEME_MODES
+                .iter()
+                .map(move |mode| format!("{family}-{mode}"))
+        })
         .collect()
+}
+
+pub(crate) fn is_builtin_theme(name: &str) -> bool {
+    name.rsplit_once('-').is_some_and(|(family, mode)| {
+        THEME_FAMILIES.contains(&family) && THEME_MODES.contains(&mode)
+    })
+}
+
+type ThemeWarningReporter = fn(&Path, Option<&str>);
+static THEME_WARNING_REPORTER: OnceLock<ThemeWarningReporter> = OnceLock::new();
+
+/// The Console installs its log reporter before starting any config readers.
+pub(crate) fn set_theme_warning_reporter(reporter: ThemeWarningReporter) {
+    THEME_WARNING_REPORTER.get_or_init(|| reporter);
+}
+
+pub(super) fn report_theme_warning(home: &Path, warning: Option<&str>) {
+    if let Some(report) = THEME_WARNING_REPORTER.get() {
+        report(home, warning);
+    } else if let Some(warning) = warning {
+        let _ = writeln!(io::stderr().lock(), "thirdshift: warning: {warning}");
+    }
 }
 
 pub fn validate_theme(theme: &str) -> Result<()> {
@@ -160,13 +191,23 @@ impl Default for ConsoleSettings {
             report: Vec::new(),
             other_consoles: Vec::new(),
             other_accounts: OtherAccounts::default(),
-            theme: "focus-auto".into(),
+            theme: DEFAULT_THEME.into(),
             hidden_sections: Vec::new(),
         }
     }
 }
 
 impl ConsoleSettings {
+    /// Use the Theme in effect in this read. The config writer works from the
+    /// configured settings and changes the saved name only on explicit choice.
+    pub(crate) fn resolve_theme(&mut self) -> themes::Resolved {
+        let theme = themes::Resolved::from_selection(&self.theme);
+        if self.theme != theme.name() {
+            self.theme = theme.name().into();
+        }
+        theme
+    }
+
     pub(crate) fn migrate_fleet(&mut self) -> Result<()> {
         for address in std::mem::take(&mut self.other_consoles) {
             if self.fleet.iter().any(|entry| entry.address == address) {
@@ -248,7 +289,6 @@ impl ConsoleSettings {
                 "console.address_scopes: {email:?} cannot hold report, a machine token's scope"
             );
         }
-        validate_theme(&self.theme)?;
         validate_sections(&self.hidden_sections)?;
         fleet::validate(&self.fleet)?;
         report::validate(&self.report)?;

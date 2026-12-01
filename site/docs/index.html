@@ -798,7 +798,7 @@ by later Console API tickets appear when they are served.</p>
 <td><code>launch-directories</code></td>
 </tr>
 <tr>
-<td>Selected Theme and hidden sections</td>
+<td>Theme in effect and hidden sections</td>
 <td><code>/api/v1/look</code></td>
 <td><code>console sections</code></td>
 </tr>
@@ -808,6 +808,13 @@ by later Console API tickets appear when they are served.</p>
 <td><code>console theme list</code></td>
 </tr>
 </tbody></table>
+<p>The Console uses <code>focus-auto</code> if the selected Theme is missing or invalid.
+The CLI warns on stderr when it loads User config with an unavailable Theme.
+The running Console records the fallback and its reason in the Console log
+when the warning first appears or changes. The saved <code>console.theme</code> stays in
+place, so restoring a valid Theme file brings it back. To change the saved
+selection, use the Themes picker or run <code>thirdshift console theme focus-auto</code>.
+Selecting an unavailable Theme is still refused.</p>
 <p>Finite log reads support <code>--json</code>, returning <code>{&quot;version&quot;:1,&quot;contents&quot;:&quot;...&quot;}</code>;
 <code>--follow</code> stays a separate streaming option. Other-account Commands retain
 their account tags and remain read-only: Stop and Dismissal refuse them and
@@ -1059,7 +1066,7 @@ Eval preparation and Arm preparation write caller-selected local paths, so remai
 CLI-only. Updates, imports and judgments name their requester
 in the Console log.</p>
 <p>Every attempted API change records its holder or session address, endpoint and
-HTTP outcome in the Console log; reads add no events. Activity log lines for
+HTTP outcome in the Console log. Activity log lines for
 token Stops and Dismissals say <code>by token &lt;holder&gt;</code>, alongside the CLI and
 Console callers already recorded there. A token naming a person records
 <code>by &lt;person&gt; from the Console on &lt;holder&gt;</code>, naming both. Token secrets and action bodies are

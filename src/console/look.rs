@@ -1,4 +1,8 @@
 //! The CLI and authenticated page share the same restricted look writes.
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Mutex;
+
 use anyhow::{Context, Result, ensure};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -10,6 +14,48 @@ use super::accounts::{Accounts, EventKind};
 use super::auth::Viewer;
 use crate::config::console::themes::{self, Theme};
 use crate::config::{ConsoleSettings, UserConfig, console};
+
+pub(super) fn log_theme_fallback(home: &Path, warning: Option<&str>) {
+    struct Warning {
+        message: String,
+        logged: bool,
+    }
+    static LAST_WARNING: Mutex<Option<Warning>> = Mutex::new(None);
+    let mut last = LAST_WARNING.lock().unwrap();
+    let Some(message) = warning else {
+        *last = None;
+        return;
+    };
+    let repeated = last.as_ref().filter(|warning| warning.message == message);
+    if repeated.is_some_and(|warning| warning.logged) {
+        return;
+    }
+    match super::accounts::record_theme_fallback(&home.join(".thirdshift"), message) {
+        Ok(true) => {
+            *last = Some(Warning {
+                message: message.into(),
+                logged: true,
+            });
+        }
+        Ok(false) if repeated.is_none() => *last = None,
+        Ok(false) => {}
+        Err(error) if repeated.is_none() => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "thirdshift Console: {message} (can't write Console log: {error:#})"
+            );
+            *last = Some(Warning {
+                message: message.into(),
+                logged: false,
+            });
+        }
+        Err(_) => {}
+    }
+}
+
+pub(super) fn available_theme_names() -> Vec<String> {
+    themes::names().unwrap_or_else(|_| console::theme_names())
+}
 
 fn save_theme(theme: &Theme, actor: &str) -> Result<()> {
     let accounts = Accounts::load()?;
@@ -84,7 +130,9 @@ fn write_sections(hide: &[String], show: &[String], actor: &str) -> Result<Conso
     console::validate_sections(hide)?;
     console::validate_sections(show)?;
     let accounts = Accounts::load()?;
-    let settings = console::write_look(None, hide, show)?;
+    let mut settings = console::write_look(None, hide, show)?;
+    // The reply updates the page's Theme as well as its sections.
+    settings.resolve_theme();
     accounts.record(actor, EventKind::SectionsChanged)?;
     Ok(settings)
 }
@@ -142,9 +190,10 @@ pub(super) async fn get(
         .await;
     }
     match tokio::task::spawn_blocking(|| {
-        let config = UserConfig::load()?;
-        let revision = super::accounts::digest(&export_theme(&config.console.theme)?);
-        Ok::<_, anyhow::Error>((config, themes::names()?, revision))
+        let (config, theme) = UserConfig::load_with_theme()?;
+        let document = serde_json::to_string_pretty(&theme.document()?)?;
+        let revision = super::accounts::digest(&document);
+        Ok::<_, anyhow::Error>((config, available_theme_names(), revision))
     })
     .await
     {
