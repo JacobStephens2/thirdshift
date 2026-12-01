@@ -1,63 +1,11 @@
 //! Skill and Review checkout allocation, each run in a child with its own temp root.
 
 use std::fs;
-use std::path::Path;
 
 use super::*;
+use crate::test_support::{ran_in_isolated_child, shim_git};
 
-const CHILD: &str = "THIRDSHIFT_SKILL_ALLOCATION_TEST";
 const MISSING_COMMIT: &str = "1234567890123456789012345678901234567890";
-
-/// Run the calling test again in a child whose temp root holds only its
-/// fixtures, so allocation leftovers can be counted.
-pub(super) fn ran_in_isolated_child(
-    configure: impl FnOnce(&Path, &mut std::process::Command),
-) -> bool {
-    if std::env::var_os(CHILD).is_some() {
-        return false;
-    }
-    let root = tempfile::tempdir().unwrap();
-    let name = std::thread::current().name().unwrap().to_string();
-    // The launch fixture's empty clone warns, so judge only the child's status.
-    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
-    command
-        .args(["--exact", &name, "--nocapture"])
-        .env(CHILD, "1")
-        .env("TMPDIR", root.path());
-    configure(root.path(), &mut command);
-    let output = command.output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    true
-}
-
-pub(super) fn shim_git(root: &Path, command: &mut std::process::Command, script: &str) {
-    let real = std::process::Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    assert!(real.status.success());
-    let real = std::str::from_utf8(&real.stdout).unwrap().trim();
-    let bin = root.join("bin");
-    fs::create_dir(&bin).unwrap();
-    crate::test_support::write_executable(
-        &bin.join("git"),
-        &format!(
-            "#!/bin/sh\nreal_git=$THIRDSHIFT_TEST_REAL_GIT\n{script}\nexec \"$real_git\" \"$@\"\n"
-        ),
-    );
-    let path = std::env::join_paths(
-        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    command
-        .env("PATH", path)
-        .env("THIRDSHIFT_TEST_REAL_GIT", real);
-}
 
 fn allocations() -> Vec<String> {
     fs::read_dir(std::env::temp_dir())
@@ -102,7 +50,7 @@ fn a_branch_occupied_after_review_preflight_keeps_the_occupier_and_no_allocation
             root,
             command,
             r#"if [ "$1 $2 $3" = 'worktree add -b' ] && [ ! -e "$TMPDIR/occupier" ]; then
-    "$real_git" worktree add -q -b "$4" "$TMPDIR/occupier" "$6" || exit 97
+    "$THIRDSHIFT_REAL_GIT" worktree add -q -b "$4" "$TMPDIR/occupier" "$6" || exit 97
 fi"#,
         );
     }) {
@@ -135,7 +83,7 @@ fn review_advice_uses_the_registration_that_decided_admission() {
     if [ ! -e "$TMPDIR/listed" ]; then
         touch "$TMPDIR/listed" || exit 97
     elif [ ! -e "$TMPDIR/occupier" ]; then
-        "$real_git" worktree add -q "$TMPDIR/occupier" feature || exit 97
+        "$THIRDSHIFT_REAL_GIT" worktree add -q "$TMPDIR/occupier" feature || exit 97
     fi
 fi"#,
         );

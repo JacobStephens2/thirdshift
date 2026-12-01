@@ -307,11 +307,7 @@ impl RetainedReview {
         start: &str,
     ) -> Result<Self> {
         let mut checkout = Checkout::pin(launch, &entry.path, Some(branch))?;
-        let inspect = || {
-            checkout.verify_directory_identity()?;
-            checkout.verify_repository(launch)?;
-            checkout.inspect_registered(launch, entry, |_| Ok(local))
-        };
+        let inspect = || checkout.inspect_with(launch, || Ok(entry), |_| Ok(local));
         inspect()?;
         let evidence = Evidence::read(&checkout)?;
         if evidence.record.captured_head.as_deref() != Some(start) {
@@ -336,7 +332,7 @@ impl RetainedReview {
         let checkout = &self.checkout;
         let verify = || {
             verify_retained(checkout, &self.evidence, &self.captured_head, || {
-                checkout.inspect(launch)
+                checkout.inspect_for_retained_review(launch)
             })?;
             // Check the original artifacts after the last checkout probe, too.
             self.evidence.verify(checkout)
@@ -369,7 +365,8 @@ fn verify_retained(
     }
     evidence.verify(checkout)?;
     inspect()?;
-    Ok(())
+    // Ordinary Git can lock this pinned registration after the listing.
+    checkout.ensure_registration_unlocked()
 }
 
 /// The caller holds the worktree lock; reset requires the same clean evidence.
@@ -381,7 +378,11 @@ pub(in crate::worktree) fn restart_retained(
     let _refs_lock = launch.lock_worktree_refs()?;
     let evidence = Evidence::read(checkout)?;
     let git = Git::new(checkout.path());
-    let verify = || verify_retained(checkout, &evidence, start, || checkout.inspect(launch));
+    let verify = || {
+        verify_retained(checkout, &evidence, start, || {
+            checkout.inspect_for_retained_review(launch)
+        })
+    };
     git.run_checked(
         &without_repository_programs(&["reset", "--hard", start]),
         verify,

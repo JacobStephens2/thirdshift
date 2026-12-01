@@ -90,7 +90,12 @@ fn inspect_review(launch: &Git, branch: &str, start: &str) -> Result<ReviewAdmis
         .position(|entry| entry.branch.as_deref() == Some(&reference));
     if let Some(index) = occupied {
         let entry = &entries[index];
-        return match RetainedReview::inspect(launch, entry, branch, local.as_deref(), start) {
+        let retained = RetainedReview::inspect(launch, entry, branch, local.as_deref(), start)
+            .and_then(|retained| {
+                entry.require_sole_checkout(&entries)?;
+                Ok(retained)
+            });
+        return match retained {
             Ok(retained) => Ok(ReviewAdmission::Retained(Box::new(retained))),
             Err(error) => {
                 let error = super::advice::occupied_advice_from(
@@ -618,6 +623,19 @@ pub(super) struct Registration {
     pub(super) branch: Option<String>,
     pub(super) detached: bool,
     pub(super) locked: bool,
+}
+
+impl Registration {
+    pub(super) fn require_sole_checkout(&self, entries: &[Self]) -> Result<()> {
+        if let Some(branch) = &self.branch
+            && let Some(other) = entries
+                .iter()
+                .find(|entry| entry.path != self.path && entry.branch.as_ref() == Some(branch))
+        {
+            bail!("{branch} is also checked out at {}", other.path.display());
+        }
+        Ok(())
+    }
 }
 
 /// The registration, main checkout included, that has `branch` checked out.

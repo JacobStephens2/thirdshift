@@ -1,5 +1,6 @@
 //! Own checked synchronization, preservation and disposal of the acquired instance.
 
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -335,22 +336,41 @@ impl Checkout {
     }
 
     pub(super) fn inspect(&self, launch: &Git) -> Result<String> {
-        self.verify_directory_identity()?;
-        self.verify_repository(launch)?;
-        let entries = registrations(launch)?;
-        let entry = entries
-            .iter()
-            .find(|entry| entry.path == self.root.path)
-            .context("original checkout registration is missing")?;
-        self.inspect_registered(launch, entry, |branch| local_head(launch, branch))
+        self.inspect_current(launch, false)
     }
 
-    fn inspect_registered<Head: AsRef<str>>(
+    fn inspect_for_retained_review(&self, launch: &Git) -> Result<String> {
+        self.inspect_current(launch, true)
+    }
+
+    fn inspect_current(&self, launch: &Git, require_sole_checkout: bool) -> Result<String> {
+        self.inspect_with(
+            launch,
+            || {
+                let mut entries = registrations(launch)?;
+                let index = entries
+                    .iter()
+                    .position(|entry| entry.path == self.root.path)
+                    .context("original checkout registration is missing")?;
+                if require_sole_checkout {
+                    entries[index].require_sole_checkout(&entries)?;
+                }
+                Ok(entries.swap_remove(index))
+            },
+            |branch| local_head(launch, branch),
+        )
+    }
+
+    fn inspect_with<Entry: Borrow<Registration>, Head: AsRef<str>>(
         &self,
         launch: &Git,
-        entry: &Registration,
+        registration: impl FnOnce() -> Result<Entry>,
         local: impl FnOnce(&str) -> Result<Option<Head>>,
     ) -> Result<String> {
+        self.verify_directory_identity()?;
+        self.verify_repository(launch)?;
+        let entry = registration()?;
+        let entry = entry.borrow();
         if entry.locked {
             bail!("checkout registration is locked");
         }
@@ -402,6 +422,18 @@ impl Checkout {
         self.verify_repository(launch)?;
         self.verify_directory_identity()?;
         Ok(head)
+    }
+
+    fn ensure_registration_unlocked(&self) -> Result<()> {
+        if self.admin.path == self.common.path {
+            return Ok(());
+        }
+        let lock = self.admin.path.join("locked");
+        match fs::symlink_metadata(&lock) {
+            Ok(_) => bail!("checkout registration is locked"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("cannot inspect {}", lock.display())),
+        }
     }
 
     pub(super) fn verify_removed(

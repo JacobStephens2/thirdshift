@@ -3,8 +3,8 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
-use super::skill_tests::{ran_in_isolated_child, shim_git};
 use super::*;
+use crate::test_support::{ran_in_isolated_child, shim_git};
 
 #[test]
 fn retained_pull_request_repairs_are_recovered_at_the_same_checkout() {
@@ -44,14 +44,14 @@ fn retained_review_refuses_to_clean_with_replaced_ownership_evidence() {
             command,
             r#"if [ -f "$TMPDIR/next-review-token" ]; then
     if [ "$1 $2" = 'merge-base --is-ancestor' ]; then
-        "$real_git" "$@" || exit $?
+        "$THIRDSHIFT_REAL_GIT" "$@" || exit $?
         touch "$TMPDIR/checked-descendant"
         exit $?
     fi
     if [ "$1 $2 $3" = 'rev-parse --symbolic-full-name HEAD' ] &&
         [ -f "$TMPDIR/checked-descendant" ]; then
         # Admission verified the open evidence before this last checkout probe.
-        admin=$("$real_git" rev-parse --absolute-git-dir) || exit 97
+        admin=$("$THIRDSHIFT_REAL_GIT" rev-parse --absolute-git-dir) || exit 97
         mv "$TMPDIR/next-review-record" "$admin/thirdshift-review.json" &&
             mv "$TMPDIR/next-review-token" .thirdshift-review-token || exit 97
     fi
@@ -110,6 +110,90 @@ fi"#,
             .unwrap()
             .is_none(),
         "the replacement pair is valid for a new observation"
+    );
+}
+
+#[test]
+fn author_pass_rejects_a_retained_review_locked_during_admission() {
+    if ran_in_isolated_child(|root, command| {
+        shim_git(
+            root,
+            command,
+            r#"if [ -f "$TMPDIR/lock-review" ] && [ "$1 $2" = 'merge-base --is-ancestor' ]; then
+    "$THIRDSHIFT_REAL_GIT" worktree lock --reason 'human owns it now' "$PWD" || exit 97
+    mv "$TMPDIR/lock-review" "$TMPDIR/locked-review" || exit 97
+fi"#,
+        );
+    }) {
+        return;
+    }
+    let (_temp, launch) = super::tests::launch_directory();
+    let start = launch.run(&["rev-parse", "HEAD"]).unwrap();
+    let owner = SkillWorktree::on_pull_request(&launch, "feature", &start).unwrap();
+    let path = owner.path().to_path_buf();
+    let git = Git::new(&path);
+    git.run(&["commit", "--allow-empty", "-m", "Retained repair"])
+        .unwrap();
+    drop(owner);
+    let temp = std::env::temp_dir();
+    fs::write(temp.join("lock-review"), "").unwrap();
+    let conflict = SkillWorktree::pull_request_conflict(&launch, "feature", &start).unwrap();
+    assert!(temp.join("locked-review").exists());
+    assert!(
+        launch
+            .run(&["worktree", "list", "--porcelain"])
+            .unwrap()
+            .contains("locked human owns it now")
+    );
+    assert!(
+        conflict.is_some(),
+        "the author Pass admitted a locked Worktree"
+    );
+}
+
+#[test]
+fn retained_review_refuses_a_new_second_checkout() {
+    if ran_in_isolated_child(|root, command| {
+        shim_git(
+            root,
+            command,
+            r#"if [ "$1 $2 $4" = 'merge-base --is-ancestor HEAD' ] &&
+    [ -f validation.log ] && [ ! -e "$TMPDIR/occupier" ]; then
+    "$THIRDSHIFT_REAL_GIT" worktree add -q --force "$TMPDIR/occupier" feature || exit 97
+fi"#,
+        );
+    }) {
+        return;
+    }
+    let (_temp, launch) = super::tests::launch_directory();
+    let captured = launch.run(&["rev-parse", "HEAD"]).unwrap();
+    let owner = SkillWorktree::on_pull_request(&launch, "feature", &captured).unwrap();
+    let path = owner.path().to_path_buf();
+    let git = Git::new(&path);
+    git.run(&["commit", "--allow-empty", "-m", "Retained repair"])
+        .unwrap();
+    let repaired = owner.head().unwrap();
+    drop(owner);
+    assert!(
+        SkillWorktree::pull_request_conflict(&launch, "feature", &captured)
+            .unwrap()
+            .is_none()
+    );
+    let disposable = path.join("validation.log");
+    fs::write(&disposable, "validation output\n").unwrap();
+
+    let result = SkillWorktree::on_pull_request(&launch, "feature", &captured);
+
+    let occupier = Git::new(std::env::temp_dir().join("occupier"));
+    assert_eq!(occupier.run(&["rev-parse", "HEAD"]).unwrap(), repaired);
+    assert_eq!(git.run(&["rev-parse", "HEAD"]).unwrap(), repaired);
+    assert!(
+        result.is_err(),
+        "recovery adopted a branch with a second checkout"
+    );
+    assert!(
+        disposable.exists(),
+        "recovery cleaned before refusing acquisition"
     );
 }
 
