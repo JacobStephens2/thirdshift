@@ -75,16 +75,14 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
     if start > end {
         bail!("the previous Scoring window ends in the future");
     }
-    let candidates = GitHub::new().scoring_pull_requests(&config.scoring.owners, start, end)?;
+    let github = GitHub::new();
+    let candidates = github.scoring_pull_requests(&config.scoring.owners, start, end)?;
     let seed = OsRng.next_u64();
     let mut sample = sample::draw(candidates, config.scoring.sample_size.get(), seed);
     let initial_calibration = previous.is_empty();
     if initial_calibration {
-        let history = GitHub::new().scoring_pull_requests(
-            &config.scoring.owners,
-            DateTime::UNIX_EPOCH,
-            end,
-        )?;
+        let history =
+            github.scoring_pull_requests(&config.scoring.owners, DateTime::UNIX_EPOCH, end)?;
         for mut pr in sample::draw(history, 20, seed) {
             if let Some(existing) = sample.iter_mut().find(|existing| existing.url == pr.url) {
                 existing.for_you = true;
@@ -93,7 +91,16 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
                 sample.push(pr);
             }
         }
-    } else {
+    }
+    let packets = store.stage_packets()?;
+    let mut prepared = Vec::with_capacity(sample.len());
+    for pr in sample {
+        if packets.prepare_packet(&github, &pr, prepared.len())? {
+            prepared.push(pr);
+        }
+    }
+
+    if !initial_calibration {
         let week = end.format("%G-W%V").to_string();
         let marked = previous
             .iter()
@@ -102,7 +109,7 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
             .flat_map(|saved| &saved.sample)
             .filter(|pr| pr.for_you)
             .count();
-        for pr in sample.iter_mut().take(2usize.saturating_sub(marked)) {
+        for pr in prepared.iter_mut().take(2usize.saturating_sub(marked)) {
             pr.for_you = true;
         }
     }
@@ -111,16 +118,11 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         window_start: start,
         window_end: end,
         seed,
-        sample,
+        sample: prepared,
         packets: None,
         bug_origins: None,
         initial_calibration,
     };
-    let packets = store.stage_packets()?;
-    for (index, pr) in week.sample.iter().enumerate() {
-        packet::write(&GitHub::new(), pr, &packets.path().join(index.to_string()))
-            .with_context(|| format!("can't build Scoring packet for {}", pr.url))?;
-    }
     let origin_start = previous
         .iter()
         .rev()

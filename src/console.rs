@@ -958,6 +958,7 @@ const PAGES: &[PageRoute] = &[
         cli: &[
             "thirdshift status --local",
             "thirdshift status --local --json",
+            "thirdshift status --local --group needs-you --json",
         ],
         method: Method::GET,
         view: View::Inbox,
@@ -1083,6 +1084,7 @@ const PAGES: &[PageRoute] = &[
 ];
 
 pub fn serve(no_sign_in: bool) -> Result<()> {
+    crate::config::console::set_theme_warning_reporter(look::log_theme_fallback);
     let config = UserConfig::load()?;
     ensure!(
         no_sign_in || !config.console.allowed_emails.is_empty(),
@@ -1410,6 +1412,7 @@ struct InboxPage<'a> {
     /// The `section` the URL asked for, as its slug.
     section: String,
     machine: String,
+    group_machine_args: Option<String>,
     machines: Vec<fleet_inbox::Machine>,
     ready_review: ReadyReview,
 }
@@ -1447,6 +1450,13 @@ impl InboxPage<'_> {
     fn slug(&self, group: &str) -> String {
         slug(group)
     }
+
+    fn group_command(&self, section: &status::DisplaySection<'_>) -> Option<String> {
+        let group = section.status_group()?;
+        let machine = self.group_machine_args.as_deref()?;
+        Some(format!("thirdshift status --group {group}{machine}"))
+    }
+
     fn folder_url(&self, group: &str) -> String {
         let mut url = reqwest::Url::parse("http://localhost/").expect("fixed URL");
         let mut query = url.query_pairs_mut();
@@ -1620,13 +1630,17 @@ fn age(at: &chrono::DateTime<chrono::Utc>) -> String {
     format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
-fn query_value(query: &Option<String>, key: &str) -> String {
-    let url = reqwest::Url::parse(&format!(
+fn query_url(query: &Option<String>) -> reqwest::Url {
+    reqwest::Url::parse(&format!(
         "http://localhost/?{}",
         query.as_deref().unwrap_or_default()
     ))
-    .expect("fixed URL");
-    url.query_pairs()
+    .expect("fixed URL")
+}
+
+fn query_value(query: &Option<String>, key: &str) -> String {
+    query_url(query)
+        .query_pairs()
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.into_owned())
         .unwrap_or_default()
@@ -1692,12 +1706,23 @@ async fn render_page(
 ) -> Response {
     // The shared observations and templates stay blocking, off the async executor.
     api::read(format, move || {
+        let mut groups = status::GroupFilter::default();
+        if format == api::Format::Json && archive_page.is_none() {
+            for (_, value) in query_url(&query)
+                .query_pairs()
+                .filter(|(name, _)| name == "group")
+            {
+                if let Err(error) = groups.add(&value) {
+                    return Ok(api::error(StatusCode::BAD_REQUEST, error));
+                }
+            }
+        }
         let config = UserConfig::load()?;
         let read = status::Read::capture(&config, false)?;
         let chosen = metrics::chosen(&config, &query)?;
         if format == api::Format::Json {
             let all = archive_page.is_some() || query_value(&query, "all") == "true";
-            return Ok(axum::Json(read.json(&config, all)?).into_response());
+            return Ok(axum::Json(read.json_with_groups(&config, all, &groups)?).into_response());
         }
         let outcome = query_value(&query, "outcome");
         let repository = query_value(&query, "repository");
@@ -1745,8 +1770,19 @@ async fn render_page(
             ready_review.apply(&mut sections);
         }
         let targets = fleet_control::controls(&config, &viewer);
+        let page = PageContext::new(&config, &viewer.scopes);
+        let group_machine_args = match machine.as_str() {
+            "" => Some(String::new()),
+            name if name == page.hostname => Some(" --local".into()),
+            name if archive_page.is_none() && fleet::PairedMachine::load(&config, name).is_ok() => {
+                shlex::try_quote(name)
+                    .ok()
+                    .map(|name| format!(" --machine {name}"))
+            }
+            _ => None,
+        };
         let html = InboxPage {
-            page: PageContext::new(&config, &viewer.scopes),
+            page,
             start: if archive_page.is_none() {
                 start_controls::Form::fleet(&config, &viewer, &targets)
             } else {
@@ -1769,6 +1805,7 @@ async fn render_page(
             drilldown: metrics::drilldown(&query)?,
             section: query_value(&query, "section"),
             machine,
+            group_machine_args,
             machines,
             ready_review,
         }
@@ -1968,28 +2005,20 @@ fn user_asset(path: &str) -> Response {
             _ => StatusCode::NOT_FOUND.into_response(),
         };
     }
-    match themes::names() {
-        Ok(names) => {
-            let css: String = names
-                .iter()
-                .filter(|name| !crate::config::console::theme_names().contains(name))
-                .filter_map(|name| Theme::export(name).ok())
-                .map(|theme| theme.stylesheet())
-                .collect();
-            (
-                [
-                    (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                css,
-            )
-                .into_response()
-        }
-        Err(error) => {
-            eprintln!("thirdshift Console: Theme stylesheet failed: {error:#}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    let css: String = look::available_theme_names()
+        .iter()
+        .filter(|name| !crate::config::console::is_builtin_theme(name))
+        .filter_map(|name| Theme::export(name).ok())
+        .map(|theme| theme.stylesheet())
+        .collect();
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        css,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

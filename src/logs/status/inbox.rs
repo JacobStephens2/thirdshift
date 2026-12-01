@@ -85,6 +85,14 @@ impl DisplaySection<'_> {
     pub fn is_ready_for_review(&self) -> bool {
         self.group == Section::READY_FOR_REVIEW
     }
+
+    pub fn status_group(&self) -> Option<&'static str> {
+        super::GroupFilter::NAMES
+            .into_iter()
+            .find_map(|(group, name)| {
+                (assembly::section_name(group) == Some(self.group)).then_some(name)
+            })
+    }
 }
 
 pub(crate) enum DisplayRow<'a> {

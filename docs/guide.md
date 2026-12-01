@@ -153,6 +153,16 @@ Other-account Commands carry their OS account name in every Inbox section (inclu
 
 ### Inbox
 
+Run `thirdshift status --group needs-you` to see just the Needs you group. The
+group names are `needs-you`, `ready-for-review`, `landing`, `working`, `done`
+and `resolved`. Repeat `--group` to select several groups. The selected groups
+keep their usual Inbox order. Combine the filter with `--local` or
+`--machine <name>` to select a machine, and with `--json` to keep only the
+selected groups in the versioned `commands` array. Active-run counts still
+cover the selected machines. An unknown group name exits with code 2.
+The owning machine's API accepts the same names as repeated query parameters,
+for example `GET /api/v1/status?group=needs-you&group=landing`.
+
 `thirdshift status` names this host and shows the **Inbox** across every repository in the selected log sources and every live [Fleet](#fleet) entry. It counts active runs across those machines, such as `2 active runs`, with a per-machine breakdown. Each owning machine decides which section holds each Command. The count takes each Command with live work anywhere in it once, whatever its section: a Spec run with two parallel Tickets is one, and a Pass with the Spec run or Ticket run it dispatched, their Tickets and any Base fix, is one. A live child still counts when its outer record has ended or died; ended, died, ready and skipped work counts none. The Inbox sections come in this order:
 
 - **Needs you:** live Silent Ticket runs, then step-2 Slow Ticket runs (at least twice the top of their Usual range and at least five minutes past it), then ended problems newest first: Died, Failed, Paused (a plan-limit stop), Triage (a Stop without requeue), or a Security finding waiting on a decision. An ended problem leaves when a later Command on the same issue starts on this machine, or when GitHub shows its issue closed or its pull request merged. A Triage row also leaves once its issue loses `needs-triage`; Resolved counts from the first read showing the label gone. Architect and Security runs use the issue and pull request of the Spec run or Ticket run they dispatched. A failed Ticket run whose pull request closed unmerged stays while its issue is open. GitHub settlement does not move live Silent or step-2 Slow rows. A row GitHub can speak for no longer ages out; rows with no issue or pull request, no Command record, no read yet or nothing GitHub can find still age out after `inbox.days` (7 by default), straight to History. Reopening an issue brings back a row still in Done or Resolved. Dismissals hold across GitHub changes; Undo uses the latest kept facts. Failures with the same nonempty cause collapse into one item with a count; unknown causes stay separate.
@@ -517,6 +527,14 @@ Choose **Machine** and **Repository** above the Inbox to narrow every section an
 
 Click the serving machine's name in the Console header to return to Overview (`/?section=overview`) from another page or section, clearing the Machine and Repository filters.
 
+Choose **Copy CLI command** on any Inbox group heading in Overview or in its
+folder to share that group's `thirdshift status --group` command. The button
+includes `--machine <name>` for a selected Fleet machine or `--local` for the
+serving machine. Whole Fleet uses the group flag alone. Repository and Ready for
+review controls filter the Console page. A link-only Machine offers a link to
+its own Console. If the browser cannot write to the clipboard, the Console
+selects the command in a dialog for manual copying.
+
 Inbox Command rows offer **Copy** in Overview and individual folders. In Ready for review, open a grouped PR to copy the context for an individual Command. The copied context includes the section, owning machine, Command selector, repository, displayed title, state, any CI and Merge conflict facts, causes and Tickets, with absolute issue, pull request, Details and log links. It includes `thirdshift show '<command>' --json`, qualified with `--machine '<name>'` for Fleet rows. Copy works by mouse or keyboard without changing Command details or fetching logs or additional GitHub data. If clipboard access is refused or unavailable, the **Inbox information** dialog selects a snapshot for copying by keyboard and keeps it through live updates.
 
 Live Fix runs and Review runs show a clickable **PR #number** beside their repository and run type in compact Working rows, including Overview, on desktop and phone. Explicit targets and Pass-selected targets use the same presentation for local and Fleet Commands. A Fix Pass repairing Base branch CI shows the exact selected **Base branch** before a PR exists, and keeps that branch visible alongside the PR link once published. Older records without a recorded target keep their repository and Command label.
@@ -833,8 +851,16 @@ by later Console API tickets appear when they are served.
 | Plan usage | `/api/v1/plan-usage` (`fleet=true`, `machine=<name>` or `local=true`); the Fleet by default once a Fleet machine is paired, saved or reported | `plan-usage` (`--fleet`, `--machine <name>`, `--local`) |
 | Cron jobs, Resources, Console log, Theme export | `/api/v1/cronjobs`, `/api/v1/resources`, `/api/v1/console-log`, `/api/v1/themes/<name>` | `cronjobs`, `resources`, `console log`, `console theme export <name>` (already JSON) |
 | Known Launch directories | `/api/v1/launch-directories` | `launch-directories` |
-| Selected Theme and hidden sections | `/api/v1/look` | `console sections` |
+| Theme in effect and hidden sections | `/api/v1/look` | `console sections` |
 | Available Themes | `/api/v1/themes` | `console theme list` |
+
+The Console uses `focus-auto` if the selected Theme is missing or invalid.
+The CLI warns on stderr when it loads User config with an unavailable Theme.
+The running Console records the fallback and its reason in the Console log
+when the warning first appears or changes. The saved `console.theme` stays in
+place, so restoring a valid Theme file brings it back. To change the saved
+selection, use the Themes picker or run `thirdshift console theme focus-auto`.
+Selecting an unavailable Theme is still refused.
 
 Finite log reads support `--json`, returning `{"version":1,"contents":"..."}`;
 `--follow` stays a separate streaming option. Other-account Commands retain
@@ -931,7 +957,7 @@ CLI-only. Updates, imports and judgments name their requester
 in the Console log.
 
 Every attempted API change records its holder or session address, endpoint and
-HTTP outcome in the Console log; reads add no events. Activity log lines for
+HTTP outcome in the Console log. Activity log lines for
 token Stops and Dismissals say `by token <holder>`, alongside the CLI and
 Console callers already recorded there. A token naming a person records
 `by <person> from the Console on <holder>`, naming both. Token secrets and action bodies are
@@ -4560,9 +4586,11 @@ Add `--read-machine`, or name the repository in `read_machine` under `[triage]` 
 `thirdshift score` starts a Scoring run from any directory. It searches the
 configured GitHub owners for merged pull requests whose bodies contain the
 `<!-- thirdshift:built-with -->` marker, excluding work whose issue carries
-`security-fix`. Its first window looks back seven days; each later window starts
-at the previous saved window's end and ends at this Command's start. Boundaries
-are inclusive at the start and exclusive at the end, so work is sampled once.
+`security-fix` and pull requests without an originating issue. An Issue branch
+can identify the issue when GitHub supplies no closing link. The first window
+looks back seven days. Each later window starts at the previous saved window's
+end and ends at this Command's start. Boundaries are inclusive at the start and
+exclusive at the end, so work is sampled once.
 
 Configure the owners before the first run. Setup writes these defaults and
 preserves existing values; it does not ask Scoring questions:
@@ -4588,10 +4616,10 @@ issue title and body from its edit history at merge time, the merged diff, the
 pull request title and body, and CI check names and conclusions. Built-with and
 Claude Code's Generated-with lines are removed from this text for every Harness.
 The repository contains the merge commit's files with Git metadata and
-attribution lines removed, so
-neither commit messages nor later history reach the Grader. Unavailable
-historical issue text fails the Command rather than substituting a later
-revision.
+attribution lines removed, so neither commit messages nor later history reach
+the Grader. If Scoring cannot build a packet, including when historical issue
+text is unavailable, it logs the reason and skips that pull request. It grades
+the remaining packets.
 
 A model Grader scores each packet in the Experiment sandbox, with the repository
 read-only. It gives five independent pass/fail Scores with reasons: Correct,

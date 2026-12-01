@@ -27,7 +27,7 @@ pub(super) fn document() -> Value {
                     "description": "The CLI twin's JSON response, filtered by the caller's scopes.",
                     "content": {"application/json": {"schema": schema}}
                 },
-                "400": refusal("Invalid path argument."),
+                "400": refusal("Invalid path or query argument."),
                 "401": refusal("A valid Console sign-in or bearer token is required."),
                 "403": refusal("The caller lacks the required scope."),
                 "422": refusal("The CLI twin refused the arguments or selected record."),
@@ -248,6 +248,15 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
         View::Inbox => {
             if route.path == "/" {
                 query("all", false, json!({"type": "boolean", "default": false}));
+                query(
+                    "group",
+                    false,
+                    json!({
+                        "type": "array",
+                        "items": {"type": "string", "enum": crate::logs::status::GroupFilter::names().collect::<Vec<_>>()},
+                        "description": "Keep only these Inbox groups. Repeat the group parameter to select several."
+                    }),
+                );
             }
             object(json!({
                 "version": {"type": "integer", "const": 2}, "hostname": text, "active_runs": integer,

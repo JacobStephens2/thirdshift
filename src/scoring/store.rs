@@ -8,8 +8,9 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 
-use super::Week;
-use crate::{config, interrupt};
+use super::{PullRequest, Week, packet};
+use crate::github::GitHub;
+use crate::{config, interrupt, progress};
 
 mod confirmed;
 mod scores;
@@ -119,12 +120,12 @@ impl Retained {
             .packets
             .as_ref()
             .context("unscored sample has no retained packets")?;
-        Ok(self
+        let directory = self
             .path
             .parent()
             .context("Scoring sample has no parent")?
-            .join(packets)
-            .join(index.to_string()))
+            .join(packets);
+        Ok(packet_path(&directory, index))
     }
 }
 
@@ -139,11 +140,41 @@ impl PacketStaging {
         self.directory.path()
     }
 
-    pub fn publish(self, mut week: Week) -> Result<Retained> {
-        let root = self
-            .path()
+    fn store_root(&self) -> Result<&Path> {
+        self.path()
             .parent()
-            .context("packet directory has no parent")?;
+            .context("packet directory has no parent")
+    }
+
+    /// A completed packet takes the next position in the sample. Failed
+    /// attempts stay outside the directory that the checkpoint will retain.
+    pub fn prepare_packet(&self, github: &GitHub, pr: &PullRequest, index: usize) -> Result<bool> {
+        interrupt::check()?;
+        let staged = tempfile::Builder::new()
+            .prefix(".scoring-packet-")
+            .permissions(fs::Permissions::from_mode(0o700))
+            .tempdir_in(self.store_root()?)?;
+        let result = packet::write(github, pr, staged.path());
+        interrupt::check()?;
+        if let Err(error) = result {
+            progress::step(format_args!(
+                "skipping Scoring packet for {}: {error:#}",
+                pr.url
+            ));
+            if let Err(error) = staged.close() {
+                progress::step(format_args!(
+                    "could not remove failed Scoring packet for {}: {error}",
+                    pr.url
+                ));
+            }
+            return Ok(false);
+        }
+        fs::rename(staged.path(), packet_path(self.path(), index))?;
+        Ok(true)
+    }
+
+    pub fn publish(self, mut week: Week) -> Result<Retained> {
+        let root = self.store_root()?;
         week.packets = Some(
             self.path()
                 .file_name()
@@ -168,6 +199,10 @@ impl PacketStaging {
         let _ = self.directory.keep();
         Ok(Retained { week, path })
     }
+}
+
+fn packet_path(directory: &Path, index: usize) -> PathBuf {
+    directory.join(index.to_string())
 }
 
 #[cfg(test)]

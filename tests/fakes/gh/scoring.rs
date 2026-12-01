@@ -11,6 +11,39 @@ pub(super) fn packet(state: &Json, query: &str, variables: &BTreeMap<String, Str
     let n = variables.get("number").map(String::as_str).unwrap_or("");
     let (field, node) = if query.contains("BugOriginReview") {
         ("pullRequest", state.at("origin_review_prs").at(n).clone())
+    } else if query.contains("ScoringBranchIssue") {
+        if !state.at("issues").has(n) {
+            die(
+                &format!("gh: Could not resolve to an Issue with the number of {n}."),
+                1,
+            );
+        }
+        let all_labels = issue_labels(state, n);
+        let start: usize = variables
+            .get("after")
+            .map(|at| at.parse().unwrap())
+            .unwrap_or(0);
+        let end = (start + 100).min(all_labels.len());
+        let labels = all_labels[start..end]
+            .iter()
+            .map(|label| object([("name", label.clone())]))
+            .collect();
+        (
+            "issue",
+            object([(
+                "labels",
+                object([
+                    ("nodes", Array(labels)),
+                    (
+                        "pageInfo",
+                        object([
+                            ("hasNextPage", Bool(end < all_labels.len())),
+                            ("endCursor", string(end.to_string())),
+                        ]),
+                    ),
+                ]),
+            )]),
+        )
     } else if query.contains("ScoringPacket") {
         let pr = state
             .at("scoring_prs")

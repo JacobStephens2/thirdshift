@@ -24,7 +24,7 @@ pub(super) enum Source<'a> {
     },
 }
 
-fn section_name(group: Group) -> Option<&'static str> {
+pub(super) fn section_name(group: Group) -> Option<&'static str> {
     Some(match group {
         Group::NeedsYou => "needs you",
         Group::ReadyForReview => Section::READY_FOR_REVIEW,
