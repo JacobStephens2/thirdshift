@@ -2403,7 +2403,11 @@ mod tests {
         let rendered = document(text).render(Some(changes));
         assert!(
             without_launch_directories_default(&rendered)
-                .starts_with("# top\n[merge]\n# before\nalways = true    # merge\n# after\n"),
+                .starts_with("# top\n[merge]\n# before\nalways = true    # merge\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("\n# after\n\n[harness.codex]\n"),
             "{rendered}"
         );
         assert!(
@@ -2457,6 +2461,10 @@ mod tests {
             assert_eq!(config.email.from.as_deref(), Some("ts@example.com"));
             assert_eq!(config.harness.default, Some(Harness::Codex));
             let table: toml::Table = rendered.parse().unwrap();
+            assert_eq!(
+                table["merge"]["label_from"].as_table(),
+                Some(&toml::Table::new())
+            );
             assert_eq!(table["harness"]["codex"]["model"].as_str(), Some(""));
             assert_eq!(table["harness"]["codex"]["effort"].as_str(), Some(""));
             for harness in Harness::ALL.into_iter().filter(|h| *h != Harness::Codex) {
@@ -2485,7 +2493,10 @@ mod tests {
                 );
             } else if text.contains("harness = {") {
                 assert!(
-                    rendered.contains("merge = { always = true }\n"),
+                    rendered.lines().any(|line| {
+                        line.starts_with("merge = { always = true")
+                            && line.ends_with("label_from = {} }")
+                    }),
                     "{rendered}"
                 );
                 assert!(!rendered.contains("[harness]"), "{rendered}");
