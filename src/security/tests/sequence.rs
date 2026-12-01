@@ -4,6 +4,7 @@ use super::*;
 fn merged(pr_url: &str) -> crate::run::Ended {
     crate::run::Ended {
         outcome: Ok(crate::run::Reached {
+            merge_label_actor: None,
             resolution: crate::run::Resolution::PullRequest {
                 url: pr_url.to_string(),
                 goal: crate::run::Goal::Merged,

@@ -117,6 +117,8 @@ pub(crate) struct PullRequest<A = GitHub> {
     spec_pr: Option<SpecPr>,
     /// An adopted head needs recorded agent review before Self-merge.
     merge_hold: Option<String>,
+    merge_label: Option<crate::merge_label::MergeLabel>,
+    merged_by_label: bool,
     require_unstacked_base: bool,
     adapter: A,
 }
@@ -148,6 +150,8 @@ impl<A: Adapter> PullRequest<A> {
             security_review_count: None,
             spec_pr: None,
             merge_hold: None,
+            merge_label: None,
+            merged_by_label: false,
             require_unstacked_base: false,
             adapter,
         }
@@ -170,6 +174,20 @@ impl<A: Adapter> PullRequest<A> {
 
     pub fn hold_self_merge(&mut self, reason: String) {
         self.merge_hold = Some(reason);
+    }
+
+    pub(crate) fn use_merge_label(&mut self, label: Option<crate::merge_label::MergeLabel>) {
+        self.merge_label = label;
+    }
+
+    pub(crate) fn merge_label(&self) -> Option<&crate::merge_label::MergeLabel> {
+        self.merge_label.as_ref()
+    }
+
+    pub(crate) fn merged_by_label(&self) -> Option<String> {
+        self.merge_label()
+            .filter(|_| self.merged_by_label)
+            .map(|label| label.actor.clone())
     }
 
     /// Review runs opt into checking this again immediately before each merge.
@@ -696,7 +714,7 @@ impl<A: Adapter> PullRequest<A> {
             };
             gate().context(SelfMergeGate)
         }) {
-            Ok(true) => return Ok(MergeAttempt::Merged),
+            Ok(true) => return Ok(self.confirm_self_merge()),
             Ok(false) => return Ok(MergeAttempt::BaseMoved),
             Err(error) if error.is::<SelfMergeGate>() => return Err(error),
             Err(error) => error,
@@ -708,9 +726,17 @@ impl<A: Adapter> PullRequest<A> {
             && snapshot.pr.base == self.base
             && snapshot.head_commit == watched
         {
-            return Ok(MergeAttempt::Merged);
+            return Ok(self.confirm_self_merge());
         }
         Ok(MergeAttempt::Refused(error))
+    }
+
+    fn confirm_self_merge(&mut self) -> MergeAttempt {
+        if let Some(label) = &self.merge_label {
+            self.merged_by_label = true;
+            crate::progress::step(crate::merge_label::requested_by(&label.actor));
+        }
+        MergeAttempt::Merged
     }
 
     fn check_merge_policy(&mut self, number: u64) -> Result<()> {

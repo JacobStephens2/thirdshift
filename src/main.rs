@@ -69,6 +69,8 @@ mod local_time;
 #[cfg(target_os = "linux")]
 mod logs;
 #[cfg(target_os = "linux")]
+mod merge_label;
+#[cfg(target_os = "linux")]
 mod notification;
 #[cfg(target_os = "linux")]
 mod otlp_jsonl;

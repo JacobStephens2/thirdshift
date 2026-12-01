@@ -86,6 +86,7 @@ pub(crate) fn run_custom(
         pull_request: {
             let mut pull_request =
                 PullRequest::new(delivery.issue, &branch, delivery.base, GitHub::new());
+            pull_request.use_merge_label(delivery.merge_label);
             if let Some(spec_pr) = spec_pr {
                 pull_request.gate_self_merge_on(spec_pr);
             }
@@ -128,6 +129,7 @@ pub(crate) fn run_custom(
     };
     Ok(crate::run::Reached {
         resolution,
+        merge_label_actor: issue_run.pull_request.merged_by_label(),
         log: None,
         ticket_lines: Vec::new(),
     })

@@ -89,6 +89,7 @@ pub(super) fn eligible(
         advice: &[],
         base_fix: None,
         log: None,
+        merge_label_actor: None,
         ticket_lines: &[],
         review: None,
         triage: None,

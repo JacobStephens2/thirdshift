@@ -873,6 +873,7 @@ fn notify(
         advice: &[],
         base_fix: None,
         log: failed.and_then(|failed| failed.log.as_deref()),
+        merge_label_actor: None,
         ticket_lines: failed.map_or(&[], |failed| failed.ticket_lines.as_slice()),
         triage: None,
         review: completed

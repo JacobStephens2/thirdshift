@@ -285,6 +285,7 @@ fn targeted_at(
             issue: &pr.issue,
             base: &snapshot.base,
             goal: asks.goal,
+            merge_label: None,
             base_fix: &mut repair_base,
             logs: &logs,
             started,

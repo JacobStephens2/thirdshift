@@ -1138,6 +1138,7 @@ pub(super) fn run_delivery(
         } else {
             Goal::ReadyForReview
         },
+        merge_label: None,
         base_fix: issue_run.base_fix,
         logs: issue_run.logs,
         started,
@@ -1154,9 +1155,9 @@ pub(super) fn run_delivery(
             .map(|tickets| tickets.checklist.as_str()),
     );
     match published {
-        Ok(url) => {
+        Ok((url, goal)) => {
             issue_run.delivered = true;
-            issue_run.merged = merge;
+            issue_run.merged = goal == Goal::Merged;
             prepared
                 .completed
                 .lock()
@@ -1164,11 +1165,7 @@ pub(super) fn run_delivery(
                 .resolutions
                 .push(crate::run::Resolution::PullRequest {
                     url: url.clone(),
-                    goal: if merge {
-                        Goal::Merged
-                    } else {
-                        Goal::ReadyForReview
-                    },
+                    goal,
                 });
             let merge_result = if !merge_follows {
                 None

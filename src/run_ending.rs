@@ -46,6 +46,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_label_actor: None,
                 ticket_lines: &[],
                 review: None,
                 triage: None,
@@ -70,6 +71,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_label_actor: None,
                 ticket_lines: &[],
                 review: None,
                 triage: None,
@@ -99,6 +101,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_label_actor: None,
                 ticket_lines: &[],
                 review: None,
                 triage: Some(ended),
@@ -181,6 +184,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                     advice: &[],
                     base_fix: None,
                     log: None,
+                    merge_label_actor: None,
                     ticket_lines: &[],
                     review: None,
                     triage: None,
@@ -262,6 +266,8 @@ pub struct Account<'a> {
     /// The Session trace of the session a failure came from, else the most
     /// recent one, if a session was started.
     pub log: Option<&'a Path>,
+    /// The login whose issue label authorized the Self-merge, if any.
+    pub merge_label_actor: Option<&'a str>,
     /// In a Spec run, a line on each Ticket, as in its summary on stderr.
     pub ticket_lines: &'a [String],
     /// In an Architect run, how its Architecture review ended.
@@ -434,6 +440,7 @@ impl<'a> Account<'a> {
                 advice: &[],
                 base_fix,
                 log: reached.log.as_deref(),
+                merge_label_actor: reached.merge_label_actor.as_deref(),
                 ticket_lines: &reached.ticket_lines,
                 triage: None,
                 review: match &reached.resolution {
@@ -476,6 +483,7 @@ impl<'a> Account<'a> {
             advice: &[],
             base_fix: None,
             log: failed.log.as_deref(),
+            merge_label_actor: None,
             ticket_lines: &failed.ticket_lines,
             review: None,
             triage: None,
@@ -512,6 +520,7 @@ impl<'a> Account<'a> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_label_actor: None,
                 ticket_lines: &[],
                 review: None,
                 triage: None,
@@ -881,6 +890,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: Some(Path::new(LOG)),
+            merge_label_actor: None,
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -907,6 +917,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: Some(Path::new(LOG)),
+            merge_label_actor: None,
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -1093,6 +1104,7 @@ mod tests {
                     advice: &[],
                     base_fix: None,
                     log: None,
+                    merge_label_actor: None,
                     ticket_lines: &[],
                     triage: None,
                     review: Some(Review {
@@ -1351,6 +1363,7 @@ mod tests {
     fn reached(goal: Goal) -> Ended {
         Ended {
             outcome: Ok(Reached {
+                merge_label_actor: None,
                 resolution: crate::run::Resolution::PullRequest {
                     url: PR.to_string(),
                     goal,

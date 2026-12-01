@@ -697,6 +697,7 @@ impl ReviewProcess {
             advice: &[],
             base_fix: None,
             log: last_log.as_deref(),
+            merge_label_actor: None,
             ticket_lines: &[],
             review: None,
             triage: None,
