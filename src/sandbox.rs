@@ -1457,11 +1457,8 @@ fn codex_release(binary: &Path) -> Option<&Path> {
         .filter(|release| release.join("codex-code-mode-host").exists())
 }
 
-fn package_root(binary: &Path) -> Option<&Path> {
-    binary
-        .parent()
-        .and_then(Path::parent)
-        .filter(|package| package.join("package.json").is_file())
+fn has_package_manifest(directory: &Path) -> bool {
+    directory.join("package.json").is_file()
 }
 
 /// Bind the Harness's binary, returning its in-sandbox path. Each binary is
@@ -1501,7 +1498,8 @@ fn harness_into(
         Harness::Kimi => match binary
             .parent()
             .filter(|dist| dist.ends_with("dist"))
-            .and_then(|_| package_root(binary))
+            .and_then(Path::parent)
+            .filter(|package| has_package_manifest(package))
         {
             Some(package) => {
                 binds.read_only(package, &dest_dir);

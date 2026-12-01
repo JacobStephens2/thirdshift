@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    Binds, Environment, Launch, codex_release, find_bwrap, node_into, package_root, resolve_binary,
-    system_binds,
+    Binds, Environment, Launch, codex_release, find_bwrap, has_package_manifest, node_into,
+    resolve_binary, system_binds,
 };
 use crate::git::Git;
 use crate::harness::Harness;
@@ -28,14 +28,7 @@ pub(crate) fn available() -> Result<Option<PathBuf>> {
         return Ok(None);
     };
     let mut command = Command::new(&bwrap);
-    command.args([
-        "--unshare-user",
-        "--unshare-pid",
-        "--unshare-ipc",
-        "--ro-bind",
-        "/",
-        "/",
-    ]);
+    command.args(["--unshare-user", "--ro-bind", "/", "/"]);
     let probe = probe(command)?;
     if probe.status.success() {
         return Ok(Some(bwrap));
@@ -44,10 +37,18 @@ pub(crate) fn available() -> Result<Option<PathBuf>> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    let reason = diagnostic.strip_prefix("bwrap: ").unwrap_or(&diagnostic);
     ensure!(
-        diagnostic.contains("Creating new namespace failed")
-            || diagnostic.contains("No permissions to create new namespace")
-            || diagnostic.contains("No permissions to creating new namespace"),
+        [
+            "Creating new namespace failed",
+            "No permissions to create new namespace",
+            "No permissions to creating new namespace",
+            "unshare user ns:",
+            "setting up uid map:",
+            "setting up gid map:",
+        ]
+        .into_iter()
+        .any(|reported| reason.starts_with(reported)),
         "Triage sandbox failed to start ({}): {diagnostic}",
         probe.status,
     );
@@ -210,10 +211,11 @@ fn bind_harness(
     environment: &mut Environment,
 ) -> Result<()> {
     // npm installs the entry point alongside its package and native helpers.
-    let package = package_root(program).filter(|parent| {
-        parent
-            .components()
-            .any(|part| part.as_os_str() == "node_modules")
+    let package = program.ancestors().skip(1).find(|parent| {
+        has_package_manifest(parent)
+            && parent
+                .components()
+                .any(|part| part.as_os_str() == "node_modules")
     });
     let release = codex_release(program).filter(|_| harness == Harness::Codex);
     let install = package.or(release).unwrap_or(program);
@@ -357,8 +359,7 @@ fn mask_host_credentials(
 }
 
 /// Harnesses write sessions and refresh logins. Give them private copies of
-/// their settings and credentials from the `original` home; every such write
-/// stays in the worktree.
+/// their settings and credentials from the original home in Command scratch.
 fn prepare_home(
     launch: &mut Launch,
     home: &Path,

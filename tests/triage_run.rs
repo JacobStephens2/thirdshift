@@ -1238,6 +1238,36 @@ fn a_file_report_reaches_a_triage_session_and_its_recommendation_is_retained() {
 }
 
 #[test]
+fn default_triage_binds_the_package_of_a_top_level_npm_entry_point() {
+    if !bwrap_starts_or_skip("Triage npm Harness package") {
+        return;
+    }
+    let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
+    scenario.repo_has_labels(&["bug"]);
+    let package = scenario.path("home/.local/lib/node_modules/fixture-claude");
+    fs::create_dir_all(&package).unwrap();
+    fs::write(package.join("package.json"), "{}").unwrap();
+    fs::write(package.join("helper.dat"), "fixture helper").unwrap();
+    let program = package.join("cli.js");
+    let event = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false,
+        "result": format!("Triage recommendation: {RECOMMENDATION}")
+    });
+    support::write_executable(
+        &program,
+        &format!(
+            "#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = auth ]; then echo '{{\"loggedIn\":true}}'; exit; fi\ntest -s \"${{0%/*}}/helper.dat\"\nprintf '%s\\n' '{event}'\n"
+        ),
+    );
+    let harness = scenario.path("bin/claude");
+    fs::remove_file(&harness).unwrap();
+    std::os::unix::fs::symlink(&program, &harness).unwrap();
+    let result = scenario.run_with_input(&["triage", "--recommend-only"], REPORT);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+}
+
+#[test]
 fn default_triage_can_read_its_git_head() {
     if !bwrap_starts_or_skip("Triage local Git history") {
         return;
@@ -1303,6 +1333,8 @@ fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
     for bwrap in [
         "missing",
         "no namespaces",
+        "uid map denied",
+        "gid map denied",
         "initial mount failure",
         "broken mounts",
     ] {
@@ -1317,6 +1349,8 @@ fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
                 &path.join("bwrap"),
                 &format!(
                     "#!/bin/sh\n\
+                     if [ '{bwrap}' = 'uid map denied' ]; then echo 'bwrap: setting up uid map: Permission denied' >&2; exit 1; fi\n\
+                     if [ '{bwrap}' = 'gid map denied' ]; then echo 'bwrap: setting up gid map: Permission denied' >&2; exit 1; fi\n\
                      if [ '{bwrap}' = 'initial mount failure' ]; then echo \"bwrap: Can't bind mount / on /newroot: Permission denied\" >&2; exit 1; fi\n\
                      if [ '{bwrap}' = 'broken mounts' ]; then\n\
                        for arg do if [ \"$arg\" = --seccomp ]; then echo 'bwrap: fixture mount failure' >&2; exit 1; fi; done\n\
@@ -1368,10 +1402,11 @@ fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
             assert!(result.stdout.is_empty(), "{}", result.stdout);
         } else {
             assert_eq!(result.code, Some(0), "{}", result.stderr);
-            let diagnostic = if bwrap == "missing" {
-                "bwrap is not on PATH"
-            } else {
-                "No permissions to create new namespace"
+            let diagnostic = match bwrap {
+                "missing" => "bwrap is not on PATH",
+                "uid map denied" => "setting up uid map: Permission denied",
+                "gid map denied" => "setting up gid map: Permission denied",
+                _ => "No permissions to create new namespace",
             };
             let warnings = result.stderr.lines().filter(|line| {
                 line.contains("warning: Triage sandbox unavailable") && line.contains(diagnostic)
