@@ -24,6 +24,13 @@ pub(crate) struct ReviewInput {
     pub closing_issues: Vec<crate::issue::IssueUrl>,
 }
 
+pub(crate) struct FixCandidate {
+    pub branch: String,
+    pub needs_repair: bool,
+    head: String,
+    base: Option<String>,
+}
+
 #[derive(serde::Deserialize)]
 struct ReviewMarker {
     reviewed_head: Option<String>,
@@ -72,15 +79,15 @@ impl GitHub {
         Ok(candidates)
     }
 
-    /// Recheck admission both before reserving and while our label is held,
-    /// returning the eligible head branch from that same observation.
-    pub fn fix_candidate_branch(
+    /// Observe an eligible PR's current head, mergeability and CI. The
+    /// reservation owner can reobserve it with its own label held.
+    pub fn observe_fix_candidate(
         &self,
         pr: &PullRequestUrl,
         base: &str,
         author: Option<&str>,
         reserved: bool,
-    ) -> Result<Option<String>> {
+    ) -> Result<Option<FixCandidate>> {
         let node = self.gh_json(&[
             "api",
             &format!("repos/{}/pulls/{}", pr.issue.repo_slug(), pr.issue.number),
@@ -99,21 +106,36 @@ impl GitHub {
         {
             return Ok(None);
         }
-        if snapshot.mergeable != super::Mergeable::No
-            && !crate::ci::needs_repair(&self.checks_on(&pr.issue, &snapshot.head_commit)?)
-        {
-            return Ok(None);
-        }
+        let needs_repair = snapshot.mergeable == super::Mergeable::No
+            || crate::ci::needs_repair(&self.checks_on(&pr.issue, &snapshot.head_commit)?);
+        Ok(Some(FixCandidate {
+            branch: snapshot.pr.head,
+            needs_repair,
+            head: snapshot.head_commit,
+            base: node["base"]["sha"].as_str().map(String::from),
+        }))
+    }
+
+    pub fn fix_commits_behind(&self, pr: &PullRequestUrl, candidate: &FixCandidate) -> Result<u64> {
+        let base = candidate
+            .base
+            .as_deref()
+            .context("pull request has no Base branch commit")?;
+        self.commits_behind(&pr.issue.repo_slug(), &candidate.head, base)
+            .with_context(|| format!("cannot compare the head and Base branch of {}", pr.url))
+    }
+
+    pub fn fix_has_claimed_issue(&self, pr: &PullRequestUrl) -> Result<bool> {
         for issue in self.closing_issues(pr)? {
             if self.issue_labels(&issue)?.has(crate::claim::IN_PROGRESS) {
                 crate::progress::step(format_args!(
                     "skipping #{} ({}): closing issue #{} ({}) has an in-progress Claim from a live Command",
                     pr.issue.number, pr.url, issue.number, issue.url
                 ));
-                return Ok(None);
+                return Ok(true);
             }
         }
-        Ok(Some(snapshot.pr.head))
+        Ok(false)
     }
 
     pub fn review_labels(&self, pr: &PullRequestUrl) -> Result<crate::labels::Labels> {

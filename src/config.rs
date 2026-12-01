@@ -60,6 +60,9 @@ pub struct UserConfig {
     pub quiet_skips: bool,
     /// The `[email]` section.
     pub email: EmailSettings,
+    /// `fix.behind`: minimum commits behind for each repository, with no
+    /// threshold by default. A Fix Pass can override it on the command line.
+    pub fix_behind: BTreeMap<String, u64>,
     /// `spec.parallel`: how many Tickets a Spec run runs at once, by
     /// default 3.
     pub spec_parallel: NonZeroUsize,
@@ -137,6 +140,12 @@ impl EmailSettings {
 }
 
 impl UserConfig {
+    pub(crate) fn fix_behind(&self, repo: &Repo) -> Option<u64> {
+        self.fix_behind
+            .get(&repo.slug().to_ascii_lowercase())
+            .copied()
+    }
+
     /// Whether `triage.read_machine` opts this repository's Triage runs into
     /// reading the whole machine. GitHub repository identity is case-insensitive.
     pub fn triage_reads_machine(&self, repo: &Repo) -> bool {
@@ -183,6 +192,7 @@ impl UserConfig {
             inbox_days: 7,
             quiet_skips: false,
             email: EmailSettings::default(),
+            fix_behind: BTreeMap::new(),
             spec_parallel: NonZeroUsize::new(3).unwrap(),
             pickup_failure_limit: NonZeroUsize::new(3).unwrap(),
             command_limit: NonZeroUsize::MIN,
@@ -283,6 +293,7 @@ impl UserConfig {
                     | "inbox"
                     | "activity"
                     | "email"
+                    | "fix"
                     | "spec"
                     | "pickup"
                     | "pass"
@@ -371,6 +382,9 @@ impl UserConfig {
                     }
                     ("email", "to_by_repo", value) => {
                         config.email.to_by_repo = repository_recipients(value, &file)?;
+                    }
+                    ("fix", "behind", value) => {
+                        config.fix_behind = fix_thresholds(value, &file)?;
                     }
                     ("spec", "parallel", value) => {
                         config.spec_parallel = whole_number_from_1(value, "spec.parallel", &file)?
@@ -522,6 +536,29 @@ fn repository_recipients(value: &Value, file: &str) -> Result<BTreeMap<String, S
         recipients.insert(repo, to.to_string());
     }
     Ok(recipients)
+}
+
+fn fix_thresholds(value: &Value, file: &str) -> Result<BTreeMap<String, u64>> {
+    let thresholds = value.as_table().with_context(|| {
+        format!("fix.behind must be a table of owner/repo thresholds in {file}")
+    })?;
+    let thresholds = repository_keys(
+        thresholds.iter().map(|(repo, value)| (repo.clone(), value)),
+        "fix.behind",
+    )
+    .with_context(|| format!("invalid fix.behind in {file}"))?;
+    thresholds
+        .into_iter()
+        .map(|(repo, value)| {
+            let commits = value
+                .as_integer()
+                .and_then(|value| u64::try_from(value).ok())
+                .with_context(|| {
+                    format!("fix.behind[{repo:?}] must be a whole number from 0 up in {file}")
+                })?;
+            Ok((repo, commits))
+        })
+        .collect()
 }
 
 /// Repository-keyed settings share name validation, case normalization and
@@ -1171,6 +1208,9 @@ to_by_repo = {}                 # Run notification recipients keyed by "owner/re
 merge = false          # Review runs Self-merge only with this opt-in or a merge command word; default false
 commands_by_repo = {}   # extra validation commands for each "owner/repo" in every Review run; default empty
 
+[fix]
+behind = {}   # minimum commits behind the Base branch for each "owner/repo" in a Fix Pass; default empty
+
 [logs]
 dir = "~/.thirdshift/logs"   # the root of the logs, each repository's in <owner>/<repo>/; default ~/.thirdshift/logs
 waiting_line_minutes = 5   # repeat unchanged CI watch, Self-merge and Trial waiting lines; default 5 minutes
@@ -1529,6 +1569,7 @@ mod tests {
                 "email.to_by_repo",
                 "review.merge",
                 "review.commands_by_repo",
+                "fix.behind",
                 "logs.dir",
                 "logs.waiting_line_minutes",
                 "otlp.endpoint",

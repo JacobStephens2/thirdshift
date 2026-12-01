@@ -36,6 +36,8 @@ pub struct FixArgs {
     pub flags: Flags,
     /// Permit Self-merge only for a repair newly authored by this Fix Pass.
     pub merge_base_fix: bool,
+    /// This Pass's override of the repository's threshold. Zero disables it.
+    pub behind: Option<u64>,
 }
 
 /// A Custom process to check or run, with the Command's explicit choices.
@@ -1355,12 +1357,23 @@ fn parse_fix(args: &[String]) -> Result<FixArgs> {
     let mut pull_request = None;
     let mut base = None;
     let mut author = None;
+    let mut behind = None;
     let mut merge_base_fix = false;
     let mut flags = Flags::default();
     let mut words = args.iter().peekable();
     while let Some(arg) = words.next() {
         if matches!(arg.as_str(), "author" | "--author") {
             ask_word(&mut author, arg, words.next(), "a login")?;
+        } else if matches!(arg.as_str(), "behind" | "--behind") {
+            ensure!(behind.is_none(), "repeated argument: {arg}");
+            behind = Some(
+                words
+                    .next()
+                    .and_then(|word| word.parse().ok())
+                    .with_context(|| {
+                        format!("{arg} must be followed by a whole number from 0 up")
+                    })?,
+            );
         } else if matches!(arg.as_str(), "merge-base-fix" | "--merge-base-fix") {
             ensure!(!merge_base_fix, "repeated argument: {arg}");
             merge_base_fix = true;
@@ -1386,6 +1399,10 @@ fn parse_fix(args: &[String]) -> Result<FixArgs> {
         pull_request.is_none() || !merge_base_fix,
         "merge-base-fix applies only to a Fix Pass, not a targeted pull request"
     );
+    ensure!(
+        pull_request.is_none() || behind.is_none(),
+        "behind applies only to a Fix Pass, not a targeted pull request"
+    );
     Ok(FixArgs {
         target: match pull_request {
             Some(pr) => crate::fix::Target::PullRequest(pr),
@@ -1393,6 +1410,7 @@ fn parse_fix(args: &[String]) -> Result<FixArgs> {
         },
         flags,
         merge_base_fix,
+        behind,
     })
 }
 
