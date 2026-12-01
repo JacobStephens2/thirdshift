@@ -333,6 +333,7 @@ fn the_ticket_refusal_rules_apply_to_custom_spec_processes() {
             "untrusted" => {
                 let mut state = scenario.gh_state();
                 state["author_associations"] = serde_json::json!({"8": "CONTRIBUTOR"});
+                state["issue_authors"] = serde_json::json!({"8": "outsider"});
                 scenario.write_gh_state(&state);
             }
             _ => unreachable!(),
