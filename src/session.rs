@@ -80,6 +80,8 @@ mod execution_tests;
 pub enum Purpose {
     Ordinary,
     CodeReview,
+    /// Triage keeps the ordinary Harness protocol and drops GitHub auth.
+    Triage,
     Security,
     /// Public fix publishing uses Security's protocol without inherited
     /// GitHub credentials. Its Resume retains the same launch policy.
@@ -95,7 +97,7 @@ impl Purpose {
     fn is_security(self) -> bool {
         match self {
             Self::Security | Self::SecurityPublishing | Self::SecurityReview => true,
-            Self::Ordinary | Self::CodeReview => false,
+            Self::Ordinary | Self::CodeReview | Self::Triage => false,
         }
     }
 
@@ -1003,6 +1005,7 @@ impl Outside for OnMachine {
         match purpose {
             Purpose::SecurityReview => self.security_review = Some((checked, adapter)),
             Purpose::Ordinary
+            | Purpose::Triage
             | Purpose::CodeReview
             | Purpose::Security
             | Purpose::SecurityPublishing => {
@@ -1127,7 +1130,7 @@ impl Outside for OnMachine {
                 ),
                 recording::Policy::Security,
             ),
-            Purpose::Ordinary => (
+            Purpose::Ordinary | Purpose::Triage => (
                 adapter.session(harness, resume, prompt),
                 recording::Policy::Ordinary,
             ),
@@ -1154,13 +1157,7 @@ impl Outside for OnMachine {
         };
         let command = launched.command();
         command.current_dir(&self.worktree);
-        // Keep the empty config alive until the process and descendants
-        // finish. A fresh one on each launch also fences the Resume.
-        let github_config = if matches!(purpose, Purpose::SecurityPublishing) {
-            let config = tempfile::Builder::new()
-                .prefix("thirdshift-gh-")
-                .tempdir()
-                .context("could not prepare an unauthenticated GitHub config")?;
+        if matches!(purpose, Purpose::SecurityPublishing | Purpose::Triage) {
             for name in [
                 "GH_TOKEN",
                 "GITHUB_TOKEN",
@@ -1169,6 +1166,24 @@ impl Outside for OnMachine {
             ] {
                 command.env_remove(name);
             }
+        }
+        if matches!(purpose, Purpose::Triage) {
+            for name in ["SSH_AUTH_SOCK", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"] {
+                command.env_remove(name);
+            }
+            command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+            command.env("GIT_CONFIG_NOSYSTEM", "1");
+            command.env("GIT_OPTIONAL_LOCKS", "0");
+        }
+        // The sandbox supplies a read-only empty config. Other launches hold
+        // a fresh empty directory until the process and descendants finish.
+        let github_config = if matches!(purpose, Purpose::SecurityPublishing)
+            || (matches!(purpose, Purpose::Triage) && self.sandbox.is_none())
+        {
+            let config = tempfile::Builder::new()
+                .prefix("thirdshift-gh-")
+                .tempdir()
+                .context("could not prepare an unauthenticated GitHub config")?;
             command
                 .env("GH_CONFIG_DIR", config.path())
                 .env("GH_PROMPT_DISABLED", "1");

@@ -181,6 +181,7 @@ fn sandboxed_triage_uses_writable_command_scratch() {
         "bwrap is required for this regression"
     );
     let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
     let expected = scenario.path("home/.thirdshift/scratch");
     let recommendation = r#"{"category":"bug","state":"needs-info","issues":[],"investigation":"Scratch was writable."}"#;
     let event = serde_json::json!({"type":"result", "subtype":"success", "is_error":false,

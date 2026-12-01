@@ -306,7 +306,8 @@ fn investigate(
     if issue_title.is_some() {
         logs::issue_title(issue_title);
     }
-    if options.read_machine {
+    let bwrap = crate::sandbox::triage::available()?;
+    if bwrap.is_some() {
         // Its sandbox binds one Harness's files, so its sessions can't move
         // route mid-Step: they start on the route Plan usage allows.
         *harness = crate::plan_usage::settled_route(harness);
@@ -372,8 +373,14 @@ fn investigate(
             published: published.clone(),
         })
     };
-    let (result, log) = if options.read_machine {
-        let sandbox = crate::sandbox::triage::prepare(checkout.path(), harness.harness)?;
+    let (result, log) = if let Some(bwrap) = bwrap {
+        let sandbox = crate::sandbox::triage::prepare(
+            launch,
+            checkout.path(),
+            harness.harness,
+            &bwrap,
+            options.read_machine,
+        )?;
         session::Sessions::within_sandboxed(
             &session_logs,
             checkout.path(),

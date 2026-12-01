@@ -34,7 +34,7 @@ pub use adapter::{Adapter, Probe};
 pub(crate) const PRIVATE_HOME_DATA: &str = ".local/share";
 
 /// Each XDG base directory of a private Harness home, relative to it. The
-/// read-machine sandbox points a session at these, and the readers of a
+/// Triage sandbox points a session at these, and the readers of a
 /// session's retained files look in the same places after it ends.
 pub(crate) const PRIVATE_HOME_XDG: [(&str, &str); 4] = [
     ("XDG_CONFIG_HOME", ".config"),

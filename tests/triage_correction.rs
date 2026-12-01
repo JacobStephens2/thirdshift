@@ -483,6 +483,7 @@ fn read_machine_correction_keeps_the_same_sandbox_worktree_and_private_home() {
         return;
     }
     let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
     scenario.repo_has_labels(&["bug"]);
     let corrected = complete(&scenario);
     let mut rejected = corrected.clone();

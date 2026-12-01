@@ -330,7 +330,11 @@ fn create(path: &Path, text: &str) -> std::io::Result<()> {
 
 /// The Credentials' path, next to the User config.
 fn path() -> Result<PathBuf> {
-    Ok(config::home()?.join(".thirdshift/credentials.toml"))
+    Ok(path_in(&config::home()?))
+}
+
+pub(crate) fn path_in(home: &Path) -> PathBuf {
+    home.join(".thirdshift/credentials.toml")
 }
 
 /// `resend.key` in `text`, the contents of `file`, if it is there and not
