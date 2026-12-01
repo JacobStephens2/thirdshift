@@ -4510,6 +4510,7 @@ printf '%s\\n' \"$url\" > \"$FAKE_CLAUDE_FINAL_MESSAGE\"
         if reason.contains("Trusted") {
             let mut state = scenario.gh_state();
             state["author_associations"] = serde_json::json!({"8": "NONE"});
+            state["issue_authors"] = serde_json::json!({"8": "outsider"});
             scenario.write_gh_state(&state);
         }
         scenario.agent_does_in_session(1, script);
