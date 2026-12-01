@@ -26,6 +26,55 @@ pub struct Theme {
     tokens: BTreeMap<String, String>,
 }
 
+/// The Theme in effect for one read of the saved selection.
+pub(crate) enum Resolved {
+    BuiltIn(String),
+    Custom(Theme),
+    Fallback { warning: String },
+}
+
+impl Resolved {
+    pub(super) fn from_selection(name: &str) -> Self {
+        if super::is_builtin_theme(name) {
+            return Self::BuiltIn(name.into());
+        }
+        match Theme::export(name) {
+            Ok(theme) => Self::Custom(theme),
+            Err(error) => {
+                let reason = format!("{error:#}");
+                let warning = format!(
+                    "Console Theme {name:?} could not be loaded: {}; using {}",
+                    reason.escape_debug(),
+                    super::DEFAULT_THEME
+                );
+                Self::Fallback { warning }
+            }
+        }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::BuiltIn(name) => name,
+            Self::Custom(theme) => &theme.name,
+            Self::Fallback { .. } => super::DEFAULT_THEME,
+        }
+    }
+
+    pub(crate) fn warning(&self) -> Option<&str> {
+        match self {
+            Self::Fallback { warning } => Some(warning),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn document(self) -> Result<Theme> {
+        match self {
+            Self::Custom(theme) => Ok(theme),
+            _ => Theme::export(self.name()),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeDocument {

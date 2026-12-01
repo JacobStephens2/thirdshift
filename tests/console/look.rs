@@ -1,5 +1,38 @@
 use super::*;
 
+#[test]
+fn console_changes_do_not_wait_for_theme_fallback_log_lock() {
+    let home = tempfile::tempdir().unwrap();
+    let (config, _) = select_eta(home.path());
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let response = client
+        .get(format!("{}/events", console.address))
+        .send()
+        .unwrap();
+    let mut stream = BufReader::new(response);
+    // Drain the first notice and the initial live-work watcher refresh.
+    assert!(sse_event(&mut stream).contains("event: commands"));
+    assert!(sse_event(&mut stream).contains("event: commands"));
+
+    let log = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(home.path().join(".thirdshift/console.log"))
+        .unwrap();
+    log.lock().unwrap();
+    let text = fs::read_to_string(&config).unwrap();
+    let next = config.with_extension("next");
+    fs::write(&next, text.replace("\"eta\"", "\"does-not-exist\"")).unwrap();
+    fs::rename(next, config).unwrap();
+
+    assert!(sse_event(&mut stream).contains("event: commands"));
+    drop(log);
+}
+
 fn cli(home: &Path, arguments: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_thirdshift"))
         .args(arguments)
@@ -12,6 +45,65 @@ const ETA: &str = r##"{"name":"eta","base":"press-dark","tokens":{"bg":"#123456"
 const INVALID_ETA: &str = r#"{"name":"eta","tokens":{"body-size":"huge"}}"#;
 const MISSING_REASON: &str = "No such file or directory";
 const INVALID_REASON: &str = "invalid Theme token body-size";
+
+#[test]
+fn unavailable_selected_theme_warns_when_inspecting_user_config() {
+    let home = tempfile::tempdir().unwrap();
+    let (_, theme) = select_eta(home.path());
+    fs::remove_file(theme).unwrap();
+
+    let output = cli(home.path(), &["config", "console.theme"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("console.theme = \"eta\""));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Console Theme \"eta\"") && stderr.contains(MISSING_REASON));
+    assert_eq!(stderr.lines().count(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn unavailable_selected_theme_does_not_require_writable_stderr() {
+    let home = tempfile::tempdir().unwrap();
+    let (_, theme) = select_eta(home.path());
+    fs::remove_file(theme).unwrap();
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_thirdshift"))
+        .args(["console", "sections", "--json"])
+        .env("HOME", home.path())
+        .stderr(Stdio::from(full))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", output.status);
+    let settings: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(settings["theme"], "focus-auto");
+}
+
+#[test]
+fn unavailable_selected_theme_is_logged_when_console_log_recovers() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(".thirdshift");
+    let log = root.join("console.log");
+    fs::create_dir_all(&log).unwrap();
+    fs::write(
+        root.join("config.toml"),
+        "[console]\nport = 0\ntheme = \"eta\"\n",
+    )
+    .unwrap();
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    fs::remove_dir(log).unwrap();
+
+    let look: Value = console.get("/api/v1/look").json().unwrap();
+    assert_eq!(look["theme"], "focus-auto");
+    let events: Vec<Value> = console.get("/api/v1/console-log").json().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["event"], "theme-fallback");
+    let message = events[0]["message"].as_str().unwrap();
+    assert!(message.contains("Console Theme \"eta\"") && message.contains(MISSING_REASON));
+}
 
 fn select_eta(home: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let config = home.join(".thirdshift/config.toml");

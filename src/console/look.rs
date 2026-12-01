@@ -1,4 +1,5 @@
 //! The CLI and authenticated page share the same restricted look writes.
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -14,19 +15,42 @@ use super::auth::Viewer;
 use crate::config::console::themes::{self, Theme};
 use crate::config::{ConsoleSettings, UserConfig, console};
 
-pub(super) fn log_theme_fallback(home: &Path, warning: Option<String>) {
-    static LAST_WARNING: Mutex<Option<String>> = Mutex::new(None);
+pub(super) fn log_theme_fallback(home: &Path, warning: Option<&str>) {
+    struct Warning {
+        message: String,
+        logged: bool,
+    }
+    static LAST_WARNING: Mutex<Option<Warning>> = Mutex::new(None);
     let mut last = LAST_WARNING.lock().unwrap();
-    if *last == warning {
+    let Some(message) = warning else {
+        *last = None;
+        return;
+    };
+    let repeated = last.as_ref().filter(|warning| warning.message == message);
+    if repeated.is_some_and(|warning| warning.logged) {
         return;
     }
-    if let Some(message) = &warning
-        && let Err(error) =
-            super::accounts::record_theme_fallback(&home.join(".thirdshift"), message)
-    {
-        eprintln!("thirdshift Console: {message} (can't write Console log: {error:#})");
+    match super::accounts::record_theme_fallback(&home.join(".thirdshift"), message) {
+        Ok(true) => {
+            *last = Some(Warning {
+                message: message.into(),
+                logged: true,
+            });
+        }
+        Ok(false) if repeated.is_none() => *last = None,
+        Ok(false) => {}
+        Err(error) if repeated.is_none() => {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "thirdshift Console: {message} (can't write Console log: {error:#})"
+            );
+            *last = Some(Warning {
+                message: message.into(),
+                logged: false,
+            });
+        }
+        Err(_) => {}
     }
-    *last = warning;
 }
 
 pub(super) fn available_theme_names() -> Vec<String> {
@@ -166,11 +190,8 @@ pub(super) async fn get(
         .await;
     }
     match tokio::task::spawn_blocking(|| {
-        let (config, custom_theme) = UserConfig::load_with_theme()?;
-        let document = match custom_theme {
-            Some(theme) => serde_json::to_string_pretty(&theme)?,
-            None => export_theme(&config.console.theme)?,
-        };
+        let (config, theme) = UserConfig::load_with_theme()?;
+        let document = serde_json::to_string_pretty(&theme.document()?)?;
         let revision = super::accounts::digest(&document);
         Ok::<_, anyhow::Error>((config, available_theme_names(), revision))
     })

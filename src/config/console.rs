@@ -2,6 +2,7 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::{self, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -40,7 +41,7 @@ pub(crate) fn is_builtin_theme(name: &str) -> bool {
     })
 }
 
-type ThemeWarningReporter = fn(&Path, Option<String>);
+type ThemeWarningReporter = fn(&Path, Option<&str>);
 static THEME_WARNING_REPORTER: OnceLock<ThemeWarningReporter> = OnceLock::new();
 
 /// The Console installs its log reporter before starting any config readers.
@@ -48,11 +49,11 @@ pub(crate) fn set_theme_warning_reporter(reporter: ThemeWarningReporter) {
     THEME_WARNING_REPORTER.get_or_init(|| reporter);
 }
 
-pub(super) fn report_theme_warning(home: &Path, warning: Option<String>) {
+pub(super) fn report_theme_warning(home: &Path, warning: Option<&str>) {
     if let Some(report) = THEME_WARNING_REPORTER.get() {
         report(home, warning);
     } else if let Some(warning) = warning {
-        eprintln!("thirdshift: warning: {warning}");
+        let _ = writeln!(io::stderr().lock(), "thirdshift: warning: {warning}");
     }
 }
 
@@ -199,22 +200,12 @@ impl Default for ConsoleSettings {
 impl ConsoleSettings {
     /// Use the Theme in effect in this read. The config writer works from the
     /// configured settings and changes the saved name only on explicit choice.
-    pub(crate) fn resolve_theme(&mut self) -> (Option<themes::Theme>, Option<String>) {
-        if is_builtin_theme(&self.theme) {
-            return (None, None);
+    pub(crate) fn resolve_theme(&mut self) -> themes::Resolved {
+        let theme = themes::Resolved::from_selection(&self.theme);
+        if self.theme != theme.name() {
+            self.theme = theme.name().into();
         }
-        match themes::Theme::export(&self.theme) {
-            Ok(theme) => (Some(theme), None),
-            Err(error) => {
-                let configured = std::mem::replace(&mut self.theme, DEFAULT_THEME.into());
-                let reason = format!("{error:#}");
-                let warning = format!(
-                    "Console Theme {configured:?} could not be loaded: {}; using {DEFAULT_THEME}",
-                    reason.escape_debug()
-                );
-                (None, Some(warning))
-            }
-        }
+        theme
     }
 
     pub(crate) fn migrate_fleet(&mut self) -> Result<()> {

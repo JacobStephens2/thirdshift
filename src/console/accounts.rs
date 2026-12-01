@@ -1,7 +1,7 @@
 //! Durable Console accounts, shared by the server and CLI under one file lock.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -123,14 +123,22 @@ impl Event {
     }
 }
 
-pub(super) fn record_theme_fallback(root: &Path, message: &str) -> Result<()> {
+/// Return false when another writer or a log reader has the file locked.
+pub(super) fn record_theme_fallback(root: &Path, message: &str) -> Result<bool> {
+    let mut file = private_file(&root.join("console.log"))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Ok(false),
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
     let mut event = Event::new(
         chrono::Utc::now().timestamp(),
         "Console",
         EventKind::ThemeFallback,
     );
     event.message = Some(message.into());
-    append_event(root, &event)
+    write_event(&mut file, &event)?;
+    Ok(true)
 }
 
 fn append_event(root: &Path, event: &Event) -> Result<()> {
@@ -138,7 +146,11 @@ fn append_event(root: &Path, event: &Event) -> Result<()> {
     // lock. Serialize all log appends independently of that lock.
     let mut file = private_file(&root.join("console.log"))?;
     file.lock()?;
-    serde_json::to_writer(&mut file, event)?;
+    write_event(&mut file, event)
+}
+
+fn write_event(file: &mut File, event: &Event) -> Result<()> {
+    serde_json::to_writer(&mut *file, event)?;
     file.write_all(b"\n")?;
     Ok(())
 }
