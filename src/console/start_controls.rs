@@ -21,6 +21,7 @@ struct StartPage {
     page: PageContext,
     start: Option<Form>,
     csrf: String,
+    fleet_refresh_ms: u128,
 }
 
 pub(super) async fn show(Extension(viewer): Extension<Viewer>) -> Response {
@@ -32,6 +33,11 @@ pub(super) async fn show(Extension(viewer): Extension<Viewer>) -> Response {
             page: PageContext::with_start_access(&config, &viewer, can_start),
             start: can_start.then(|| Form::fleet(&config, &viewer, &targets)),
             csrf: viewer.csrf,
+            fleet_refresh_ms: if config.console.fleet.is_empty() {
+                0
+            } else {
+                super::fleet_inbox::poll_interval().as_millis()
+            },
         };
         let status = if can_start {
             StatusCode::OK

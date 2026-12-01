@@ -564,7 +564,10 @@ const PAGES: &[PageRoute] = &[
         path: "/start",
         api: "",
         scope: None,
-        cli: &["thirdshift start", "thirdshift release"],
+        cli: &[
+            "thirdshift start acme/widgets 7",
+            "thirdshift release 1.2.3",
+        ],
         method: Method::GET,
         view: View::StartPage,
     },

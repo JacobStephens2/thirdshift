@@ -201,12 +201,14 @@ function startUpdates() {
 const observesCommands = document.getElementById('inbox') || timePage;
 if (observesCommands) startUpdates();
 const updateStarts = initStarts(() => observesCommands ? refresh() : Promise.resolve());
-if (document.querySelector('[data-watch-start]')) {
+const startPage = document.querySelector('[data-watch-start]');
+if (startPage) {
+  // Fleet scopes can change without a local notice. Refresh Start work without reading Fleet Inbox records.
   watchCommands(async () => {
     const response = await fetch(location.href, { cache: 'no-store' });
     if (response.redirected || (!response.ok && response.status !== 403)) throw new Error('Start work unavailable');
     updateStarts(new DOMParser().parseFromString(await response.text(), 'text/html'));
-  }, { fleet: false });
+  }, { fleet: false, interval: Number(startPage.dataset.watchStart) });
 }
 
 function stopPeekUpdates() {

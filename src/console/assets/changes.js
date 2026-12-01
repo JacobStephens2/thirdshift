@@ -5,7 +5,7 @@ const subscribers = new Map();
 let polling, stream, streamPath;
 let assets;
 // Pages without live Command content still need the shared stream in development.
-document.addEventListener('console-development-assets', () => watchCommands(() => {}), { once: true });
+document.addEventListener('console-development-assets', () => watchCommands(() => {}, { fleet: false }), { once: true });
 function refreshAssets(event) {
   const current = JSON.parse(event.data);
   if (assets && current.scripts !== assets.scripts) {
@@ -39,7 +39,7 @@ function startUpdates() {
   } else { startPolling(); }
 }
 
-export function watchCommands(update, { fleet = true } = {}) {
+export function watchCommands(update, { fleet = true, interval = 0 } = {}) {
   // Each subscriber coalesces its own work; a slow one never gates the others.
   let active = true, refreshing = false, pending = false;
   async function refresh() {
@@ -58,9 +58,11 @@ export function watchCommands(update, { fleet = true } = {}) {
   subscribers.set(refresh, fleet);
   startUpdates();
   if (subscribers.size > 1) refresh();
+  const timer = interval ? setInterval(refresh, interval) : undefined;
   return () => {
     active = false;
     pending = false;
+    clearInterval(timer);
     subscribers.delete(refresh);
     if (!subscribers.size) {
       stream?.close();

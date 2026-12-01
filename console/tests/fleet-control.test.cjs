@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { createServer } = require('node:http');
 const { appendFile, mkdtemp, rmdir, utimes, writeFile } = require('node:fs/promises');
 const { hostname, tmpdir } = require('node:os');
-const { basename, join } = require('node:path');
+const { basename, join, resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { record: traceRecord } = require('./session-trace.cjs');
 const { startFixture } = require('./start-fixture.cjs');
@@ -305,7 +305,7 @@ test('Fleet starts, Passes and config keep their machine through confirmation an
 test('Start work uses the owning Fleet machine’s run or admin scope', async t => {
   const owner = await startFixture({}, 'JacobStephens2/thirdshift');
   t.after(() => owner.close());
-  const caller = await startFixture();
+  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
   t.after(() => caller.close());
   caller.scopes('read');
   const token = owner.cli(['console', 'token', 'create', 'caller', '--scopes', 'read,run,admin']).trim();
@@ -328,7 +328,11 @@ test('Start work uses the owning Fleet machine’s run or admin scope', async t 
     if (canRelease) {
       await release.click();
       await page.getByRole('button', { name: 'Review release', exact: true }).click();
-      assert.match(await page.getByRole('dialog', { name: 'Confirm start', exact: true }).innerText(), /machine owner/);
+      const confirm = page.getByRole('dialog', { name: 'Confirm start', exact: true });
+      assert.match(await confirm.innerText(), /machine owner/);
+      owner.scopes('read');
+      await confirm.waitFor({ state: 'hidden', timeout: 15000 });
+      await link.waitFor({ state: 'detached' });
     }
   }
 });
@@ -336,7 +340,7 @@ test('Start work uses the owning Fleet machine’s run or admin scope', async t 
 test('Start work removes a revoked Fleet repository while preserving issue input', async t => {
   const owner = await startFixture();
   t.after(() => owner.close());
-  const caller = await startFixture();
+  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
   t.after(() => caller.close());
   const token = owner.cli(['console', 'token', 'create', 'caller', '--scopes', 'read,run']).trim();
   caller.cli(['console', 'fleet', 'add', 'owner', owner.origin], `${token}\n`);
@@ -351,7 +355,6 @@ test('Start work removes a revoked Fleet repository while preserving issue input
   const confirm = page.getByRole('dialog', { name: 'Confirm start', exact: true });
   assert.match(await confirm.innerText(), /machine owner/);
   owner.scopes('read');
-  await caller.readyPullRequest();
   await repository.locator('option[data-machine="owner"]').waitFor({ state: 'detached', timeout: 15000 });
   await confirm.waitFor({ state: 'hidden' });
   assert.equal(await issue.inputValue(), '27');
@@ -359,7 +362,10 @@ test('Start work removes a revoked Fleet repository while preserving issue input
 });
 
 test('Console pages reuse Fleet scopes and Start work alone leaves Fleet Inbox polling idle', async t => {
-  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  const caller = await startFixture({
+    THIRDSHIFT_FLEET_INTERVAL_MS: '150',
+    THIRDSHIFT_CONSOLE_ASSETS: resolve(__dirname, '../../src/console/assets'),
+  });
   t.after(() => caller.close());
   let scopeReads = 0;
   let statusReads = 0;
