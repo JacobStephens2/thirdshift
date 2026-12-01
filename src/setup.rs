@@ -1460,6 +1460,9 @@ always = true
 [base]
 fix = true
 
+[delivery]
+sign_off_hold = { \"Acme/Widgets\" = { check = \"Visual sign-off\", label = \"needs-sign-off\" } }
+
 [launch]
 pull = true
 

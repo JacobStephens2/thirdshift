@@ -449,6 +449,7 @@ effort = 'high' # my Effort
             "[harness]",
             "[harness.claude]",
             "[harness.codex]",
+            "[delivery]",
             "[review]",
             "[otlp]",
             "[inbox]",
@@ -474,6 +475,12 @@ effort = 'high' # my Effort
     assert!(text.contains("effort = 'high' # my Effort\n"), "{text}");
     let config: toml::Table = text.parse().unwrap();
     assert_eq!(config["harness"]["default"].as_str(), Some("codex"));
+    assert!(
+        config["delivery"]["sign_off_hold"]
+            .as_table()
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         config["review"]["commands_by_repo"]
             .as_table()
