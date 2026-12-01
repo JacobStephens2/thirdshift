@@ -100,7 +100,7 @@ pub struct UserConfig {
     /// Triage runs read the whole machine as `--read-machine` lets them.
     pub triage_read_machine: BTreeSet<String>,
     /// The `[trust]` section, for existing-issue Triage exceptions.
-    trust: trust::Settings,
+    pub(crate) trust: trust::Settings,
     /// The `[trial]` memory caps for each Trial and Grader scope.
     pub trial_caps: crate::scope::Caps,
     /// What every Command warns of about the file: a setting it accepts

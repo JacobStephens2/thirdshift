@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use super::{Checkout, Input, Options, existing, investigate};
+use super::{Investigation, Options, existing, investigate};
 use crate::asks::Flags;
 use crate::command::Skip;
 use crate::command_limit::Sharing;
@@ -121,7 +121,6 @@ pub fn run(
         target.audit();
         base.pull();
         let mut origin = Some(origin);
-        let input = Input::Issue(issue.clone());
         let result = (|| {
             let claim = if options.recommend_only {
                 None
@@ -132,28 +131,30 @@ pub fn run(
                 )?)
             };
             investigate(
-                &input,
+                Investigation::Issue {
+                    target: &mut target,
+                    claim,
+                },
                 &options,
                 harness,
-                Checkout {
-                    repo: &repo,
-                    launch: directory.git(),
-                    base: &base,
-                },
-                &isolation,
-                Some(&mut target),
-                claim,
+                &repo,
+                directory.git(),
+                &base,
             )
         })();
         return target.record_outcome(result).map(Outcome::Ran);
     }
-    Ok(skipped(
-        &repo,
-        format!(
-            "no eligible needs-triage issue on {} it can reserve",
-            repo.slug()
-        ),
-    ))
+    let mut reason = format!(
+        "no eligible needs-triage issue on {} it can reserve",
+        repo.slug()
+    );
+    // Selection probes isolation only for a candidate relying on the exception.
+    // Keep that reason when quiet skips suppress the candidate's progress line.
+    if isolation.is_unavailable() {
+        reason.push_str(". An ");
+        reason.push_str(existing::NEEDS_ISOLATION);
+    }
+    Ok(skipped(&repo, reason))
 }
 
 fn ineligible(

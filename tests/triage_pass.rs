@@ -60,7 +60,13 @@ fn the_pass_word_adds_authors_and_skip_author_still_excludes_them() {
         "intake[bot]",
     ]);
     assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
-    assert!(skipped.stderr.contains("skip-author"), "{}", skipped.stderr);
+    assert!(
+        skipped
+            .stderr
+            .contains("#7 passed over: written by intake[bot], whom this Pass skips"),
+        "{}",
+        skipped.stderr
+    );
     assert_eq!(scenario.issue_labels(7), ["needs-triage"]);
     assert!(scenario.claude_calls().is_empty());
 
@@ -103,6 +109,25 @@ fn a_pass_on_a_host_without_bwrap_passes_over_exception_only_authors() {
     assert_eq!(scenario.issue_labels(7), ["needs-triage"]);
     assert!(scenario.claude_calls().is_empty());
     assert!(support::concurrency::reservations(&scenario).is_empty());
+}
+
+#[test]
+fn quietly_skipped_pass_records_why_named_author_needed_bwrap() {
+    let scenario = Scenario::new();
+    named_bot_candidate(&scenario);
+    scenario.user_config_is("[activity]\nquiet_skips = true\n");
+    let bin = scenario.path("bin");
+    for tool in ["git", "ps"] {
+        std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), bin.join(tool)).unwrap();
+    }
+    let result = scenario.run_with_env(
+        &["triage", "trust-author", "intake[bot]"],
+        &[("PATH", bin.to_str().unwrap())],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["needs-triage"]);
+    let activity = std::fs::read_to_string(scenario.path(&format!("{LOGS}/activity.log"))).unwrap();
+    assert!(activity.contains("author is trusted only by trust-author, and this host cannot isolate Triage sessions (bwrap missing)"), "{activity}");
 }
 
 #[test]

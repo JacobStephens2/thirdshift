@@ -7,7 +7,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::{Input, Report};
+use super::{Report, Subject};
 use crate::issue::IssueUrl;
 use crate::labels::{self, Label};
 
@@ -17,7 +17,7 @@ pub(super) struct Captured<'a> {
     /// The repository's category labels, as captured for the session.
     pub categories: &'a [String],
     /// The Report to file from, or the existing issue to triage in place.
-    pub input: &'a Input,
+    pub subject: Subject<'a>,
     /// Filing may keep a recommended `ready-for-agent`.
     pub allow_ready_for_agent: bool,
 }
@@ -136,7 +136,7 @@ impl<'a> Recommendation<'a> {
                 )
             })
             .collect::<Result<Vec<_>>>();
-        let target = captured.input.issue();
+        let target = captured.subject.issue();
         let (resolved, categories) = match (resolve(wire, target), categories) {
             (Ok(resolved), Ok(categories)) => (resolved, categories),
             (Err(error), Ok(_)) | (Ok(_), Err(error)) => return Err(error),
@@ -169,12 +169,12 @@ impl<'a> Recommendation<'a> {
                         },
                     },
                 });
-        let proposals = match captured.input {
-            Input::Report(report) => Proposals::Report {
+        let proposals = match captured.subject {
+            Subject::Report(report) => Proposals::Report {
                 report,
                 issues: issues.collect(),
             },
-            Input::Issue(target) => {
+            Subject::Issue(target) => {
                 let mut issue = issues
                     .next()
                     .expect("resolve gives an existing target exactly one issue");
@@ -209,6 +209,7 @@ impl<'a> Recommendation<'a> {
         {
             issue.filing.state = labels::READY_FOR_HUMAN;
             issue.filing.author_role_held = true;
+            issue.proposed.questionnaire = None;
         }
     }
 
@@ -325,7 +326,7 @@ impl Issue {
         let mut notes = String::new();
         if self.filing.author_role_held {
             notes.push_str(&format!(
-                "\n\n{} was recommended; ready-for-human is applied because trust-author does not permit that role.",
+                "\n\n{} was recommended. The fallback is ready-for-human because trust-author does not permit that role.",
                 self.filing.triaged
             ));
         } else if self.filing.readiness_held() {
