@@ -40,13 +40,13 @@ Research: GLOSSARY.md (**Fix run**, **Repair loop**, **Merge conflict**)
 
 *Answer:* agree
 
-## Round 2 (open)
+## Round 2 (answered)
 
 **Q2.1 - The User config setting.** Q1.2 adds a User config setting next to the cron word. Proposed, following the maps keyed by repository that `email.to_by_repo` uses: `[fix] behind = { "owner/repo" = 25 }`. Every Fix Pass on that repository on that machine (the User config is per machine) then also takes PRs at least that far behind. A `behind <n>` cron word overrides it for one Pass, and `behind 0` turns it off for that Pass.
 
 *Recommended:* Yes.
 
-*Answer:* 
+*Answer:* agree
 
 ## Settled by earlier answers (shout if any is wrong)
 
@@ -54,7 +54,8 @@ Research: GLOSSARY.md (**Fix run**, **Repair loop**, **Merge conflict**)
 - `n` has no built-in default: without the word or the setting, the Fix Pass works as today.
 - The eligibility is otherwise unchanged: non-draft, same-repository PRs by Trusted accounts, `--author` to narrow, release bump PRs skipped. People's own PRs are included.
 - Order: conflicts and red CI first, then the furthest behind.
-- Once Q2.1 is answered: one Ticket, labelled `ready-for-agent`.
+- `[fix] behind = { "owner/repo" = n }` in the User config, per machine. A `behind <n>` cron word overrides it for one Pass, and `behind 0` turns it off for that Pass (Q2.1).
+- Done: one Ticket, labelled `ready-for-agent`.
 
 ## Research results (2026-12-01)
 

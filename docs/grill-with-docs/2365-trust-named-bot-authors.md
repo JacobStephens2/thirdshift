@@ -46,7 +46,7 @@ Research: triage comment on the issue (src/triage/pass.rs:79, src/trust.rs:134, 
 
 *Answer:* agree
 
-## Round 2 (open)
+## Round 2 (answered)
 
 **Q2.1 - Implementation sessions on intake text.** Q1.3 extends the exception to Pickup runs, Spec runs and Issue URL runs, and Q1.4 lets Triage reach `ready-for-agent`. Together they make an unattended path: someone types into Tourbot Help, the intake App files the issue, Triage labels it `ready-for-agent`, and a Pickup run implements it. An implement session runs as your OS account with sudo, your `gh` login and open network, and it pushes and opens its pull request itself (see Research results). The Triage isolation from Q1.1 doesn't cover that session. #1486 (run isolation, its grill still on Round 1) is where per-Run tokens and sandboxes for implement sessions are being shaped. The options:
 - (a) Ship it all now. Each repository's config opts in, and nothing Self-merges unattended (Q2.2) to limit the damage.
@@ -55,13 +55,13 @@ Research: triage comment on the issue (src/triage/pass.rs:79, src/trust.rs:134, 
 
 *Recommended:* (b). It gives you triage of every intake issue and implementation whenever you choose. The unattended route to code waits for the boundary that makes it safe. (c) is the fallback if you need Pickup sooner. Who can type into Tourbot Help matters here: if it is only signed-in ETA staff, (a) is more defensible.
 
-*Answer:* 
+*Answer:* a, the context in which I would have this get to ready-for-agent and picked up is probably generally where I don't have self merge turned on for spec and pickup runs, so a human in engineering may first see the report with a PR, which could be useful for speed, but still also have that opportunity to human review
 
 **Q2.2 - No unattended Self-merge.** A Run on an issue whose author is trusted only through this exception never Self-merges from `merge`, `[review] merge` or `merge.always`. A #2369 `merge` label from a listed login still counts, because a person put it there after reading the issue.
 
 *Recommended:* Yes.
 
-*Answer:* 
+*Answer:* It should be up to the user config and cronjob flag etc definition whether or not the user wants to allow self-merge fully through this process - they may want to for velocity, so let's allow that behavior / configuration
 
 **Q2.3 - Config shape.** Q1.5 agreed a cron word with no User config setting. Q1.4 now wants User config. Proposed, following the maps keyed by repository that `email.to_by_repo` and `[triage] read_machine` use:
 - `[trust] authors = { "owner/repo" = ["tourbot-help-intake[bot]"] }` trusts those logins in every Run kind that Q2.1 allows, on that repository, on that machine;
@@ -70,20 +70,24 @@ Research: triage comment on the issue (src/triage/pass.rs:79, src/trust.rs:134, 
 
 *Recommended:* Yes. The roles live only in config, because they are a standing decision about a repository, not about one run.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q2.4 - The bot's edits and comments.** A trusted bot's own title and body edits count as edits by a Trusted account. Its comments go into the session's issue text, as a Trusted account's do.
 
 *Recommended:* Yes. Its body is already trusted, and its comments are the same relayed text.
 
-*Answer:* 
+*Answer:* agree
 
 ## Settled by earlier answers (shout if any is wrong)
 
 - Triage sessions that read issue text get read-only repository access and no host secrets. thirdshift does the publishing. This applies to every Triage run, which closes #1725 (Q1.1, Q1.2).
+- Named trusted authors count as Trusted accounts as authors in Triage Passes, Pickup runs, Spec runs and Issue URL runs. Every existing check still applies: the `ready-for-agent` labelling by a Trusted account, and the edit checks (Q1.3, Q2.1).
+- Implementation sessions on these issues are not isolated in this Spec. They run with the same permissions as any other Ticket run. That gap is #1486's (Q2.1).
+- No special Self-merge rule. A Run on such an issue Self-merges exactly as the command and User config ask (`merge`, `[review] merge`, `merge.always`, a #2369 `merge` label). The guide warns that combining this exception with `ready-for-agent` and Self-merge lets intake text reach the Base branch with no person reading it (Q2.2).
+- Config: `[trust] authors = { "owner/repo" = [logins] }`, `[trust] author_triage_roles = { "owner/repo" = [roles] }` defaulting to `["ready-for-human"]`, where `ready-for-agent` also needs `triage.allow_ready_for_agent`. The `trust-author <login>` cron word and the `--trust-author` flag add a login for one command, with the default roles (Q2.3).
+- A trusted bot's title and body edits count as a Trusted account's, and its comments go into the session's issue text (Q2.4).
 - Trust matches the whole login, case-insensitively, keeping `[bot]`. It applies at every trust recheck, and the Activity log records the issue and the login whenever the exception was needed (Q1.5).
-- The Pickup, Spec and Issue URL extension (Q1.3) and the wider Triage roles (Q1.4) depend on Q2.1 to Q2.3.
-- Next: `/to-spec` then `/to-tickets` (Q1.6).
+- Next: `/to-spec` then `/to-tickets`, with two ordered Tickets: (1) Triage session isolation, closing #1725; (2) the trusted-author exception, the roles config, logging and guide text. The Spec's docs update the **Trusted account** Glossary entry, which says today that "the rule is fixed, with no User config setting" (Q1.6).
 
 ## Research results (2026-12-01)
 
