@@ -52,6 +52,47 @@ fn a_base_fix_without_an_issue_does_not_stop_scoring_the_sample() {
 }
 
 #[test]
+fn a_noncanonical_issue_branch_does_not_supply_an_originating_issue() {
+    let scenario = scenario();
+    scenario.issue_labelled(7, &[]);
+    let mut candidate = pr(1, "acme/widgets", "codex", "model", false);
+    candidate["headRefName"] = "issue-7-branch-typo".into();
+    candidate["body"] = "Built with codex · model · high <!-- thirdshift:built-with -->\n".into();
+    candidate["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([candidate]);
+    scenario.write_gh_state(&state);
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert_eq!(saved_weeks(&scenario)[0]["sample"], serde_json::json!([]));
+}
+
+#[test]
+fn a_missing_branch_issue_does_not_stop_scoring_the_sample() {
+    let scenario = scenario();
+    let mut orphan = pr(1, "acme/widgets", "codex", "model", false);
+    orphan["headRefName"] = "issue-999".into();
+    orphan["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] =
+        serde_json::json!([orphan, pr(2, "acme/widgets", "codex", "model", false)]);
+    scenario.write_gh_state(&state);
+    let run = scenario.run(&["score"]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("skipping Scoring candidate https://github.com/acme/widgets/pull/1"),
+        "{}",
+        run.stderr
+    );
+    let week = saved_weeks(&scenario).remove(0);
+    let kept = week["sample"].as_array().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["number"], 2);
+    assert!(kept[0]["assessment"].is_object());
+}
+
+#[test]
 fn packets_read_actions_jobs_when_check_runs_are_forbidden() {
     let scenario = scenario();
     let head = scenario
@@ -532,6 +573,56 @@ fn a_failed_packet_fetch_does_not_publish_a_partial_checkout() {
         .join(week["packets"].as_str().unwrap());
     assert_eq!(std::fs::read_dir(&packets).unwrap().count(), 1);
     assert!(packets.join("0/packet.json").is_file());
+}
+
+#[test]
+fn a_packet_cleanup_failure_does_not_stop_scoring_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([
+        pr(1, "acme/widgets", "codex", "model", false),
+        pr(2, "acme/widgets", "codex", "model", false)
+    ]);
+    scenario.write_gh_state(&state);
+
+    let template = scenario.path("git-template");
+    let hook = template.join("hooks/post-checkout");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(
+        &hook,
+        r#"#!/bin/sh
+[ -e "$FAILED_CHECKOUT" ] && exit 0
+printf '%s\n' "$PWD" > "$FAILED_CHECKOUT"
+chmod 555 .
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let failed_checkout = scenario.path("failed-checkout-path");
+    let run = scenario.run_with_env(
+        &["score"],
+        &[
+            ("GIT_TEMPLATE_DIR", template.to_str().unwrap()),
+            ("FAILED_CHECKOUT", failed_checkout.to_str().unwrap()),
+        ],
+    );
+    let path = std::fs::read_to_string(failed_checkout).unwrap();
+    let path = std::path::Path::new(path.trim_end());
+    if path.exists() {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    let week = saved_weeks(&scenario).remove(0);
+    let kept = week["sample"].as_array().unwrap();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0]["assessment"].is_object());
+    let packets = scenario
+        .path("home/.thirdshift/evals/scoring")
+        .join(week["packets"].as_str().unwrap());
+    assert_eq!(std::fs::read_dir(&packets).unwrap().count(), 1);
 }
 
 #[test]

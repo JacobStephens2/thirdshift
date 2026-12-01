@@ -3,8 +3,10 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 
-use super::GitHub;
-use crate::issue::IssueUrl;
+use super::{GitHub, check_read::ReadFailure};
+use crate::branch::issue_of_branch;
+use crate::issue::{IssueUrl, Repo};
+use crate::progress;
 use crate::scoring::PullRequest;
 use crate::security::fixing::SECURITY_FIX;
 
@@ -156,10 +158,19 @@ impl GitHub {
                     if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
                         continue;
                     }
-                    if let Some(issue) = branch_issue
-                        && self.issue_labels(&issue)?.has(SECURITY_FIX)
-                    {
-                        continue;
+                    if let Some(issue) = branch_issue {
+                        match self.issue_labels(&issue) {
+                            Ok(labels) if labels.has(SECURITY_FIX) => continue,
+                            Ok(_) => {}
+                            Err(error) if missing_issue(&error, issue.number) => {
+                                progress::step(format_args!(
+                                    "skipping Scoring candidate {}: {error:#}",
+                                    pr.url
+                                ));
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        }
                     }
                     if let Some(pr) = PullRequest::from_body(
                         pr.repository.name_with_owner,
@@ -192,10 +203,28 @@ impl GitHub {
 
 /// GitHub does not always supply closing links for a non-default Base branch.
 fn issue_branch(repository: &str, branch: &str) -> Result<Option<IssueUrl>> {
-    branch
-        .strip_prefix("issue-")
-        .and_then(|name| name.split("-branch-").next())
-        .filter(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        .map(|number| IssueUrl::parse(&format!("https://github.com/{repository}/issues/{number}")))
-        .transpose()
+    let (owner, name) = repository
+        .split_once('/')
+        .filter(|(owner, name)| !owner.is_empty() && !name.is_empty() && !name.contains('/'))
+        .with_context(|| format!("invalid Scoring repository: {repository}"))?;
+    Ok(issue_of_branch(
+        &Repo {
+            owner: owner.into(),
+            name: name.into(),
+        },
+        branch,
+    ))
+}
+
+fn missing_issue(error: &anyhow::Error, number: u64) -> bool {
+    error.downcast_ref::<ReadFailure>().is_some_and(|failure| {
+        let diagnostic = failure
+            .stderr
+            .strip_suffix(" (repository.issue)")
+            .unwrap_or(&failure.stderr);
+        diagnostic
+            == format!(
+                "GraphQL: Could not resolve to an issue or pull request with the number of {number}."
+            )
+    })
 }

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::{self, UserConfig};
 use crate::github::GitHub;
 use crate::issue::Repo;
-use crate::{interrupt, logs, progress};
+use crate::{interrupt, logs};
 
 mod calibration;
 mod grader;
@@ -95,24 +95,9 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
     let packets = store.stage_packets()?;
     let mut prepared = Vec::with_capacity(sample.len());
     for pr in sample {
-        interrupt::check()?;
-        let staged = tempfile::tempdir_in(packets.path())?;
-        let result = packet::write(&github, &pr, staged.path());
-        interrupt::check()?;
-        if let Err(error) = result {
-            progress::step(format_args!(
-                "skipping Scoring packet for {}: {error:#}",
-                pr.url
-            ));
-            staged.close()?;
-            continue;
+        if packets.prepare_packet(&github, &pr, prepared.len())? {
+            prepared.push(pr);
         }
-        // Retained packets are numbered by their position in the saved sample.
-        fs::rename(
-            staged.path(),
-            packets.path().join(prepared.len().to_string()),
-        )?;
-        prepared.push(pr);
     }
 
     if !initial_calibration {
