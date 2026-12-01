@@ -23,6 +23,24 @@ fn recorded_review(scenario: &Scenario, branch: &str) {
 
 #[test]
 fn explicit_fix_waits_for_sign_off_ready_for_review() {
+    for reads in [
+        json!({}),
+        json!({"fail_next": {
+            "call": "api --paginate --jq .check_runs[]",
+            "times": 1,
+            "error": "HTTP 502: Bad Gateway"
+        }}),
+        json!({"on_ci_read": {
+            "times": 1,
+            "seen": [],
+            "script": "gh fake pr held unknown_polls 1"
+        }}),
+    ] {
+        assert_explicit_fix_waits_for_sign_off(&reads);
+    }
+}
+
+fn assert_explicit_fix_waits_for_sign_off(reads: &serde_json::Value) {
     let scenario = Scenario::new();
     scenario.user_config_is(
         "[delivery]\nsign_off_hold = { 'acme/widgets' = { check = 'Visual sign-off', label = 'needs-sign-off' } }\n",
@@ -35,12 +53,15 @@ fn explicit_fix_waits_for_sign_off_ready_for_review() {
     state["prs"][0]["closingIssuesReferences"] = json!([{"url": scenario.issue_url(7)}]);
     state["labels"]["1"] = json!(["needs-sign-off"]);
     state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"failure"}]);
+    for (key, value) in reads.as_object().unwrap() {
+        state[key] = value.clone();
+    }
     scenario.write_gh_state(&state);
 
     let result = scenario.run(&["fix", &url]);
 
     let hold = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.code, Some(0), "{reads}: {}", result.stderr);
     assert!(
         result
             .stderr

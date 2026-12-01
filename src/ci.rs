@@ -320,13 +320,45 @@ impl Outside for OnGitHub<'_> {
     }
 }
 
+fn read_checks(outside: &mut impl Outside, sha: &str) -> Result<CheckObservation> {
+    retry_check_read(
+        outside,
+        sha,
+        |outside| outside.checks_on(sha),
+        |outside, message, delay| {
+            outside.step(message);
+            outside.retry_pause(delay)
+        },
+    )
+}
+
+/// Read the settled checks for a Fix's existing head, with CI watch's retry
+/// policy and without starting a watch or re-running jobs.
+pub(crate) fn checks_with_retry(issue: &IssueUrl, sha: &str) -> Result<Vec<Check>> {
+    let mut github = GitHub::new();
+    retry_check_read(
+        &mut github,
+        sha,
+        |github| github.checks_on(issue, sha),
+        |_, message, delay| {
+            progress::step(message);
+            poll::sleep(delay)
+        },
+    )
+}
+
 /// A fresh, whole observation on the same full commit each time. Three total
 /// attempts, separated by one then two seconds; only transient failures retry.
 /// Successful observations alone can establish CI facts.
-fn read_checks(outside: &mut impl Outside, sha: &str) -> Result<CheckObservation> {
+fn retry_check_read<C, T>(
+    context: &mut C,
+    sha: &str,
+    mut observe: impl FnMut(&mut C) -> Result<T>,
+    mut pause: impl FnMut(&mut C, String, Duration) -> Result<()>,
+) -> Result<T> {
     let mut failures = Vec::new();
     for attempt in 1..=3 {
-        match outside.checks_on(sha) {
+        match observe(context) {
             Ok(checks) => return Ok(checks),
             Err(error) => {
                 if !crate::github::check_read_is_transient(&error) {
@@ -342,12 +374,12 @@ fn read_checks(outside: &mut impl Outside, sha: &str) -> Result<CheckObservation
                 }
                 let delay = Duration::from_secs(attempt);
                 failures.push(format!("attempt {attempt}: {error:#}"));
-                outside.step(format!(
+                let message = format!(
                     "CI check read on {} failed (attempt {attempt}/3): {error:#}; retrying in {}s",
                     short(sha),
                     delay.as_secs()
-                ));
-                outside.retry_pause(delay)?;
+                );
+                pause(context, message, delay)?;
             }
         }
     }

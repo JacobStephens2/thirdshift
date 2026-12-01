@@ -1408,7 +1408,7 @@ impl InWorktree<'_> {
             return Ok(None);
         };
         let head = self.worktree.head()?;
-        let checks = GitHub::new().checks_on(self.issue, &head)?;
+        let checks = ci::checks_with_retry(self.issue, &head)?;
         if !ci::only_sign_off_is_red(&checks, hold) {
             return Ok(None);
         }
