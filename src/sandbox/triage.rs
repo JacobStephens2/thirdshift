@@ -1,4 +1,4 @@
-//! Triage's opt-in host reads, with writes confined to its worktree and scratch.
+//! Triage confines writes to its worktree and scratch and hides GitHub credentials.
 //! A read-only mount still allows `connect` to a host Unix socket, so each
 //! launch also loads a seccomp filter that refuses those sockets.
 
@@ -11,17 +11,54 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Launch, find_bwrap, resolve_binary};
+use super::{Binds, Environment, Launch, find_bwrap, node_into, resolve_binary, system_binds};
 use crate::harness::Harness;
+
+/// A missing capability permits the documented fallback. Once the capability
+/// probe succeeds, errors constructing or starting the real sandbox fail closed.
+pub(crate) fn available() -> Result<Option<PathBuf>> {
+    let Some(bwrap) = find_bwrap() else {
+        crate::progress::step(
+            "warning: Triage sandbox unavailable: bwrap is not on PATH; running without filesystem isolation",
+        );
+        return Ok(None);
+    };
+    let mut command = Command::new(&bwrap);
+    command.args([
+        "--unshare-user",
+        "--unshare-pid",
+        "--unshare-ipc",
+        "--ro-bind",
+        "/",
+        "/",
+    ]);
+    let probe = probe(command)?;
+    if probe.status.success() {
+        return Ok(Some(bwrap));
+    }
+    let diagnostic = String::from_utf8_lossy(&probe.stderr)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    crate::progress::step(format_args!(
+        "warning: Triage sandbox unavailable: Bubblewrap could not start with Linux user namespaces ({} {diagnostic}); running without filesystem isolation",
+        probe.status
+    ));
+    Ok(None)
+}
 
 /// Copy the ordinary login and keep the network, but enforce the filesystem scope on
 /// every launch, a Resume included. Trial sandbox opt-outs do not apply.
-pub(crate) fn prepare(worktree: &Path, harness: Harness) -> Result<Launch> {
-    let bwrap = find_bwrap().context("Triage sandbox failed to start: bwrap is not on PATH")?;
+pub(crate) fn prepare(
+    worktree: &Path,
+    harness: Harness,
+    bwrap: &Path,
+    read_machine: bool,
+) -> Result<Launch> {
     let program = resolve_binary(harness.name())?;
     let user_home = crate::config::home()
         .context("Triage sandbox failed to prepare its writable Harness home")?;
-    prepare_around(worktree, harness, &bwrap, program, &user_home)
+    prepare_around(worktree, harness, bwrap, program, &user_home, read_machine)
 }
 
 /// [`prepare`] once its host lookups are made: `bwrap`, the Harness's
@@ -32,15 +69,34 @@ fn prepare_around(
     bwrap: &Path,
     program: PathBuf,
     user_home: &Path,
+    read_machine: bool,
 ) -> Result<Launch> {
     let worktree = worktree.canonicalize()?;
-    let mut argv: Vec<OsString> = ["--ro-bind", "/", "/", "--bind"]
-        .map(OsString::from)
-        .to_vec();
-    argv.extend([
-        worktree.as_os_str().to_owned(),
-        worktree.as_os_str().to_owned(),
-    ]);
+    let mut binds = Binds::default();
+    let mut environment = Environment::default();
+    if read_machine {
+        let root = Path::new("/");
+        binds.read_only(root, root);
+    } else {
+        system_binds(&mut binds);
+        if let Ok(resolver) = Path::new("/etc/resolv.conf").canonicalize() {
+            binds.read_only(&resolver, &resolver);
+        }
+        let skills = crate::skills::written_out()?;
+        binds.read_only(&skills, &skills);
+        bind_harness(harness, &program, &mut binds, &mut environment)?;
+    }
+    binds.read_write(&worktree, &worktree);
+    let tmp = if let Some(tmp) = crate::scratch::sandbox_temp()? {
+        binds.read_write(&tmp, &tmp);
+        tmp
+    } else {
+        let tmp = worktree.join(".thirdshift-tmp");
+        fs::create_dir(&tmp)?;
+        tmp
+    };
+    let mut argv = Vec::new();
+    binds.argv(&mut argv);
     argv.extend(
         [
             "--unshare-user",
@@ -59,18 +115,13 @@ fn prepare_around(
         ]
         .map(OsString::from),
     );
-    let tmp = if let Some(tmp) = crate::scratch::sandbox_temp()? {
-        argv.extend([
-            OsString::from("--bind"),
-            tmp.as_os_str().to_owned(),
-            tmp.as_os_str().to_owned(),
-        ]);
-        tmp
-    } else {
-        let tmp = worktree.join(".thirdshift-tmp");
-        std::fs::create_dir(&tmp)?;
-        tmp
-    };
+    // Apply masks after all other mounts so a wider bind cannot uncover them.
+    if read_machine {
+        mask_host_credentials(&mut argv, user_home, &tmp)?;
+    }
+    let github_config = tmp.join("github-config");
+    fs::create_dir(&github_config)?;
+    read_only_tmpfs(&mut argv, &github_config);
     let mut launch = Launch {
         argv,
         env: Vec::new(),
@@ -80,24 +131,24 @@ fn prepare_around(
         seccomp: Some(host_socket_filter()?),
     };
     launch.set_env("TMPDIR", &tmp);
-    prepare_home(&mut launch, &tmp.join("home"), user_home, harness)
-        .context("Triage sandbox failed to prepare its writable Harness home")?;
+    launch.set_env("GH_CONFIG_DIR", &github_config);
+    launch.set_env("GH_PROMPT_DISABLED", "1");
+    if !read_machine {
+        launch.set_env("PATH", environment.path());
+    }
+    prepare_home(
+        &mut launch,
+        &tmp.join("home"),
+        user_home,
+        harness,
+        read_machine,
+    )
+    .context("Triage sandbox failed to prepare its writable Harness home")?;
     let mut probe_command = Command::new(bwrap);
+    probe_command.current_dir(&worktree);
     probe_command.args(&launch.argv);
     launch.pass_seccomp(&mut probe_command);
-    probe_command.args(["--", "/bin/true"]);
-    let probe = crate::process::output_until(
-        &mut probe_command,
-        None,
-        crate::process::Control {
-            name: "Triage sandbox startup check",
-            interruption: crate::process::Interruption::Ordinary,
-            stop: &|child| crate::process::stop(child, &[libc::SIGTERM, libc::SIGKILL]),
-        },
-        Instant::now() + Duration::from_secs(5),
-        &|| Ok(()),
-    )
-    .context("Triage sandbox failed to start")?;
+    let probe = probe(probe_command)?;
     ensure!(
         probe.status.success(),
         "Triage sandbox failed to start ({}): {}",
@@ -107,10 +158,97 @@ fn prepare_around(
     Ok(launch)
 }
 
+fn probe(mut command: Command) -> Result<std::process::Output> {
+    command.args(["--", "/bin/true"]);
+    crate::process::output_until(
+        &mut command,
+        None,
+        crate::process::Control {
+            name: "Triage sandbox startup check",
+            interruption: crate::process::Interruption::Ordinary,
+            stop: &|child| crate::process::stop(child, &[libc::SIGTERM, libc::SIGKILL]),
+        },
+        Instant::now() + Duration::from_secs(5),
+        &|| Ok(()),
+    )
+    .context("Triage sandbox failed to start")
+}
+
+fn bind_harness(
+    harness: Harness,
+    program: &Path,
+    binds: &mut Binds,
+    environment: &mut Environment,
+) -> Result<()> {
+    // npm installs the entry point alongside its package and native helpers.
+    let package = program.ancestors().skip(1).find(|parent| {
+        parent.join("package.json").is_file()
+            && parent
+                .components()
+                .any(|part| part.as_os_str() == "node_modules")
+    });
+    let release = program.parent().filter(|parent| {
+        harness == Harness::Codex && parent.join("codex-code-mode-host").is_file()
+    });
+    let install = package.or(release).unwrap_or(program);
+    binds.read_only(install, install);
+    node_into(program, binds, environment)
+}
+
+fn read_only_tmpfs(argv: &mut Vec<OsString>, path: &Path) {
+    argv.extend([
+        "--tmpfs".into(),
+        path.into(),
+        "--remount-ro".into(),
+        path.into(),
+    ]);
+}
+
+fn mask_host_credentials(argv: &mut Vec<OsString>, home: &Path, tmp: &Path) -> Result<()> {
+    let default_config = home.join(".config");
+    let xdg_config = from_environment("XDG_CONFIG_HOME", default_config.clone());
+    let mut paths = vec![
+        home.join(".ssh"),
+        home.join(".git-credentials"),
+        crate::resend_key::path_in(home),
+        from_environment("GH_CONFIG_DIR", xdg_config.join("gh")),
+    ];
+    for config in [default_config, xdg_config] {
+        paths.extend([config.join("gh"), config.join("git/credentials")]);
+    }
+
+    let blank = tmp.join("empty-credential");
+    fs::write(&blank, "")?;
+    let mut masked = std::collections::HashSet::new();
+    for path in paths {
+        let path = match path.canonicalize() {
+            Ok(path) => path,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not mask {}", path.display()));
+            }
+        };
+        if masked.insert(path.clone()) {
+            if path.is_dir() {
+                read_only_tmpfs(argv, &path);
+            } else {
+                argv.extend(["--ro-bind".into(), blank.as_path().into(), path.into()]);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Harnesses write sessions and refresh logins. Give them private copies of
 /// their settings and credentials from the `original` home; every such write
 /// stays in the worktree.
-fn prepare_home(launch: &mut Launch, home: &Path, original: &Path, harness: Harness) -> Result<()> {
+fn prepare_home(
+    launch: &mut Launch,
+    home: &Path,
+    original: &Path,
+    harness: Harness,
+    read_machine: bool,
+) -> Result<()> {
     fs::create_dir_all(home)?;
     fs::set_permissions(home, fs::Permissions::from_mode(0o700))?;
     let config = from_environment("XDG_CONFIG_HOME", original.join(".config"));
@@ -121,28 +259,22 @@ fn prepare_home(launch: &mut Launch, home: &Path, original: &Path, harness: Harn
         fs::create_dir_all(&path)?;
         launch.set_env(name, &path);
     }
-    // Installed toolchains stay on the read-only host. Leave an unset
-    // CARGO_HOME relative to the private HOME so new caches stay writable.
-    let rustup = from_environment("RUSTUP_HOME", original.join(".rustup"));
-    if rustup.is_dir() {
-        launch.set_env("RUSTUP_HOME", &rustup);
-    }
-    let cargo_bin = from_environment("CARGO_HOME", original.join(".cargo")).join("bin");
-    if cargo_bin.is_dir() {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let paths = std::iter::once(cargo_bin.clone())
-            .chain(std::env::split_paths(&path).filter(|path| path != &cargo_bin));
-        launch.set_env(
-            "PATH",
-            std::env::join_paths(paths).context("could not preserve Rust toolchain PATH")?,
-        );
-    }
-    for (source, dest) in [
-        (original.join(".ssh"), home.join(".ssh")),
-        (original.join(".gitconfig"), home.join(".gitconfig")),
-        (config.join("gh"), home.join(".config/gh")),
-    ] {
-        link_if_present(&source, &dest)?;
+    if read_machine {
+        // Keep access to the installed Rust toolchain and keep new caches private.
+        let rustup = from_environment("RUSTUP_HOME", original.join(".rustup"));
+        if rustup.is_dir() {
+            launch.set_env("RUSTUP_HOME", &rustup);
+        }
+        let cargo_bin = from_environment("CARGO_HOME", original.join(".cargo")).join("bin");
+        if cargo_bin.is_dir() {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            let paths = std::iter::once(cargo_bin.clone())
+                .chain(std::env::split_paths(&path).filter(|path| path != &cargo_bin));
+            launch.set_env(
+                "PATH",
+                std::env::join_paths(paths).context("could not preserve Rust toolchain PATH")?,
+            );
+        }
     }
     if matches!(harness, Harness::Claude | Harness::Grok | Harness::Muse) {
         copy_files(
@@ -150,8 +282,10 @@ fn prepare_home(launch: &mut Launch, home: &Path, original: &Path, harness: Harn
             &home.join(".claude"),
             &["CLAUDE.md", "settings.json"],
         )?;
-        for relative in ["rules", "hooks", "skills", "plugins"] {
-            link_if_present(&claude.join(relative), &home.join(".claude").join(relative))?;
+        if read_machine {
+            for relative in ["rules", "hooks", "skills", "plugins"] {
+                link_if_present(&claude.join(relative), &home.join(".claude").join(relative))?;
+            }
         }
     }
     match harness {
@@ -164,8 +298,10 @@ fn prepare_home(launch: &mut Launch, home: &Path, original: &Path, harness: Harn
             let source = from_environment("CODEX_HOME", original.join(".codex"));
             let dest = home.join(".codex");
             copy_files(&source, &dest, &["auth.json", "config.toml", "AGENTS.md"])?;
-            for relative in ["skills", "rules"] {
-                link_if_present(&source.join(relative), &dest.join(relative))?;
+            if read_machine {
+                for relative in ["skills", "rules"] {
+                    link_if_present(&source.join(relative), &dest.join(relative))?;
+                }
             }
             launch.set_env("CODEX_HOME", &dest);
         }
@@ -182,11 +318,13 @@ fn prepare_home(launch: &mut Launch, home: &Path, original: &Path, harness: Harn
         }
         Harness::Grok => {
             copy_files(original, home, &[".grok/auth.json", ".grok/settings.json"])?;
-            for relative in ["rules", "hooks"] {
-                link_if_present(
-                    &original.join(".grok").join(relative),
-                    &home.join(".grok").join(relative),
-                )?;
+            if read_machine {
+                for relative in ["rules", "hooks"] {
+                    link_if_present(
+                        &original.join(".grok").join(relative),
+                        &home.join(".grok").join(relative),
+                    )?;
+                }
             }
         }
         Harness::Muse => copy_files(
@@ -418,6 +556,7 @@ exit 0
             &bwrap,
             "/bin/sh".into(),
             &user_home,
+            true,
         )
         .unwrap();
     }
@@ -484,6 +623,7 @@ exit 0
             &bwrap,
             "/bin/sh".into(),
             &user_home,
+            true,
         )
         .unwrap();
         let script = r#"set -e
@@ -542,6 +682,7 @@ echo cached > "$HOME/.cargo/registry/cache"
             &bwrap,
             "/bin/sh".into(),
             &user_home,
+            true,
         )
         .unwrap();
         let script = format!(

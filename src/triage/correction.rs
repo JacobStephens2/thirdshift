@@ -12,7 +12,7 @@ pub(super) fn recommendation<'a>(
     captured: &Captured<'a>,
 ) -> Result<Recommendation<'a>> {
     // An execution failure is not invalid recommendation output.
-    let message = sessions.run_to_final_message(Purpose::Ordinary, Kind::Triage, instructions)?;
+    let message = sessions.run_to_final_message(Purpose::Triage, Kind::Triage, instructions)?;
     let error = match Recommendation::interpret(message.as_deref(), captured) {
         Ok(recommendation) => return Ok(recommendation),
         Err(error) => error,
@@ -27,7 +27,7 @@ pub(super) fn recommendation<'a>(
     );
     let correction = prompt::triage_correction(instructions, message.as_deref(), &error);
     let corrected = sessions
-        .run_to_final_message(Purpose::Ordinary, Kind::TriageCorrection, &correction)
+        .run_to_final_message(Purpose::Triage, Kind::TriageCorrection, &correction)
         .with_context(|| format!("Triage correction could not complete. {retained}"))?;
     Recommendation::interpret(corrected.as_deref(), captured).with_context(|| {
         let correction_trace = sessions

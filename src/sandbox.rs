@@ -1,6 +1,6 @@
 //! Trial and Grader sandboxes: bwrap, their own processes and network, a fresh
 //! home and logins.
-//! Triage's opt-in read-only host mount is implemented separately in [`triage`].
+//! Triage's filesystem sandbox is implemented separately in [`triage`].
 //!
 //! A Trial's session runs in bwrap with process and network namespaces of its
 //! own, so it sees neither an unbound path nor the host's processes, and
@@ -725,24 +725,29 @@ impl Environment {
         }
     }
 
-    /// The session environment: the fresh home, a `PATH` of the Harness's
-    /// directories and the base system, the sandbox's `/tmp`, and the login
-    /// variables. `prepare` publishes these with `--setenv` after `--clearenv`.
-    fn finish(mut self, adapter_env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-        for directory in [
+    fn path(&self) -> OsString {
+        let system = [
             "/usr/local/bin",
             "/usr/bin",
             "/bin",
             "/usr/local/sbin",
             "/usr/sbin",
             "/sbin",
-        ] {
-            self.path_dirs.push(directory.into());
-        }
-        let path = std::env::join_paths(&self.path_dirs)
-            .unwrap_or_else(|_| OsString::from("/usr/bin:/bin"));
+        ];
+        let directories = self
+            .path_dirs
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(system.into_iter().map(Path::new));
+        std::env::join_paths(directories).unwrap_or_else(|_| OsString::from("/usr/bin:/bin"))
+    }
+
+    /// The session environment: the fresh home, a `PATH` of the Harness's
+    /// directories and the base system, the sandbox's `/tmp`, and the login
+    /// variables. `prepare` publishes these with `--setenv` after `--clearenv`.
+    fn finish(self, adapter_env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         let mut finished = vec![
-            (OsString::from("PATH"), path),
+            (OsString::from("PATH"), self.path()),
             (OsString::from("TMPDIR"), OsString::from("/tmp")),
         ];
         finished.extend(self.pairs);
@@ -776,6 +781,13 @@ fn base_argv() -> Vec<OsString> {
     .into_iter()
     .map(OsString::from)
     .collect::<Vec<_>>();
+    let mut binds = Binds::default();
+    system_binds(&mut binds);
+    binds.argv(&mut argv);
+    argv
+}
+
+fn system_binds(binds: &mut Binds) {
     for base in [
         "/usr",
         "/bin",
@@ -786,13 +798,9 @@ fn base_argv() -> Vec<OsString> {
         "/usr/local",
         "/opt",
     ] {
-        if Path::new(base).exists() {
-            argv.push("--ro-bind".into());
-            argv.push(base.into());
-            argv.push(base.into());
-        }
+        let path = Path::new(base);
+        binds.read_only(path, path);
     }
-    argv
 }
 
 /// The toolchain roots a session may need, read-only: each is bound only

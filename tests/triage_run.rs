@@ -857,11 +857,99 @@ fn a_cross_link_failure_still_notifies_every_issue_filed_with_its_questionnaire(
 }
 
 #[test]
+fn triage_isolates_github_credentials_and_still_publishes() {
+    if !bwrap_starts_or_skip("Triage GitHub credential isolation") {
+        return;
+    }
+    for read_machine in [false, true] {
+        let scenario = Scenario::new();
+        scenario.repo_has_labels(&["bug"]);
+        scenario.use_real_triage_sandbox();
+        let home = scenario.path("home");
+        let cli_config = home.join("custom-gh");
+        let outside = scenario.path("host-evidence");
+        fs::write(&outside, "host evidence").unwrap();
+        for path in [
+            ".config/gh/hosts.yml",
+            "custom-gh/hosts.yml",
+            ".ssh/id_ed25519",
+            ".git-credentials",
+            ".config/git/credentials",
+            ".thirdshift/credentials.toml",
+        ] {
+            let path = home.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let content = if path.ends_with("credentials.toml") {
+                "[resend]\nkey = 'fixture'\n"
+            } else {
+                "fixture GitHub credential"
+            };
+            fs::write(path, content).unwrap();
+        }
+        let event = serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "result": format!("Triage recommendation: {RECOMMENDATION}")
+        });
+        fs::remove_file(scenario.path("bin/claude")).unwrap();
+        support::write_executable(
+            &scenario.path("bin/claude"),
+            &format!(
+                r#"#!/bin/bash
+set -eu
+if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$HOME" = {home:?} ]; then echo 'Triage is using the operator home' >&2; exit 31; fi
+test -z "${{GH_TOKEN+x}}${{GITHUB_TOKEN+x}}${{GH_ENTERPRISE_TOKEN+x}}${{GITHUB_ENTERPRISE_TOKEN+x}}${{SSH_AUTH_SOCK+x}}"
+test -d "$GH_CONFIG_DIR"
+test -z "$(ls -A "$GH_CONFIG_DIR")"
+for path in .config/gh .ssh .gitconfig .git-credentials .config/git; do
+    test ! -e "$HOME/$path"
+done
+for path in .config/gh/hosts.yml custom-gh/hosts.yml .ssh/id_ed25519 .git-credentials .config/git/credentials .thirdshift/credentials.toml; do
+    test -z "$(cat {home:?}/"$path" 2>/dev/null || true)"
+done
+if [ {read_machine} = true ]; then
+    test "$(cat {outside:?})" = 'host evidence'
+else
+    test ! -e {outside:?}
+fi
+printf '%s\n' '{event}'
+"#
+            ),
+        );
+        let report = scenario.path("report.txt");
+        fs::write(&report, REPORT).unwrap();
+        let mut args = vec!["triage", "--file", report.to_str().unwrap()];
+        if read_machine {
+            args.push("--read-machine");
+        }
+        let result = scenario.run_with_env(
+            &args,
+            &[
+                ("GH_CONFIG_DIR", cli_config.to_str().unwrap()),
+                ("GH_TOKEN", "fixture"),
+                ("GITHUB_TOKEN", "fixture"),
+                ("GH_ENTERPRISE_TOKEN", "fixture"),
+                ("GITHUB_ENTERPRISE_TOKEN", "fixture"),
+                ("SSH_AUTH_SOCK", "/fixture/ssh-agent"),
+            ],
+        );
+        assert_eq!(
+            result.code,
+            Some(0),
+            "read_machine={read_machine}: {}",
+            result.stderr
+        );
+        assert_eq!(scenario.issue_labels(8), ["bug", "needs-triage"]);
+    }
+}
+
+#[test]
 fn read_machine_reads_outside_but_writes_only_inside_the_worktree() {
     if !bwrap_starts_or_skip("Triage filesystem confinement") {
         return;
     }
     let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
     scenario.repo_has_labels(&["bug"]);
     scenario.issue_labelled(7, &["enhancement", "ready-for-human", "in-progress"]);
     let existing_labels = scenario.issue_labels(7);
@@ -978,6 +1066,7 @@ fn read_machine_cannot_delegate_a_write_through_a_host_socket() {
         return;
     }
     let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
     let socket_path = scenario.path("host-service.sock");
     let marker = scenario.path("host-wrote");
     let listener = UnixListener::bind(&socket_path).unwrap();
@@ -1137,16 +1226,36 @@ fn a_file_report_reaches_a_triage_session_and_its_recommendation_is_retained() {
 }
 
 #[test]
-fn sandbox_startup_failure_never_launches_the_harness_unsandboxed() {
-    for after_probe in [false, true] {
+fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
+    for bwrap in ["missing", "no namespaces", "broken mounts"] {
         let scenario = Scenario::new();
-        let probe_marker = scenario.path("sandbox-probed");
+        scenario.repo_has_labels(&["bug"]);
+        let path = scenario.path("bin");
+        for tool in ["git", "ps"] {
+            std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), path.join(tool)).unwrap();
+        }
+        if bwrap != "missing" {
+            support::write_executable(
+                &path.join("bwrap"),
+                &format!(
+                    "#!/bin/sh\n\
+                     if [ '{bwrap}' = 'broken mounts' ]; then\n\
+                       for arg do if [ \"$arg\" = --seccomp ]; then echo 'bwrap: fixture mount failure' >&2; exit 1; fi; done\n\
+                       exit 0\n\
+                     fi\n\
+                     echo 'bwrap: fixture user namespace denied' >&2\nexit 1\n"
+                ),
+            );
+        }
+        let event = serde_json::json!({
+            "type": "result", "subtype": "success", "is_error": false,
+            "result": format!("Triage recommendation: {RECOMMENDATION}")
+        });
+        fs::remove_file(path.join("claude")).unwrap();
         support::write_executable(
-            &scenario.path("bin/bwrap"),
+            &path.join("claude"),
             &format!(
-                "#!/bin/sh\n\
-                 if [ {after_probe} = true ] && [ ! -f {probe_marker:?} ]; then touch {probe_marker:?}; exit 0; fi\n\
-                 echo 'bwrap: fixture user namespace denied' >&2\nexit 1\n"
+                "#!/bin/sh\nset -eu\nif [ \"$1\" = auth ]; then echo '{{\"loggedIn\":true}}'; exit; fi\ntest -z \"${{GH_TOKEN+x}}${{SSH_AUTH_SOCK+x}}\"\ntest -d \"$GH_CONFIG_DIR\"\nprintf '%s\\n' '{event}'\n"
             ),
         );
         let report = scenario.path("report.txt");
@@ -1159,25 +1268,40 @@ fn sandbox_startup_failure_never_launches_the_harness_unsandboxed() {
                 "--file",
                 report.to_str().unwrap(),
             ],
-            &[("THIRDSHIFT_TRIAL_NO_SANDBOX", "1")],
+            &[
+                ("PATH", path.to_str().unwrap()),
+                ("THIRDSHIFT_TRIAL_NO_SANDBOX", "1"),
+                ("GH_TOKEN", "fixture"),
+                ("SSH_AUTH_SOCK", "/fixture/ssh-agent"),
+            ],
         );
-        assert_ne!(result.code, Some(0), "{}", result.stderr);
-        assert!(
-            result.stderr.contains("fixture user namespace denied"),
-            "{}",
-            result.stderr
-        );
-        assert!(scenario.claude_calls().is_empty());
-        assert!(result.stdout.is_empty(), "{}", result.stdout);
-        let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/triage");
-        assert_eq!(record["outcome"], "failed");
+        if bwrap == "broken mounts" {
+            assert_ne!(result.code, Some(0), "{}", result.stderr);
+            assert!(
+                result.stderr.contains("fixture mount failure"),
+                "{}",
+                result.stderr
+            );
+            assert!(result.stdout.is_empty(), "{}", result.stdout);
+        } else {
+            assert_eq!(result.code, Some(0), "{}", result.stderr);
+            let diagnostic = if bwrap == "missing" {
+                "bwrap is not on PATH"
+            } else {
+                "fixture user namespace denied"
+            };
+            let warnings = result.stderr.lines().filter(|line| {
+                line.contains("warning: Triage sandbox unavailable") && line.contains(diagnostic)
+            });
+            assert_eq!(warnings.count(), 1, "{}", result.stderr);
+        }
         assert_eq!(scenario.entries("work"), vec![support::REPO]);
     }
 }
 
 #[test]
 fn reading_the_whole_machine_follows_the_flag_or_a_per_repository_user_config_setting() {
-    for (config, flags, sandboxed) in [
+    for (config, flags, read_machine) in [
         ("", vec!["--read-machine"], true),
         (
             "[triage]\nread_machine = [\"Acme/Widgets\"]\n",
@@ -1194,31 +1318,17 @@ fn reading_the_whole_machine_follows_the_flag_or_a_per_repository_user_config_se
         let scenario = Scenario::new();
         scenario.user_config_is(config);
         scenario.repo_has_labels(&["bug"]);
-        // A sandbox that never starts shows whether the session would run inside it.
-        support::write_executable(
-            &scenario.path("bin/bwrap"),
-            "#!/bin/sh\necho 'bwrap: fixture user namespace denied' >&2\nexit 1\n",
-        );
         scenario.agent_does(&recommendation_script(RECOMMENDATION));
         let mut args = vec!["triage", "--recommend-only"];
         args.extend(flags);
         let result = scenario.run_with_input(&args, REPORT);
-        if sandboxed {
-            assert_ne!(result.code, Some(0), "{config:?}: {}", result.stderr);
-            assert!(
-                result.stderr.contains("fixture user namespace denied"),
-                "{config:?}: {}",
-                result.stderr
-            );
-            assert!(scenario.claude_calls().is_empty(), "{config:?}");
-        } else {
-            assert_eq!(result.code, Some(0), "{config:?}: {}", result.stderr);
-            let prompt = scenario.first_prompt();
-            assert!(
-                prompt.contains("Investigate only within this throwaway worktree"),
-                "{config:?}: {prompt}"
-            );
-        }
+        assert_eq!(result.code, Some(0), "{config:?}: {}", result.stderr);
+        let prompt = scenario.first_prompt();
+        assert_eq!(
+            prompt.contains("read the whole machine"),
+            read_machine,
+            "{config:?}: {prompt}"
+        );
     }
 }
 
@@ -1461,6 +1571,7 @@ fn read_machine_cannot_retarget_a_unix_datagram_socketpair_to_a_host_service() {
         return;
     }
     let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
     let socket_path = scenario.path("host-datagram.sock");
     let marker = scenario.path("host-datagram-wrote");
     let listener = UnixDatagram::bind(&socket_path).unwrap();
