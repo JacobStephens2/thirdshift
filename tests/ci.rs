@@ -292,6 +292,27 @@ fn a_missing_previous_failure_under_a_sign_off_config_cannot_authorize_self_merg
     );
 }
 
+#[test]
+fn a_same_named_result_from_another_check_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    let green = r#"{"name":"build","conclusion":"success","url":"https://github.com/acme/widgets/actions/runs/900/job/1"}"#;
+    let red = r#"{"name":"build","conclusion":"failure","url":"https://build.example/red"}"#;
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}{}",
+        checks_on_head(&format!("[{red},{green}]")),
+        scoped_runs_on("HEAD", &[900]),
+    ));
+    scenario.agent_does_in_session(2, &checks_on_head(&format!("[{green}]")));
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
 fn actions_jobs_on_head(conclusion: &str) -> String {
     format!(
         r#"

@@ -143,7 +143,10 @@ impl<'a> Watch<'a> {
         {
             // An unchanged head still owes results for the failures the
             // Repair saw. Refreshing the label cannot excuse a missing check.
-            let mut expected = self.sign_off_hold.map(|_| RerunChecks::observing(failed));
+            let mut expected = self.sign_off_hold.map(|_| RerunChecks {
+                require_check_identity: true,
+                ..RerunChecks::observing(failed)
+            });
             match watch_to_end(outside, head, base_commit, expected.as_mut())? {
                 Ci::Failed(failed) if !failed.own.is_empty() => {
                     unchanged = Some((head.to_string(), failed));
@@ -537,6 +540,9 @@ fn watch_new_attempts(
 /// afterwards those attempts must stay listed.
 struct RerunChecks<'a> {
     checks: Vec<&'a Check>,
+    /// A fresh assessment before any request must still see the same
+    /// checks. A same-named result from elsewhere cannot clear a failure.
+    require_check_identity: bool,
     previous_attempt: Vec<u64>,
     requested: Vec<u64>,
     /// Indices into `checks` whose replacements have appeared, including
@@ -550,6 +556,7 @@ impl<'a> RerunChecks<'a> {
     fn observing(failed: &'a FailedChecks) -> Self {
         Self {
             checks: failed.own.iter().chain(&failed.inherited).collect(),
+            require_check_identity: false,
             previous_attempt: Vec::new(),
             requested: Vec::new(),
             observed: HashSet::new(),
@@ -635,8 +642,11 @@ impl<'a> RerunChecks<'a> {
         }
         checks.iter().any(|check| {
             check.name == expected.name
-                && (!self.is_requested(expected)
-                    || (same_workflow_check(check, expected) && !self.is_previous_attempt(check)))
+                && if self.is_requested(expected) {
+                    same_workflow_check(check, expected) && !self.is_previous_attempt(check)
+                } else {
+                    !self.require_check_identity || same_check_origin(check, expected)
+                }
         })
     }
 }
@@ -870,6 +880,18 @@ fn scoped_workflow_run(check: &Check) -> Option<u64> {
 
 fn same_workflow_check(check: &Check, expected: &Check) -> bool {
     check.name == expected.name && scoped_workflow_run(check) == scoped_workflow_run(expected)
+}
+
+/// The backing workflow, or the result's URL for checks outside Actions.
+fn same_check_origin(check: &Check, expected: &Check) -> bool {
+    match (check.job, expected.job) {
+        (Some(check), Some(expected)) => check.workflow_run == expected.workflow_run,
+        (None, None) => {
+            check.workflow_run == expected.workflow_run
+                && (check.workflow_run.is_some() || check.url == expected.url)
+        }
+        (Some(_), None) | (None, Some(_)) => false,
+    }
 }
 
 /// `checks` as a list, a line each: its name, and its URL if it has one.
