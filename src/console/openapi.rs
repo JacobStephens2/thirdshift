@@ -687,7 +687,8 @@ fn start_schema() -> Value {
         } else if command == "fix" {
             variant["not"] = json!({"anyOf":[
                 {"required":["pull_request","base"]},
-                {"required":["pull_request","author"]}
+                {"required":["pull_request","author"]},
+                {"required":["pull_request","behind"]}
             ]});
         }
         variants.push(variant);

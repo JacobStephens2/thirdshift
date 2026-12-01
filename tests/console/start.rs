@@ -80,6 +80,13 @@ fn cron_run_now_preserves_a_fix_pass_behind_override() {
         fix["properties"]["behind"],
         json!({"type":"integer","minimum":0})
     );
+    assert!(
+        fix["not"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|variant| variant["required"] == json!(["pull_request", "behind"]))
+    );
     let options = api::json(console.get("/api/v1/start-options"));
     let request: Value =
         serde_json::from_str(options["passes"][0]["request"].as_str().unwrap()).unwrap();
