@@ -248,6 +248,31 @@ fn a_revoked_merge_label_has_no_required_review_failure() {
 }
 
 #[test]
+fn a_merge_label_removed_after_its_recheck_leaves_the_pr_ready() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    let mut state = scenario.gh_state();
+    // The merge gate reads the review decision after it rechecks the label.
+    // Removing the label there is a revocation the request must not outrun.
+    state["on_review_decision"] = serde_json::json!({
+        "times": 1,
+        "script": "gh api --method DELETE repos/acme/widgets/issues/7/labels/merge",
+    });
+    scenario.write_gh_state(&state);
+    scenario.agent_does(AGENT_OPENS_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+    assert!(
+        result.stderr.contains("the merge label was removed"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn ctrl_c_during_the_merge_label_recheck_is_interrupted() {
     use std::{fs, os::unix::fs::PermissionsExt};
 

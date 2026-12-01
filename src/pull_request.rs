@@ -713,7 +713,7 @@ impl<A: Adapter> PullRequest<A> {
         let mut transport = self.adapter.clone();
         let mut first_attempt = true;
         let error = match transport.merge(&issue, number, watched, &mut || {
-            let mut gate = || {
+            let mut gate = || -> Result<bool> {
                 self.check_merge_label()?;
                 // Label reads can wait or retry. Reobserve the PR and Base
                 // after them before sending the guarded merge request.
@@ -721,7 +721,13 @@ impl<A: Adapter> PullRequest<A> {
                     self.ensure_ready_and_mergeable()?;
                     self.check_merge_policy(number)?;
                 }
-                base_current()
+                let current = base_current()?;
+                if current {
+                    // That reobservation is its own wait. A removal or an
+                    // untrusted edit during it still cancels the request.
+                    self.check_merge_label()?;
+                }
+                Ok(current)
             };
             gate().context(SelfMergeGate)
         }) {
