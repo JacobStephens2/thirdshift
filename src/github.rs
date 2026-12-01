@@ -865,38 +865,41 @@ impl GitHub {
     /// discovery and by number after capture. Policy belongs to the pull
     /// request owner.
     pub fn pr_snapshot(&self, issue: &IssueUrl, selector: &str) -> Result<Option<PrSnapshot>> {
-        self.optional_pr_view(issue, selector, SNAPSHOT_FIELDS)?
-            .as_ref()
-            .map(Self::snapshot_from_view)
-            .transpose()
+        self.pr_snapshot_requiring_label(issue, selector, None)
     }
 
-    pub fn pr_snapshot_with_label(
+    pub fn pr_snapshot_requiring_label(
         &self,
         issue: &IssueUrl,
         selector: &str,
-        label: &str,
-    ) -> Result<Option<(PrSnapshot, bool)>> {
-        let fields = format!("{SNAPSHOT_FIELDS},labels");
-        let label = label.to_lowercase();
-        self.optional_pr_view(issue, selector, &fields)?
-            .map(|json| {
-                let labels = json["labels"]
-                    .as_array()
-                    .context(CommandFailure::InvalidResponse(
-                        "gh output has no labels array".into(),
-                    ))?;
-                let has_label = labels.iter().any(|entry| {
-                    entry["name"]
-                        .as_str()
-                        .is_some_and(|name| name.to_lowercase() == label)
-                });
-                Ok((Self::snapshot_from_view(&json)?, has_label))
+        label: Option<&str>,
+    ) -> Result<Option<PrSnapshot>> {
+        let labelled_fields;
+        let fields = if label.is_some() {
+            labelled_fields = format!("{SNAPSHOT_FIELDS},labels");
+            &labelled_fields
+        } else {
+            SNAPSHOT_FIELDS
+        };
+        let Some(json) = self.optional_pr_view(issue, selector, fields)? else {
+            return Ok(None);
+        };
+        let has_required_label = if let Some(label) = label {
+            let label = label.to_lowercase();
+            let labels = json["labels"]
+                .as_array()
+                .context(CommandFailure::InvalidResponse(
+                    "gh output has no labels array".into(),
+                ))?;
+            labels.iter().any(|entry| {
+                entry["name"]
+                    .as_str()
+                    .is_some_and(|name| name.to_lowercase() == label)
             })
-            .transpose()
-    }
+        } else {
+            true
+        };
 
-    fn snapshot_from_view(json: &Value) -> Result<PrSnapshot> {
         let mergeable = match json["mergeable"].as_str() {
             Some("MERGEABLE") => Mergeable::Yes,
             Some("CONFLICTING") => Mergeable::No,
@@ -905,9 +908,10 @@ impl GitHub {
                 "gh output has an unknown mergeable state {other:?}"
             ))),
         };
-        Ok(PrSnapshot {
-            pr: PullRequest::from_json(json)?,
+        Ok(Some(PrSnapshot {
+            pr: PullRequest::from_json(&json)?,
             mergeable,
+            has_required_label,
             head_commit: json["headRefOid"]
                 .as_str()
                 .context(CommandFailure::InvalidResponse(
@@ -917,7 +921,7 @@ impl GitHub {
             from_fork: json["isCrossRepository"].as_bool().context(
                 CommandFailure::InvalidResponse("gh output has no isCrossRepository".into()),
             )?,
-        })
+        }))
     }
 
     /// The state of the pull request `pr_url` in `issue`'s repository.
@@ -1945,6 +1949,7 @@ pub struct PrSnapshot {
     pub mergeable: Mergeable,
     pub head_commit: String,
     pub from_fork: bool,
+    pub has_required_label: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1009,10 +1009,7 @@ pub(super) fn run_issue_branch(
         && let Some(delivered) = completed.last_delivery()
         && let Some(hold) = delivered.sign_off_hold()
     {
-        let line = format!(
-            "PR {} is ready for review waiting for {hold}",
-            delivered.url()
-        );
+        let line = crate::run_ending::sign_off_ready(delivered.url(), hold);
         progress::step(&line);
         logs::ended(&line);
         logs::complete(Goal::ReadyForReview.outcome(), Some(&hold.to_string()));

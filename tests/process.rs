@@ -5369,6 +5369,24 @@ fn prepare_ship(body: &str) -> Scenario {
     scenario
 }
 
+#[test]
+fn a_concurrent_merge_does_not_keep_the_claim_of_a_delivery_only_process() {
+    let scenario = prepare_ship(DELIVER);
+    scenario.agent_does_for_in_session(7, 1, &format!("{COMMIT_FEATURE}\ngh fake checks \"$(git rev-parse HEAD)\" '[{{\"name\":\"test\",\"conclusion\":\"failure\"}}]'\n"));
+    scenario.agent_does_for_in_session(7, 2, "gh fake pr issue-7 state '\"MERGED\"'\n");
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("the pull request was merged while Delivery was running"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["issues"]["7"], "OPEN");
+    assert!(scenario.issue_labels(7).is_empty(), "{}", result.stderr);
+}
+
 fn assert_merged(scenario: &Scenario, result: &RunResult) {
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");

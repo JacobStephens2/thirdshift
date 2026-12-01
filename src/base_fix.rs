@@ -303,6 +303,10 @@ impl BaseFix {
                 "Base fix #{number} ended before Delivery: {reason}"
             ))
             .into()),
+            Ended::SignOffHeld { pr_url, hold } => Err(ChildEnded(format!(
+                "Base fix #{number} is ready for review waiting for {hold} on {pr_url}"
+            ))
+            .into()),
             Ended::Reached { .. } => {
                 taken.reached = true;
                 outside.merged(running);

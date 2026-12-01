@@ -137,22 +137,6 @@ enum CaptureScope {
     Delivery,
 }
 
-impl PullRequest {
-    /// Read the label with the head and identity it was observed on.
-    pub fn actionable_label(&mut self, label: &str) -> Result<Option<(String, bool)>> {
-        let Some((snapshot, has_label)) =
-            self.adapter
-                .pr_snapshot_with_label(&self.issue, &self.selector(), label)?
-        else {
-            anyhow::ensure!(self.identified.is_none(), "no PR found");
-            return Ok(None);
-        };
-        self.capture(&snapshot)?;
-        self.validate(&snapshot, true)?;
-        Ok(Some((snapshot.head_commit, has_label)))
-    }
-}
-
 impl<A: Adapter> PullRequest<A> {
     pub fn new(issue: &IssueUrl, branch: &str, base: &str, adapter: A) -> Self {
         Self {
@@ -197,7 +181,9 @@ impl<A: Adapter> PullRequest<A> {
     /// number only after a fresh numbered gate. Closed PRs allow a new landing.
     pub fn resume_spec(&mut self) -> Result<()> {
         self.scope = CaptureScope::TicketAccounting;
-        let snapshot = self.adapter.observe(&self.issue, &self.branch, false)?;
+        let snapshot = self
+            .adapter
+            .observe(&self.issue, &self.branch, false, None)?;
         let Some(snapshot) = snapshot.filter(|snapshot| snapshot.pr.is_open()) else {
             return Ok(());
         };
@@ -347,7 +333,7 @@ impl<A: Adapter> PullRequest<A> {
         let selector = spec_pr.number.to_string();
         let snapshot = self
             .adapter
-            .observe(&self.issue, &selector, false)?
+            .observe(&self.issue, &selector, false, None)?
             .with_context(|| format!("the Spec PR #{selector} is not found"))?;
         self.check_ownership(&snapshot, &self.base, Some(spec_pr.number))?;
         let pr = &snapshot.pr;
@@ -381,17 +367,18 @@ impl<A: Adapter> PullRequest<A> {
     /// session has produced a PR, absence is allowed; a captured PR may not
     /// disappear. Drafts are allowed only before initial readiness.
     pub fn ensure_actionable(&mut self, ready: bool) -> Result<()> {
-        self.actionable_head(ready).map(|_| ())
+        self.actionable_head(ready, None).map(|_| ())
     }
 
     /// The head seen by the same actionability observation, for waits that
-    /// must reset their cadence when another writer moves the PR.
-    pub fn actionable_head(&mut self, ready: bool) -> Result<Option<String>> {
+    /// must reset their cadence when another writer moves the PR. If a label
+    /// is required, return the head only when that same observation has it.
+    pub fn actionable_head(&mut self, ready: bool, label: Option<&str>) -> Result<Option<String>> {
         let captured = self.identified.is_some();
-        match self.observe(false)? {
+        match self.observe_with_label(false, label)? {
             Some(snapshot) => {
                 self.validate(&snapshot, ready)?;
-                Ok(Some(snapshot.head_commit))
+                Ok(snapshot.has_required_label.then_some(snapshot.head_commit))
             }
             None if !captured => Ok(None),
             None => bail!("no PR found"),
@@ -636,7 +623,7 @@ impl<A: Adapter> PullRequest<A> {
         };
         let snapshot = self
             .adapter
-            .observe(&self.issue, &self.selector(), false)?
+            .observe(&self.issue, &self.selector(), false, None)?
             .context("captured pull request disappeared during Review run")?;
         let pr = &snapshot.pr;
         let refused = self.capture(&snapshot).is_err()
@@ -791,8 +778,18 @@ impl<A: Adapter> PullRequest<A> {
     }
 
     fn observe(&mut self, completion: bool) -> Result<Option<PrSnapshot>> {
+        self.observe_with_label(completion, None)
+    }
+
+    fn observe_with_label(
+        &mut self,
+        completion: bool,
+        label: Option<&str>,
+    ) -> Result<Option<PrSnapshot>> {
         let selector = self.selector();
-        let snapshot = self.adapter.observe(&self.issue, &selector, completion)?;
+        let snapshot = self
+            .adapter
+            .observe(&self.issue, &selector, completion, label)?;
         if let Some(snapshot) = &snapshot {
             self.capture(snapshot)?;
         }
@@ -896,6 +893,7 @@ pub(crate) trait Adapter: Clone {
         issue: &IssueUrl,
         selector: &str,
         completion: bool,
+        label: Option<&str>,
     ) -> Result<Option<PrSnapshot>>;
     fn body(&mut self, issue: &IssueUrl, number: u64, completion: bool) -> Result<String>;
     fn set_body(
@@ -945,11 +943,13 @@ impl Adapter for GitHub {
         issue: &IssueUrl,
         selector: &str,
         completion: bool,
+        label: Option<&str>,
     ) -> Result<Option<PrSnapshot>> {
         if completion {
-            self.completion().pr_snapshot(issue, selector)
+            self.completion()
+                .pr_snapshot_requiring_label(issue, selector, label)
         } else {
-            self.pr_snapshot(issue, selector)
+            self.pr_snapshot_requiring_label(issue, selector, label)
         }
     }
     fn body(&mut self, issue: &IssueUrl, number: u64, completion: bool) -> Result<String> {
@@ -1094,6 +1094,7 @@ mod tests {
             mergeable: Mergeable::Yes,
             head_commit: "watched".to_string(),
             from_fork: false,
+            has_required_label: true,
         }
     }
 
@@ -1163,6 +1164,7 @@ mod tests {
             issue: &IssueUrl,
             selector: &str,
             completion: bool,
+            _label: Option<&str>,
         ) -> Result<Option<PrSnapshot>> {
             if !completion {
                 crate::process::Interruption::Ordinary.check()?;

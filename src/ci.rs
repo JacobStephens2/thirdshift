@@ -111,7 +111,7 @@ impl<'a> Watch<'a> {
         &mut self,
         head: &str,
         base_commit: Option<&str>,
-        actionable: &mut dyn FnMut(Option<&str>) -> Result<Option<PrHead>>,
+        actionable: &mut dyn FnMut(Option<&str>) -> Result<Option<String>>,
         head_moved: &mut dyn FnMut(&str) -> Result<bool>,
     ) -> Result<Ci> {
         self.assess_through(
@@ -138,8 +138,13 @@ impl<'a> Watch<'a> {
             .filter(|(handed, _)| handed == head);
         // A push can supersede cancellations, and a label can change after
         // the Repair started without a new head. Reassess before a re-run.
-        if unchanged.is_some() && (self.sign_off_hold.is_some() || outside.head_moved(head)?) {
-            match watch_to_end(outside, head, base_commit, None)? {
+        if let Some((_, failed)) = &unchanged
+            && (self.sign_off_hold.is_some() || outside.head_moved(head)?)
+        {
+            // An unchanged head still owes results for the failures the
+            // Repair saw. Refreshing the label cannot excuse a missing check.
+            let mut expected = self.sign_off_hold.map(|_| RerunChecks::observing(failed));
+            match watch_to_end(outside, head, base_commit, expected.as_mut())? {
                 Ci::Failed(failed) if !failed.own.is_empty() => {
                     unchanged = Some((head.to_string(), failed));
                 }
@@ -195,11 +200,6 @@ struct CheckObservation {
     checks: Vec<Check>,
 }
 
-pub struct PrHead {
-    pub commit: String,
-    pub has_label: bool,
-}
-
 /// What the CI watch reads of GitHub and asks of it, how it waits, and
 /// where its progress lines go.
 trait Outside {
@@ -243,7 +243,7 @@ trait Outside {
 struct OnGitHub<'a> {
     issue: &'a IssueUrl,
     sign_off_hold: Option<&'a SignOffHold>,
-    actionable: &'a mut dyn FnMut(Option<&str>) -> Result<Option<PrHead>>,
+    actionable: &'a mut dyn FnMut(Option<&str>) -> Result<Option<String>>,
     head_moved: &'a mut dyn FnMut(&str) -> Result<bool>,
 }
 
@@ -251,7 +251,7 @@ impl Outside for OnGitHub<'_> {
     type Deadline = Instant;
 
     fn checks_on(&mut self, sha: &str) -> Result<CheckObservation> {
-        let head = (self.actionable)(None)?.map(|pr| pr.commit);
+        let head = (self.actionable)(None)?;
         Ok(CheckObservation {
             head,
             checks: GitHub::new().checks_on(self.issue, sha)?,
@@ -277,7 +277,7 @@ impl Outside for OnGitHub<'_> {
             return Ok(None);
         }
         Ok((self.actionable)(Some(&hold.label))?
-            .filter(|pr| pr.commit == sha && pr.has_label)
+            .filter(|head| head == sha)
             .map(|_| (index, hold.clone())))
     }
 
@@ -490,7 +490,6 @@ fn request_reruns<'a>(
     // GitHub re-runs every failed job of a workflow run, so an Inherited
     // failure that shares one with the branch's own gets a new attempt too.
     Ok(RerunChecks {
-        checks: failed.own.iter().chain(&failed.inherited).collect(),
         previous_attempt,
         all_requested: requested.len() == workflow_runs.len()
             && failed
@@ -498,7 +497,7 @@ fn request_reruns<'a>(
                 .iter()
                 .all(|check| scoped_workflow_run(check).is_some()),
         requested,
-        observed: HashSet::new(),
+        ..RerunChecks::observing(failed)
     })
 }
 
@@ -547,7 +546,17 @@ struct RerunChecks<'a> {
     all_requested: bool,
 }
 
-impl RerunChecks<'_> {
+impl<'a> RerunChecks<'a> {
+    fn observing(failed: &'a FailedChecks) -> Self {
+        Self {
+            checks: failed.own.iter().chain(&failed.inherited).collect(),
+            previous_attempt: Vec::new(),
+            requested: Vec::new(),
+            observed: HashSet::new(),
+            all_requested: false,
+        }
+    }
+
     fn is_requested(&self, check: &Check) -> bool {
         scoped_workflow_run(check).is_some_and(|run| self.requested.contains(&run))
     }

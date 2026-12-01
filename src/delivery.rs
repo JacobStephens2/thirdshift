@@ -513,7 +513,7 @@ impl Delivery<'_> {
             |resolution, _log| resolution,
             |merged, _log| Resolution::PullRequest {
                 url: merged.pr.url.clone(),
-                goal: Goal::Merged,
+                goal,
             },
             |tracker, worktree, pull_request, sessions| {
                 publish_steps(
@@ -1453,7 +1453,7 @@ impl Outside for InWorktree<'_> {
     }
 
     fn open_missing_pr(&mut self) -> Result<()> {
-        if self.pull_request.actionable_head(false)?.is_some() {
+        if self.pull_request.actionable_head(false, None)?.is_some() {
             return Ok(());
         }
         anyhow::ensure!(
@@ -1694,19 +1694,7 @@ impl repair_loop::Outside for RunOutside<'_> {
                 if let Some(closing_issues) = closing_issues {
                     closing_issues.check(&GitHub::new())?;
                 }
-                Ok(match label {
-                    Some(label) => self
-                        .pull_request
-                        .actionable_label(label)?
-                        .map(|(commit, has_label)| ci::PrHead { commit, has_label }),
-                    None => self
-                        .pull_request
-                        .actionable_head(true)?
-                        .map(|commit| ci::PrHead {
-                            commit,
-                            has_label: false,
-                        }),
-                })
+                self.pull_request.actionable_head(true, label)
             },
             &mut |watched| Ok(self.worktree.new_commits_on_origin()?.origin_head() != watched),
         )

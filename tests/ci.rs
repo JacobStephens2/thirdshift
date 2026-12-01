@@ -248,6 +248,50 @@ fn sign_off_hold_is_rechecked_after_a_repair_on_the_same_head() {
     );
 }
 
+#[test]
+fn sign_off_hold_cannot_turn_a_disappearing_failure_into_ready() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!("{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}", checks_on_head(r#"[{"name":"Visual sign-off","conclusion":"failure"},{"name":"test","conclusion":"failure"}]"#)));
+    scenario.agent_does_in_session(2, &checks_on_head(SIGN_OFF_RED));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        !result
+            .stderr
+            .contains("is ready for review waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_missing_previous_failure_under_a_sign_off_config_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}",
+        checks_on_head(
+            r#"[{"name":"build","conclusion":"failure"},
+                {"name":"lint","conclusion":"success"}]"#
+        ),
+    ));
+    scenario.agent_does_in_session(
+        2,
+        &checks_on_head(r#"[{"name":"lint","conclusion":"success"}]"#),
+    );
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
 fn actions_jobs_on_head(conclusion: &str) -> String {
     format!(
         r#"

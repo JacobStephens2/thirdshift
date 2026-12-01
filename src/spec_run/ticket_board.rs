@@ -111,6 +111,7 @@ impl TicketBoard {
                     Some(Standing::Ended(
                         Ended::NotReproduced { .. } | Ended::ArchitectureReview { .. },
                     )) => TicketState::NotStarted,
+                    Some(Standing::Ended(Ended::SignOffHeld { .. })) => TicketState::Waiting,
                     Some(Standing::Ended(_)) => TicketState::Failed,
                     _ if !ticket.open_blockers.is_empty() => TicketState::Waiting,
                     _ => TicketState::NotStarted,
@@ -231,12 +232,13 @@ impl TicketBoard {
     /// `needs-info`; one otherwise ended in this Spec run, landed but still
     /// open included, doesn't.
     fn waits(&self, ticket: &Ticket) -> bool {
-        match self.standings.get(&ticket.issue.identity()) {
-            None | Some(Standing::Ended(Ended::NotReproduced { .. })) => {}
-            Some(_) => return false,
-        }
         if cycle_through(&ticket.issue, &self.tickets).is_some() {
             return false;
+        }
+        match self.standings.get(&ticket.issue.identity()) {
+            None | Some(Standing::Ended(Ended::NotReproduced { .. })) => {}
+            Some(Standing::Ended(Ended::SignOffHeld { .. })) => return true,
+            Some(_) => return false,
         }
         if !self.spec.in_same_repo(&ticket.issue)
             || ticket.labels.unready().is_some()
@@ -382,6 +384,9 @@ impl TicketBoard {
             }
             Some(Standing::Ended(Ended::ArchitectureReview { reason })) => {
                 return format!("Architecture review ended: {reason}");
+            }
+            Some(Standing::Ended(Ended::SignOffHeld { pr_url, hold })) => {
+                return format!("waiting for {hold} on {pr_url}");
             }
             Some(Standing::Running) => return "running".to_string(),
             Some(Standing::Ended(Ended::Interrupted { .. })) => return "interrupted".to_string(),

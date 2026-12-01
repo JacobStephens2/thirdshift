@@ -146,11 +146,11 @@ thirdshift --no-merge https://github.com/acme/widgets/issues/7</code></pre>
         <ol class="guide-flow guide-flow-vertical">
           <li id="delivery-sync"><strong>Merge in the Base branch</strong><span>Bring the latest upstream changes into the Issue branch; never rebase</span></li>
           <li><strong>Push and watch CI on this head</strong><span>Check mergeability and whether the Base branch moved while checks ran</span></li>
-          <li><strong>Reach a checked pull request</strong><span>Mergeable, with CI green or no CI checks, and no upstream change still to reconcile</span></li>
+          <li><strong>Reach a checked pull request</strong><span>Mergeable, with green CI, no checks or a Sign-off hold</span></li>
         </ol>
         <div class="guide-pair guide-loop-branches">
           <div class="guide-node"><strong>Conflict or the branch's own CI failure?</strong><span>Start a Repair to resolve or fix it.</span><a href="#delivery-sync">Then return to merging the Base branch ↑</a></div>
-          <div class="guide-node"><strong>Base branch moved during CI?</strong><span>A Self-merge reconciles the new upstream state. A pull request left for review stops on green CI if it still merges cleanly.</span><a href="#delivery-sync">Otherwise return to merging the Base branch ↑</a></div>
+          <div class="guide-node"><strong>Base branch moved during CI?</strong><span>A Self-merge reconciles the new upstream state. A pull request left for review can stop if it still merges cleanly and CI is green or waiting on a Sign-off hold.</span><a href="#delivery-sync">Otherwise return to merging the Base branch ↑</a></div>
         </div>
       </figure>
       <p>Before Self-merge, thirdshift checks whether the watched head contains the current Base branch. When Base advances, it merges Base in and watches CI on the new head. If the previous head had checks, Self-merge requires green CI on the updated head. A Base branch with a GitHub merge queue can use the queue's own combined checks.</p>

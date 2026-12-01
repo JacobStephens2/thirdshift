@@ -157,10 +157,7 @@ impl Delivery<'_> {
                     Some(&base),
                     &mut |_| {
                         guard.unchanged(&expected)?;
-                        Ok(Some(ci::PrHead {
-                            commit: expected.head.clone(),
-                            has_label: false,
-                        }))
+                        Ok(Some(expected.head.clone()))
                     },
                     &mut |_| Ok(false),
                 )

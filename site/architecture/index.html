@@ -340,7 +340,7 @@
       <div class="sec-head"><p class="eyebrow">Figure 2 · <code>thirdshift &lt;Issue URL&gt;</code></p><h2 id="run-title">A Ticket run: one issue in, one pull request out</h2></div>
       <p class="lede">Work reaches a Ticket run as a <strong>Ready issue</strong>, labelled <code>ready-for-agent</code>. You write most of them, but thirdshift writes some too: an Architect run publishes its plan, a Security run allowed to fix files the fix, and a Base fix files the red CI on the Base branch. One agent session writes, tests and reviews the change, then opens the pull request. A second session reviews it for security, if you ask for that. Then thirdshift checks, pushes and watches.</p>
       <figure class="arch-fig">
-        <div class="arch-scroll" tabindex="0" role="group" aria-label="Figure 2, scrolls sideways on narrow screens"><svg class="arch-svg" viewBox="0 0 1000 392" role="img" aria-labelledby="fig-run-desc"><title id="fig-run-desc">Ready issues come from the Day shift by hand, or from thirdshift itself: an Architect run publishes a plan, a Security run allowed to fix files a fix issue, and a Base fix files an issue for red CI on the Base branch. You, a Pickup run or the run that filed the issue starts a Ticket run on it. thirdshift prepares the Ticket run with checks, the Claim and a Worktree; an agent session implements, tests, reviews and opens the pull request; thirdshift then delivers it and watches CI. Red CI or a conflict starts a Repair session, at most five per Ticket run; out of Repairs, the Ticket run fails with its work pushed and the pull request back to draft. Otherwise the pull request is left ready for review.</title><defs><marker id="fig-run-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk ink" d="M0 0 10 5 0 10z"/></marker><marker id="fig-run-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk faint" d="M0 0 10 5 0 10z"/></marker><marker id="fig-run-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk acc" d="M0 0 10 5 0 10z"/></marker><marker id="fig-run-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk agent" d="M0 0 10 5 0 10z"/></marker></defs>
+        <div class="arch-scroll" tabindex="0" role="group" aria-label="Figure 2, scrolls sideways on narrow screens"><svg class="arch-svg" viewBox="0 0 1000 392" role="img" aria-labelledby="fig-run-desc"><title id="fig-run-desc">Ready issues come from the Day shift by hand, or from thirdshift itself: an Architect run publishes a plan, a Security run allowed to fix files a fix issue, and a Base fix files an issue for red CI on the Base branch. You, a Pickup run or the run that filed the issue starts a Ticket run on it. thirdshift prepares the Ticket run with checks, the Claim and a Worktree; an agent session implements, tests, reviews and opens the pull request; thirdshift then delivers it and watches CI. A conflict or a failed check the branch owns starts a Repair, at most five per Ticket run. Out of Repairs, the Ticket run fails with its work pushed and the pull request back to draft. A mergeable pull request whose only red check is a Sign-off hold is left ready for review.</title><defs><marker id="fig-run-ink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk ink" d="M0 0 10 5 0 10z"/></marker><marker id="fig-run-faint" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk faint" d="M0 0 10 5 0 10z"/></marker><marker id="fig-run-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk acc" d="M0 0 10 5 0 10z"/></marker><marker id="fig-run-agent" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="mk agent" d="M0 0 10 5 0 10z"/></marker></defs>
 <path class="vm" d="M136 2H864V384H136Z"/>
 <rect class="lbg" x="146" y="364" width="100.39999999999999" height="15"/><text class="zl" x="150" y="376">YOUR MACHINE</text>
 <rect class="lbg" x="250.39999999999998" y="364" width="318.2" height="15"/><text class="zs" x="254.39999999999998" y="376">ideally a VM with nothing from production on it</text>
@@ -397,8 +397,8 @@
 <path class="ar ink" d="M710 182H734" marker-end="url(#fig-run-ink)"/>
 <rect class="box agent" x="600.5" y="280.5" width="220" height="60" rx="3"/>
 <text class="bt" x="610" y="301">Repair session</text>
-<text class="bl" x="610" y="318">conflict or red CI; one</text>
-<text class="bl" x="610" y="332.5">Check re-run if unchanged</text>
+<text class="bl" x="610" y="318">conflict or own red CI</text>
+<text class="bl" x="610" y="332.5">one Check re-run if unchanged</text>
 <path class="ar agent" d="M792 214V278" marker-end="url(#fig-run-agent)"/>
 <rect class="lbg" x="777.1" y="238" width="29.799999999999997" height="16"/><text class="al" x="792" y="250" text-anchor="middle">red</text>
 <path class="ar agent" d="M620 280V216" marker-end="url(#fig-run-agent)"/>
@@ -480,8 +480,8 @@
 <path class="ar ink" d="M710 182H734" marker-end="url(#fig-merge-ink)"/>
 <rect class="box agent" x="600.5" y="280.5" width="220" height="60" rx="3"/>
 <text class="bt" x="610" y="301">Repair session</text>
-<text class="bl" x="610" y="318">conflict or red CI; one</text>
-<text class="bl" x="610" y="332.5">Check re-run if unchanged</text>
+<text class="bl" x="610" y="318">conflict or own red CI</text>
+<text class="bl" x="610" y="332.5">one Check re-run if unchanged</text>
 <path class="ar agent" d="M792 214V278" marker-end="url(#fig-merge-agent)"/>
 <rect class="lbg" x="777.1" y="238" width="29.799999999999997" height="16"/><text class="al" x="792" y="250" text-anchor="middle">red</text>
 <path class="ar agent" d="M620 280V216" marker-end="url(#fig-merge-agent)"/>
@@ -513,7 +513,7 @@
 <path class="ar ink" d="M932 232V298" marker-end="url(#fig-merge-ink)"/>
 </svg></div>
         <ul class="arch-key"><li class="k-new">new in this workflow</li></ul>
-        <figcaption><b>Figure 3</b> A Ticket run that Self-merges. thirdshift merges only code an agent wrote or reviewed, never through GitHub's auto-merge.</figcaption>
+        <figcaption><b>Figure 3</b> A Ticket run that Self-merges. thirdshift merges code an agent wrote or reviewed, and leaves a pull request ready for review when CI confirms a Sign-off hold.</figcaption>
       </figure>
     </div>
   </section>

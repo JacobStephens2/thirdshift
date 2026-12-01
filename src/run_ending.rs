@@ -426,9 +426,7 @@ impl<'a> Account<'a> {
                     crate::run::Resolution::PullRequest { url, goal } => {
                         format!("PR {url} is {}", goal.outcome())
                     }
-                    crate::run::Resolution::SignOffHeld { url, hold } => {
-                        format!("PR {url} is ready for review waiting for {hold}")
-                    }
+                    crate::run::Resolution::SignOffHeld { url, hold } => sign_off_ready(url, hold),
                     crate::run::Resolution::NotReproduced { comment_url } => {
                         format!("bug not reproduced: {comment_url}")
                     }
@@ -735,6 +733,12 @@ impl Shown {
     }
 }
 
+const SIGN_OFF_WAITING: &str = " is ready for review waiting for ";
+
+pub(crate) fn sign_off_ready(url: &str, hold: &crate::config::SignOffHold) -> String {
+    format!("PR {url}{SIGN_OFF_WAITING}{hold}")
+}
+
 /// The ending of a child Run, as read back from what it showed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChildEnding {
@@ -781,6 +785,16 @@ impl Reader {
         self.cause
             .as_deref()?
             .strip_prefix("Architecture review ended: ")
+    }
+
+    /// A child requested to merge can instead leave its printed PR held.
+    pub fn sign_off_hold(&self, pr_url: &str) -> Option<&str> {
+        let (url, hold) = self
+            .cause
+            .as_deref()?
+            .strip_prefix("PR ")?
+            .split_once(SIGN_OFF_WAITING)?;
+        (url == pr_url && hold.starts_with("Sign-off hold for ")).then_some(hold)
     }
 
     /// Read the next line of the child's stderr.
