@@ -338,7 +338,7 @@ pub struct Cause {
     safeguard_refusal: Option<crate::harness::interpretation::SafeguardRefusal>,
     /// Completed Triage writes, retained separately from verbose failure diagnostics.
     triage_publication: Vec<crate::issue::IssueUrl>,
-    /// Only title and link may leave the machine for a private Triage failure.
+    /// A private Triage failure sends its issue overview and any trust audit.
     private_triage_notification: Option<String>,
     /// The host running out of disk space caused it, by its error's own
     /// layers, not by words its agent can write.
@@ -360,7 +360,14 @@ impl Cause {
                 .unwrap_or_default(),
             private_triage_notification: error
                 .downcast_ref::<crate::triage::PrivateFindingTriage>()
-                .map(|triage| triage.notification.clone()),
+                .map(|triage| {
+                    let mut notification = triage.notification.clone();
+                    if let Some(author) = error.downcast_ref::<crate::triage::TrustedTriageAuthor>()
+                    {
+                        notification.push_str(&format!("\n{author}\n"));
+                    }
+                    notification
+                }),
             out_of_disk: crate::failed_run::out_of_disk(error),
             plan_usage_paused: crate::session::limits::plan_usage_paused(error).is_some(),
         }

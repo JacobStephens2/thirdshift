@@ -143,6 +143,15 @@ impl std::fmt::Display for PrivateFindingTriage {
 
 impl std::error::Error for PrivateFindingTriage {}
 
+#[derive(Debug)]
+pub(crate) struct TrustedTriageAuthor(String);
+
+impl std::fmt::Display for TrustedTriageAuthor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 impl std::fmt::Display for IncompletePublication {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -248,6 +257,7 @@ pub struct Options {
     pub allow_ready_for_agent: bool,
     /// Run the session in the read-only whole-machine sandbox.
     pub read_machine: bool,
+    pub authors: crate::trust::TriageAuthors,
 }
 
 /// A Triage run always takes a Command slot, even above the Command limit.
@@ -267,36 +277,64 @@ pub fn run(
         },
         harness,
     );
-    let base = match target {
-        Some(issue) => {
-            let directory = launch::LaunchDirectory::open_for_run(issue)?;
-            existing::check_trust(issue, &GitHub::new())?;
-            directory.prepare_base_branch(base)?
-        }
-        None => launch::selected_base(base)?,
-    };
+    let isolation = existing::Isolation::default();
     let launch = Git::new(std::env::current_dir().context("could not read the Launch directory")?);
-    let claim = target
-        .filter(|_| !options.recommend_only)
-        .map(|issue| existing::Claim::take(&launch, issue))
-        .transpose()?;
-    investigate(input, options, harness, &repo, &launch, &base, claim)
+    let Some(issue) = target else {
+        let base = launch::selected_base(base)?;
+        let checkout = Checkout {
+            repo: &repo,
+            launch: &launch,
+            base: &base,
+        };
+        return investigate(input, &options, harness, checkout, &isolation, None, None);
+    };
+    let mut target = existing::Target::new(issue, &options.authors, &isolation);
+    let result = (|| {
+        let directory = launch::LaunchDirectory::open_for_run(issue)?;
+        target.check(&GitHub::new())?;
+        let base = directory.prepare_base_branch(base)?;
+        let checkout = Checkout {
+            repo: &repo,
+            launch: &launch,
+            base: &base,
+        };
+        let claim = if options.recommend_only {
+            None
+        } else {
+            Some(existing::Claim::take(&launch, &mut target)?)
+        };
+        investigate(
+            input,
+            &options,
+            harness,
+            checkout,
+            &isolation,
+            Some(&mut target),
+            claim,
+        )
+    })();
+    target.record_outcome(result)
+}
+
+struct Checkout<'a> {
+    repo: &'a Repo,
+    launch: &'a Git,
+    base: &'a launch::BaseBranch,
 }
 
 fn investigate(
     input: &Input,
-    options: Options,
+    options: &Options,
     harness: &mut Choice,
-    repo: &Repo,
-    launch: &Git,
-    base: &launch::BaseBranch,
+    Checkout { repo, launch, base }: Checkout<'_>,
+    isolation: &existing::Isolation,
+    mut target: Option<&mut existing::Target<'_>>,
     mut claim: Option<existing::Claim<'_>>,
 ) -> Result<Ended, FailedRun> {
-    let target = input.issue();
     let existing::IssueOverview {
         title: issue_title,
         finding_notification,
-    } = match target {
+    } = match input.issue() {
         Some(issue) => existing::issue_overview(issue, &GitHub::new())?,
         None => existing::IssueOverview {
             title: None,
@@ -306,12 +344,20 @@ fn investigate(
     if issue_title.is_some() {
         logs::issue_title(issue_title);
     }
-    let bwrap = crate::sandbox::triage::available()?;
-    if bwrap.is_some() {
-        // Its sandbox binds one Harness's files, so its sessions can't move
-        // route mid-Step: they start on the route Plan usage allows.
-        *harness = crate::plan_usage::settled_route(harness);
-    }
+    let bwrap = match isolation.availability()? {
+        crate::sandbox::triage::Availability::Available(bwrap) => {
+            // Its sandbox binds one Harness's files, so its sessions can't move
+            // route mid-Step: they start on the route Plan usage allows.
+            *harness = crate::plan_usage::settled_route(harness);
+            Some(bwrap)
+        }
+        crate::sandbox::triage::Availability::Unavailable(reason) => {
+            crate::progress::step(format_args!(
+                "warning: Triage sandbox unavailable: {reason}; running without filesystem isolation"
+            ));
+            None
+        }
+    };
     harness.check_without_probe()?;
     let checkout = worktree::ReviewWorktree::for_triage(launch, &repo.name, base.origin_commit())?;
     let session_logs = session::Logs::of_triage_run(repo);
@@ -326,8 +372,11 @@ fn investigate(
                 (session_prompt, categories)
             }
             Input::Issue(issue) => {
-                existing::check_trust(issue, &GitHub::new())?;
-                images::hand_over(issue, checkout.path())?;
+                let target = target
+                    .as_deref_mut()
+                    .expect("Triage issue has a trust policy");
+                let author = target.check(&GitHub::new())?;
+                images::hand_over(issue, checkout.path(), author.as_deref())?;
                 let categories = repository_categories(repo, &GitHub::new())?;
                 let session_prompt =
                     prompt::triage_issue(&skill.path, issue, &categories, options.read_machine);
@@ -343,7 +392,9 @@ fn investigate(
         let github = GitHub::new();
         let publication = check_comment_targets(&recommendation, repo, &github).and_then(|()| {
             if let Some(target) = target {
-                existing::check_target(target, &github)?;
+                target.check_open(&github)?;
+                target.check(&github)?;
+                recommendation.limit_author_role(|role| target.allows(role));
             }
             if options.recommend_only {
                 return Ok(());
@@ -378,7 +429,7 @@ fn investigate(
             launch,
             checkout.path(),
             harness.harness,
-            &bwrap,
+            bwrap,
             options.read_machine,
         )?;
         session::Sessions::within_sandboxed(

@@ -9,15 +9,12 @@ use serde_json::Value;
 use super::{CommandFailure, GitHub};
 use crate::issue::IssueUrl;
 use crate::labels::READY_FOR_AGENT;
-use crate::trust::{Action, IssueText, Reads};
+use crate::trust::{Action, Author, IssueText, Reads};
 
 impl GitHub {
     /// The issue author's login, or none for a deleted account.
     pub fn issue_author(&self, issue: &IssueUrl) -> Result<Option<String>> {
-        let json = self.gh_json(&[
-            "api",
-            &format!("repos/{}/issues/{}", issue.repo_slug(), issue.number),
-        ])?;
+        let json = self.issue_author_record(issue)?;
         if json["user"].is_null() {
             return Ok(None);
         }
@@ -28,18 +25,25 @@ impl GitHub {
                 .to_string(),
         ))
     }
+
+    fn issue_author_record(&self, issue: &IssueUrl) -> Result<Value> {
+        self.gh_json(&[
+            "api",
+            &format!("repos/{}/issues/{}", issue.repo_slug(), issue.number),
+        ])
+    }
 }
 
 impl Reads for GitHub {
-    fn author_association(&self, issue: &IssueUrl) -> Result<String> {
-        let json = self.gh_json(&[
-            "api",
-            &format!("repos/{}/issues/{}", issue.repo_slug(), issue.number),
-        ])?;
-        Ok(json["author_association"]
-            .as_str()
-            .context("gh api output has no author_association")?
-            .to_string())
+    fn author(&self, issue: &IssueUrl) -> Result<Author> {
+        let json = self.issue_author_record(issue)?;
+        Ok(Author {
+            association: json["author_association"]
+                .as_str()
+                .context("gh api output has no author_association")?
+                .into(),
+            login: json["user"]["login"].as_str().map(String::from),
+        })
     }
 
     /// A Claim removes the label, but its historical event still matters.

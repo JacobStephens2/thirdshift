@@ -23,6 +23,7 @@ pub mod console;
 pub mod review;
 pub mod scoring;
 pub mod settings;
+mod trust;
 pub use console::{ConsoleAccess, ConsoleSettings};
 
 /// The settings a User config can hold. Each is what a Run does when its
@@ -98,6 +99,8 @@ pub struct UserConfig {
     /// `triage.read_machine`: repositories, as lowercase `owner/repo`, whose
     /// Triage runs read the whole machine as `--read-machine` lets them.
     pub triage_read_machine: BTreeSet<String>,
+    /// The `[trust]` section, for existing-issue Triage exceptions.
+    trust: trust::Settings,
     /// The `[trial]` memory caps for each Trial and Grader scope.
     pub trial_caps: crate::scope::Caps,
     /// What every Command warns of about the file: a setting it accepts
@@ -137,6 +140,15 @@ impl EmailSettings {
 }
 
 impl UserConfig {
+    pub fn triage_authors(
+        &self,
+        repo: &Repo,
+        additional: &[String],
+    ) -> crate::trust::TriageAuthors {
+        self.trust
+            .for_triage(repo, additional, self.triage_allow_ready_for_agent)
+    }
+
     /// Whether `triage.read_machine` opts this repository's Triage runs into
     /// reading the whole machine. GitHub repository identity is case-insensitive.
     pub fn triage_reads_machine(&self, repo: &Repo) -> bool {
@@ -196,6 +208,7 @@ impl UserConfig {
             security_review: false,
             triage_allow_ready_for_agent: false,
             triage_read_machine: BTreeSet::new(),
+            trust: trust::Settings::default(),
             trial_caps: crate::scope::Caps::default(),
             warnings: Vec::new(),
         }
@@ -289,6 +302,7 @@ impl UserConfig {
                     | "harness"
                     | "security"
                     | "triage"
+                    | "trust"
                     | "trial"
             );
             #[expect(
@@ -313,6 +327,13 @@ impl UserConfig {
                     ("triage", "read_machine", value) => {
                         config.triage_read_machine =
                             repository_list(value, "triage.read_machine", &file)?
+                    }
+                    ("trust", "authors", value) => {
+                        config.trust.authors = trust::authors(value, &file)?;
+                    }
+                    ("trust", "author_triage_roles", value) => {
+                        config.trust.author_triage_roles =
+                            trust::author_triage_roles(value, &file)?;
                     }
                     ("merge", "always", _) => bail!("merge.always must be true or false in {file}"),
                     ("base", "fix", Value::Boolean(fix)) => config.base_fix = *fix,
@@ -1248,6 +1269,10 @@ effort = ""   # leave blank: Kimi Code takes its thinking from its own config; d
 [triage]
 allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issues; default false
 read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
+
+[trust]
+authors = {}                     # Triage authors keyed by "owner/repo"
+author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default ["ready-for-human"]
 
 [security]
 fix = false   # Security runs may fix reproduced findings; default false

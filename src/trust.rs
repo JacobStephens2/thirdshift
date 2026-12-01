@@ -1,16 +1,17 @@
-//! The fixed Trusted account rule, shared by every path that starts work.
+//! The Trusted account rule, shared by every path that starts work.
 //!
 //! The rule reads GitHub only through [`Reads`], each read made only when the
 //! check reaches it: the author first, then the latest `ready-for-agent`
 //! labelling, then the edits, body before title, stopping at the first
 //! failure.
 
-use std::fmt;
+use std::{collections::BTreeMap, fmt};
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 
 use crate::issue::IssueUrl;
+use crate::labels::Label;
 
 /// The first trust check an issue failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,10 +113,15 @@ pub struct Action {
     pub at: DateTime<Utc>,
 }
 
+pub struct Author {
+    pub association: String,
+    pub login: Option<String>,
+}
+
 /// What the rule reads of GitHub about an issue.
 pub trait Reads {
-    /// The `authorAssociation` of `issue`'s author with its repository.
-    fn author_association(&self, issue: &IssueUrl) -> Result<String>;
+    /// The author's login and association, from the same read.
+    fn author(&self, issue: &IssueUrl) -> Result<Author>;
     /// Every `ready-for-agent` labelling of `issue`, oldest first.
     fn ready_labellings(&self, issue: &IssueUrl) -> Result<Vec<Action>>;
     /// Every edit of `issue`'s `text`, each read only when
@@ -223,9 +229,55 @@ pub fn trusted_association(association: &str) -> bool {
     matches!(association, "OWNER" | "MEMBER" | "COLLABORATOR")
 }
 
+/// Named authors and the roles thirdshift may apply to their issues, for one Triage run.
+#[derive(Default)]
+pub struct TriageAuthors(BTreeMap<String, Vec<Label>>);
+
+impl TriageAuthors {
+    pub fn add(&mut self, login: &str, roles: &[Label]) {
+        self.0
+            .entry(login.to_ascii_lowercase())
+            .or_insert_with(|| roles.to_vec());
+    }
+
+    pub fn roles(&self, login: &str) -> Option<&[Label]> {
+        self.0.get(&login.to_ascii_lowercase()).map(Vec::as_slice)
+    }
+}
+
+/// How the existing issue passed its Triage trust check.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TriageTrust {
+    Repository,
+    Named(String),
+    Untrusted(UntrustedClosingIssue),
+}
+
+pub fn triage_issue_trust(
+    reads: &impl Reads,
+    issue: &IssueUrl,
+    authors: &TriageAuthors,
+) -> Result<TriageTrust> {
+    let author = reads.author(issue)?;
+    let named = if trusted_association(&author.association) {
+        None
+    } else if let Some(login) = author.login.filter(|login| authors.roles(login).is_some()) {
+        Some(login)
+    } else {
+        return Ok(TriageTrust::Untrusted(UntrustedClosingIssue::Author));
+    };
+    let mut check = Check::new(reads);
+    check.named_author = named.as_deref();
+    if let Some(text) = check.untrusted_edit(issue, None)? {
+        return Ok(TriageTrust::Untrusted(UntrustedClosingIssue::Edited(text)));
+    }
+    Ok(named.map_or(TriageTrust::Repository, TriageTrust::Named))
+}
+
 /// One top-level check, with each account it has found trusted so far.
 struct Check<'a, R> {
     reads: &'a R,
+    named_author: Option<&'a str>,
     /// Each account found trusted, with the repository it is trusted on.
     trusted: Vec<(String, String)>,
 }
@@ -234,12 +286,13 @@ impl<'a, R: Reads> Check<'a, R> {
     fn new(reads: &'a R) -> Self {
         Self {
             reads,
+            named_author: None,
             trusted: Vec::new(),
         }
     }
 
     fn trusted_author(&self, issue: &IssueUrl) -> Result<bool> {
-        Ok(trusted_association(&self.reads.author_association(issue)?))
+        Ok(trusted_association(&self.reads.author(issue)?.association))
     }
 
     fn untrusted_edit(
@@ -280,7 +333,11 @@ impl<'a, R: Reads> Check<'a, R> {
     /// Labellings and edits have no author association: the repository's
     /// owner is trusted, and anyone else only by actual membership.
     fn trusted_actor(&mut self, issue: &IssueUrl, actor: &str) -> Result<bool> {
-        if actor.eq_ignore_ascii_case(&issue.owner) {
+        if actor.eq_ignore_ascii_case(&issue.owner)
+            || self
+                .named_author
+                .is_some_and(|login| login.eq_ignore_ascii_case(actor))
+        {
             return Ok(true);
         }
         let repo = issue.repo_slug();
@@ -313,6 +370,54 @@ mod tests {
         IssueUrl::parse(&format!("https://github.com/acme/widgets/issues/{number}")).unwrap()
     }
 
+    #[test]
+    fn triage_matches_the_whole_named_login_and_keeps_its_own_edits() {
+        let issue = url(ISSUE);
+        let mut authors = TriageAuthors::default();
+        authors.add("Intake[bot]", &[]);
+        for (login, expected) in [
+            ("INTAKE[bot]", TriageTrust::Named("INTAKE[bot]".into())),
+            (
+                "intake",
+                TriageTrust::Untrusted(UntrustedClosingIssue::Author),
+            ),
+            (
+                "other-intake[bot]",
+                TriageTrust::Untrusted(UntrustedClosingIssue::Author),
+            ),
+        ] {
+            let reads = InMemory::with(Issue {
+                association: Some("NONE"),
+                author: Some(login),
+                body_edits: vec![by("intake[BOT]", 1)],
+                title_edits: vec![by("Intake[bot]", 2)],
+                ..Issue::default()
+            });
+            assert_eq!(
+                triage_issue_trust(&reads, &issue, &authors).unwrap(),
+                expected
+            );
+            assert!(reads.looked_up.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn another_named_author_cannot_edit_the_named_authors_issue() {
+        let mut authors = TriageAuthors::default();
+        authors.add("intake[bot]", &[]);
+        authors.add("other[bot]", &[]);
+        let reads = InMemory::with(Issue {
+            association: Some("NONE"),
+            author: Some("intake[bot]"),
+            body_edits: vec![by("other[bot]", 1)],
+            ..Issue::default()
+        });
+        assert_eq!(
+            triage_issue_trust(&reads, &url(ISSUE), &authors).unwrap(),
+            TriageTrust::Untrusted(UntrustedClosingIssue::Edited(IssueText::Body))
+        );
+    }
+
     fn at(day: u32) -> DateTime<Utc> {
         DateTime::parse_from_rfc3339(&format!("2020-01-{day:02}T00:00:00Z"))
             .unwrap()
@@ -337,6 +442,7 @@ mod tests {
     #[derive(Default)]
     struct Issue {
         association: Option<&'static str>,
+        author: Option<&'static str>,
         labellings: Vec<Action>,
         body_edits: Vec<Action>,
         title_edits: Vec<Action>,
@@ -368,8 +474,12 @@ mod tests {
     }
 
     impl Reads for InMemory {
-        fn author_association(&self, issue: &IssueUrl) -> Result<String> {
-            Ok(self.issue(issue).association.unwrap_or("OWNER").to_string())
+        fn author(&self, issue: &IssueUrl) -> Result<Author> {
+            let issue = self.issue(issue);
+            Ok(Author {
+                association: issue.association.unwrap_or("OWNER").into(),
+                login: issue.author.map(String::from),
+            })
         }
 
         fn ready_labellings(&self, issue: &IssueUrl) -> Result<Vec<Action>> {

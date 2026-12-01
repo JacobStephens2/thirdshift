@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use super::{Input, Options, existing, investigate};
+use super::{Checkout, Input, Options, existing, investigate};
 use crate::asks::Flags;
 use crate::command::Skip;
 use crate::command_limit::Sharing;
@@ -67,6 +67,7 @@ pub fn run(
         ));
     }
     let github = GitHub::new();
+    let isolation = existing::Isolation::default();
     let listed = github.open_candidate_issues(&repo.slug(), labels::NEEDS_TRIAGE)?;
     logs::listing_disagreement(&repo, &listed);
     let mut candidates = listed.issues;
@@ -76,7 +77,8 @@ pub fn run(
     }
     for listed in candidates {
         let issue = &listed.issue;
-        if let Some(reason) = ineligible(&listed, &github, skip_authors)? {
+        let mut target = existing::Target::new(issue, &options.authors, &isolation);
+        if let Some(reason) = ineligible(&listed, &github, skip_authors, &mut target)? {
             crate::progress::step(format!("#{} {reason}", issue.number));
             continue;
         }
@@ -98,6 +100,7 @@ pub fn run(
                 },
                 &github,
                 skip_authors,
+                &mut target,
             )?
         } else {
             Some("is closed".into())
@@ -115,27 +118,34 @@ pub fn run(
             harness,
         );
         logs::issue_title(title);
+        target.audit();
         base.pull();
         let mut origin = Some(origin);
-        let claim = if options.recommend_only {
-            None
-        } else {
-            Some(existing::Claim::reserved(
-                issue,
-                origin.take().expect("held reservation"),
-            )?)
-        };
         let input = Input::Issue(issue.clone());
-        return investigate(
-            &input,
-            options,
-            harness,
-            &repo,
-            directory.git(),
-            &base,
-            claim,
-        )
-        .map(Outcome::Ran);
+        let result = (|| {
+            let claim = if options.recommend_only {
+                None
+            } else {
+                Some(existing::Claim::reserved(
+                    &mut target,
+                    origin.take().expect("held reservation"),
+                )?)
+            };
+            investigate(
+                &input,
+                &options,
+                harness,
+                Checkout {
+                    repo: &repo,
+                    launch: directory.git(),
+                    base: &base,
+                },
+                &isolation,
+                Some(&mut target),
+                claim,
+            )
+        })();
+        return target.record_outcome(result).map(Outcome::Ran);
     }
     Ok(skipped(
         &repo,
@@ -150,6 +160,7 @@ fn ineligible(
     listed: &ListedIssue,
     github: &GitHub,
     skip_authors: &crate::skip_authors::SkipAuthors,
+    target: &mut existing::Target<'_>,
 ) -> Result<Option<String>> {
     if !listed.labels.has(labels::NEEDS_TRIAGE) {
         return Ok(Some("is no longer labelled needs-triage".into()));
@@ -164,10 +175,8 @@ fn ineligible(
     if candidate.has_sub_issues() {
         return Ok(Some("is a parent Spec with sub-issues".into()));
     }
-    if let Some(reason) = existing::trust_reason(&listed.issue, github)? {
-        return Ok(Some(reason));
+    if let Some(reason) = skip_authors.reason(github, &listed.issue)? {
+        return Ok(Some(format!("passed over: {reason}")));
     }
-    Ok(skip_authors
-        .reason(github, &listed.issue)?
-        .map(|reason| format!("passed over: {reason}")))
+    Ok(target.assess(github)?.err())
 }

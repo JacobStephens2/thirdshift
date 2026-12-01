@@ -1704,6 +1704,7 @@ fn parse_release(args: &[String]) -> Result<ReleaseArgs> {
 /// A Report or issue to investigate, or an unattended Triage Pass.
 pub struct TriageArgs {
     pub skip_authors: crate::skip_authors::SkipAuthors,
+    pub trust_authors: Vec<String>,
     pub issue: Option<IssueInput>,
     pub base: Option<String>,
     pub file: Option<String>,
@@ -1717,6 +1718,7 @@ pub struct TriageArgs {
 fn parse_triage(args: &[String]) -> Result<TriageArgs> {
     let mut parsed = TriageArgs {
         skip_authors: Default::default(),
+        trust_authors: Vec::new(),
         issue: None,
         base: None,
         file: None,
@@ -1736,6 +1738,13 @@ fn parse_triage(args: &[String]) -> Result<TriageArgs> {
             }
             "--file" => ask_word(&mut parsed.file, arg, rest.next(), "a Report path")?,
             "base" => ask_word(&mut parsed.base, arg, rest.next(), "a Base branch")?,
+            "trust-author" | "--trust-author" => {
+                let login = rest
+                    .next()
+                    .filter(|login| !login.trim().is_empty() && !login.starts_with('-'))
+                    .with_context(|| format!("{arg} requires a login"))?;
+                parsed.trust_authors.push(login.clone());
+            }
             _ if take_skip_author(&mut parsed.skip_authors, arg, &mut rest)? => {}
             _ if take_email_flag(&mut parsed.email, arg, &mut rest)? => {}
             _ if take_harness_flag(&mut parsed.harness, arg, &mut rest)? => {}

@@ -8,6 +8,103 @@ const LOGS: &str = "home/.thirdshift/logs/acme/widgets";
 
 const RECOMMEND: &str = r###"printf '%s\n' 'Triage recommendation: {"category":"bug","state":"ready-for-agent","issues":[{"title":"Handle an empty cache","body":"## Agent Brief\n\nReproduce with an empty cache."}],"investigation":"The cache read assumes an entry exists."}' > "$FAKE_CLAUDE_FINAL_MESSAGE""###;
 
+fn named_bot_candidate(scenario: &Scenario) {
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    let mut state = scenario.gh_state();
+    state["issue_authors"]["7"] = json!("intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    scenario.write_gh_state(&state);
+    scenario.agent_does(RECOMMEND);
+}
+
+#[test]
+fn a_tooled_pass_takes_a_named_bot_and_keeps_its_allowed_role() {
+    let scenario = Scenario::new();
+    named_bot_candidate(&scenario);
+    scenario.use_forwarding_triage_sandbox();
+    scenario.user_config_is(
+        "[triage]\nallow_ready_for_agent = true\n[trust]\nauthors = { \"Acme/Widgets\" = [\"Intake[bot]\"] }\nauthor_triage_roles = { \"acme/widgets\" = [\"ready-for-agent\"] }\n",
+    );
+    let result = scenario.run(&["triage"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["ready-for-agent", "bug"]);
+    let activity = std::fs::read_to_string(scenario.path(&format!("{LOGS}/activity.log"))).unwrap();
+    assert_eq!(
+        activity
+            .lines()
+            .filter(|line| line.contains("#7") && line.contains("intake[bot]"))
+            .count(),
+        1,
+        "{activity}"
+    );
+    let (_, notification) = support::resend::saved_notification(&scenario, "triage");
+    assert!(
+        notification.contains("Trusted author: intake[bot]"),
+        "{notification}"
+    );
+}
+
+#[test]
+fn the_pass_word_adds_authors_and_skip_author_still_excludes_them() {
+    let scenario = Scenario::new();
+    named_bot_candidate(&scenario);
+    scenario.use_forwarding_triage_sandbox();
+    let skipped = scenario.run(&[
+        "triage",
+        "trust-author",
+        "other",
+        "trust-author",
+        "INTAKE[bot]",
+        "skip-author",
+        "intake[bot]",
+    ]);
+    assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
+    assert!(skipped.stderr.contains("skip-author"), "{}", skipped.stderr);
+    assert_eq!(scenario.issue_labels(7), ["needs-triage"]);
+    assert!(scenario.claude_calls().is_empty());
+
+    let result = scenario.run(&[
+        "triage",
+        "trust-author",
+        "other",
+        "trust-author",
+        "INTAKE[bot]",
+    ]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["ready-for-human", "bug"]);
+    let output: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert!(
+        output["issues"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("ready-for-agent was recommended")
+    );
+}
+
+#[test]
+fn a_pass_on_a_host_without_bwrap_passes_over_exception_only_authors() {
+    let scenario = Scenario::new();
+    named_bot_candidate(&scenario);
+    let bin = scenario.path("bin");
+    for tool in ["git", "ps"] {
+        std::os::unix::fs::symlink(format!("/usr/bin/{tool}"), bin.join(tool)).unwrap();
+    }
+    let result = scenario.run_with_env(
+        &["triage", "trust-author", "intake[bot]"],
+        &[("PATH", bin.to_str().unwrap())],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("#7 author is trusted only by trust-author, and this host cannot isolate Triage sessions (bwrap missing)"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(7), ["needs-triage"]);
+    assert!(scenario.claude_calls().is_empty());
+    assert!(support::concurrency::reservations(&scenario).is_empty());
+}
+
 #[test]
 fn failed_triage_pass_retains_the_issue_it_selected_in_status() {
     let scenario = Scenario::new();

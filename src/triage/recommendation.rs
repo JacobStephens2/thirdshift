@@ -97,6 +97,7 @@ pub(super) struct Filing {
     triaged: Label,
     /// The state applied, after readiness permission.
     state: Label,
+    author_role_held: bool,
 }
 
 /// One proposed comment and the issue it goes to.
@@ -158,6 +159,7 @@ impl<'a> Recommendation<'a> {
                     filing: Filing {
                         category: category.clone(),
                         triaged,
+                        author_role_held: false,
                         state: if triaged == labels::READY_FOR_AGENT
                             && !captured.allow_ready_for_agent
                         {
@@ -196,6 +198,18 @@ impl<'a> Recommendation<'a> {
     /// checks made before any write.
     pub fn comments(&self) -> &[Comment] {
         &self.comments
+    }
+
+    /// Existing-issue publication can be more restrictive when a trust check
+    /// relied on the named author's exception.
+    pub fn limit_author_role(&mut self, allows: impl FnOnce(Label) -> bool) {
+        if let Proposals::Existing { issue, .. } = &mut self.proposals
+            && !allows(issue.filing.triaged)
+            && issue.filing.triaged != labels::READY_FOR_HUMAN
+        {
+            issue.filing.state = labels::READY_FOR_HUMAN;
+            issue.filing.author_role_held = true;
+        }
     }
 
     /// The proposals as this recommendation's mode publishes them.
@@ -309,7 +323,12 @@ impl Issue {
     /// confirmation only the Day shift can make and any questionnaire.
     pub fn notes(&self) -> String {
         let mut notes = String::new();
-        if self.filing.readiness_held() {
+        if self.filing.author_role_held {
+            notes.push_str(&format!(
+                "\n\n{} was recommended; ready-for-human is applied because trust-author does not permit that role.",
+                self.filing.triaged
+            ));
+        } else if self.filing.readiness_held() {
             notes.push_str(&format!(
                 "\n\nready-for-agent was recommended; {} is applied until the Day shift permits readiness.",
                 self.filing.state

@@ -19,12 +19,16 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// All network and filesystem preparation finishes on the host, before the
 /// session (including a read-machine session) starts reading its issue.
-pub(super) fn hand_over(issue: &IssueUrl, worktree: &Path) -> Result<()> {
+pub(super) fn hand_over(
+    issue: &IssueUrl,
+    worktree: &Path,
+    named_author: Option<&str>,
+) -> Result<()> {
     skills::exclude(&Git::new(worktree), &format!("/{}", prompt::ISSUE_FILE))?;
     if let Err(error) = skills::exclude(&Git::new(worktree), &format!("/{DIRECTORY}/")) {
         eprintln!("warning: could not exclude cached issue images from git: {error:#}");
     }
-    let mut issue = GitHub::new().session_issue(issue)?;
+    let mut issue = GitHub::new().session_issue(issue, named_author)?;
     let mut http = None;
     for warning in cache(
         &mut issue.markdown,
