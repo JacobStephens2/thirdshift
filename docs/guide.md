@@ -1225,7 +1225,9 @@ A Ticket run asked to Self-merge can end in five ways:
   exits `0` and leaves the pull request ready for review. The usual Self-merge
   guards apply, including merge holds, protected paths, Security findings and
   required reviews. When the label authorizes a completed Self-merge, the
-  Command log and Run notification name the login that applied it.
+  Command log and Run notification name the login that applied it. GitHub
+  records times to the second, so an untrusted edit with the same timestamp
+  as the labelling also cancels it.
 - **Review required**: the PR's `reviewDecision` is `REVIEW_REQUIRED` or `CHANGES_REQUESTED` just before a Self-merge attempt. Exit `1`, the PR URL on stdout, and `PR <url> needs an approving review before it can merge; it is ready for review` on stderr and in the Run notification. The Run notification and Activity log summary name `review required`. The PR stays ready, the Claim is kept, and no merge attempt or further Repair round runs. An empty or `APPROVED` decision, or a failed read, leaves the existing merge behavior in place.
 - **Policy refusal**: GitHub refused the merge and a round of merging the Base branch and watching CI found nothing left to fix. Exit `1`, the pull request's URL on stdout, and GitHub's error on stderr. The pull request stays open and ready for review, not a draft, for you to merge by hand or to change the repository's settings. thirdshift never reads GitHub's error text to decide this.
 - **Any other failure**: a [Failed ticket run](#failed-ticket-runs), as for a Ticket run without `merge`.
@@ -2990,6 +2992,7 @@ launch_directories = []  # additional known Launch directories for API starts; c
 
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
+label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by "owner/repo"; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false

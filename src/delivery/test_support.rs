@@ -136,6 +136,9 @@ impl Outside for Scripted {
         self.check(Fails::Goal)?;
         Ok(goal)
     }
+    fn check_merge_label(&self) -> Result<()> {
+        Ok(())
+    }
     fn delete_branch(&mut self) -> Result<()> {
         self.calls.push(Call::Delete);
         self.check(Fails::Delete)

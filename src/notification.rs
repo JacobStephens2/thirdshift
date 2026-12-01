@@ -533,7 +533,7 @@ fn body(
             text += &format!("Dispatched:   {}\n", account.outcome);
         }
     }
-    if let Some(login) = account.merge_label_actor {
+    for login in account.merge_label_actors {
         text += &format!(
             "Self-merge:   {}\n",
             crate::merge_label::requested_by(&notification_field(login))
@@ -767,7 +767,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: Some(Path::new(LOG)),
-            merge_label_actor: None,
+            merge_label_actors: &[],
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -794,7 +794,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: None,
-            merge_label_actor: None,
+            merge_label_actors: &[],
             ticket_lines: &[],
             review: None,
             triage: None,

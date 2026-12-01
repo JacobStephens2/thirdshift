@@ -203,6 +203,120 @@ fn a_merge_label_preserves_the_required_review_gate() {
 }
 
 #[test]
+fn merge_label_keeps_the_base_check_current() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    let advance = r#"
+other="$(mktemp -d)"
+git clone -q -b main https://github.com/acme/widgets.git "$other"
+git -C "$other" commit --allow-empty -q -m "Advance Base during label read"
+git -C "$other" push -q origin main
+rm -rf "$other"
+"#;
+    let arm = format!(
+        "gh fake on-issue-view 7 '{}'",
+        advance.replace('\'', r"'\''")
+    );
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}{}",
+        checks_on_head(r#"[{"name":"test","conclusion":"success"}]"#),
+        on_ci_read(1, &arm),
+    ));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_revoked_merge_label_has_no_required_review_failure() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}gh fake pr issue-7 reviewDecision '\"REVIEW_REQUIRED\"'\n{}",
+        on_ci_read(
+            1,
+            "gh api --method DELETE repos/acme/widgets/issues/7/labels/merge"
+        ),
+    ));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+}
+
+#[test]
+fn ctrl_c_during_the_merge_label_recheck_is_interrupted() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}",
+        on_ci_read(1, r#"touch "$(dirname "$FAKE_GH_STATE")/ci-read""#),
+    ));
+    let original = scenario.path("original-bin");
+    fs::create_dir(&original).unwrap();
+    let gh = scenario.path("bin/gh");
+    fs::rename(&gh, original.join("gh")).unwrap();
+    fs::write(
+        &gh,
+        r#"#!/bin/bash
+root=$(dirname "$FAKE_GH_STATE")
+if [[ "$1" == api && "${*: -1}" == 'repos/acme/widgets/issues/7/events?per_page=100' && -f "$root/ci-read" ]]; then
+  touch "$root/rechecking-merge-label"
+  exec sleep 30
+fi
+exec "$root/original-bin/gh" "$@"
+"#,
+    ).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let result =
+        scenario.run_and_signal(&[&scenario.issue_url(7)], "rechecking-merge-label", "INT");
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_eq!(
+        scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/issue")["outcome"],
+        "interrupted"
+    );
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn ctrl_c_during_merge_label_read_remains_interrupted() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    let pause = r#"touch "$(dirname "$FAKE_GH_STATE")/reading-label"; sleep 2"#;
+    let arm = format!("gh fake on-issue-view 7 '{pause}'");
+    scenario.agent_does(&format!("{AGENT_OPENS_PR}{}", on_ci_read(1, &arm)));
+    let result = scenario.run_and_signal(&[&scenario.issue_url(7)], "reading-label", "INT");
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn an_untrusted_edit_in_the_merge_labelling_second_cannot_authorize_merge() {
+    for kind in ["body", "title"] {
+        let scenario = Scenario::new();
+        scenario.user_config_is(MERGE_LABEL_CONFIG);
+        label_issue_for_merge(&scenario);
+        let mut state = scenario.gh_state();
+        state["edits"]["7"] = serde_json::json!([
+            {"kind": kind, "by": "outsider", "at": "2020-01-02T00:00:00Z"}
+        ]);
+        scenario.write_gh_state(&state);
+        scenario.agent_does(AGENT_OPENS_PR);
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+        assert_merge_label_leaves_pr_ready(&scenario, &result);
+    }
+}
+
+#[test]
 fn quota_retry_revalidates_base_before_retrying_self_merge() {
     let scenario = Scenario::new();
     let mut state = scenario.gh_state();

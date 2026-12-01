@@ -17,18 +17,21 @@ pub(crate) struct MergeLabel {
 impl MergeLabel {
     /// Observe the label before making the Claim. Only that same application
     /// can authorize the merge, so a label added after this read cannot opt in.
-    pub(crate) fn before_claim(issue: &IssueUrl, logins: &[String]) -> Result<Option<Self>> {
+    pub(crate) fn before_claim(
+        github: &GitHub,
+        issue: &IssueUrl,
+        logins: &[String],
+    ) -> Result<Option<Self>> {
         if logins.is_empty() {
             return Ok(None);
         }
-        let github = GitHub::new();
         let Some(label) = github.merge_labelling(issue)? else {
             return Ok(None);
         };
         if !logins
             .iter()
             .any(|login| login.eq_ignore_ascii_case(&label.actor))
-            || trust::untrusted_edit(&github, issue, Some(label.at))?.is_some()
+            || label.untrusted_edit(github, issue)?.is_some()
         {
             return Ok(None);
         }
@@ -37,9 +40,9 @@ impl MergeLabel {
 
     /// Re-read the issue before each merge request, including transport retries.
     /// Inability to confirm the authorization leaves the PR ready for review.
-    pub(crate) fn check(&self, github: &GitHub, issue: &IssueUrl) -> Result<(), Withdrawn> {
-        let check = || -> Result<Option<String>> {
-            if let Some(part) = trust::untrusted_edit(github, issue, Some(self.at))? {
+    pub(crate) fn check(&self, github: &GitHub, issue: &IssueUrl) -> Result<()> {
+        let check = (|| -> Result<Option<String>> {
+            if let Some(part) = self.untrusted_edit(github, issue)? {
                 return Ok(Some(format!(
                     "an account that is not a Trusted account edited the issue {part}"
                 )));
@@ -48,14 +51,28 @@ impl MergeLabel {
                 return Ok(Some("the merge label was removed or reapplied".into()));
             }
             Ok(None)
-        };
-        match check() {
+        })();
+        crate::interrupt::check()?;
+        match check {
             Ok(None) => Ok(()),
-            Ok(Some(reason)) => Err(Withdrawn(reason)),
-            Err(error) => Err(Withdrawn(format!(
-                "could not recheck the merge label: {error:#}"
-            ))),
+            Ok(Some(reason)) => Err(Withdrawn(reason).into()),
+            Err(error) => {
+                Err(Withdrawn(format!("could not recheck the merge label: {error:#}")).into())
+            }
         }
+    }
+
+    fn untrusted_edit(
+        &self,
+        github: &GitHub,
+        issue: &IssueUrl,
+    ) -> Result<Option<trust::IssueText>> {
+        // The histories cannot establish which action came first in the same
+        // second. An edit with the same timestamp also cancels authorization.
+        let since = self
+            .at
+            .checked_sub_signed(chrono::TimeDelta::nanoseconds(1));
+        trust::untrusted_edit(github, issue, since)
     }
 }
 

@@ -1330,7 +1330,9 @@ Trusted account edited the issue title or body after the labelling, the run
 exits <code>0</code> and leaves the pull request ready for review. The usual Self-merge
 guards apply, including merge holds, protected paths, Security findings and
 required reviews. When the label authorizes a completed Self-merge, the
-Command log and Run notification name the login that applied it.</li>
+Command log and Run notification name the login that applied it. GitHub
+records times to the second, so an untrusted edit with the same timestamp
+as the labelling also cancels it.</li>
 <li><strong>Review required</strong>: the PR&#39;s <code>reviewDecision</code> is <code>REVIEW_REQUIRED</code> or <code>CHANGES_REQUESTED</code> just before a Self-merge attempt. Exit <code>1</code>, the PR URL on stdout, and <code>PR &lt;url&gt; needs an approving review before it can merge; it is ready for review</code> on stderr and in the Run notification. The Run notification and Activity log summary name <code>review required</code>. The PR stays ready, the Claim is kept, and no merge attempt or further Repair round runs. An empty or <code>APPROVED</code> decision, or a failed read, leaves the existing merge behavior in place.</li>
 <li><strong>Policy refusal</strong>: GitHub refused the merge and a round of merging the Base branch and watching CI found nothing left to fix. Exit <code>1</code>, the pull request&#39;s URL on stdout, and GitHub&#39;s error on stderr. The pull request stays open and ready for review, not a draft, for you to merge by hand or to change the repository&#39;s settings. thirdshift never reads GitHub&#39;s error text to decide this.</li>
 <li><strong>Any other failure</strong>: a <a href="#failed-ticket-runs">Failed ticket run</a>, as for a Ticket run without <code>merge</code>.</li>
@@ -2958,6 +2960,7 @@ effort = &quot;medium&quot;
 
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
+label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by &quot;owner/repo&quot;; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false

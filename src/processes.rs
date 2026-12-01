@@ -97,6 +97,8 @@ struct ProcessFile {
     /// Filled by `run` from the merge flag or `merge_always`. Parsing leaves
     /// this ready for review; `check` never merges.
     goal: Goal,
+    /// The merge choice inherited by a published issue, if already decided.
+    dispatched_goal: Option<Goal>,
     security_review: bool,
     security_flags: Flags,
     security_fix: bool,
@@ -437,6 +439,7 @@ struct Prepared {
     limits: Limits,
     /// `Merged` only when this run was asked to Self-merge.
     goal: Goal,
+    dispatched_goal: Option<Goal>,
     security_review: bool,
     security_flags: Flags,
     security_fix: bool,
@@ -452,6 +455,7 @@ struct Prepared {
 #[derive(Default)]
 struct CompletedRuns {
     resolutions: Vec<crate::run::Resolution>,
+    merge_label_actors: Vec<String>,
     failed: bool,
     /// Direct branch Processes retain the same failure facts as dispatched Runs.
     failed_run: Option<crate::failed_run::FailedRun>,
@@ -496,6 +500,7 @@ struct StepRun<'a> {
     security_flags: &'a Flags,
     security_fix: bool,
     goal: Goal,
+    dispatched_goal: Option<Goal>,
     limits: &'a Limits,
     completed: &'a Mutex<CompletedRuns>,
     killed_work: &'a Mutex<BTreeMap<usize, Vec<String>>>,
@@ -531,6 +536,7 @@ impl Prepared {
             security_flags: &self.security_flags,
             security_fix: self.security_fix,
             goal: self.goal,
+            dispatched_goal: self.dispatched_goal,
             limits: &self.limits,
             completed: &self.completed,
             killed_work: &self.killed_work,
@@ -654,6 +660,7 @@ fn run(command: &ProcessRun) -> Result<String> {
         ));
     }
     file.goal = goal;
+    file.dispatched_goal = command.goal.or((goal == Goal::Merged).then_some(goal));
     file.plan_only = command.plan_only;
     file.security_review = Flags {
         security_review: command.security_review,
@@ -873,7 +880,7 @@ fn notify(
         advice: &[],
         base_fix: None,
         log: failed.and_then(|failed| failed.log.as_deref()),
-        merge_label_actor: None,
+        merge_label_actors: &completed.merge_label_actors,
         ticket_lines: failed.map_or(&[], |failed| failed.ticket_lines.as_slice()),
         triage: None,
         review: completed
@@ -1654,11 +1661,11 @@ fn run_published(
     logs::dispatching(Work::Run(&issue), run.choice, &[]);
     let config = UserConfig::load()?;
     let flags = Flags {
-        goal: Some(if run.limits.forbid_self_merge {
-            Goal::ReadyForReview
+        goal: if run.limits.forbid_self_merge {
+            Some(Goal::ReadyForReview)
         } else {
-            run.goal
-        }),
+            run.dispatched_goal
+        },
         security_fix: Some(if run.security_fix {
             crate::security::FixAsk::Allow
         } else {
@@ -1687,11 +1694,11 @@ fn run_published(
     match ended.outcome {
         Ok(reached) => {
             let url = reached.resolution.url().to_string();
-            run.completed
-                .lock()
-                .expect("completed Runs")
-                .resolutions
-                .push(reached.resolution);
+            let mut completed = run.completed.lock().expect("completed Runs");
+            completed.resolutions.push(reached.resolution);
+            completed
+                .merge_label_actors
+                .extend(reached.merge_label_actor);
             Ok(url)
         }
         Err(failed) => {
@@ -2084,6 +2091,7 @@ fn prepare_from(
         base: source.base.to_string(),
         limits: file.limits,
         goal: file.goal,
+        dispatched_goal: file.dispatched_goal,
         security_review: file.security_review,
         security_flags: file.security_flags,
         security_fix: file.security_fix,
@@ -2724,6 +2732,7 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         steps,
         limits,
         goal: Goal::ReadyForReview,
+        dispatched_goal: None,
         security_review: false,
         security_fix: false,
         plan_only: false,

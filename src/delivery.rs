@@ -1129,10 +1129,21 @@ fn take_reviewed_to_goal(
     if let Some(hold) = hold {
         outside.step(hold.to_string());
         if goal == Goal::Merged {
+            if let Err(error) = outside.check_merge_label() {
+                return ready_after_label_withdrawal(error);
+            }
             return Err(hold.into());
         }
     }
     Ok(reached)
+}
+
+fn ready_after_label_withdrawal(error: anyhow::Error) -> Result<Goal> {
+    let Some(withdrawn) = error.downcast_ref::<crate::merge_label::Withdrawn>() else {
+        return Err(error);
+    };
+    progress::step(withdrawn);
+    Ok(Goal::ReadyForReview)
 }
 
 /// What a Delivery's steps do or read outside the Delivery, within its
@@ -1172,6 +1183,8 @@ trait Outside {
     /// Take the ready pull request at `pr_url` to `goal` through the Repair
     /// loop.
     fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Goal>;
+    /// Recheck a label-derived merge request before reporting a merge hold.
+    fn check_merge_label(&self) -> Result<()>;
     /// Delete the Issue branch on origin.
     fn delete_branch(&mut self) -> Result<()>;
     /// Whether the issue is open.
@@ -1500,13 +1513,13 @@ impl Outside for InWorktree<'_> {
         };
         let goal = match repair_loop::take_to_goal(&mut outside, self.base, goal, self.repair_cap) {
             Ok(()) => goal,
-            Err(error) => {
-                let Some(withdrawn) = error.downcast_ref::<crate::merge_label::Withdrawn>() else {
-                    return Err(error);
-                };
-                progress::step(withdrawn);
-                Goal::ReadyForReview
+            Err(hold) if hold.is::<crate::failed_run::MergeHold>() => {
+                match self.check_merge_label() {
+                    Ok(()) => return Err(hold),
+                    Err(error) => ready_after_label_withdrawal(error)?,
+                }
             }
+            Err(error) => ready_after_label_withdrawal(error)?,
         };
         // Ticket/Spec and Base CI Deliveries began with agent-authored or
         // reviewed work. Preserve exact-head evidence for a later Fix run.
@@ -1521,6 +1534,10 @@ impl Outside for InWorktree<'_> {
             );
         }
         Ok(goal)
+    }
+
+    fn check_merge_label(&self) -> Result<()> {
+        self.pull_request.check_merge_label()
     }
 
     fn delete_branch(&mut self) -> Result<()> {
@@ -1770,7 +1787,6 @@ impl repair_loop::Outside for RunOutside<'_> {
 
     fn merge(&mut self, watched: &repair_loop::WatchedHead) -> Result<MergeAttempt> {
         self.check_closing_issues()?;
-        let merge_label = self.pull_request.merge_label().cloned();
         self.pull_request.merge(&watched.commit, || {
             use crate::worktree::BaseRelationship;
             use repair_loop::WatchedCi;
@@ -1787,13 +1803,13 @@ impl repair_loop::Outside for RunOutside<'_> {
                     self.base,
                 ),
             };
-            let base_current = match relationship {
+            match relationship {
                 BaseRelationship::Current if watched.ci != WatchedCi::MissingAfterBaseUpdate => {
-                    true
+                    Ok(true)
                 }
-                _ if github.base_has_merge_queue(self.issue, self.base)? => true,
-                BaseRelationship::Behind => false,
-                BaseRelationship::Current => return Err(missing_ci().into()),
+                _ if github.base_has_merge_queue(self.issue, self.base)? => Ok(true),
+                BaseRelationship::Behind => Ok(false),
+                BaseRelationship::Current => Err(missing_ci().into()),
                 BaseRelationship::Merged(older_heads) => {
                     for head in older_heads {
                         if !github.checks_on(self.issue, &head)?.is_empty() {
@@ -1801,17 +1817,13 @@ impl repair_loop::Outside for RunOutside<'_> {
                         }
                     }
                     // The repository had no checks on either side of the update.
-                    !matches!(
+                    Ok(!matches!(
                         self.worktree
                             .relationship_to_base(self.base, &watched.commit, false)?,
                         BaseRelationship::Behind
-                    )
+                    ))
                 }
-            };
-            if base_current && let Some(label) = &merge_label {
-                label.check(&github, self.issue)?;
             }
-            Ok(base_current)
         })
     }
 

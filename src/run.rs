@@ -645,7 +645,9 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn make_claim(&mut self) -> Result<()> {
-        let merge_label = MergeLabel::before_claim(self.issue, self.merge_label_from);
+        let github = GitHub::new();
+        let merge_label = MergeLabel::before_claim(&github, self.issue, self.merge_label_from);
+        interrupt::check()?;
         self.claim = Some(claim::make(
             self.issue,
             self.directory.git(),
@@ -660,7 +662,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
                 format_args!("could not check the merge label on #{}", self.issue.number),
             ),
         }
-        logs::issue_title(GitHub::new().issue_title(self.issue).ok());
+        logs::issue_title(github.issue_title(self.issue).ok());
         Ok(())
     }
 
