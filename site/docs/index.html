@@ -112,7 +112,7 @@ running; Passes on other machines carry on.</p>
 </li>
 </ol>
 <p>CI watch quota exhaustion follows the <a href="#delivery-and-pull-request-identity">Command&#39;s Quota wait policy</a>: reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.</p>
-<p>A <strong>Sign-off hold</strong> leaves a mergeable Ticket or Spec PR ready for review when its only red check is the one named in the <a href="#user-config">User config</a> and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, takes off the Claim, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.</p>
+<p>A <strong>Sign-off hold</strong> leaves a mergeable PR ready for review after a Ticket, Spec or Fix run when its only red check is the one named in the <a href="#user-config">User config</a> and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.</p>
 <p>With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.</p>
 <details class="fold"><summary><h3>Worktree ownership and cleanup</h3></summary>
 <div class="manual-content" id="worktree-ownership-and-cleanup">
@@ -3552,7 +3552,12 @@ A Pass that starts a Base branch CI repair ends with that Run&#39;s outcome.
 A successful Self-merge closes open
 <code>CI red on &lt;base&gt;</code> reports and Base fix issues naming that Base branch.</p>
 <p>The Pass selects the first PR with a Merge conflict or CI red on its current
-head. It skips <code>in-progress</code> PRs, pending CI without a Merge conflict, and
+head. A Fix Pass skips a PR held only by a Sign-off hold and continues to the
+next candidate. A Merge conflict or other settled CI red keeps the PR eligible,
+with the held check left out of the Repair&#39;s failure list. An explicit Fix run
+on a PR held only by a Sign-off hold succeeds ready for review and names the
+check and label it is waiting on.
+The Pass also skips <code>in-progress</code> PRs, pending CI without a Merge conflict, and
 mergeable PRs with green or absent CI. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the

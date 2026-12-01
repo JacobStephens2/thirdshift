@@ -52,6 +52,7 @@ pub(crate) fn run(
             };
             let github = GitHub::new();
             let base = launch.base.name();
+            let sign_off_hold = config.sign_off_hold(&launch.repo);
             if author.is_none() {
                 match base_ci::run(&launch, command, config, harness, started)? {
                     base_ci::Outcome::Clear => {}
@@ -65,8 +66,13 @@ pub(crate) fn run(
             }
             let mut passed_over = Vec::new();
             for pr in github.fix_candidates(&launch.repo, base, author.as_deref())? {
-                let Some(branch) =
-                    github.fix_candidate_branch(&pr, base, author.as_deref(), false)?
+                let Some(branch) = github.fix_candidate_branch(
+                    &pr,
+                    base,
+                    author.as_deref(),
+                    false,
+                    sign_off_hold,
+                )?
                 else {
                     continue;
                 };
@@ -85,7 +91,7 @@ pub(crate) fn run(
                     continue;
                 };
                 if github
-                    .fix_candidate_branch(&pr, base, author.as_deref(), true)?
+                    .fix_candidate_branch(&pr, base, author.as_deref(), true, sign_off_hold)?
                     .is_none()
                 {
                     continue;

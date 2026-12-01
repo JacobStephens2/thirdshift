@@ -275,16 +275,9 @@ impl Outside for OnGitHub<'_> {
         let Some(hold) = self.sign_off_hold else {
             return Ok(None);
         };
-        let mut candidates = checks
-            .iter()
-            .enumerate()
-            .filter(|(_, check)| check.name == hold.check && is_failed(check));
-        let Some((index, _)) = candidates.next() else {
+        let Some(index) = sign_off_check(checks, hold) else {
             return Ok(None);
         };
-        if candidates.next().is_some() {
-            return Ok(None);
-        }
         Ok((self.actionable)(Some(&hold.label))?
             .filter(|head| head == sha)
             .map(|_| (index, hold.clone())))
@@ -1072,6 +1065,26 @@ enum Reading {
 /// A settled red head is eligible for an unattended Fix run.
 pub(crate) fn needs_repair(checks: &[Check]) -> bool {
     !has_pending(checks) && checks.iter().any(|check| reading(check) == Reading::Failed)
+}
+
+/// Whether the configured Sign-off hold accounts for all red CI once it settles.
+/// The caller establishes that the PR carries the label on the checked head.
+pub(crate) fn only_sign_off_is_red(checks: &[Check], hold: &SignOffHold) -> bool {
+    sign_off_check(checks, hold).is_some_and(|held| {
+        checks
+            .iter()
+            .enumerate()
+            .all(|(index, check)| index == held || reading(check) == Reading::Passed)
+    })
+}
+
+fn sign_off_check(checks: &[Check], hold: &SignOffHold) -> Option<usize> {
+    let mut candidates = checks
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| check.name == hold.check && is_failed(check));
+    let (index, _) = candidates.next()?;
+    candidates.next().is_none().then_some(index)
 }
 
 pub(crate) fn has_pending(checks: &[Check]) -> bool {

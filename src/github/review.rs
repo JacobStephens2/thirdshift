@@ -3,6 +3,8 @@
 use anyhow::{Context, Result, ensure};
 
 use super::GitHub;
+use crate::ci;
+use crate::config::SignOffHold;
 use crate::issue::IssueUrl;
 use crate::review::PullRequestUrl;
 use crate::trust::trusted_association;
@@ -80,6 +82,7 @@ impl GitHub {
         base: &str,
         author: Option<&str>,
         reserved: bool,
+        sign_off_hold: Option<&SignOffHold>,
     ) -> Result<Option<String>> {
         let node = self.gh_json(&[
             "api",
@@ -88,7 +91,12 @@ impl GitHub {
         if !fix_candidate(pr, &node, base, author, reserved)? {
             return Ok(None);
         }
-        let Some(snapshot) = self.pr_snapshot(&pr.issue, &pr.issue.number.to_string())? else {
+        let Some(snapshot) = self.pr_snapshot_requiring_label(
+            &pr.issue,
+            &pr.issue.number.to_string(),
+            sign_off_hold.map(|hold| hold.label.as_str()),
+        )?
+        else {
             return Ok(None);
         };
         if snapshot.pr.state != super::PrState::Open
@@ -99,10 +107,14 @@ impl GitHub {
         {
             return Ok(None);
         }
-        if snapshot.mergeable != super::Mergeable::No
-            && !crate::ci::needs_repair(&self.checks_on(&pr.issue, &snapshot.head_commit)?)
-        {
-            return Ok(None);
+        if snapshot.mergeable != super::Mergeable::No {
+            let checks = self.checks_on(&pr.issue, &snapshot.head_commit)?;
+            if !ci::needs_repair(&checks)
+                || (snapshot.has_required_label
+                    && sign_off_hold.is_some_and(|hold| ci::only_sign_off_is_red(&checks, hold)))
+            {
+                return Ok(None);
+            }
         }
         for issue in self.closing_issues(pr)? {
             if self.issue_labels(&issue)?.has(crate::claim::IN_PROGRESS) {

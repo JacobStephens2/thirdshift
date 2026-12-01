@@ -22,6 +22,40 @@ fn recorded_review(scenario: &Scenario, branch: &str) {
 }
 
 #[test]
+fn explicit_fix_waits_for_sign_off_ready_for_review() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[delivery]\nsign_off_hold = { 'acme/widgets' = { check = 'Visual sign-off', label = 'needs-sign-off' } }\n",
+    );
+    scenario.origin_has_branch("held", "main", &["Feature"]);
+    let url = scenario.github_has_pr("held", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "held"]);
+    let mut state = scenario.gh_state();
+    state["prs"][0]["closingIssuesReferences"] = json!([{"url": scenario.issue_url(7)}]);
+    state["labels"]["1"] = json!(["needs-sign-off"]);
+    state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"failure"}]);
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["fix", &url]);
+
+    let hold = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains(&format!("PR {url} is ready for review waiting for {hold}")),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+    assert!(scenario.issue_labels(7).is_empty());
+    let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/fix");
+    assert_eq!(record["outcome"], "ready for review", "{record}");
+    assert_eq!(record["cause"], hold, "{record}");
+}
+
+#[test]
 fn draft_without_closing_issue_finishes_ready_without_an_agent_session() {
     let scenario = Scenario::new();
     scenario.origin_has_branch("colleague", "main", &["Colleague feature"]);
