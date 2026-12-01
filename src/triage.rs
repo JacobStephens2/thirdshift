@@ -375,6 +375,7 @@ fn investigate(
     };
     let (result, log) = if let Some(bwrap) = bwrap {
         let sandbox = crate::sandbox::triage::prepare(
+            launch,
             checkout.path(),
             harness.harness,
             &bwrap,

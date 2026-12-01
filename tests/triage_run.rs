@@ -861,12 +861,24 @@ fn triage_isolates_github_credentials_and_still_publishes() {
     if !bwrap_starts_or_skip("Triage GitHub credential isolation") {
         return;
     }
+    let mut failures = Vec::new();
     for read_machine in [false, true] {
         let scenario = Scenario::new();
         scenario.repo_has_labels(&["bug"]);
         scenario.use_real_triage_sandbox();
         let home = scenario.path("home");
         let cli_config = home.join("custom-gh");
+        let custom_store = home.join("custom-git-store");
+        fs::write(&custom_store, "fixture GitHub credential\n").unwrap();
+        writeln!(
+            fs::OpenOptions::new()
+                .append(true)
+                .open(home.join(".gitconfig"))
+                .unwrap(),
+            "[credential]\n\thelper = store --file '{}'",
+            custom_store.display()
+        )
+        .unwrap();
         let outside = scenario.path("host-evidence");
         fs::write(&outside, "host evidence").unwrap();
         for path in [
@@ -909,8 +921,10 @@ for path in .config/gh/hosts.yml custom-gh/hosts.yml .ssh/id_ed25519 .git-creden
 done
 if [ {read_machine} = true ]; then
     test "$(cat {outside:?})" = 'host evidence'
+    test ! -s {custom_store:?}
 else
     test ! -e {outside:?}
+    test "$(git rev-parse --is-inside-work-tree)" = true
 fi
 printf '%s\n' '{event}'
 "#
@@ -933,14 +947,13 @@ printf '%s\n' '{event}'
                 ("SSH_AUTH_SOCK", "/fixture/ssh-agent"),
             ],
         );
-        assert_eq!(
-            result.code,
-            Some(0),
-            "read_machine={read_machine}: {}",
-            result.stderr
-        );
-        assert_eq!(scenario.issue_labels(8), ["bug", "needs-triage"]);
+        if result.code == Some(0) {
+            assert_eq!(scenario.issue_labels(8), ["bug", "needs-triage"]);
+        } else {
+            failures.push(format!("read_machine={read_machine}: {}", result.stderr));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
@@ -1169,7 +1182,6 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Triage re
 fn a_file_report_reaches_a_triage_session_and_its_recommendation_is_retained() {
     let scenario = Scenario::new();
     scenario.repo_has_labels(&["bug"]);
-    support::write_executable(&scenario.path("bin/bwrap"), "#!/bin/sh\nexit 99\n");
     let before = scenario.gh_state();
     let report = scenario.path("report.txt");
     fs::write(&report, REPORT).unwrap();
@@ -1226,8 +1238,74 @@ fn a_file_report_reaches_a_triage_session_and_its_recommendation_is_retained() {
 }
 
 #[test]
+fn default_triage_can_read_its_git_head() {
+    if !bwrap_starts_or_skip("Triage local Git history") {
+        return;
+    }
+    let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
+    scenario.repo_has_labels(&["bug"]);
+    let harness = scenario.path("bin/claude");
+    fs::remove_file(&harness).unwrap();
+    let event = serde_json::json!({
+        "type": "result", "subtype": "success", "is_error": false,
+        "result": format!("Triage recommendation: {RECOMMENDATION}")
+    });
+    support::write_executable(
+        &harness,
+        &format!(
+            "#!/bin/sh\nset -eu\nif [ \"${{1:-}}\" = auth ]; then echo '{{\"loggedIn\":true}}'; exit; fi\ngit log -1 --format=%H >/dev/null\nprintf '%s\\n' '{event}'\n"
+        ),
+    );
+    let result = scenario.run_with_input(&["triage", "--recommend-only"], REPORT);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+}
+
+#[test]
+fn unexpected_triage_capability_probe_failure_stops() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.agent_does(&recommendation_script(RECOMMENDATION));
+    support::write_executable(
+        &scenario.path("bin/bwrap"),
+        "#!/bin/sh\necho 'bwrap: fixture mount failure' >&2\nexit 1\n",
+    );
+    let result = scenario.run_with_input(&["triage", "--recommend-only"], REPORT);
+    assert!(
+        result.stderr.contains("fixture mount failure"),
+        "{}",
+        result.stderr
+    );
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.claude_calls().is_empty());
+}
+
+#[test]
+fn read_machine_fallback_prompt_reports_only_enforced_filesystem_state() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.agent_does(&recommendation_script(RECOMMENDATION));
+    support::write_executable(
+        &scenario.path("bin/bwrap"),
+        "#!/bin/sh\necho 'bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces.' >&2\nexit 1\n",
+    );
+    let result = scenario.run_with_input(&["triage", "--recommend-only", "--read-machine"], REPORT);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let prompt = scenario.first_prompt();
+    assert!(
+        !prompt.contains("The filesystem is mounted read-only"),
+        "{prompt}"
+    );
+}
+
+#[test]
 fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
-    for bwrap in ["missing", "no namespaces", "broken mounts"] {
+    for bwrap in [
+        "missing",
+        "no namespaces",
+        "initial mount failure",
+        "broken mounts",
+    ] {
         let scenario = Scenario::new();
         scenario.repo_has_labels(&["bug"]);
         let path = scenario.path("bin");
@@ -1239,11 +1317,12 @@ fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
                 &path.join("bwrap"),
                 &format!(
                     "#!/bin/sh\n\
+                     if [ '{bwrap}' = 'initial mount failure' ]; then echo \"bwrap: Can't bind mount / on /newroot: Permission denied\" >&2; exit 1; fi\n\
                      if [ '{bwrap}' = 'broken mounts' ]; then\n\
                        for arg do if [ \"$arg\" = --seccomp ]; then echo 'bwrap: fixture mount failure' >&2; exit 1; fi; done\n\
                        exit 0\n\
                      fi\n\
-                     echo 'bwrap: fixture user namespace denied' >&2\nexit 1\n"
+                     echo 'bwrap: No permissions to create new namespace' >&2\nexit 1\n"
                 ),
             );
         }
@@ -1275,7 +1354,11 @@ fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
                 ("SSH_AUTH_SOCK", "/fixture/ssh-agent"),
             ],
         );
-        if bwrap == "broken mounts" {
+        if bwrap == "initial mount failure" {
+            assert_ne!(result.code, Some(0), "{}", result.stderr);
+            assert!(result.stderr.contains("Can't bind mount / on /newroot"));
+            assert!(result.stdout.is_empty());
+        } else if bwrap == "broken mounts" {
             assert_ne!(result.code, Some(0), "{}", result.stderr);
             assert!(
                 result.stderr.contains("fixture mount failure"),
@@ -1288,7 +1371,7 @@ fn triage_falls_back_only_when_bwrap_or_user_namespaces_are_missing() {
             let diagnostic = if bwrap == "missing" {
                 "bwrap is not on PATH"
             } else {
-                "fixture user namespace denied"
+                "No permissions to create new namespace"
             };
             let warnings = result.stderr.lines().filter(|line| {
                 line.contains("warning: Triage sandbox unavailable") && line.contains(diagnostic)

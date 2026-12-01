@@ -11,7 +11,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 
-use super::{Binds, Environment, Launch, find_bwrap, node_into, resolve_binary, system_binds};
+use super::{
+    Binds, Environment, Launch, codex_release, find_bwrap, node_into, package_root, resolve_binary,
+    system_binds,
+};
+use crate::git::Git;
 use crate::harness::Harness;
 
 /// A missing capability permits the documented fallback. Once the capability
@@ -40,6 +44,13 @@ pub(crate) fn available() -> Result<Option<PathBuf>> {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    ensure!(
+        diagnostic.contains("Creating new namespace failed")
+            || diagnostic.contains("No permissions to create new namespace")
+            || diagnostic.contains("No permissions to creating new namespace"),
+        "Triage sandbox failed to start ({}): {diagnostic}",
+        probe.status,
+    );
     crate::progress::step(format_args!(
         "warning: Triage sandbox unavailable: Bubblewrap could not start with Linux user namespaces ({} {diagnostic}); running without filesystem isolation",
         probe.status
@@ -50,6 +61,7 @@ pub(crate) fn available() -> Result<Option<PathBuf>> {
 /// Copy the ordinary login and keep the network, but enforce the filesystem scope on
 /// every launch, a Resume included. Trial sandbox opt-outs do not apply.
 pub(crate) fn prepare(
+    launch: &Git,
     worktree: &Path,
     harness: Harness,
     bwrap: &Path,
@@ -58,7 +70,20 @@ pub(crate) fn prepare(
     let program = resolve_binary(harness.name())?;
     let user_home = crate::config::home()
         .context("Triage sandbox failed to prepare its writable Harness home")?;
-    prepare_around(worktree, harness, bwrap, program, &user_home, read_machine)
+    let credential_stores = if read_machine {
+        configured_git_stores(launch, &user_home)?
+    } else {
+        Vec::new()
+    };
+    prepare_around(
+        worktree,
+        harness,
+        bwrap,
+        program,
+        &user_home,
+        read_machine,
+        credential_stores,
+    )
 }
 
 /// [`prepare`] once its host lookups are made: `bwrap`, the Harness's
@@ -70,6 +95,7 @@ fn prepare_around(
     program: PathBuf,
     user_home: &Path,
     read_machine: bool,
+    credential_stores: Vec<PathBuf>,
 ) -> Result<Launch> {
     let worktree = worktree.canonicalize()?;
     let mut binds = Binds::default();
@@ -95,6 +121,9 @@ fn prepare_around(
         fs::create_dir(&tmp)?;
         tmp
     };
+    if !read_machine {
+        bind_git_history(&worktree, &tmp, &mut binds)?;
+    }
     let mut argv = Vec::new();
     binds.argv(&mut argv);
     argv.extend(
@@ -117,7 +146,7 @@ fn prepare_around(
     );
     // Apply masks after all other mounts so a wider bind cannot uncover them.
     if read_machine {
-        mask_host_credentials(&mut argv, user_home, &tmp)?;
+        mask_host_credentials(&mut argv, user_home, &tmp, credential_stores)?;
     }
     let github_config = tmp.join("github-config");
     fs::create_dir(&github_config)?;
@@ -181,18 +210,64 @@ fn bind_harness(
     environment: &mut Environment,
 ) -> Result<()> {
     // npm installs the entry point alongside its package and native helpers.
-    let package = program.ancestors().skip(1).find(|parent| {
-        parent.join("package.json").is_file()
-            && parent
-                .components()
-                .any(|part| part.as_os_str() == "node_modules")
+    let package = package_root(program).filter(|parent| {
+        parent
+            .components()
+            .any(|part| part.as_os_str() == "node_modules")
     });
-    let release = program.parent().filter(|parent| {
-        harness == Harness::Codex && parent.join("codex-code-mode-host").is_file()
-    });
+    let release = codex_release(program).filter(|_| harness == Harness::Codex);
     let install = package.or(release).unwrap_or(program);
     binds.read_only(install, install);
     node_into(program, binds, environment)
+}
+
+/// A linked worktree's .git points outside its checkout. Expose the worktree's
+/// index, refs and objects for read-only Git commands without its host config.
+fn bind_git_history(worktree: &Path, tmp: &Path, binds: &mut Binds) -> Result<()> {
+    let git = Git::new(worktree);
+    let checkout = git.checkout_location()?;
+    for (directory, entries) in [
+        (
+            &checkout.admin,
+            &["HEAD", "commondir", "gitdir", "index"][..],
+        ),
+        (
+            &checkout.common,
+            &["objects", "refs", "packed-refs", "reftable", "shallow"][..],
+        ),
+    ] {
+        for entry in entries {
+            let path = directory.join(entry);
+            binds.read_only(&path, &path);
+        }
+    }
+
+    let config = tmp.join("git-config");
+    let object_format = git.run(&["rev-parse", "--show-object-format"])?;
+    let ref_format = git.run(&["rev-parse", "--show-ref-format"])?;
+    let mut contents = String::from("[core]\n\trepositoryformatversion = 1\n[extensions]\n");
+    if object_format == "sha256" {
+        contents.push_str("\tobjectFormat = sha256\n");
+    }
+    if ref_format == "reftable" {
+        contents.push_str("\trefStorage = reftable\n");
+    }
+    fs::write(&config, contents)?;
+    if let Some(repo) = git
+        .run_optional(&["config", "--local", "--get", "remote.origin.url"])?
+        .as_deref()
+        .and_then(crate::issue::Repo::of_origin)
+    {
+        git.run(&[
+            "config",
+            "--file",
+            config.to_str().context("Git config path is not UTF-8")?,
+            "remote.origin.url",
+            &format!("https://github.com/{}.git", repo.slug()),
+        ])?;
+    }
+    binds.read_only(&config, &checkout.common.join("config"));
+    Ok(())
 }
 
 fn read_only_tmpfs(argv: &mut Vec<OsString>, path: &Path) {
@@ -204,15 +279,57 @@ fn read_only_tmpfs(argv: &mut Vec<OsString>, path: &Path) {
     ]);
 }
 
-fn mask_host_credentials(argv: &mut Vec<OsString>, home: &Path, tmp: &Path) -> Result<()> {
+/// Inspect helper configuration as data. No credential helper is started.
+fn configured_git_stores(git: &Git, home: &Path) -> Result<Vec<PathBuf>> {
+    let helpers = git
+        .run_optional(&[
+            "config",
+            "--null",
+            "--get-regexp",
+            r"^credential(\..*)?\.helper$",
+        ])?
+        .unwrap_or_default();
+    Ok(helpers
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .filter_map(|(_, helper)| shlex::split(helper))
+        .filter_map(|words| {
+            let (program, args) = words.split_first()?;
+            if program != "store" && Path::new(program).file_name()? != "git-credential-store" {
+                return None;
+            }
+            let mut args = args.iter();
+            while let Some(arg) = args.next() {
+                let path = if arg == "--file" {
+                    args.next()?.as_str()
+                } else if let Some(path) = arg.strip_prefix("--file=") {
+                    path
+                } else {
+                    continue;
+                };
+                return Some(
+                    crate::config::expand_home(path, home).unwrap_or_else(|| git.dir().join(path)),
+                );
+            }
+            None
+        })
+        .collect())
+}
+
+fn mask_host_credentials(
+    argv: &mut Vec<OsString>,
+    home: &Path,
+    tmp: &Path,
+    mut paths: Vec<PathBuf>,
+) -> Result<()> {
     let default_config = home.join(".config");
     let xdg_config = from_environment("XDG_CONFIG_HOME", default_config.clone());
-    let mut paths = vec![
+    paths.extend([
         home.join(".ssh"),
         home.join(".git-credentials"),
         crate::resend_key::path_in(home),
         from_environment("GH_CONFIG_DIR", xdg_config.join("gh")),
-    ];
+    ]);
     for config in [default_config, xdg_config] {
         paths.extend([config.join("gh"), config.join("git/credentials")]);
     }
@@ -557,6 +674,7 @@ exit 0
             "/bin/sh".into(),
             &user_home,
             true,
+            Vec::new(),
         )
         .unwrap();
     }
@@ -624,6 +742,7 @@ exit 0
             "/bin/sh".into(),
             &user_home,
             true,
+            Vec::new(),
         )
         .unwrap();
         let script = r#"set -e
@@ -683,6 +802,7 @@ echo cached > "$HOME/.cargo/registry/cache"
             "/bin/sh".into(),
             &user_home,
             true,
+            Vec::new(),
         )
         .unwrap();
         let script = format!(

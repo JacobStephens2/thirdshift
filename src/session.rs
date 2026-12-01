@@ -1173,6 +1173,7 @@ impl Outside for OnMachine {
             }
             command.env("GIT_CONFIG_GLOBAL", "/dev/null");
             command.env("GIT_CONFIG_NOSYSTEM", "1");
+            command.env("GIT_OPTIONAL_LOCKS", "0");
         }
         // The sandbox supplies a read-only empty config. Other launches hold
         // a fresh empty directory until the process and descendants finish.

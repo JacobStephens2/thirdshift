@@ -987,7 +987,7 @@ test -f {root}/{COPY_REPLACED}
                 fs::create_dir(&tools).unwrap();
                 write_executable(
                     &tools.join("bwrap"),
-                    "#!/bin/sh\necho 'bwrap: fixture user namespace denied' >&2\nexit 1\n",
+                    "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n",
                 );
                 tools
             });
