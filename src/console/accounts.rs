@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -42,6 +42,7 @@ pub(super) enum EventKind {
     BlockedAddress,
     ThemeChanged,
     ThemeSaved,
+    ThemeFallback,
     SectionsChanged,
     ApiCall,
     ConfigChanged,
@@ -60,6 +61,7 @@ impl std::fmt::Display for EventKind {
             Self::BlockedAddress => "blocked-address",
             Self::ThemeChanged => "theme-changed",
             Self::ThemeSaved => "theme-saved",
+            Self::ThemeFallback => "theme-fallback",
             Self::SectionsChanged => "sections-changed",
             Self::ApiCall => "api-call",
             Self::ConfigChanged => "config-changed",
@@ -80,6 +82,8 @@ pub(super) struct Event {
     pub outcome: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<ConfigChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -90,7 +94,22 @@ pub(super) struct ConfigChange {
 }
 
 impl Event {
+    fn new(time: i64, email: &str, event: EventKind) -> Self {
+        Self {
+            time,
+            email: email.into(),
+            event,
+            endpoint: None,
+            outcome: None,
+            change: None,
+            message: None,
+        }
+    }
+
     pub fn summary(&self) -> String {
+        if let Some(message) = &self.message {
+            return format!("{} {message}", self.event);
+        }
         if let Some(change) = &self.change {
             return format!(
                 "{} {}: {} → {}",
@@ -102,6 +121,26 @@ impl Event {
             _ => self.event.to_string(),
         }
     }
+}
+
+pub(super) fn record_theme_fallback(root: &Path, message: &str) -> Result<()> {
+    let mut event = Event::new(
+        chrono::Utc::now().timestamp(),
+        "Console",
+        EventKind::ThemeFallback,
+    );
+    event.message = Some(message.into());
+    append_event(root, &event)
+}
+
+fn append_event(root: &Path, event: &Event) -> Result<()> {
+    // Config loads can report a fallback while an action holds the account
+    // lock. Serialize all log appends independently of that lock.
+    let mut file = private_file(&root.join("console.log"))?;
+    file.lock()?;
+    serde_json::to_writer(&mut file, event)?;
+    file.write_all(b"\n")?;
+    Ok(())
 }
 
 pub(super) enum SignIn {
@@ -268,11 +307,14 @@ impl Accounts {
     }
 
     pub fn events(&self) -> Result<Vec<Event>> {
-        let text = match fs::read_to_string(self.root.join("console.log")) {
-            Ok(text) => text,
+        let mut file = match File::open(self.root.join("console.log")) {
+            Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error.into()),
         };
+        file.lock_shared()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
         text.lines()
             .map(|line| serde_json::from_str(line).context("invalid Console log event"))
             .collect()
@@ -287,25 +329,14 @@ impl Accounts {
     }
 
     pub(super) fn record(&self, email: &str, event: EventKind) -> Result<()> {
-        self.append(&Event {
-            time: self.now,
-            email: email.into(),
-            event,
-            endpoint: None,
-            outcome: None,
-            change: None,
-        })
+        append_event(&self.root, &Event::new(self.now, email, event))
     }
 
     pub(super) fn record_api(&self, actor: &str, endpoint: String, outcome: u16) -> Result<()> {
-        self.append(&Event {
-            time: self.now,
-            email: actor.into(),
-            event: EventKind::ApiCall,
-            endpoint: Some(endpoint),
-            outcome: Some(outcome),
-            change: None,
-        })
+        let mut event = Event::new(self.now, actor, EventKind::ApiCall);
+        event.endpoint = Some(endpoint);
+        event.outcome = Some(outcome);
+        append_event(&self.root, &event)
     }
 
     pub(super) fn record_config(
@@ -315,25 +346,13 @@ impl Accounts {
         old: serde_json::Value,
         new: serde_json::Value,
     ) -> Result<()> {
-        self.append(&Event {
-            time: self.now,
-            email: actor.into(),
-            event: EventKind::ConfigChanged,
-            endpoint: None,
-            outcome: None,
-            change: Some(ConfigChange {
-                key: key.into(),
-                old,
-                new,
-            }),
-        })
-    }
-
-    fn append(&self, event: &Event) -> Result<()> {
-        let mut file = private_file(&self.root.join("console.log"))?;
-        serde_json::to_writer(&mut file, event)?;
-        file.write_all(b"\n")?;
-        Ok(())
+        let mut event = Event::new(self.now, actor, EventKind::ConfigChanged);
+        event.change = Some(ConfigChange {
+            key: key.into(),
+            old,
+            new,
+        });
+        append_event(&self.root, &event)
     }
 }
 

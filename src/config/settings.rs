@@ -312,7 +312,11 @@ pub fn write(key: &str, input: &str) -> Result<Change> {
     super::console::fleet::migrate_document(&mut document, &config.console.fleet);
     put(&mut document, key, next.to_string().parse()?)?;
     let rendered = document.to_string();
-    UserConfig::parse(&rendered, &path, &home)?;
+    let updated = UserConfig::parse(&rendered, &path, &home)?;
+    if key == "console.theme" {
+        super::console::validate_theme(&updated.console.theme)
+            .with_context(|| format!("invalid [console] in the User config {}", path.display()))?;
+    }
     let changed = text.parse::<toml::Table>()? != rendered.parse::<toml::Table>()?;
     if changed {
         if path.exists() {

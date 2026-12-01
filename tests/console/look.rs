@@ -8,6 +8,153 @@ fn cli(home: &Path, arguments: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+const ETA: &str = r##"{"name":"eta","base":"press-dark","tokens":{"bg":"#123456"}}"##;
+const INVALID_ETA: &str = r#"{"name":"eta","tokens":{"body-size":"huge"}}"#;
+const MISSING_REASON: &str = "No such file or directory";
+const INVALID_REASON: &str = "invalid Theme token body-size";
+
+fn select_eta(home: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let config = home.join(".thirdshift/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "[console]\nport = 0\n").unwrap();
+    let source = home.join("eta.json");
+    fs::write(&source, ETA).unwrap();
+    for args in [
+        &["console", "theme", "import", source.to_str().unwrap()][..],
+        &["console", "theme", "eta"],
+    ] {
+        let output = cli(home, args);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    (config, home.join(".thirdshift/console/themes/eta.json"))
+}
+
+#[test]
+fn unavailable_selected_theme_does_not_block_cli_or_recovery() {
+    for (document, reason) in [(None, MISSING_REASON), (Some(INVALID_ETA), INVALID_REASON)] {
+        let home = tempfile::tempdir().unwrap();
+        let (config, theme) = select_eta(home.path());
+        let original = fs::read_to_string(&config).unwrap();
+        if let Some(document) = document {
+            fs::write(&theme, document).unwrap();
+        } else {
+            fs::remove_file(&theme).unwrap();
+        }
+        for args in [&["status"][..], &["console", "sections", "--json"]] {
+            let output = cli(home.path(), args);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success(), "{args:?}: {stderr}");
+            let warnings: Vec<_> = stderr.lines().filter(|line| line.contains("eta")).collect();
+            assert_eq!(warnings.len(), 1, "{stderr}");
+            assert!(warnings[0].contains(reason), "{stderr}");
+            if args[0] == "console" {
+                let settings: Value = serde_json::from_slice(&output.stdout).unwrap();
+                assert_eq!(settings["theme"], "focus-auto");
+            }
+        }
+        for name in ["eta", "does-not-exist"] {
+            let output = cli(home.path(), &["console", "theme", name]);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success());
+            assert!(
+                stderr.contains(&format!("unknown or invalid Console Theme {name}:")),
+                "{stderr}"
+            );
+        }
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        let output = cli(home.path(), &["console", "theme", "focus-auto"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            fs::read_to_string(&config).unwrap(),
+            original.replace("eta", "focus-auto")
+        );
+    }
+}
+
+#[test]
+fn unavailable_selected_theme_falls_back_on_a_running_console() {
+    let home = tempfile::tempdir().unwrap();
+    let (config, theme) = select_eta(home.path());
+    let original = fs::read_to_string(&config).unwrap();
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let assert_theme = |expected| {
+        let response = console.get("/");
+        assert_eq!(response.status(), 200);
+        assert!(
+            response
+                .text()
+                .unwrap()
+                .contains(&format!("data-theme=\"{expected}\""))
+        );
+        for path in ["/look", "/api/v1/look"] {
+            let response = console.get(path);
+            assert_eq!(response.status(), 200, "{path}");
+            let look: Value = response.json().unwrap();
+            assert_eq!(look["theme"], expected, "{path}");
+        }
+        let css = console.get("/assets/user-themes.css");
+        assert_eq!(css.status(), 200);
+        assert_eq!(
+            css.text().unwrap().contains("data-theme=\"eta\""),
+            expected == "eta"
+        );
+    };
+    assert_theme("eta");
+    for (document, reason, expected_warnings) in [
+        (None, MISSING_REASON, 1),
+        (Some(INVALID_ETA), INVALID_REASON, 2),
+    ] {
+        if let Some(document) = document {
+            fs::write(&theme, document).unwrap();
+        } else {
+            fs::remove_file(&theme).unwrap();
+        }
+        for _ in 0..3 {
+            assert_theme("focus-auto");
+        }
+        let look: Value = console.get("/look").json().unwrap();
+        let client = reqwest::blocking::Client::new();
+        for path in ["/theme", "/api/v1/theme"] {
+            for name in ["eta", "does-not-exist"] {
+                let response = client
+                    .post(format!("{}{path}", console.address))
+                    .header("x-csrf-token", look["csrf"].as_str().unwrap())
+                    .form(&[("theme", name)])
+                    .send()
+                    .unwrap();
+                assert!(response.status().is_client_error(), "{path}");
+                let body = response.text().unwrap();
+                assert!(
+                    body.contains(&format!("unknown or invalid Console Theme {name}:")),
+                    "{path}: {body}"
+                );
+            }
+        }
+        let events: Vec<Value> = console.get("/api/v1/console-log").json().unwrap();
+        let fallbacks: Vec<_> = events
+            .iter()
+            .filter(|event| event["event"] == "theme-fallback")
+            .collect();
+        assert_eq!(fallbacks.len(), expected_warnings);
+        let message = fallbacks.last().unwrap()["message"].as_str().unwrap();
+        assert!(
+            message.contains("eta") && message.contains(reason),
+            "{message}"
+        );
+        assert_eq!(fs::read_to_string(&config).unwrap(), original);
+        fs::write(&theme, ETA).unwrap();
+        assert_theme("eta");
+    }
+}
+
 #[test]
 fn custom_theme_cli_round_trip_defaults_validation_and_log() {
     let home = tempfile::tempdir().unwrap();
