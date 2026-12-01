@@ -958,6 +958,7 @@ const PAGES: &[PageRoute] = &[
         cli: &[
             "thirdshift status --local",
             "thirdshift status --local --json",
+            "thirdshift status --local --group <group> --json",
         ],
         method: Method::GET,
         view: View::Inbox,
@@ -1447,6 +1448,18 @@ impl InboxPage<'_> {
     fn slug(&self, group: &str) -> String {
         slug(group)
     }
+
+    fn group_command(&self, group: &str) -> Option<String> {
+        let mut command = format!("thirdshift status --group {}", slug(group));
+        if self.machine == self.page.hostname {
+            command.push_str(" --local");
+        } else if !self.machine.is_empty() {
+            command.push_str(" --machine ");
+            command.push_str(&shlex::try_quote(&self.machine).ok()?);
+        }
+        Some(command)
+    }
+
     fn folder_url(&self, group: &str) -> String {
         let mut url = reqwest::Url::parse("http://localhost/").expect("fixed URL");
         let mut query = url.query_pairs_mut();
@@ -1620,13 +1633,17 @@ fn age(at: &chrono::DateTime<chrono::Utc>) -> String {
     format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
-fn query_value(query: &Option<String>, key: &str) -> String {
-    let url = reqwest::Url::parse(&format!(
+fn query_url(query: &Option<String>) -> reqwest::Url {
+    reqwest::Url::parse(&format!(
         "http://localhost/?{}",
         query.as_deref().unwrap_or_default()
     ))
-    .expect("fixed URL");
-    url.query_pairs()
+    .expect("fixed URL")
+}
+
+fn query_value(query: &Option<String>, key: &str) -> String {
+    query_url(query)
+        .query_pairs()
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.into_owned())
         .unwrap_or_default()
@@ -1692,12 +1709,23 @@ async fn render_page(
 ) -> Response {
     // The shared observations and templates stay blocking, off the async executor.
     api::read(format, move || {
+        let mut groups = status::GroupFilter::default();
+        if format == api::Format::Json && archive_page.is_none() {
+            for (_, value) in query_url(&query)
+                .query_pairs()
+                .filter(|(name, _)| name == "group")
+            {
+                if let Err(error) = groups.add(&value) {
+                    return Ok(api::error(StatusCode::BAD_REQUEST, error));
+                }
+            }
+        }
         let config = UserConfig::load()?;
         let read = status::Read::capture(&config, false)?;
         let chosen = metrics::chosen(&config, &query)?;
         if format == api::Format::Json {
             let all = archive_page.is_some() || query_value(&query, "all") == "true";
-            return Ok(axum::Json(read.json(&config, all)?).into_response());
+            return Ok(axum::Json(read.json_with_groups(&config, all, &groups)?).into_response());
         }
         let outcome = query_value(&query, "outcome");
         let repository = query_value(&query, "repository");

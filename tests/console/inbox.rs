@@ -3,6 +3,64 @@ use serde_json::Value;
 use std::path::Path;
 use std::{fs, process::Command};
 
+#[test]
+fn status_api_filters_the_same_inbox_groups_as_the_cli() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    for (number, days) in [(1, 0), (2, 2), (3, 40)] {
+        record(home.path(), number, Some("merged"), days);
+    }
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let path = "/api/v1/status?all=true&group=resolved&group=done&group=done";
+    let actual = super::api::json(console.get(path));
+    assert_eq!(actual["version"], 2);
+    let groups: Vec<_> = actual["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups, ["done", "resolved"], "{actual}");
+    let expected = super::api::cli(
+        home.path(),
+        &[
+            "status", "--local", "--all", "--json", "--group", "resolved", "--group", "done",
+        ],
+    );
+    super::api::assert_status_facts_equal(actual, expected);
+
+    for query in ["group=", "group=done&group=history"] {
+        let invalid = console.get(&format!("/api/v1/status?{query}"));
+        assert_eq!(invalid.status(), 400);
+        assert!(
+            invalid.json::<Value>().unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("unknown Inbox group")
+        );
+    }
+
+    let openapi = super::api::json(console.get("/api/v1/openapi.json"));
+    let group = openapi["paths"]["/api/v1/status"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["name"] == "group" && parameter["in"] == "query")
+        .unwrap();
+    assert_eq!(group["schema"]["type"], "array");
+    assert_eq!(
+        group["schema"]["items"]["enum"],
+        serde_json::json!([
+            "needs-you",
+            "ready-for-review",
+            "landing",
+            "working",
+            "done",
+            "resolved"
+        ])
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn inbox_keeps_distinct_non_utf8_records_selectable() {

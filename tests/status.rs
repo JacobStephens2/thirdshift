@@ -579,6 +579,53 @@ fn inbox_groups_ended_commands_and_adds_only_old_history_with_all() {
     );
 }
 
+#[test]
+fn status_group_filters_text_and_versioned_json() {
+    let scenario = Scenario::new();
+    let now = chrono::Local::now();
+    for (number, minutes, outcome) in [(7, 1, "failed"), (8, 2, "failed"), (9, 3, "merged")] {
+        let time = (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+        write_record(&scenario, number, &time, Some(&time));
+        change_record(&scenario, number, |record| {
+            record["outcome"] = outcome.into()
+        });
+    }
+
+    let filtered = scenario.run(&["status", "--group", "needs-you"]);
+    assert_eq!(filtered.code, Some(0), "{}", filtered.stderr);
+    let full = scenario.run(&["status"]);
+    let needs_you = full.stdout.split_once("Done:\n").unwrap().0;
+    assert!(needs_you.contains("acme/widgets#7"));
+    assert!(needs_you.contains("acme/widgets#8"));
+    assert_eq!(filtered.stdout, needs_you);
+
+    let full = scenario.run(&["status", "--local", "--json"]);
+    assert_eq!(full.code, Some(0), "{}", full.stderr);
+    let full: Value = serde_json::from_str(&full.stdout).unwrap();
+    let filtered = scenario.run(&[
+        "status",
+        "--group",
+        "landing",
+        "--local",
+        "--group",
+        "needs-you",
+        "--json",
+    ]);
+    assert_eq!(filtered.code, Some(0), "{}", filtered.stderr);
+    let filtered: Value = serde_json::from_str(&filtered.stdout).unwrap();
+    assert_eq!(filtered["version"], full["version"]);
+    assert_eq!(
+        filtered["commands"].as_array().unwrap().as_slice(),
+        &full["commands"].as_array().unwrap()[..2]
+    );
+
+    for group in ["history", "needs you", "unknown"] {
+        let invalid = scenario.run(&["status", "--group", group]);
+        assert_eq!(invalid.code, Some(2), "{}", invalid.stderr);
+        assert!(invalid.stderr.contains(group), "{}", invalid.stderr);
+    }
+}
+
 /// Carriage return and erase-to-end, applied the way a terminal applies them
 /// to one printed line. A later title must not remove the validated URL.
 fn visible_status_line(raw: &str) -> String {
@@ -1038,6 +1085,15 @@ fn inbox_puts_live_problems_first_and_points_to_silent_landing_without_duplicati
     }
     let output = scenario.run(&["status", "--json"]);
     let text = scenario.run(&["status"]);
+    let landing = scenario.run(&["status", "--group", "landing"]);
+    let selected = scenario.run(&[
+        "status",
+        "--group",
+        "needs-you",
+        "--group",
+        "landing",
+        "--json",
+    ]);
     let reads_while_live = graphql_calls(&scenario);
     fs::write(scenario.path("release"), "").unwrap();
     held.finish();
@@ -1067,6 +1123,27 @@ fn inbox_puts_live_problems_first_and_points_to_silent_landing_without_duplicati
         ]
     );
     assert_eq!(commands[0]["landing"], true);
+    assert_eq!(landing.code, Some(0), "{}", landing.stderr);
+    assert!(landing.stdout.contains("Landing:\n"), "{}", landing.stdout);
+    assert!(
+        !landing.stdout.contains("Needs you:\n"),
+        "{}",
+        landing.stdout
+    );
+    assert!(
+        landing
+            .stdout
+            .contains("acme/widgets#7 · Silent · see Needs you"),
+        "{}",
+        landing.stdout
+    );
+    assert_eq!(selected.code, Some(0), "{}", selected.stderr);
+    let selected: Value = serde_json::from_str(&selected.stdout).unwrap();
+    assert_eq!(selected["version"], status["version"]);
+    assert_eq!(
+        selected["commands"].as_array().unwrap().as_slice(),
+        &commands[..5]
+    );
     assert_eq!(
         commands
             .iter()

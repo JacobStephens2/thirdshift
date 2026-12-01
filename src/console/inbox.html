@@ -78,7 +78,11 @@
     {% match inbox.plan_usage_banner %}{% when Some with (banner) %}<p class="plan-usage-exhausted" role="status">{{ banner|readable }}</p>{% when None %}{% endmatch %}
     {% for section in sections %}
     <details id="group-{{ loop.index }}" class="group" data-group="{{ section.group }}" aria-label="{{ section.title }}"{% if self.folded_in_overview(section.group) %} data-overview-folded{% endif %}{% if !self.shown(section.group) %} hidden{% endif %}{% if self.opens(section.group) %} open{% endif %}>
-      <summary><h3>{{ section.title }} <span class="count">{{ section.rows.len() }}</span></h3></summary>
+      <summary><h3>{{ section.title }} <span class="count">{{ section.rows.len() }}</span></h3>
+        {% if let Some(command) = self.group_command(section.group) %}
+        <span class="group-copy"><button type="button" id="group-{{ loop.index }}-copy" data-copy-group-command="{{ command }}" aria-label="Copy CLI command for {{ section.title }}">Copy CLI command</button><span data-copy-status role="status"></span></span>
+        {% endif %}
+      </summary>
       {% if section.is_ready_for_review() %}
       <form method="get" class="ready-review-filter" data-inbox-filter>
         <label>Show <select id="ready-review-show" name="{{ ReadyReview::FILTER_PARAM }}">
