@@ -284,6 +284,10 @@ body:is(.mailbox, .archive-page).peek-open { max-width: 1600px; grid-template-co
 #inbox > .group[open] > summary { border-bottom: 1px solid var(--rule); }
 #inbox > .group > summary h3 { display: inline; margin: 0; font-size: inherit; }
 #inbox > .group > summary .count { margin-left: 8px; color: var(--dim); }
+#inbox > .group > summary:has(.group-copy) { min-height: 24px; align-content: center; }
+.group-copy { float: inline-end; display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 8px; font-size: 12px; }
+.group-copy button { padding: 2px 6px; }
+.group-copy [data-copy-status]:empty { display: none; }
 #inbox > .group > .empty, #inbox > .group > p { margin: 0; padding: 10px; }
 #inbox > .group > .section-help { color: var(--dim); font-size: 13px; border-bottom: 1px solid var(--rule); }
 .ready-review-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px; border-bottom: 1px solid var(--rule); }

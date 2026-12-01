@@ -208,7 +208,7 @@ usage: thirdshift <Issue URL>                         Run the factory on the iss
        thirdshift experiment [<candidate> | --candidate-runner <name-or-file.toml>] [--baseline-runner <name-or-file.toml>] [options]  Compare Arms; Custom runners require --suite on process suites; --no-wait skips the host wait; --release uses the last tag
        thirdshift experiments [<id>] [--json]        List Experiments or show one; --name renames, --record-difficulty records A/A Difficulty, --leak decides Session evidence hits, --pair reads a pair blind and records your calls
        thirdshift recheck <id> <trial>|--pending|--batch ...  Review or record Score rechecks; see the manual
-       thirdshift status [--all] [--json] [--machine <name> | --local]  List Fleet or local Commands and named Experiment waits, also shown in the Console
+       thirdshift status [--all] [--group <group>]... [--json] [--machine <name> | --local]  List Fleet or local Commands and named Experiment waits, also shown in the Console
        thirdshift cronjobs [--fleet] [--json] | launch-directories [--json]  List schedules or Launch directories
        thirdshift resources [--json] | plan-usage [[--fleet | --machine <name> | --local] [--json] | --clear [<harness>] [--json] | --push [<destination>]]  Show host limits, or subscription Plan usage across the Fleet; --clear forgets this machine's cooldowns, --push reports them
        thirdshift start <owner/repo> <issue> [options] [--machine <name>]  Start detached work on a known repository
@@ -490,8 +490,9 @@ fn main() -> ExitCode {
             all,
             machine,
             local,
+            groups,
         }) => {
-            return match logs::status::show(json, all, machine.as_deref(), local) {
+            return match logs::status::show(json, all, machine.as_deref(), local, &groups) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => failure(&error),
             };

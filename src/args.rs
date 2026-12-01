@@ -139,6 +139,7 @@ pub enum Command {
         all: bool,
         machine: Option<String>,
         local: bool,
+        groups: crate::logs::status::GroupFilter,
     },
     Show {
         command: String,
@@ -972,14 +973,16 @@ pub fn parse(args: &[String]) -> Result<Command> {
             };
         }
         Some("status") => {
-            let usage = "usage: thirdshift status [--all] [--json] [--machine <name> | --local]";
+            let usage = "usage: thirdshift status [--all] [--group <group>]... [--json] [--machine <name> | --local]";
             let (mut json, mut all, mut machine, mut local) = (false, false, None, false);
+            let mut groups = crate::logs::status::GroupFilter::default();
             let mut words = args[1..].iter();
             while let Some(word) = words.next() {
                 match word.as_str() {
                     "--json" if !json => json = true,
                     "--all" if !all => all = true,
                     "--local" if !local && machine.is_none() => local = true,
+                    "--group" => groups.add(words.next().context(usage)?)?,
                     "--machine" if machine.is_none() && !local => {
                         let name = words
                             .next()
@@ -995,6 +998,7 @@ pub fn parse(args: &[String]) -> Result<Command> {
                 all,
                 machine,
                 local,
+                groups,
             });
         }
         Some("skill") => {
