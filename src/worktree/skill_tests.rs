@@ -10,7 +10,9 @@ const MISSING_COMMIT: &str = "1234567890123456789012345678901234567890";
 
 /// Run the calling test again in a child whose temp root holds only its
 /// fixtures, so allocation leftovers can be counted.
-fn ran_in_isolated_child(configure: impl FnOnce(&Path, &mut std::process::Command)) -> bool {
+pub(super) fn ran_in_isolated_child(
+    configure: impl FnOnce(&Path, &mut std::process::Command),
+) -> bool {
     if std::env::var_os(CHILD).is_some() {
         return false;
     }
@@ -31,6 +33,30 @@ fn ran_in_isolated_child(configure: impl FnOnce(&Path, &mut std::process::Comman
         String::from_utf8_lossy(&output.stderr)
     );
     true
+}
+
+pub(super) fn shim_git(root: &Path, command: &mut std::process::Command, script: &str) {
+    let real = std::process::Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real.status.success());
+    let real = std::str::from_utf8(&real.stdout).unwrap().trim();
+    let bin = root.join("bin");
+    fs::create_dir(&bin).unwrap();
+    crate::test_support::write_executable(
+        &bin.join("git"),
+        &format!(
+            "#!/bin/sh\nreal_git=$THIRDSHIFT_TEST_REAL_GIT\n{script}\nexec \"$real_git\" \"$@\"\n"
+        ),
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    command
+        .env("PATH", path)
+        .env("THIRDSHIFT_TEST_REAL_GIT", real);
 }
 
 fn allocations() -> Vec<String> {
@@ -72,29 +98,13 @@ fn a_failed_review_checkout_leaves_no_allocation_behind() {
 fn a_branch_occupied_after_review_preflight_keeps_the_occupier_and_no_allocation() {
     if ran_in_isolated_child(|root, command| {
         // Occupy the branch once, between preflight and Git's add.
-        let real = String::from_utf8(
-            std::process::Command::new("sh")
-                .args(["-c", "command -v git"])
-                .output()
-                .unwrap()
-                .stdout,
-        )
-        .unwrap();
-        let bin = root.join("bin");
-        fs::create_dir(&bin).unwrap();
-        crate::test_support::write_executable(
-            &bin.join("git"),
-            &format!(
-                "#!/bin/sh\nif [ \"$1 $2 $3\" = 'worktree add -b' ] && [ ! -e '{root}/occupier' ]; then\n  '{real}' worktree add -q -b \"$4\" '{root}/occupier' \"$6\" || exit 97\nfi\nexec '{real}' \"$@\"\n",
-                root = root.display(),
-                real = real.trim(),
-            ),
+        shim_git(
+            root,
+            command,
+            r#"if [ "$1 $2 $3" = 'worktree add -b' ] && [ ! -e "$TMPDIR/occupier" ]; then
+    "$real_git" worktree add -q -b "$4" "$TMPDIR/occupier" "$6" || exit 97
+fi"#,
         );
-        let path = std::env::join_paths(
-            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-        )
-        .unwrap();
-        command.env("PATH", path);
     }) {
         return;
     }
@@ -113,6 +123,64 @@ fn a_branch_occupied_after_review_preflight_keeps_the_occupier_and_no_allocation
         start
     );
     assert_eq!(local_head(&launch, "feature").unwrap(), Some(start));
+}
+
+#[test]
+fn review_advice_uses_the_registration_that_decided_admission() {
+    if ran_in_isolated_child(|root, command| {
+        shim_git(
+            root,
+            command,
+            r#"if [ "$1 $2 $3 $4" = 'worktree list --porcelain -z' ]; then
+    if [ ! -e "$TMPDIR/listed" ]; then
+        touch "$TMPDIR/listed" || exit 97
+    elif [ ! -e "$TMPDIR/occupier" ]; then
+        "$real_git" worktree add -q "$TMPDIR/occupier" feature || exit 97
+    fi
+fi"#,
+        );
+    }) {
+        return;
+    }
+    let (_temp, launch) = super::tests::launch_directory();
+    let start = launch.run(&["rev-parse", "HEAD"]).unwrap();
+    launch.run(&["branch", "feature", &start]).unwrap();
+    launch
+        .run(&[
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Captured pull request head",
+        ])
+        .unwrap();
+    let captured = launch.run(&["rev-parse", "HEAD"]).unwrap();
+    let occupier = std::env::temp_dir().join("occupier");
+
+    let first = SkillWorktree::pull_request_conflict(&launch, "feature", &captured)
+        .unwrap()
+        .expect("the unoccupied local branch differs from the captured head");
+    let advice = format!("{:#}", first.error);
+    assert!(
+        advice.contains("the local branch feature differs from origin/feature"),
+        "{advice}"
+    );
+    assert!(!advice.contains("Occupied checkout"), "{advice}");
+    assert!(!occupier.exists());
+
+    let second = SkillWorktree::pull_request_conflict(&launch, "feature", &captured)
+        .unwrap()
+        .expect("the branch now has an occupied checkout");
+    let advice = format!("{:#}", second.error);
+    assert!(
+        advice.contains(&format!("Occupied checkout {}", occupier.display())),
+        "{advice}"
+    );
+    assert_ne!(first.fingerprint, second.fingerprint);
+    assert!(SkillWorktree::on_pull_request(&launch, "feature", &captured).is_err());
+    assert_eq!(
+        Git::new(occupier).run(&["rev-parse", "HEAD"]).unwrap(),
+        start
+    );
 }
 
 #[test]

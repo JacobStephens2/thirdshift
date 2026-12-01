@@ -3,6 +3,7 @@
 use std::fs;
 use std::os::unix::fs::symlink;
 
+use super::skill_tests::{ran_in_isolated_child, shim_git};
 use super::*;
 
 #[test]
@@ -33,6 +34,83 @@ fn retained_pull_request_repairs_are_recovered_at_the_same_checkout() {
     git.run(&["push", "origin", "feature"]).unwrap();
     drop(recovered);
     assert!(!path.exists());
+}
+
+#[test]
+fn retained_review_refuses_to_clean_with_replaced_ownership_evidence() {
+    if ran_in_isolated_child(|root, command| {
+        shim_git(
+            root,
+            command,
+            r#"if [ -f "$TMPDIR/next-review-token" ]; then
+    if [ "$1 $2" = 'merge-base --is-ancestor' ]; then
+        "$real_git" "$@" || exit $?
+        touch "$TMPDIR/checked-descendant"
+        exit $?
+    fi
+    if [ "$1 $2 $3" = 'rev-parse --symbolic-full-name HEAD' ] &&
+        [ -f "$TMPDIR/checked-descendant" ]; then
+        # Admission verified the open evidence before this last checkout probe.
+        admin=$("$real_git" rev-parse --absolute-git-dir) || exit 97
+        mv "$TMPDIR/next-review-record" "$admin/thirdshift-review.json" &&
+            mv "$TMPDIR/next-review-token" .thirdshift-review-token || exit 97
+    fi
+fi"#,
+        );
+    }) {
+        return;
+    }
+    let (_temp, launch) = super::tests::launch_directory();
+    let start = launch.run(&["rev-parse", "HEAD"]).unwrap();
+    let owner = SkillWorktree::on_pull_request(&launch, "feature", &start).unwrap();
+    let path = owner.path().to_path_buf();
+    let git = Git::new(&path);
+    fs::write(path.join("fix.txt"), "preserved repair\n").unwrap();
+    git.run(&["add", "fix.txt"]).unwrap();
+    git.run(&["commit", "-m", "Retained repair"]).unwrap();
+    let repaired = owner.head().unwrap();
+    drop(owner);
+    let disposable = path.join("validation.log");
+    fs::write(&disposable, "validation output\n").unwrap();
+
+    let admin = PathBuf::from(git.run(&["rev-parse", "--absolute-git-dir"]).unwrap());
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&fs::read(admin.join("thirdshift-review.json")).unwrap()).unwrap();
+    let replacement = "replacement nonce";
+    record["nonce"] = replacement.into();
+    let temp = std::env::temp_dir();
+    fs::write(
+        temp.join("next-review-record"),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    fs::write(temp.join("next-review-token"), replacement).unwrap();
+
+    let recovery = SkillWorktree::on_pull_request(&launch, "feature", &start);
+
+    assert_eq!(
+        fs::read_to_string(path.join(".thirdshift-review-token")).unwrap(),
+        replacement
+    );
+    assert!(
+        disposable.exists(),
+        "Git cleaned with replacement ownership evidence"
+    );
+    let Err(error) = recovery else {
+        panic!("recovery accepted replacement ownership evidence");
+    };
+    assert!(format!("{error:#}").contains("was replaced"), "{error:#}");
+    assert_eq!(git.run(&["rev-parse", "HEAD"]).unwrap(), repaired);
+    assert_eq!(
+        fs::read_to_string(path.join("fix.txt")).unwrap(),
+        "preserved repair\n"
+    );
+    assert!(
+        SkillWorktree::pull_request_conflict(&launch, "feature", &start)
+            .unwrap()
+            .is_none(),
+        "the replacement pair is valid for a new observation"
+    );
 }
 
 #[test]

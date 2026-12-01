@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::ownership::{Checkout, Directory, remove_local_ref};
+use super::ownership::{self, Checkout, Directory, RetainedReview, remove_local_ref};
+use super::skill::ReviewConflict;
 use super::{index_hides_tracked_work, local_head};
 use crate::git::Git;
 
@@ -37,27 +38,89 @@ pub(super) fn recover_pull_request(
     start: &str,
 ) -> Result<Option<Checkout>> {
     let _refs_lock = launch.lock_worktree_refs()?;
-    if let Some(checkout) = inspect_review(launch, branch, start)? {
-        super::ownership::clean_retained(launch, &checkout, start)?;
-        return Ok(Some(checkout));
+    match inspect_review(launch, branch, start)? {
+        ReviewAdmission::Available => Ok(None),
+        ReviewAdmission::Retained(retained) => retained.clean(launch).map(Some),
+        ReviewAdmission::Conflict { error, .. } => Err(error),
     }
-    Ok(None)
 }
 
-/// Read-only admission and acquisition share exactly the same ownership checks.
-pub(super) fn inspect_review(launch: &Git, branch: &str, start: &str) -> Result<Option<Checkout>> {
-    if let Some(entry) = registration_on(launch, branch)? {
-        return super::ownership::retained_pull_request(launch, &entry.path, branch, start)
-            .map(Some)
-            .map_err(|error| {
-                super::advice::occupied_advice(launch, Some(branch), &entry.path, error)
-            });
+/// The caller holds the Worktree and refs locks. Only a Pass hashes conflicts.
+pub(super) fn pull_request_conflict(
+    launch: &Git,
+    branch: &str,
+    start: &str,
+) -> Result<Option<ReviewConflict>> {
+    match inspect_review(launch, branch, start)? {
+        ReviewAdmission::Available | ReviewAdmission::Retained(_) => Ok(None),
+        ReviewAdmission::Conflict {
+            error,
+            occupied,
+            local,
+        } => {
+            let fingerprint = ownership::conflict_fingerprint(
+                branch,
+                start,
+                &error,
+                occupied.as_ref(),
+                local.as_deref(),
+            );
+            Ok(Some(ReviewConflict { fingerprint, error }))
+        }
     }
-    super::check_local_branch(branch, local_head(launch, branch)?.as_deref(), Some(start))
-        .map_err(|error| {
-            super::local_branch_advice(launch, error, super::Retry::OriginalCommand)
-        })?;
-    Ok(None)
+}
+
+enum ReviewAdmission {
+    Available,
+    Retained(Box<RetainedReview>),
+    Conflict {
+        error: anyhow::Error,
+        occupied: Option<Registration>,
+        local: Option<String>,
+    },
+}
+
+/// Inspect and explain the same registration and local ref under both locks.
+fn inspect_review(launch: &Git, branch: &str, start: &str) -> Result<ReviewAdmission> {
+    let mut entries = registrations(launch)?;
+    let local = local_head(launch, branch)?;
+    let reference = format!("refs/heads/{branch}");
+    let occupied = entries
+        .iter()
+        .position(|entry| entry.branch.as_deref() == Some(&reference));
+    if let Some(index) = occupied {
+        let entry = &entries[index];
+        return match RetainedReview::inspect(launch, entry, branch, local.as_deref(), start) {
+            Ok(retained) => Ok(ReviewAdmission::Retained(Box::new(retained))),
+            Err(error) => {
+                let error = super::advice::occupied_advice_from(
+                    launch,
+                    branch,
+                    &entry.path,
+                    error,
+                    &entries,
+                );
+                Ok(ReviewAdmission::Conflict {
+                    error,
+                    occupied: Some(entries.swap_remove(index)),
+                    local,
+                })
+            }
+        };
+    }
+    match super::check_local_branch(branch, local.as_deref(), Some(start)) {
+        Ok(()) => Ok(ReviewAdmission::Available),
+        Err(error) => Ok(ReviewAdmission::Conflict {
+            error: super::advice::local_branch_advice_with(
+                launch,
+                error,
+                super::Retry::OriginalCommand,
+                || Ok(entries),
+            ),
+            occupied: None,
+            local,
+        }),
+    }
 }
 
 fn acquire(

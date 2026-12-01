@@ -58,8 +58,17 @@ pub(super) fn branch_conflict(branch: &str, on_origin: bool) -> anyhow::Error {
 
 pub(crate) fn local_branch_advice(
     launch: &Git,
+    error: anyhow::Error,
+    retry: Retry<'_>,
+) -> anyhow::Error {
+    local_branch_advice_with(launch, error, retry, || registrations(launch))
+}
+
+pub(super) fn local_branch_advice_with(
+    launch: &Git,
     mut error: anyhow::Error,
     retry: Retry<'_>,
+    listing: impl FnOnce() -> anyhow::Result<Vec<Registration>>,
 ) -> anyhow::Error {
     let Some(conflict) = error.downcast_mut::<BranchConflict>() else {
         return error;
@@ -86,7 +95,7 @@ pub(crate) fn local_branch_advice(
          Or delete the local branch only when its work is preserved and Git permits it:\n  {delete}\n\
          Deletion is optional. Git may refuse while unmerged work remains; inspect and preserve it first."
     );
-    match registrations(launch) {
+    match listing() {
         Ok(entries) => {
             let reference = format!("refs/heads/{branch}");
             for entry in entries.iter().filter(|entry| entry.branch.as_deref() == Some(&reference)) {
@@ -113,6 +122,16 @@ pub(super) fn occupied_advice(
     let Ok(entries) = registrations(launch) else {
         return error;
     };
+    occupied_advice_from(launch, branch, path, error, &entries)
+}
+
+pub(super) fn occupied_advice_from(
+    launch: &Git,
+    branch: &str,
+    path: &Path,
+    error: anyhow::Error,
+    entries: &[Registration],
+) -> anyhow::Error {
     let reference = format!("refs/heads/{branch}");
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     let mut advice = String::new();
