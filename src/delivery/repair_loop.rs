@@ -89,7 +89,7 @@ pub(super) trait Outside {
     /// Base branch. Mergeability it has not worked out in time is not.
     fn pr_mergeable(&mut self) -> Result<bool>;
     /// Fail unless the pull request is open, ready for review and mergeable.
-    fn ensure_pr_ready_and_mergeable(&mut self) -> Result<()>;
+    fn ensure_pr_ready_and_mergeable(&mut self) -> Result<String>;
     /// Merge the pull request at `head`.
     fn merge(&mut self, watched: &WatchedHead) -> Result<MergeAttempt>;
     /// A reason to hold Self-merge, checked on the head about to be merged.
@@ -118,7 +118,7 @@ pub(super) fn take_to_goal(
     base: &str,
     goal: Goal,
     repair_cap: usize,
-) -> Result<()> {
+) -> Result<Option<crate::config::SignOffHold>> {
     let mut repair_loop = RepairLoop {
         outside,
         base,
@@ -132,17 +132,31 @@ pub(super) fn take_to_goal(
     let mut watched = repair_loop.rounds()?;
     loop {
         let outside = &mut *repair_loop.outside;
-        outside.stage(if goal == Goal::Merged {
+        let held = matches!(watched.ci, WatchedCi::SignOffHold(_));
+        outside.stage(if goal == Goal::Merged && !held {
             Stage::SelfMerge
         } else {
             Stage::PullRequestReadiness
         });
-        outside.ensure_pr_ready_and_mergeable()?;
+        let ready_head = outside.ensure_pr_ready_and_mergeable()?;
         if outside.interrupt_requested() {
             bail!("interrupted");
         }
+        if let WatchedCi::SignOffHold(hold) = watched.ci {
+            if ready_head != watched.commit {
+                repair_loop
+                    .budgets
+                    .count_upstream_move("Issue branch on origin")?;
+                watched = repair_loop.rounds()?;
+                continue;
+            }
+            if goal == Goal::Merged {
+                outside.progress(format!("{hold} holds the Self-merge"));
+            }
+            return Ok(Some(hold));
+        }
         if goal == Goal::ReadyForReview {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(reason) = outside.merge_hold()? {
             return Err(MergeHold { reason }.into());
@@ -150,7 +164,7 @@ pub(super) fn take_to_goal(
         outside.progress(format!("merging the PR into {base}"));
         outside.stage(Stage::SelfMerge);
         let error = match outside.merge(&watched)? {
-            MergeAttempt::Merged => return Ok(()),
+            MergeAttempt::Merged => return Ok(None),
             MergeAttempt::BaseMoved => {
                 repair_loop.count_base_move("before Self-merge")?;
                 watched = repair_loop.rounds()?;
@@ -264,6 +278,7 @@ pub(super) enum WatchedCi {
     Green,
     Absent,
     MissingAfterBaseUpdate,
+    SignOffHold(crate::config::SignOffHold),
 }
 
 /// Keeps the PR mergeable and its CI green, within the Delivery's budgets.
@@ -352,6 +367,16 @@ impl<O: Outside> RepairLoop<'_, O> {
                 Ci::Superseded => {
                     self.budgets.count_upstream_move("Issue branch on origin")?;
                     issue_move_counted = true;
+                }
+                Ci::SignOffHold(hold) => {
+                    if self.outside.base_branch_moved()? && !self.pr_merges_cleanly()? {
+                        self.count_base_move("while CI ran")?;
+                        continue;
+                    }
+                    return Ok(WatchedHead {
+                        commit: head,
+                        ci: WatchedCi::SignOffHold(hold),
+                    });
                 }
                 Ci::Absent | Ci::Passed => {
                     // Remember observed green CI even if a later force-push
@@ -470,11 +495,16 @@ impl<O: Outside> RepairLoop<'_, O> {
             self.count_base_move("since the merge was tried")?;
         }
         let head = self.rounds()?;
-        Ok(if head.commit == watched && self.budgets == before {
-            Round::NothingToFix
-        } else {
-            Round::NewHead(head)
-        })
+        Ok(
+            if head.commit == watched
+                && self.budgets == before
+                && !matches!(head.ci, WatchedCi::SignOffHold(_))
+            {
+                Round::NothingToFix
+            } else {
+                Round::NewHead(head)
+            },
+        )
     }
 }
 
@@ -769,9 +799,9 @@ mod tests {
             Ok(self.script.mergeable.pop_front().unwrap_or(true))
         }
 
-        fn ensure_pr_ready_and_mergeable(&mut self) -> Result<()> {
+        fn ensure_pr_ready_and_mergeable(&mut self) -> Result<String> {
             self.did.push(Did::CheckPr);
-            Ok(())
+            Ok(String::new())
         }
 
         fn merge(&mut self, watched: &WatchedHead) -> Result<MergeAttempt> {
@@ -808,7 +838,7 @@ mod tests {
             did: Vec::new(),
             stages: Vec::new(),
         };
-        let delivered = take_to_goal(&mut outside, "main", goal, MAX_REPAIRS);
+        let delivered = take_to_goal(&mut outside, "main", goal, MAX_REPAIRS).map(|_| ());
         (delivered, outside.did, outside.stages)
     }
 

@@ -538,6 +538,7 @@ impl Reader {
             base_fix: self.base_fix.unwrap_or(BaseFixAsk::Forbid),
             asks: ChildAsks {
                 delivery_limits: self.delivery_limits.unwrap_or_default(),
+                sign_off_hold: None,
                 harness,
                 security_review_harness,
                 security_review_default,
@@ -1146,6 +1147,7 @@ mod tests {
                     base_fix,
                     asks: ChildAsks {
                         delivery_limits: crate::delivery::Limits::default(),
+                        sign_off_hold: None,
                         harness: harness.clone(),
                         security_review_harness: security_review_harness.clone(),
                         security_review_default: security_review.then(|| Choice {

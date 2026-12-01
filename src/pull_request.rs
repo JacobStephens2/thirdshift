@@ -137,6 +137,22 @@ enum CaptureScope {
     Delivery,
 }
 
+impl PullRequest {
+    /// Read the label with the head and identity it was observed on.
+    pub fn actionable_label(&mut self, label: &str) -> Result<Option<(String, bool)>> {
+        let Some((snapshot, has_label)) =
+            self.adapter
+                .pr_snapshot_with_label(&self.issue, &self.selector(), label)?
+        else {
+            anyhow::ensure!(self.identified.is_none(), "no PR found");
+            return Ok(None);
+        };
+        self.capture(&snapshot)?;
+        self.validate(&snapshot, true)?;
+        Ok(Some((snapshot.head_commit, has_label)))
+    }
+}
+
 impl<A: Adapter> PullRequest<A> {
     pub fn new(issue: &IssueUrl, branch: &str, base: &str, adapter: A) -> Self {
         Self {
@@ -535,12 +551,12 @@ impl<A: Adapter> PullRequest<A> {
 
     /// Every unknown-mergeability poll repeats all readiness checks on one
     /// coherent numbered observation. Waiting remains interruptible.
-    pub fn ensure_ready_and_mergeable(&mut self) -> Result<()> {
+    pub fn ensure_ready_and_mergeable(&mut self) -> Result<String> {
         progress::step("checking the PR is open, ready and mergeable");
         let snapshot = self.settled_ready_snapshot(Readiness::Delivery)?;
         let url = &snapshot.pr.url;
         match snapshot.mergeable {
-            Mergeable::Yes => Ok(()),
+            Mergeable::Yes => Ok(snapshot.head_commit),
             Mergeable::No => bail!("PR {url} is not mergeable"),
             Mergeable::Unknown => {
                 bail!("GitHub has not worked out whether PR {url} is mergeable")

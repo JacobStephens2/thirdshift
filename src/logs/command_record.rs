@@ -486,13 +486,17 @@ impl CommandRecord {
                 .is_some_and(|recovery| recovery.command().is_some());
         // A Quota wait may already have opened this record. Pre-audit GitHub
         // diagnostics stay on the terminal; the record keeps the fixed cause.
-        self.cause = account.pre_audit_failure.map(str::to_owned).or_else(|| {
-            account
-                .ended
-                .as_ref()
-                .err()
-                .map(|cause| cause.full().to_owned())
-        });
+        self.cause = account
+            .pre_audit_failure
+            .map(str::to_owned)
+            .or_else(|| {
+                account
+                    .ended
+                    .as_ref()
+                    .err()
+                    .map(|cause| cause.full().to_owned())
+            })
+            .or_else(|| account.sign_off_hold.map(ToString::to_string));
         // A plan limit pauses work; it is not a failure to attribute.
         let failure = account
             .ended

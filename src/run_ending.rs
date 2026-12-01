@@ -54,6 +54,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: vec![&ended.pr_url],
@@ -78,6 +79,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: Vec::new(),
@@ -107,6 +109,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: Vec::new(),
@@ -189,6 +192,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                     security_fix: None,
                     security_close: None,
                     failed_reproduction: None,
+                    sign_off_hold: None,
                     pre_audit_failure: None,
                     recovery: None,
                     urls: Vec::new(),
@@ -205,6 +209,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 ),
             };
             Ok(Account {
+                sign_off_hold: None,
                 pre_audit_failure: if !audited.audit_started {
                     audited.outcome.as_ref().err().map(|failed| {
                         crate::github::operational_cause(&failed.error)
@@ -252,6 +257,8 @@ pub struct Account<'a> {
     pub interrupted: bool,
     /// Its pull request's URL, if it has one.
     pub pr_url: Option<&'a str>,
+    /// The check and label that held a successful Run for sign-off.
+    pub sign_off_hold: Option<&'a crate::config::SignOffHold>,
     /// Its published GitHub Release URL, if a Release run published one.
     pub release_url: Option<&'a str>,
     /// What a failed Run says after its cause, if Inherited failures failed
@@ -411,12 +418,16 @@ impl<'a> Account<'a> {
                     .unwrap_or(match &reached.resolution {
                         crate::run::Resolution::NotReproduced { .. } => "bug not reproduced",
                         crate::run::Resolution::PullRequest { .. }
+                        | crate::run::Resolution::SignOffHeld { .. }
                         | crate::run::Resolution::ArchitectureReview { .. }
                         | crate::run::Resolution::BaseCiUnchanged { .. } => "succeeded",
                     }),
                 ended: Ok(match &reached.resolution {
                     crate::run::Resolution::PullRequest { url, goal } => {
                         format!("PR {url} is {}", goal.outcome())
+                    }
+                    crate::run::Resolution::SignOffHeld { url, hold } => {
+                        format!("PR {url} is ready for review waiting for {hold}")
                     }
                     crate::run::Resolution::NotReproduced { comment_url } => {
                         format!("bug not reproduced: {comment_url}")
@@ -444,6 +455,7 @@ impl<'a> Account<'a> {
                         dispatched: None,
                     }),
                     crate::run::Resolution::PullRequest { .. }
+                    | crate::run::Resolution::SignOffHeld { .. }
                     | crate::run::Resolution::NotReproduced { .. }
                     | crate::run::Resolution::BaseCiUnchanged { .. } => None,
                 },
@@ -452,6 +464,7 @@ impl<'a> Account<'a> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: reached.resolution.sign_off_hold(),
                 pre_audit_failure: None,
                 recovery: None,
                 urls: vec![reached.resolution.url()],
@@ -484,6 +497,7 @@ impl<'a> Account<'a> {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: failed.recovery.as_deref(),
             urls: failed.pr_url.as_deref().into_iter().collect(),
@@ -520,6 +534,7 @@ impl<'a> Account<'a> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: vec![reviewed.url()],
@@ -889,6 +904,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: vec![PR],
@@ -915,6 +931,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: Vec::new(),
@@ -1110,6 +1127,7 @@ mod tests {
                     security_fix: None,
                     security_close: None,
                     failed_reproduction: None,
+                    sign_off_hold: None,
                     pre_audit_failure: None,
                     recovery: None,
                     urls: vec![PLAN],

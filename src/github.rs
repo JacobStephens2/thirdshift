@@ -865,9 +865,38 @@ impl GitHub {
     /// discovery and by number after capture. Policy belongs to the pull
     /// request owner.
     pub fn pr_snapshot(&self, issue: &IssueUrl, selector: &str) -> Result<Option<PrSnapshot>> {
-        let Some(json) = self.optional_pr_view(issue, selector, SNAPSHOT_FIELDS)? else {
-            return Ok(None);
-        };
+        self.optional_pr_view(issue, selector, SNAPSHOT_FIELDS)?
+            .as_ref()
+            .map(Self::snapshot_from_view)
+            .transpose()
+    }
+
+    pub fn pr_snapshot_with_label(
+        &self,
+        issue: &IssueUrl,
+        selector: &str,
+        label: &str,
+    ) -> Result<Option<(PrSnapshot, bool)>> {
+        let fields = format!("{SNAPSHOT_FIELDS},labels");
+        let label = label.to_lowercase();
+        self.optional_pr_view(issue, selector, &fields)?
+            .map(|json| {
+                let labels = json["labels"]
+                    .as_array()
+                    .context(CommandFailure::InvalidResponse(
+                        "gh output has no labels array".into(),
+                    ))?;
+                let has_label = labels.iter().any(|entry| {
+                    entry["name"]
+                        .as_str()
+                        .is_some_and(|name| name.to_lowercase() == label)
+                });
+                Ok((Self::snapshot_from_view(&json)?, has_label))
+            })
+            .transpose()
+    }
+
+    fn snapshot_from_view(json: &Value) -> Result<PrSnapshot> {
         let mergeable = match json["mergeable"].as_str() {
             Some("MERGEABLE") => Mergeable::Yes,
             Some("CONFLICTING") => Mergeable::No,
@@ -876,8 +905,8 @@ impl GitHub {
                 "gh output has an unknown mergeable state {other:?}"
             ))),
         };
-        Ok(Some(PrSnapshot {
-            pr: PullRequest::from_json(&json)?,
+        Ok(PrSnapshot {
+            pr: PullRequest::from_json(json)?,
             mergeable,
             head_commit: json["headRefOid"]
                 .as_str()
@@ -888,7 +917,7 @@ impl GitHub {
             from_fork: json["isCrossRepository"].as_bool().context(
                 CommandFailure::InvalidResponse("gh output has no isCrossRepository".into()),
             )?,
-        }))
+        })
     }
 
     /// The state of the pull request `pr_url` in `issue`'s repository.

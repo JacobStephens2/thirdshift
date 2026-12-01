@@ -1131,6 +1131,37 @@ fn a_base_branch_that_moved_into_a_conflict_gets_a_conflict_repair_and_the_spec_
 }
 
 #[test]
+fn sign_off_hold_ends_the_spec_run_ready_for_review() {
+    let scenario = linear_spec();
+    scenario.user_config_is(
+        r#"[delivery]
+sign_off_hold = { "acme/widgets" = { check = "test", label = "needs-sign-off" } }
+"#,
+    );
+    scenario.issue_labelled(SPEC, &["ready-for-agent"]);
+    scenario.agent_does_for_in_session(
+        SPEC,
+        1,
+        &format!(
+            "gh fake labels 2 '[\"needs-sign-off\"]'\n{}",
+            checks_on_head(RED)
+        ),
+    );
+
+    let result = scenario.run(&[&spec_url(&scenario), "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(spec_prompts(&scenario).len(), 1);
+    assert_eq!(spec_pr(&scenario)["state"], "OPEN");
+    assert_eq!(spec_pr(&scenario)["isDraft"], false);
+    assert!(scenario.issue_labels(SPEC).is_empty());
+    assert_contains(
+        &result.stderr,
+        r#"is ready for review waiting for Sign-off hold for "test" (label "needs-sign-off")"#,
+    );
+}
+
+#[test]
 fn red_ci_on_the_spec_prs_head_gets_a_ci_fix_repair() {
     let scenario = linear_spec();
     scenario.agent_does_for_in_session(SPEC, 1, &checks_on_head(RED));

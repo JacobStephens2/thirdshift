@@ -56,6 +56,10 @@ From a clone of the issue's repository, `thirdshift <Issue URL>`:
 
 CI watch quota exhaustion follows the [Command's Quota wait policy](#delivery-and-pull-request-identity): reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.
 
+A **Sign-off hold** leaves a mergeable Ticket or Spec PR ready for review when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, takes off the Claim, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
+
+With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.
+
 ### Worktree ownership and cleanup
 
 A factory-owned checkout, on an **Issue branch** for a **Ticket run** or detached for an **Architecture review**.
@@ -2831,6 +2835,8 @@ skipped. While the repository is at its [Command limit](#the-command-limit), a P
 
 A **User config** at `~/.thirdshift/config.toml` sets this machine's defaults for every Ticket run. It is optional: with no file, or one that says nothing about a setting, a Ticket run does only what its command asks for.
 
+Configure one **Sign-off hold** per repository with `delivery.sign_off_hold`. Repository keys and label names match without regard to case. Check names match exactly. A blank check or label, or two keys for the same repository with different case, fails config validation before work starts. Add the entry on each machine that runs on the repository.
+
 After saving the User config and any entered Credentials, `thirdshift setup`
 checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
 `ffmpeg` on `PATH`, and an installed Playwright Chromium executable. It checks
@@ -2861,6 +2867,7 @@ thirdshift config spec.parallel 6
 thirdshift config harness.codex.model gpt-6.1-sol --json
 thirdshift config console.hidden_sections '["done", "resolved"]'
 thirdshift config email.to_by_repo '{ "acme/widgets" = "team@example.com" }'
+thirdshift config delivery.sign_off_hold '{ "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }'
 ```
 
 All three forms accept `--json`, before or after their arguments. The whole
@@ -2906,6 +2913,9 @@ always = true   # every Ticket run Self-merges, without the merge word
 
 [base]
 fix = true      # every Ticket run may start a Base fix, without the base-fix word
+
+[delivery]
+sign_off_hold = { "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }
 
 [launch]
 pull = true     # every Ticket run first fast-forwards your checkout of the Base branch

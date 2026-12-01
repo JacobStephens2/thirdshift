@@ -155,9 +155,12 @@ impl Delivery<'_> {
                 .assess(
                     &expected.head,
                     Some(&base),
-                    &mut || {
+                    &mut |_| {
                         guard.unchanged(&expected)?;
-                        Ok(Some(expected.head.clone()))
+                        Ok(Some(ci::PrHead {
+                            commit: expected.head.clone(),
+                            has_label: false,
+                        }))
                     },
                     &mut |_| Ok(false),
                 )
@@ -173,6 +176,7 @@ impl Delivery<'_> {
                     return Ok(());
                 }
                 Ci::Superseded => bail!("pull request changed during Review run CI watch"),
+                Ci::SignOffHold(hold) => bail!("{hold}"),
                 Ci::Failed(failed) => {
                     guard.check_issues()?;
                     report.push_str(&format!(

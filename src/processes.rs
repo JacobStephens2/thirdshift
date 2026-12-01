@@ -463,6 +463,15 @@ struct CompletedRuns {
     security_findings: Option<Vec<crate::security::RecordedFinding>>,
 }
 
+impl CompletedRuns {
+    fn last_delivery(&self) -> Option<&crate::run::Resolution> {
+        self.resolutions
+            .iter()
+            .rev()
+            .find(|resolution| resolution.goal().is_some())
+    }
+}
+
 /// The Issue branch a run is delivering, beside the throwaway worktrees.
 struct IssueRun<'a> {
     checkout: &'a mut Option<Worktree>,
@@ -831,10 +840,16 @@ fn notify(
             .iter()
             .all(|resolution| resolution.goal() == Some(Goal::Merged));
     let not_reproduced = completed.unreproduced_bug.as_ref();
+    let delivered = completed.last_delivery();
+    let sign_off_hold = delivered
+        .and_then(crate::run::Resolution::sign_off_hold)
+        .filter(|_| outcome == "succeeded");
     let account_outcome = if outcome == "succeeded" && not_reproduced.is_some() {
         "bug not reproduced"
     } else if merged {
         Goal::Merged.outcome()
+    } else if sign_off_hold.is_some() {
+        Goal::ReadyForReview.outcome()
     } else {
         outcome
     };
@@ -857,18 +872,7 @@ fn notify(
         interrupted: outcome == "interrupted",
         pr_url: failed
             .and_then(|failed| failed.pr_url.as_deref())
-            .or_else(|| {
-                completed
-                    .resolutions
-                    .iter()
-                    .rev()
-                    .find_map(|resolution| match resolution {
-                        crate::run::Resolution::PullRequest { url, .. } => Some(url.as_str()),
-                        crate::run::Resolution::NotReproduced { .. }
-                        | crate::run::Resolution::ArchitectureReview { .. }
-                        | crate::run::Resolution::BaseCiUnchanged { .. } => None,
-                    })
-            }),
+            .or_else(|| delivered.map(crate::run::Resolution::url)),
         release_url: failed.and_then(|failed| failed.release_url.as_deref()),
         advice: &[],
         base_fix: None,
@@ -885,6 +889,7 @@ fn notify(
                 dispatched: None,
             }),
         failed_reproduction: None,
+        sign_off_hold,
         pre_audit_failure: None,
         security_findings: completed.security_findings.as_deref(),
         security_findings_waiting: false,
