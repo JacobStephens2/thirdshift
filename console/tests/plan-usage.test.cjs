@@ -1,6 +1,6 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, spawnSync } = require('node:child_process');
+const { execFileSync, spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const { mkdtemp, mkdir, writeFile, rm, chmod } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
@@ -8,7 +8,15 @@ const { join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 
-const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+function consoleBinary() {
+  const configured = process.env.THIRDSHIFT_BINARY;
+  if (configured === undefined) return resolve(__dirname, '../../target/debug/thirdshift');
+  if (configured.includes('/')) return resolve(configured);
+  // Resolve a bare override while the parent PATH is still available.
+  return resolve(execFileSync('/bin/sh', ['-c', 'command -v -- "$1"', 'sh', configured], { encoding: 'utf8' }).trim());
+}
+
+const binary = consoleBinary();
 const HOLDER = 'laptop-vm-fixture';
 const hours = count => new Date(Date.now() + count * 3600000).toISOString();
 // Grok in cooldown on both its routes, agy above the 85% ceiling, and a
