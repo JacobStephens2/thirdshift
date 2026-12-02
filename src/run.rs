@@ -252,15 +252,19 @@ fn run(
 ) -> Result<Reached, FailedRun> {
     let directory = LaunchDirectory::open_for_run(issue)?;
     let started = Utc::now() - STARTED_MARGIN;
+    let direct = matches!(started_by, StartedBy::Command(_));
+    if direct {
+        // An explicit command counts toward Pass admission and is never refused a slot.
+        command_limit::hold_slot(&issue.repo());
+    }
     let github = GitHub::new();
-    let named_author = match started_by {
+    let author = match started_by {
         StartedBy::Command(authors) | StartedBy::Pickup { authors, .. } => {
-            let direct = matches!(started_by, StartedBy::Command(_));
             let author =
                 trust::IssueAuthor::authorize(&github, issue, authors)?.ok_or_else(|| {
                     anyhow::anyhow!("#{} {}", issue.number, trust::UntrustedIssue::Author)
                 })?;
-            match author.ready_trust(&github, issue, direct) {
+            match author.ready_trust(&github, direct) {
                 Ok(None) => {}
                 Ok(Some(check)) if direct && !matches!(check, trust::UntrustedIssue::Edited(_)) => {
                     progress::step(format!("warning: #{} {check}", issue.number));
@@ -275,14 +279,12 @@ fn run(
             if let Some(login) = author.named() {
                 logs::named_issue_author(issue, login);
             }
-            author.named().map(str::to_owned)
+            author
         }
-        StartedBy::Child { named_author, .. } => named_author.map(str::to_owned),
-        StartedBy::Dispatch { .. } => None,
+        StartedBy::Child { named_author, .. } => trust::IssueAuthor::from_run(issue, named_author),
+        StartedBy::Dispatch { .. } => trust::IssueAuthor::repository(issue),
     };
-    if let StartedBy::Command(_) = started_by {
-        // A slot only makes Passes count this Command: it is never refused one.
-        command_limit::hold_slot(&issue.repo());
+    if direct {
         asks.harness.check_with_security_review(
             &mut asks.security_review_harness,
             asks.security_review_default.as_mut(),
@@ -295,7 +297,7 @@ fn run(
             StartedBy::Pickup {
                 claim_generation: 0,
                 ..
-            } => crate::worktree::Retry::IssueUrl(issue),
+            } => crate::worktree::Retry::IssueUrl(issue, &asks.trust_authors),
             StartedBy::Pickup { .. }
             | StartedBy::Command(_)
             | StartedBy::Dispatch { .. }
@@ -308,9 +310,8 @@ fn run(
             }
         },
         authors: started_by.authors(),
-        named_author: named_author.as_deref(),
+        author,
         directory: &directory,
-        issue,
         goal: asks.goal,
         security_review: child_asks.security_review,
         child_asks: &child_asks,
@@ -562,9 +563,8 @@ struct LaunchAndGitHub<'a> {
     retry: crate::worktree::Retry<'a>,
     skip_authors: &'a crate::skip_authors::SkipAuthors,
     authors: &'a [String],
-    named_author: Option<&'a str>,
+    author: trust::IssueAuthor<'a>,
     directory: &'a LaunchDirectory,
-    issue: &'a IssueUrl,
     goal: Goal,
     /// Whether the Run runs its own Security review.
     security_review: bool,
@@ -623,13 +623,12 @@ impl LaunchAndGitHub<'_> {
             security_review: self.security_review,
             scope: self.scope,
             child_asks: self.child_asks,
-            issue: self.issue,
+            issue: self.author,
             base,
             goal: self.goal,
             base_fix: self.base_fix,
             logs: &self.logs,
             started: self.started,
-            named_author: self.named_author,
             repair_cap: self.child_asks.delivery_limits.repair_cap,
             protected_paths: &self.child_asks.delivery_limits.protected_paths,
         }
@@ -644,19 +643,23 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn tickets(&mut self) -> Result<Vec<Ticket>> {
-        GitHub::new().tickets(self.issue)
+        GitHub::new().tickets(self.author.issue())
     }
 
     fn started(&mut self, work: Work) {
         logs::started(work, &self.child_asks.harness);
         if self.child {
-            logs::issue_title(GitHub::new().issue_title(self.issue).ok());
+            logs::issue_title(GitHub::new().issue_title(self.author.issue()).ok());
         }
     }
 
     fn select(&mut self) -> Result<Selection> {
-        let selection =
-            branch::select(self.directory.git(), &GitHub::new(), self.issue, self.retry)?;
+        let selection = branch::select(
+            self.directory.git(),
+            &GitHub::new(),
+            self.author.issue(),
+            self.retry,
+        )?;
         self.issue_branch = Some(selection.branch().into());
         logs::issue_branch(Some(selection.branch()));
         Ok(selection)
@@ -676,14 +679,13 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
 
     fn make_claim(&mut self) -> Result<()> {
         self.claim = Some(claim::make(
-            self.issue,
+            self.author,
             self.directory.git(),
             self.issue_branch
                 .as_deref()
                 .expect("branch selected before Claim"),
-            self.named_author,
         )?);
-        logs::issue_title(GitHub::new().issue_title(self.issue).ok());
+        logs::issue_title(GitHub::new().issue_title(self.author.issue()).ok());
         Ok(())
     }
 
@@ -694,7 +696,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn worktree(&mut self, checkout: Checkout, branch: &str, base: &str) -> Result<Worktree> {
-        let (launch, repo) = (self.directory.git(), &self.issue.repo);
+        let (launch, repo) = (self.directory.git(), &self.author.issue().repo);
         match checkout {
             Checkout::Fresh => Worktree::create_fresh(launch, repo, branch, base),
             Checkout::Continuation => Worktree::continue_existing(launch, repo, branch, base),
@@ -738,18 +740,14 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
                 spec_pr,
             );
         }
+        let issue = self.author.issue();
         let labels = self
             .diagnose_bugs
-            .then(|| GitHub::new().issue_labels(self.issue))
+            .then(|| GitHub::new().issue_labels(issue))
             .transpose()?;
-        let opening =
-            crate::implement::prepare(self.issue, base, &worktree, opening, labels.as_ref())?;
-        let mut pull_request = crate::pull_request::PullRequest::new(
-            self.issue,
-            worktree.branch(),
-            base,
-            GitHub::new(),
-        );
+        let opening = crate::implement::prepare(issue, base, &worktree, opening, labels.as_ref())?;
+        let mut pull_request =
+            crate::pull_request::PullRequest::new(issue, worktree.branch(), base, GitHub::new());
         if let Some(spec_pr) = self.spec_pr.clone() {
             pull_request.gate_self_merge_on(spec_pr);
         }
@@ -1032,6 +1030,7 @@ mod tests {
     /// What a Run started by its command is asked, by default.
     fn asks() -> Asks {
         Asks {
+            trust_authors: vec![],
             delivery_limits: crate::delivery::Limits::default(),
             security_review_harness: None,
             security_review_default: None,

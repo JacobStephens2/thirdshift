@@ -231,10 +231,8 @@ impl TicketSource {
                         identity.clone(),
                     );
                 }
-                let before_each = || match run.issue {
-                    Some(issue) => {
-                        prepare_for_session(issue, run.started, worktree, run.named_author)
-                    }
+                let before_each = || match run.issue_author {
+                    Some(author) => prepare_for_session(author, run.started, worktree),
                     None => Ok(()),
                 };
                 session::Sessions::checked_within(
@@ -850,7 +848,11 @@ pub(super) fn run_issue_branch(
         .to_string();
     let on_origin = matches!(selection, Selection::Continuation { .. });
     let branch = selection.branch().to_string();
-    let made = match claim::make(&issue, &launch_git, &branch, None) {
+    let made = match claim::make(
+        crate::trust::IssueAuthor::repository(&issue),
+        &launch_git,
+        &branch,
+    ) {
         Ok(claim) => claim,
         Err(error) => return Err(failed_before_steps(notification, error)),
     };
@@ -1037,14 +1039,10 @@ pub(super) fn run_security_review(
         .checkout
         .as_ref()
         .context("the Issue-branch worktree is gone")?;
-    let before_each = || {
-        prepare_for_session(
-            issue_run.issue,
-            prepared.started,
-            checkout.path(),
-            prepared.named_author.as_deref(),
-        )
-    };
+    let author = prepared
+        .issue_author()
+        .context("Security review needs an issue")?;
+    let before_each = || prepare_for_session(author, prepared.started, checkout.path());
     let text = prompt::security_review(
         issue_run.issue,
         issue_run.base,
@@ -1140,7 +1138,9 @@ pub(super) fn run_delivery(
         security_review: false,
         scope: issue_run.scope,
         child_asks: &child_asks,
-        issue: issue_run.issue,
+        issue: prepared
+            .issue_author()
+            .expect("Delivery has an issue worktree"),
         base: issue_run.base,
         goal: if merge {
             Goal::Merged
@@ -1150,7 +1150,6 @@ pub(super) fn run_delivery(
         base_fix: issue_run.base_fix,
         logs: issue_run.logs,
         started,
-        named_author: prepared.named_author.as_deref(),
         repair_cap: prepared.limits.repair_cap,
         protected_paths: protected,
     })
@@ -1220,13 +1219,12 @@ pub(super) fn run_delivery(
 /// Check the issue, then write it into the worktree for the session about
 /// to start. An untrusted edit fails the Step instead of starting it.
 pub(super) fn prepare_for_session(
-    issue: &IssueUrl,
+    author: crate::trust::IssueAuthor<'_>,
     started: DateTime<Utc>,
     worktree: &Path,
-    named_author: Option<&str>,
 ) -> Result<()> {
-    delivery::no_untrusted_edit_since(issue, started, "Process", named_author)?;
-    delivery::hand_over_issue(issue, worktree, named_author)
+    delivery::no_untrusted_edit_since(author, started, "Process")?;
+    delivery::hand_over_issue(author, worktree)
 }
 
 pub(super) fn run_implement(

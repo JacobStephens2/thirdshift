@@ -153,6 +153,49 @@ fn a_direct_run_warns_when_never_labelled_ready_and_still_delivers_its_pr() {
 }
 
 #[test]
+fn a_later_untrusted_labelling_cannot_hide_an_edit_after_a_trusted_labelling() {
+    let scenario = Scenario::new();
+    scenario.agent_does(AGENT_COMMITS_AND_OPENS_PR);
+    let mut state = scenario.gh_state();
+    state["trust_events"] = serde_json::json!({"7": [
+        {"event": "labeled", "actor": {"login": "acme"},
+         "label": {"name": "ready-for-agent"}, "created_at": "2020-01-01T00:00:00Z"},
+        {"event": "labeled", "actor": {"login": "visitor"},
+         "label": {"name": "ready-for-agent"}, "created_at": "2020-01-03T00:00:00Z"}
+    ]});
+    state["edits"] = serde_json::json!({"7": [
+        {"kind": "body", "by": "visitor", "at": "2020-01-02T00:00:00Z"}
+    ]});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(scenario.claude_calls().is_empty(), "{}", result.stderr);
+}
+
+#[test]
+fn recovery_command_can_continue_an_issue_authorized_by_the_cli() {
+    let scenario = Scenario::new();
+    scenario.agent_does("printf 'partial work' > wip.txt\nexit 3");
+    let mut state = scenario.gh_state();
+    state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "intake[bot]"});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&[&scenario.issue_url(7), "--trust-author", "intake[bot]"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    let command = result
+        .stderr
+        .lines()
+        .find(|line| line.contains("Recovery: thirdshift"))
+        .expect(&result.stderr);
+    assert!(
+        command.contains("--trust-author") && command.contains("intake[bot]"),
+        "{command}"
+    );
+}
+
+#[test]
 fn an_edit_by_a_different_named_author_prevents_publication_and_self_merge() {
     let scenario = Scenario::new();
     scenario.user_config_is("[trust]\nauthors = { 'acme/widgets' = ['other[bot]'] }");

@@ -62,7 +62,7 @@ use crate::run_ending::Cause;
 use crate::security::review::{Hold as SecurityHold, Outcome as SecurityOutcome, step};
 use crate::session::{Kind, Logs, Sessions};
 use crate::skills;
-use crate::trust::{self, IssueText};
+use crate::trust::{self, IssueAuthor, IssueText};
 use crate::worktree::{ForeignCommits, Merge, PendingMerge, Preserved, Worktree};
 
 use repair_loop::{Repair, Upstream};
@@ -77,7 +77,7 @@ pub struct Delivery<'a> {
     /// What the Run hands on to every child Run, a Base fix or a Ticket's
     /// Run, whose Harness, Model and Effort its own sessions run on too.
     pub child_asks: &'a ChildAsks,
-    pub issue: &'a IssueUrl,
+    pub issue: IssueAuthor<'a>,
     pub base: &'a str,
     pub goal: Goal,
     /// The one Base fix the Delivery may start, or wait on, when its only red
@@ -88,7 +88,6 @@ pub struct Delivery<'a> {
     /// When the Run began: an untrusted edit to `issue` made since then
     /// starts no further session.
     pub started: DateTime<Utc>,
-    pub named_author: Option<&'a str>,
     /// The most Repair sessions this Delivery starts. A Ticket run uses
     /// [`MAX_REPAIRS`]. A Custom process may set a lower cap.
     pub repair_cap: usize,
@@ -104,9 +103,8 @@ impl<'a> Delivery<'a> {
 
     fn issue_guard(&self) -> IssueGuard<'a> {
         IssueGuard {
-            issue: self.issue,
+            author: self.issue,
             started: self.started,
-            named_author: self.named_author,
         }
     }
 }
@@ -340,7 +338,7 @@ impl Delivery<'_> {
             |tracker, worktree, pull_request, sessions| {
                 let mut outside = InWorktree {
                     tracker,
-                    issue: self.issue,
+                    issue: self.issue.issue(),
                     worktree,
                     base: self.base,
                     base_fix: self.base_fix,
@@ -416,7 +414,7 @@ impl Delivery<'_> {
     ) -> Result<Reached, FailedRun> {
         let tracker = Tracker::new(opening.session.stage(), CommandLog);
         let logs = self.logs;
-        let issue = self.issue;
+        let issue = self.issue.issue();
         let base = self.base;
         let goal = self.goal;
         let security_review = self.security_review;
@@ -498,7 +496,7 @@ impl Delivery<'_> {
     ) -> Result<String, FailedRun> {
         let tracker = Tracker::new(Stage::Push, CommandLog);
         let logs = self.logs;
-        let issue = self.issue;
+        let issue = self.issue.issue();
         let base = self.base;
         let goal = self.goal;
         let scope = self.scope;
@@ -560,7 +558,7 @@ enum RepairContext<'a> {
 impl<'a> RepairContext<'a> {
     fn subject(self) -> prompt::RepairSubject<'a> {
         match self {
-            Self::Issue(guard) => prompt::RepairSubject::Issue(guard.issue),
+            Self::Issue(guard) => prompt::RepairSubject::Issue(guard.author.issue()),
             Self::PullRequest { pr, .. } => prompt::RepairSubject::PullRequest(&pr.url),
             Self::BaseBranch(base) => prompt::RepairSubject::BaseBranch(base),
         }
@@ -585,20 +583,13 @@ impl<'a> RepairContext<'a> {
 /// The same issue trust check for session input, a push, or a Self-merge.
 #[derive(Clone, Copy)]
 struct IssueGuard<'a> {
-    issue: &'a IssueUrl,
+    author: IssueAuthor<'a>,
     started: DateTime<Utc>,
-    named_author: Option<&'a str>,
 }
 
 impl IssueGuard<'_> {
     fn check(self, github: &GitHub) -> Result<()> {
-        check_issue_edits(
-            github,
-            self.issue,
-            self.started,
-            "Ticket run",
-            self.named_author,
-        )
+        check_issue_edits(github, self.author, self.started, "Ticket run")
     }
 }
 
@@ -648,7 +639,7 @@ fn run_checked<T, S>(
             } => hand_over_pull_request(pr, closing_issues, base, &branch, &path, true),
             RepairContext::Issue(guard) => {
                 guard.check(&GitHub::new())?;
-                hand_over_issue(guard.issue, &path, guard.named_author)
+                hand_over_issue(guard.author, &path)
             }
             RepairContext::BaseBranch(_) => Ok(()),
         }
@@ -1274,7 +1265,7 @@ impl ClosingIssues {
             }
         }
         for issue in seen.iter() {
-            no_untrusted_edit_since(issue, self.started, self.run_name, None)?;
+            no_untrusted_edit_since(IssueAuthor::repository(issue), self.started, self.run_name)?;
         }
         for issue in seen.iter() {
             refuse_unusable_closing_issue(issue)?;
@@ -1297,24 +1288,22 @@ impl ClosingIssues {
 /// account: a session started now would work from text no Trusted account
 /// wrote.
 pub(crate) fn no_untrusted_edit_since(
-    issue: &IssueUrl,
+    author: IssueAuthor<'_>,
     started: DateTime<Utc>,
     run_name: &'static str,
-    named_author: Option<&str>,
 ) -> Result<()> {
-    check_issue_edits(&GitHub::new(), issue, started, run_name, named_author)
+    check_issue_edits(&GitHub::new(), author, started, run_name)
 }
 
 fn check_issue_edits(
     github: &GitHub,
-    issue: &IssueUrl,
+    author: IssueAuthor<'_>,
     started: DateTime<Utc>,
     run_name: &'static str,
-    named_author: Option<&str>,
 ) -> Result<()> {
-    match trust::untrusted_edit(github, issue, Some(started), named_author)? {
+    match author.untrusted_edit(github, Some(started))? {
         Some(text) => Err(UntrustedEdit {
-            number: issue.number,
+            number: author.issue().number,
             text,
             run_name,
         }
@@ -1337,13 +1326,11 @@ fn refuse_unusable_closing_issue(issue: &IssueUrl) -> Result<()> {
 /// for the session about to start to work from: its title, its body and only
 /// the comments of Trusted accounts, as [`GitHub::issue_for_session`] gives
 /// them. Written again before each session, so each has the latest.
-pub(crate) fn hand_over_issue(
-    issue: &IssueUrl,
-    worktree: &Path,
-    named_author: Option<&str>,
-) -> Result<()> {
+pub(crate) fn hand_over_issue(author: IssueAuthor<'_>, worktree: &Path) -> Result<()> {
     skills::exclude(&Git::new(worktree), &format!("/{}", prompt::ISSUE_FILE))?;
-    let text = GitHub::new().session_issue(issue, named_author)?.markdown;
+    let text = GitHub::new()
+        .session_issue(author.issue(), author.named())?
+        .markdown;
     let path = worktree.join(prompt::ISSUE_FILE);
     fs::write(&path, text).with_context(|| format!("could not write {}", path.display()))
 }

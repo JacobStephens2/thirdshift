@@ -304,7 +304,6 @@ pub struct ArchitectArgs {
 pub struct PassArgs {
     /// Authors excluded by this Pickup Pass only.
     pub skip_authors: crate::skip_authors::SkipAuthors,
-    pub trust_authors: Vec<String>,
     /// The Base branch `base <branch>` named, if given; without it, the
     /// branch checked out in the Launch directory is the Base branch.
     pub base: Option<String>,
@@ -325,7 +324,6 @@ const BASE_FIX: &str = "base-fix";
 /// A Run's arguments.
 pub struct RunArgs {
     pub issue: IssueInput,
-    pub trust_authors: Vec<String>,
     /// Its flags, as given: for each one the command left out, the User
     /// config decides.
     pub flags: Flags,
@@ -351,6 +349,7 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
     let flags = Flags {
         goal: Some(asks.goal),
+        trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
         // A Command routed by `harness.routes` continues routed, not pinned
@@ -400,6 +399,7 @@ pub fn retry_with_security_fix(base: Option<&str>, flags: &Flags) -> String {
 
 /// Serialize public asks, never computed retry text or hidden child Run facts.
 pub(crate) fn public_flag_words(flags: &Flags, words: &mut Vec<String>) {
+    trust_author_words(&flags.trust_authors, words);
     match flags.goal {
         Some(Goal::Merged) => words.push("merge".into()),
         Some(Goal::ReadyForReview) => words.push("--no-merge".into()),
@@ -453,6 +453,12 @@ pub(crate) fn public_flag_words(flags: &Flags, words: &mut Vec<String>) {
         Some(BaseFixAsk::Allow) => words.push(BASE_FIX.into()),
         Some(BaseFixAsk::Forbid) => words.push("no-base-fix".into()),
         Some(BaseFixAsk::Undecided { .. }) | None => {}
+    }
+}
+
+pub(crate) fn trust_author_words(authors: &[String], words: &mut Vec<String>) {
+    for login in authors {
+        words.extend(["--trust-author".into(), login.clone()]);
     }
 }
 
@@ -1038,11 +1044,10 @@ pub fn parse(args: &[String]) -> Result<Command> {
     let mut issue = None;
     let mut flags = Flags::default();
     let mut hidden = child_run::Reader::default();
-    let mut trust_authors = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         if take_flag(&mut flags, arg, &mut args)?
-            || take_trust_author(&mut trust_authors, arg, &mut args)?
+            || take_trust_author(&mut flags.trust_authors, arg, &mut args)?
             || hidden.take(arg, &mut args)?
         {
             continue;
@@ -1054,7 +1059,7 @@ pub fn parse(args: &[String]) -> Result<Command> {
     }
     let given = hidden.finish()?;
     ensure!(
-        given.is_none() || trust_authors.is_empty(),
+        given.is_none() || flags.trust_authors.is_empty(),
         "a child Run inherits its author's trust"
     );
     let Some(issue) = issue else {
@@ -1062,7 +1067,6 @@ pub fn parse(args: &[String]) -> Result<Command> {
     };
     Ok(Command::Run(Box::new(RunArgs {
         issue,
-        trust_authors,
         flags,
         given,
     })))
@@ -1780,12 +1784,11 @@ fn parse_pass(args: &[String], command: &str) -> Result<PassArgs> {
     let mut flags = Flags::default();
     let mut order = None;
     let mut skip_authors = crate::skip_authors::SkipAuthors::default();
-    let mut trust_authors = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
         if command == "pickup"
             && (take_skip_author(&mut skip_authors, arg, &mut args)?
-                || take_trust_author(&mut trust_authors, arg, &mut args)?)
+                || take_trust_author(&mut flags.trust_authors, arg, &mut args)?)
         {
             continue;
         }
@@ -1801,7 +1804,6 @@ fn parse_pass(args: &[String], command: &str) -> Result<PassArgs> {
         flags,
         order,
         skip_authors,
-        trust_authors,
     })
 }
 
@@ -2103,6 +2105,7 @@ mod tests {
                     },
                 ] {
                     let asks = Asks {
+                        trust_authors: vec![],
                         delivery_limits: crate::delivery::Limits::default(),
                         security_review_harness: None,
                         security_review_default: None,
@@ -2190,6 +2193,7 @@ mod tests {
         vec![
             Flags::default(),
             Flags {
+                trust_authors: vec![],
                 goal: Some(Goal::Merged),
                 email: Some(NotificationAsk::Send(Some("day@example.com".into()))),
                 parallel: NonZeroUsize::new(2),
@@ -2862,7 +2866,6 @@ mod tests {
     fn pickup_takes_each_of_its_flags_with_or_without_dashes_in_any_order() {
         let none = PassArgs {
             skip_authors: Default::default(),
-            trust_authors: vec![],
             base: None,
             flags: Flags::default(),
             order: None,
@@ -2870,9 +2873,9 @@ mod tests {
         assert_eq!(pickup_args(&["pickup"]), none);
         let all = PassArgs {
             skip_authors: Default::default(),
-            trust_authors: vec![],
             base: Some("develop".to_string()),
             flags: Flags {
+                trust_authors: vec![],
                 security_fix: None,
                 security_close: None,
                 security_review: None,
@@ -2930,9 +2933,9 @@ mod tests {
         }
         let cautious = PassArgs {
             skip_authors: Default::default(),
-            trust_authors: vec![],
             base: None,
             flags: Flags {
+                trust_authors: vec![],
                 security_fix: None,
                 security_close: None,
                 security_review: None,

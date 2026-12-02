@@ -34,12 +34,16 @@ pub struct Flags {
     pub security_review: Option<crate::security::review::Ask>,
     /// What `harness <name>`, `model <name>` and `effort <level>` asked for.
     pub harness: harness::Asked,
+    /// Explicit named authors for an Issue URL run or a Pickup Pass.
+    pub trust_authors: Vec<String>,
 }
 
 /// Everything a Run, or a Spec run, is asked, resolved.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Asks {
     pub delivery_limits: crate::delivery::Limits,
+    /// Reuse explicit choices in a command to continue the same work.
+    pub trust_authors: Vec<String>,
     /// Whether it is a Merge run.
     pub goal: Goal,
     /// What it is asked about its Run notification.
@@ -89,6 +93,7 @@ impl Asks {
         Asks {
             goal,
             delivery_limits: crate::delivery::Limits::default(),
+            trust_authors: flags.trust_authors.clone(),
             notification: flags.notification(config),
             tickets_at_once: flags.parallel.unwrap_or(config.spec_parallel),
             parallel_asked: flags.parallel.is_some(),
@@ -116,6 +121,7 @@ impl Asks {
         Asks {
             goal: Goal::Merged,
             delivery_limits: given.asks.delivery_limits.clone(),
+            trust_authors: vec![],
             notification: NotificationAsk::Skip,
             tickets_at_once: config.spec_parallel,
             parallel_asked: false,
@@ -425,6 +431,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,
@@ -449,6 +456,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,
@@ -469,6 +477,7 @@ mod tests {
     #[test]
     fn each_flag_decides_its_ask_whatever_the_user_config_says() {
         let against = Flags {
+            trust_authors: vec![],
             security_fix: None,
             security_close: None,
             security_review: None,
@@ -482,6 +491,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,
@@ -500,6 +510,7 @@ mod tests {
         );
 
         let for_it = Flags {
+            trust_authors: vec![],
             security_fix: None,
             security_close: None,
             security_review: None,
@@ -513,6 +524,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,
@@ -674,6 +686,7 @@ mod tests {
     /// dispatches, with `email` for its own Run notification.
     fn dispatch_flags() -> Flags {
         Flags {
+            trust_authors: vec![],
             security_fix: None,
             security_close: None,
             security_review: None,
@@ -691,6 +704,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,
@@ -713,6 +727,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,
@@ -737,6 +752,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,
@@ -759,6 +775,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                trust_authors: vec![],
                 delivery_limits: crate::delivery::Limits::default(),
                 security_review_harness: None,
                 security_review_default: None,

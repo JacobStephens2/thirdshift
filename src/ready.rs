@@ -228,7 +228,7 @@ struct GitHubAndOrigin<'a> {
 impl Reads for GitHubAndOrigin<'_> {
     fn issue_trust(&self, issue: &IssueUrl) -> Result<Option<UntrustedIssue>> {
         match trust::IssueAuthor::authorize(&self.github, issue, self.authors)? {
-            Some(author) => author.ready_trust(&self.github, issue, false),
+            Some(author) => author.ready_trust(&self.github, false),
             None => Ok(Some(UntrustedIssue::Author)),
         }
     }

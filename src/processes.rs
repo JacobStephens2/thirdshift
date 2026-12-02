@@ -504,7 +504,7 @@ struct StepRun<'a> {
     choice: &'a Choice,
     issue: Option<&'a IssueUrl>,
     dispatched: Option<&'a Identity>,
-    named_author: Option<&'a str>,
+    issue_author: Option<crate::trust::IssueAuthor<'a>>,
     started: DateTime<Utc>,
     /// Branch and Base branch when this Step continues an Issue branch.
     continuation: Option<(String, String)>,
@@ -517,6 +517,12 @@ struct StepRun<'a> {
 }
 
 impl Prepared {
+    fn issue_author(&self) -> Option<crate::trust::IssueAuthor<'_>> {
+        self.issue
+            .as_ref()
+            .map(|issue| crate::trust::IssueAuthor::from_run(issue, self.named_author.as_deref()))
+    }
+
     fn step_run<'a>(
         &'a self,
         process: &'a str,
@@ -543,7 +549,7 @@ impl Prepared {
             choice: &step.choice,
             issue: self.issue.as_ref(),
             dispatched: self.dispatched.as_ref(),
-            named_author: self.named_author.as_deref(),
+            issue_author: self.issue_author(),
             started: self.started,
             continuation,
             checkout,

@@ -92,7 +92,7 @@ pub fn run(
     authors: &[String],
 ) -> Result<Reached, FailedRun> {
     let sequence = crate::processes::spec::sequence()?;
-    let (spec, base) = (delivery.issue, delivery.base);
+    let (spec, base) = (delivery.issue.issue(), delivery.base);
     let branch = worktree.branch().to_string();
     let mut spec_pr = PullRequest::new(spec, &branch, base, GitHub::new());
     spec_pr.resume_spec()?;
@@ -305,7 +305,7 @@ impl<'a> ChildRunsAndGitHub<'a> {
         Self {
             skip_authors,
             authors,
-            spec: delivery.issue,
+            spec: delivery.issue.issue(),
             children: Runs::default(),
             active: std::collections::BTreeMap::new(),
             worktree,
@@ -324,12 +324,18 @@ impl<'a> ChildRunsAndGitHub<'a> {
             .expect("the Ticket loop runs before the Delivery")
     }
 
-    fn ticket_author(&self, ticket: &IssueUrl) -> Result<Result<trust::IssueAuthor, String>> {
+    fn ticket_author<'ticket>(
+        &self,
+        ticket: &'ticket IssueUrl,
+    ) -> Result<Result<trust::IssueAuthor<'ticket>, String>>
+    where
+        'a: 'ticket,
+    {
         let github = GitHub::new();
         let Some(author) = trust::IssueAuthor::authorize(&github, ticket, self.authors)? else {
             return Ok(Err(trust::UntrustedIssue::Author.to_string()));
         };
-        if let Some(reason) = author.ticket_trust(&github, ticket, self.spec)? {
+        if let Some(reason) = author.ticket_trust(&github, self.spec)? {
             return Ok(Err(reason.to_string()));
         }
         if let Some(reason) = self.skip_authors.reason(&github, ticket)? {

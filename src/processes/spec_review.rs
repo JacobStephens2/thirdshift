@@ -26,14 +26,10 @@ pub(super) fn run(
         step.name, step.choice
     ));
     let logs = session::Logs::of_process_review(&run.issue.repo(), index + 1);
-    let before_each = || {
-        prepare_for_session(
-            run.issue,
-            prepared.started,
-            checkout.path(),
-            prepared.named_author.as_deref(),
-        )
-    };
+    let author = prepared
+        .issue_author()
+        .context("Spec review needs an issue")?;
+    let before_each = || prepare_for_session(author, prepared.started, checkout.path());
     let (result, log) = session::Sessions::checked_within(
         &logs,
         checkout.path(),

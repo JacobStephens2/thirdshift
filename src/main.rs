@@ -261,7 +261,6 @@ fn main() -> ExitCode {
     let _scratch = scratch::Guard;
     let RunArgs {
         issue,
-        trust_authors,
         flags,
         given,
     } = match args::parse(&args) {
@@ -557,7 +556,7 @@ fn main() -> ExitCode {
         Err(failure) => return failure,
     };
     let mut asks = asks_of(&config);
-    let authors = config.implementation_authors(&issue.repo(), &trust_authors);
+    let authors = config.implementation_authors(&issue.repo(), &flags.trust_authors);
     let started_by = given
         .as_ref()
         .map_or(StartedBy::Command(&authors), |given| StartedBy::Child {
@@ -782,7 +781,6 @@ fn pickup(args: PassArgs) -> ExitCode {
         &mut harness,
         order,
         &args.skip_authors,
-        &args.trust_authors,
     );
     started.built_with(&harness);
     match took {

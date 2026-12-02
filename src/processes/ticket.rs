@@ -53,7 +53,7 @@ pub(crate) fn run_custom(
         &config,
         &asked,
         file,
-        Some(delivery.issue.clone()),
+        Some(delivery.issue.issue().clone()),
         delivery.started,
         WorktreeSource {
             ticket: source::TicketSource::Factory,
@@ -67,13 +67,13 @@ pub(crate) fn run_custom(
     // its Steps, including parallel siblings and later sessions, finish.
     prepared._written.remove_on_drop = false;
     prepared.dispatched = Some(identity);
-    prepared.named_author = delivery.named_author.map(str::to_owned);
+    prepared.named_author = delivery.issue.named().map(str::to_owned);
     refuse_unstartable(&prepared)?;
     let branch = worktree.branch().to_string();
     let mut held = Some(worktree);
     let mut issue_run = IssueRun {
         checkout: &mut held,
-        issue: delivery.issue,
+        issue: delivery.issue.issue(),
         branch: &branch,
         base: delivery.base,
         scope: delivery.scope,
@@ -85,8 +85,12 @@ pub(crate) fn run_custom(
         delivered: false,
         merged: false,
         pull_request: {
-            let mut pull_request =
-                PullRequest::new(delivery.issue, &branch, delivery.base, GitHub::new());
+            let mut pull_request = PullRequest::new(
+                delivery.issue.issue(),
+                &branch,
+                delivery.base,
+                GitHub::new(),
+            );
             if let Some(spec_pr) = spec_pr {
                 pull_request.gate_self_merge_on(spec_pr);
             }

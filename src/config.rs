@@ -145,7 +145,7 @@ impl UserConfig {
             .configured_authors(repo)
             .iter()
             .chain(additional)
-            .cloned()
+            .map(|login| login.to_ascii_lowercase())
             .collect()
     }
 
