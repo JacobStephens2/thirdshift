@@ -134,7 +134,7 @@ impl Decoder for AgyProgress {
                     .map(String::from),
                 completed: result.is_some(),
             },
-            outcome: TurnOutcome::from_failed(
+            outcome: TurnOutcome::from_harness_error(
                 result.is_some_and(|result| result["status"] == "ERROR"),
             ),
             diagnostic: self.error().map(String::from),

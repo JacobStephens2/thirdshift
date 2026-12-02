@@ -300,7 +300,8 @@ pub(super) fn observe(
             }
             let revision = *notifications.borrow_and_update();
             if (fallback || revision.accounts != previous.accounts)
-                && let Ok(config) = crate::config::UserConfig::load()
+                && let Ok(Ok(config)) =
+                    tokio::task::spawn_blocking(crate::config::UserConfig::load).await
             {
                 let mut paths = paths.write().unwrap();
                 paths.logs = observed_path(&config.logs_dir);

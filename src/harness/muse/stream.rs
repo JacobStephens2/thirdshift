@@ -153,7 +153,7 @@ impl Decoder for MuseProgress {
         }
     }
     fn complete(self: Box<Self>) -> Facts {
-        let outcome = TurnOutcome::from_failed(self.failure.is_some());
+        let outcome = TurnOutcome::from_harness_error(self.failure.is_some());
         Facts {
             report: Report {
                 warnings: self.skill_load.warnings(),

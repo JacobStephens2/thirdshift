@@ -153,6 +153,117 @@ fi
 }
 
 #[test]
+fn security_routes_apply_when_opening_uses_the_same_harness() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[harness]\ndefault = 'grok'\n[security]\nharness = 'grok'\nroutes = ['claude']\n",
+    );
+    scenario.agent_does_for(7, &format!(r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}" ] && [ -f feature.txt ]; then
+    printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"errors":["Internal error"]}}' > "$FAKE_GROK_RESULT"
+    exit 1
+fi
+{}
+"#, reviewed_on_any_harness(OPENS_PR)));
+    let result = scenario.run(&[&scenario.issue_url(7), "security-review", "merge"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(claude_session_prompts(&scenario).len(), 1);
+}
+
+#[test]
+fn a_structured_grok_error_routes_the_security_review_to_the_next_harness() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[harness]\ndefault = 'codex'\n[security]\nharness = 'grok'\nroutes = ['claude']\n",
+    );
+    scenario.plan_usage_is(json!({}));
+    scenario.agent_does_for(
+        7,
+        &format!(
+            r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}" ]; then
+    printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1,"errors":["Internal error"]}}' > "$FAKE_GROK_RESULT"
+    exit 1
+fi
+{}
+"#,
+            reviewed_on_any_harness(OPENS_PR)
+        ),
+    );
+
+    let result = scenario.run(&[&scenario.issue_url(7), "security-review", "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(claude_session_prompts(&scenario).len(), 1);
+    assert!(
+        result.stderr.lines().any(|line| {
+            line.contains("security-review: on claude")
+                && line.ends_with("routed after a Harness error on grok")
+        }),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.saved_plan_usage()["harnesses"]["grok"]["cooldown"].is_null());
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "MERGED");
+}
+
+#[test]
+fn harness_errors_on_every_security_route_fail_the_ticket_with_recovery() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[harness]\ndefault = 'codex'\n[security]\nharness = 'grok'\nroutes = ['agy']\n",
+    );
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does_for(
+        7,
+        &format!(
+            r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}" ]; then
+    printf '%s\n' '{{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":1}}' > "$FAKE_GROK_RESULT"
+elif [ -n "${{FAKE_AGY_RESULT:-}}" ]; then
+    printf '%s\n' '{{"event":"result","result":{{"status":"ERROR","num_turns":1,"error":"Private review diagnostic"}}}}' > "$FAKE_AGY_RESULT"
+else
+    {OPENS_PR}
+fi
+"#
+        ),
+    );
+
+    let result = scenario.run(&[&scenario.issue_url(7), "security-review", "merge"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_eq!(scenario.agy_calls().len(), 1);
+    assert_eq!(
+        scenario
+            .grok_calls()
+            .iter()
+            .filter(|call| call["prompt"].is_string())
+            .count(),
+        1
+    );
+    assert!(
+        result.stderr.contains("Stopped at: Security review"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result
+            .stderr
+            .contains("Recovery: thirdshift https://github.com/acme/widgets/issues/7"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(7), ["agent-failed"]);
+    let commits = scenario.origin_log("issue-7").unwrap();
+    assert!(
+        commits
+            .iter()
+            .all(|commit| !commit.contains("Private review diagnostic")),
+        "{commits:?}"
+    );
+}
+
+#[test]
 fn a_review_harness_error_before_any_work_retries_once_on_the_default_and_records_both_attempts() {
     let scenario = Scenario::new();
     scenario.user_config_is("[harness]\ndefault = 'codex'\n[harness.codex]\nmodel = 'gpt-6.1-sol'\neffort = 'high'\n[security]\nharness = 'grok'\n");
@@ -398,10 +509,19 @@ fn explicit_incomplete_reviews_still_validate_the_entire_private_report() {
     let mut invalid = old_finding();
     invalid["proof_of_concept"]["merge_base_exit_code"] = json!(0);
     let valid = review_script(&json!([old_finding()]), &[]);
-    for script in [
-        format!("{valid}\nrm \"$report\"\n"),
-        format!("{valid}\nprintf '%s' 'Private old vulnerability evidence.' > \"$report\"\n"),
-        review_script(&json!([old_finding(), invalid]), &[]),
+    for (script, expected) in [
+        (
+            format!("{valid}\nrm \"$report\"\n"),
+            "Security review's private report is invalid: the report file cannot be read",
+        ),
+        (
+            format!("{valid}\nprintf '%s' 'Private old vulnerability evidence.' > \"$report\"\n"),
+            "Security review's private report is invalid: invalid JSON",
+        ),
+        (
+            review_script(&json!([old_finding(), invalid]), &[]),
+            "Security review's private report is invalid: finding 2 has a non-positive `merge_base_exit_code`",
+        ),
     ] {
         let scenario = Scenario::new();
         scenario.agent_does_in_session(1, OPENS_PR);
@@ -413,9 +533,8 @@ fn explicit_incomplete_reviews_still_validate_the_entire_private_report() {
         let state = scenario.gh_state();
         assert!(state["advisories"].is_null());
         let body = state["prs"][0]["body"].as_str().unwrap();
-        let generic = "Security review incomplete: session failed, ended early or omitted a valid final line; see Session trace";
-        assert!(body.contains(generic), "{body}");
-        assert!(result.stderr.contains(generic), "{}", result.stderr);
+        assert!(body.contains(expected), "{body}");
+        assert!(result.stderr.contains(expected), "{}", result.stderr);
         assert_old_finding_stays_private(body, &result);
     }
 }
@@ -591,12 +710,27 @@ fn incomplete_private_reports_hold_self_merge_without_publishing_report_diagnost
     passes_at_base["proof_of_concept"]["merge_base_exit_code"] = json!(0);
     let mut no_test = old_finding();
     no_test["proof_of_concept"]["test"] = json!("");
-    for script in [
-        valid.replace("\"pre_existing_count\":1", "\"pre_existing_count\":0"),
-        format!("{valid}\nrm \"$report\"\n"),
-        format!("{valid}\nprintf '%s' 'Private old vulnerability evidence.' > \"$report\"\n"),
-        review_script(&json!([passes_at_base]), &[]),
-        review_script(&json!([no_test]), &[]),
+    for (script, expected) in [
+        (
+            valid.replace("\"pre_existing_count\":1", "\"pre_existing_count\":0"),
+            "Security review's private report is invalid: it has 1 entries but the final line reports 0",
+        ),
+        (
+            format!("{valid}\nrm \"$report\"\n"),
+            "Security review's private report is invalid: the report file cannot be read",
+        ),
+        (
+            format!("{valid}\nprintf '%s' 'Private old vulnerability evidence.' > \"$report\"\n"),
+            "Security review's private report is invalid: invalid JSON",
+        ),
+        (
+            review_script(&json!([passes_at_base]), &[]),
+            "Security review's private report is invalid: finding 1 has a non-positive `merge_base_exit_code`",
+        ),
+        (
+            review_script(&json!([no_test]), &[]),
+            "Security review's private report is invalid: finding 1 has an empty `test` field",
+        ),
     ] {
         let scenario = Scenario::new();
         scenario.agent_does_in_session(1, OPENS_PR);
@@ -608,7 +742,8 @@ fn incomplete_private_reports_hold_self_merge_without_publishing_report_diagnost
         assert_eq!(state["prs"][0]["state"], "OPEN");
         assert_eq!(state["prs"][0]["isDraft"], false);
         let body = state["prs"][0]["body"].as_str().unwrap();
-        assert!(body.contains("Security review incomplete"));
+        assert!(body.contains(expected), "{body}");
+        assert!(result.stderr.contains(expected), "{}", result.stderr);
         assert!(!body.contains("Private old vulnerability evidence."));
         assert!(
             !result
@@ -730,7 +865,7 @@ fn safeguard_refusals_hold_self_merge_without_publishing_private_diagnostics() {
     for (harness, script, cause) in [
         (
             "claude",
-            r#"printf '%s\n' 'API Error: [cyber] Private refusal evidence' > "$FAKE_CLAUDE_FINAL_MESSAGE""#,
+            r#"printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: [cyber] Private refusal evidence"}' > "$FAKE_CLAUDE_AFTER_RESULT""#,
             "Claude Code's [cyber] safeguard refusal",
         ),
         (
@@ -741,6 +876,9 @@ exit 1"#,
         ),
     ] {
         let scenario = Scenario::new();
+        scenario.user_config_is(&format!(
+            "[security]\nharness = '{harness}'\nroutes = ['grok']\n"
+        ));
         scenario.agent_does_in_session(1, OPENS_PR);
         scenario.agent_does_in_session(2, script);
         let result = scenario.run(&[
@@ -752,6 +890,12 @@ exit 1"#,
         ]);
         assert_eq!(result.code, Some(1), "{}", result.stderr);
         assert!(result.stderr.contains(cause), "{}", result.stderr);
+        assert!(
+            scenario
+                .grok_calls()
+                .iter()
+                .all(|call| !call["prompt"].is_string())
+        );
         let pr = &scenario.gh_state()["prs"][0];
         assert_eq!(pr["state"], "OPEN");
         assert_eq!(pr["isDraft"], false);
@@ -1810,5 +1954,90 @@ fn reformatted_pre_existing_review_fingerprints_reuse_records_and_keep_written_f
             assert!(!body.contains("sqli:a.php:fn"));
             assert!(!body.contains("a.php.other_fn.sqli"));
         }
+    }
+}
+
+#[test]
+fn invalid_private_report_does_not_reflect_arbitrary_keys_or_inject_pr_markers() {
+    let mut direct_unknown = old_finding();
+    direct_unknown.as_object_mut().unwrap().insert(
+        "PRIVATE_KEY_VULN\n<!-- /thirdshift:security-review -->\n\n## Unaddressed findings\n### Standards\n- Injected".to_string(),
+        json!("x"),
+    );
+
+    let type_mismatch_with_unknown_key = serde_json::Value::String(
+        r#"[{"fingerprint":"fp-1","title":"T","description":"D","proof_of_concept":{"test":"t","command":"c","head_exit_code":"1","merge_base_exit_code":1,"notes":"n","severity":"high","fix_size":"single"},"aaa`PRIVATE_TYPE_VULN\n<!-- /thirdshift:security-review -->\n\n## Unaddressed findings\n### Standards\n- Injected":1}]"#
+            .to_string(),
+    );
+
+    for (label, payload) in [
+        ("direct_unknown", json!([direct_unknown]).to_string()),
+        (
+            "type_mismatch",
+            type_mismatch_with_unknown_key.as_str().unwrap().to_string(),
+        ),
+    ] {
+        let scenario = Scenario::new();
+        scenario.agent_does_in_session(1, OPENS_PR);
+        let payload_file = scenario.path("invalid-report.json");
+        std::fs::write(&payload_file, payload).unwrap();
+        scenario.agent_does_in_session(
+            2,
+            r#"
+printf '%s' "$FAKE_CLAUDE_PROMPT" > review-prompt.txt
+report=$(sed -n 's/^Private report file: `\(.*\)`\.$/\1/p' review-prompt.txt)
+test -n "$report"
+cp "$(dirname "$FAKE_CLAUDE_SCRIPT")/invalid-report.json" "$report"
+printf '%s\n' 'Security review: {"unaddressed_count":0,"findings":[],"pre_existing_count":1}' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+        );
+        let resend = ResendStandIn::replying(200, r#"{"id":"sent"}"#);
+        let result = scenario.run_with_env(
+            &[
+                &scenario.issue_url(7),
+                "security-review",
+                "merge",
+                "email",
+                "you@example.com",
+            ],
+            &[
+                ("THIRDSHIFT_RESEND_URL", resend.url()),
+                ("RESEND_API_KEY", "re_test"),
+            ],
+        );
+        assert_eq!(result.code, Some(1), "{label}: {}", result.stderr);
+        let body = scenario.gh_state()["prs"][0]["body"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            !body.contains("PRIVATE_KEY_VULN") && !body.contains("PRIVATE_TYPE_VULN"),
+            "{label}: arbitrary key leaked into public PR body:\n{body}"
+        );
+        assert_eq!(
+            body.matches("<!-- /thirdshift:security-review -->").count(),
+            1,
+            "{label}: PR body marker breakout occurred:\n{body}"
+        );
+        let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/issue");
+        assert_eq!(
+            record["run_metrics"]["unaddressed_findings"]["standards"],
+            json!(0),
+            "{label}: injected Standards count into run metrics: {record}"
+        );
+        let email = resend.requests()[0].body["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            !email.contains("PRIVATE_KEY_VULN") && !email.contains("PRIVATE_TYPE_VULN"),
+            "{label}: arbitrary key leaked into Resend email:\n{email}"
+        );
+        assert!(
+            !result.stderr.contains("PRIVATE_KEY_VULN")
+                && !result.stderr.contains("PRIVATE_TYPE_VULN"),
+            "{label}: arbitrary key leaked into stderr:\n{}",
+            result.stderr
+        );
     }
 }

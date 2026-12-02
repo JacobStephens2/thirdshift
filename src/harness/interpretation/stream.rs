@@ -26,6 +26,7 @@ pub struct Stream {
     final_message: Option<String>,
     completion_message: Option<String>,
     completed: bool,
+    execution_error: bool,
     dialect: Dialect,
 }
 
@@ -264,6 +265,7 @@ impl Stream {
             final_message: None,
             completion_message: None,
             completed: false,
+            execution_error: false,
             dialect,
         }
     }
@@ -345,6 +347,7 @@ impl Stream {
             Some("assistant") => {
                 if event["parent_tool_use_id"].is_null() {
                     self.completed = false;
+                    self.execution_error = false;
                     if !assistant_error(event)
                         && let Some(message) = message_text(event)
                     {
@@ -379,10 +382,11 @@ impl Stream {
                 // A child result may replace the latest text, but it is not a
                 // root handoff. Remembering it would let that text outlive a
                 // later root reply that carries no completion line.
-                if event["parent_tool_use_id"].is_null()
-                    && let Some(message) = event["result"].as_str()
-                {
-                    self.remember_completion(message);
+                if event["parent_tool_use_id"].is_null() {
+                    self.execution_error = event["subtype"] == "error_during_execution";
+                    if let Some(message) = event["result"].as_str() {
+                        self.remember_completion(message);
+                    }
                 }
                 self.final_message = event["result"].as_str().map(String::from);
                 self.completed = true;
@@ -473,7 +477,13 @@ impl Decoder for Stream {
                 ..Report::default()
             },
             ended,
-            outcome: TurnOutcome::from_failed(failed),
+            outcome: if self.execution_error {
+                TurnOutcome::HarnessError
+            } else if failed {
+                TurnOutcome::Failed
+            } else {
+                TurnOutcome::NotFailed
+            },
             diagnostic,
         }
     }

@@ -1078,6 +1078,7 @@ fn base_fix_reaches_each_tickets_run_of_the_dispatched_spec_run() {
     // under it, which would have it merged in again instead. The Base
     // fix issue is the next after the Tickets, #11.
     let scenario = spec_plan("");
+    scenario.checks_pass_after_merging_base(&["issue-9"], "issue-8");
     scenario.agent_does_for(
         9,
         &format!(
@@ -2820,6 +2821,7 @@ fn an_untrusted_ready_issue_does_not_skip_the_architecture_review() {
     ready_issue(&scenario, 7, "Untrusted work", &[]);
     let mut state = scenario.gh_state();
     state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "outsider"});
     scenario.write_gh_state(&state);
     scenario.agent_does(AGENT_PUBLISHES_A_TICKET);
 

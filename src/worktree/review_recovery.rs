@@ -10,21 +10,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use super::{Checkout, Directory};
+use super::super::acquisition::Registration;
+use super::{Checkout, Directory, OPERATION_MARKERS};
 use crate::git::Git;
 use crate::{interrupt, progress, skills};
 
 const TOKEN: &str = ".thirdshift-review-token";
 const RECORD: &str = "thirdshift-review.json";
 const VERSION: u32 = 1;
-const OPERATION_MARKERS: [&str; 6] = [
-    "MERGE_HEAD",
-    "CHERRY_PICK_HEAD",
-    "REVERT_HEAD",
-    "rebase-merge",
-    "rebase-apply",
-    "sequencer",
-];
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -297,45 +290,70 @@ impl Evidence {
     }
 }
 
-/// Both acquisition locks are held. This observation grants adoption, never disposal.
-pub(in crate::worktree) fn retained_pull_request(
-    launch: &Git,
-    path: &Path,
-    branch: &str,
-    start: &str,
-) -> Result<Checkout> {
-    let mut checkout = Checkout::capture(launch, path, Some(branch))?;
-    let evidence = Evidence::read(&checkout)?;
-    if evidence.record.captured_head.as_deref() != Some(start) {
-        bail!("retained Review worktree captured a different pull request head");
+/// An adoptable checkout and the open evidence that authorized it.
+pub(in crate::worktree) struct RetainedReview {
+    checkout: Checkout,
+    evidence: Evidence,
+    captured_head: String,
+}
+
+impl RetainedReview {
+    /// Both acquisition locks are held through observation and any cleanup.
+    pub(in crate::worktree) fn inspect(
+        launch: &Git,
+        entry: &Registration,
+        branch: &str,
+        local: Option<&str>,
+        start: &str,
+    ) -> Result<Self> {
+        let mut checkout = Checkout::pin(launch, &entry.path, Some(branch))?;
+        let inspect = || checkout.inspect_with(launch, || Ok(entry), |_| Ok(local));
+        inspect()?;
+        let evidence = Evidence::read(&checkout)?;
+        if evidence.record.captured_head.as_deref() != Some(start) {
+            bail!("retained Review worktree captured a different pull request head");
+        }
+        let branch_existed = evidence
+            .record
+            .branch_existed
+            .context("missing Review branch ownership")?;
+        verify_retained(&checkout, &evidence, start, inspect)?;
+        if branch_existed {
+            checkout.preserve_local_branch();
+        }
+        Ok(Self {
+            checkout,
+            evidence,
+            captured_head: start.to_owned(),
+        })
     }
-    let branch_existed = evidence
-        .record
-        .branch_existed
-        .context("missing Review branch ownership")?;
-    verify_retained(launch, &checkout, &evidence, start)?;
-    if branch_existed {
-        checkout.preserve_local_branch();
+
+    pub(in crate::worktree) fn clean(self, launch: &Git) -> Result<Checkout> {
+        let checkout = &self.checkout;
+        let verify = || {
+            verify_retained(checkout, &self.evidence, &self.captured_head, || {
+                checkout.inspect_for_retained_review(launch)
+            })?;
+            // Check the original artifacts after the last checkout probe, too.
+            self.evidence.verify(checkout)
+        };
+        let git = Git::new(checkout.path());
+        git.run_checked(&["clean", "-fdx", "-e", TOKEN, "-e", RECORD], verify)?;
+        verify()?;
+        Ok(self.checkout)
     }
-    Ok(checkout)
 }
 
 fn verify_retained(
-    launch: &Git,
     checkout: &Checkout,
     evidence: &Evidence,
     start: &str,
+    inspect: impl Fn() -> Result<String>,
 ) -> Result<()> {
-    checkout.inspect(launch)?;
+    inspect()?;
     evidence.verify(checkout)?;
     let git = Git::new(checkout.path());
-    for name in OPERATION_MARKERS {
-        match fs::symlink_metadata(checkout.admin.path.join(name)) {
-            Ok(_) => bail!("retained Review worktree has an unfinished Git operation"),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error).context("cannot inspect retained Git operation"),
-        }
-    }
+    checkout.ensure_no_unfinished_operation()?;
     if super::super::uncommitted_changes(
         |args| git.run(&without_repository_programs(args)),
         super::super::UntrackedFiles::DiscardAllUntracked,
@@ -346,21 +364,9 @@ fn verify_retained(
         bail!("retained Review worktree is not a descendant of the captured head");
     }
     evidence.verify(checkout)?;
-    checkout.inspect(launch)?;
-    Ok(())
-}
-
-pub(in crate::worktree) fn clean_retained(
-    launch: &Git,
-    checkout: &Checkout,
-    start: &str,
-) -> Result<()> {
-    let evidence = Evidence::read(checkout)?;
-    let git = Git::new(checkout.path());
-    git.run_checked(&["clean", "-fdx", "-e", TOKEN, "-e", RECORD], || {
-        verify_retained(launch, checkout, &evidence, start)
-    })?;
-    verify_retained(launch, checkout, &evidence, start)
+    inspect()?;
+    // Ordinary Git can lock this pinned registration after the listing.
+    checkout.ensure_registration_unlocked()
 }
 
 /// The caller holds the worktree lock; reset requires the same clean evidence.
@@ -372,29 +378,26 @@ pub(in crate::worktree) fn restart_retained(
     let _refs_lock = launch.lock_worktree_refs()?;
     let evidence = Evidence::read(checkout)?;
     let git = Git::new(checkout.path());
+    let verify = || {
+        verify_retained(checkout, &evidence, start, || {
+            checkout.inspect_for_retained_review(launch)
+        })
+    };
     git.run_checked(
         &without_repository_programs(&["reset", "--hard", start]),
-        || verify_retained(launch, checkout, &evidence, start),
+        verify,
     )?;
-    verify_retained(launch, checkout, &evidence, start)
+    verify()
 }
 
-/// Both caller locks cover admission and its private state fingerprint.
-pub(in crate::worktree) fn pull_request_conflict(
-    launch: &Git,
+/// Keep the persisted digest compatible with notices from earlier versions.
+pub(in crate::worktree) fn conflict_fingerprint(
     branch: &str,
     commit: &str,
-) -> Result<Option<super::super::skill::ReviewConflict>> {
-    use super::super::{acquisition, local_head};
-    let entries = acquisition::registrations(launch)?;
-    let local = local_head(launch, branch)?;
-    let reference = format!("refs/heads/{branch}");
-    let occupied = entries
-        .iter()
-        .find(|entry| entry.branch.as_deref() == Some(&reference));
-    let Err(error) = acquisition::inspect_review(launch, branch, commit) else {
-        return Ok(None);
-    };
+    error: &anyhow::Error,
+    occupied: Option<&Registration>,
+    local: Option<&str>,
+) -> String {
     let mut digest = Sha256::new();
     digest.update(format!("{branch:?}:{local:?}:{commit:?}:{error:#}"));
     if let Some(entry) = occupied {
@@ -432,10 +435,7 @@ pub(in crate::worktree) fn pull_request_conflict(
             }
         }
     }
-    Ok(Some(super::super::skill::ReviewConflict {
-        fingerprint: format!("{:x}", digest.finalize()),
-        error,
-    }))
+    format!("{:x}", digest.finalize())
 }
 
 /// The caller holds one worktree lock through inspection, disposal and add.

@@ -135,6 +135,40 @@ fn foreign_process_names_and_accounts_survive_across_console_views() {
 }
 
 #[test]
+fn foreign_notifications_stay_inside_the_accepted_log_directory() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let machine = Machine::new();
+    let home = machine.home("conductor");
+    record(&home, 7, Some("failed"), 0);
+    let dir = home.join(".thirdshift/logs/acme/widgets/commands/issue");
+    let notification = dir.join("7-fixture.notification.txt");
+    fs::write(
+        &notification,
+        "Subject: Foreign result\n\nReadable recommendation\n",
+    )
+    .unwrap();
+    machine.setting("readable");
+    let read = || {
+        let output = machine.run(&["show", "widgets#7", "--json"]);
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()["command"]["notification"].clone()
+    };
+    assert_eq!(read()["body"], "Readable recommendation\n");
+    fs::set_permissions(&notification, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(read().is_null());
+    fs::remove_file(&notification).unwrap();
+    let outside = home.join("private.txt");
+    fs::write(&outside, "Subject: Outside\n\nMust not be exposed\n").unwrap();
+    symlink(&outside, &notification).unwrap();
+    assert!(read().is_null());
+    fs::remove_file(&notification).unwrap();
+    let inside = dir.join("saved.txt");
+    fs::write(&inside, "Subject: Inside\n\nSafe recommendation\n").unwrap();
+    symlink(&inside, &notification).unwrap();
+    assert_eq!(read()["body"], "Safe recommendation\n");
+}
+
+#[test]
 fn unreadable_foreign_session_traces_leave_waterfall_available() {
     use std::os::unix::fs::PermissionsExt;
     let machine = Machine::new();
@@ -332,6 +366,82 @@ fn other_account_live_actions_never_signal_or_write_and_details_never_cache_ther
     let query = serde_urlencoded::to_string([("command", path.to_str().unwrap())]).unwrap();
     assert!(console.get(&format!("/peek?{query}")).status().is_success());
     assert_eq!(retained_files(&home), before);
+}
+
+#[test]
+fn overlapping_ready_commands_share_a_pr_row_with_other_account_commands() {
+    let machine = Machine::new();
+    machine.setting("conductor");
+    let started = (chrono::Local::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let ended = (chrono::Local::now() - chrono::Duration::hours(1)).to_rfc3339();
+    for (owner, number, pull_request) in [
+        ("serving", 71, "https://github.com/acme/widgets/pull/116"),
+        ("serving", 72, "https://github.com/Acme/Widgets/pull/116/"),
+        ("conductor", 73, "https://github.com/acme/widgets/pull/116"),
+    ] {
+        let home = machine.home(owner);
+        let mut ready = record(&home, number, Some("ready for review"), 0);
+        ready["pull_request"] = json!(pull_request);
+        ready["started_at"] = json!(started);
+        ready["ended_at"] = json!(ended);
+        write_record(&home, number, &ready);
+    }
+
+    let status = machine.run(&["status", "--local"]);
+    assert!(status.status.success(), "{status:?}");
+    let text = String::from_utf8(status.stdout).unwrap();
+    assert_eq!(
+        text.lines()
+            .filter(|line| line.starts_with("acme/widgets#116 · "))
+            .count(),
+        1,
+        "{text}"
+    );
+    assert!(
+        text.contains("3 Commands") && text.contains("[conductor]"),
+        "{text}"
+    );
+
+    let console = Console::start_command({
+        let mut cmd = machine.command();
+        cmd.args(["console", "--no-sign-in"]);
+        cmd
+    });
+    let status = api::json(console.get("/api/v1/status"));
+    assert_eq!(status["version"], 2);
+    let rows = status["commands"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{status}");
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["account"] == "conductor")
+            .count(),
+        1
+    );
+    assert!(
+        rows.iter().all(|row| row["group"] == "ready for review"),
+        "{status}"
+    );
+
+    let html = console.get("/?section=ready-for-review").text().unwrap();
+    let ready = section(&html, "ready for review");
+    assert!(
+        ready.contains("Ready for review <span class=\"count\">1</span>"),
+        "{ready}"
+    );
+    assert!(ready.contains("3 contributing Commands"), "{ready}");
+    assert_eq!(
+        ready.matches("aria-label=\"Dismiss Command on ").count(),
+        2,
+        "{ready}"
+    );
+    let foreign = ready
+        .split("<li class=\"command\"")
+        .find(|row| row.contains("class=\"account-tag\""))
+        .unwrap();
+    assert!(
+        foreign.contains("conductor") && !foreign.contains("action=\"/dismiss\""),
+        "{foreign}"
+    );
 }
 
 #[test]

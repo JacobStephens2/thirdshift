@@ -168,6 +168,240 @@ fn an_issue_whose_run_ended_ready_for_review_with_no_label_left_is_not_taken_aga
     assert_eq!(scenario.issue_labels(7), ["bug"]);
 }
 
+#[test]
+fn a_ready_issue_omitted_by_rest_is_found_via_graphql_and_the_disagreement_is_logged() {
+    let scenario = Scenario::new();
+    ready_issue(&scenario, 2814, &["bug"]);
+    let mut gh = scenario.gh_state();
+    gh["rest_omits"] = serde_json::json!([2814]);
+    scenario.write_gh_state(&gh);
+    scenario.agent_does_for(2814, &agent_fixes_bug(2814, "main"));
+
+    let result = scenario.run(&["pickup"]);
+
+    assert!(
+        result.stderr.contains("taking Ready issue #2814"),
+        "stderr:\n{}",
+        result.stderr
+    );
+    let pr = pr_from(&scenario, "issue-2814");
+    assert_ended_with_pr(&result, &pr, "ready for review");
+    assert_eq!(scenario.issue_labels(2814), ["bug"]);
+    assert_eq!(scenario.claude_calls().len(), 1);
+    let activity = activity_log(&scenario);
+    let disagreement_lines: Vec<_> = activity
+        .lines()
+        .filter(|line| line.contains("#2814") && line.contains("REST") && line.contains("GraphQL"))
+        .collect();
+    assert_eq!(disagreement_lines.len(), 1, "activity:\n{activity}");
+    let stderr_disagreements: Vec<_> = result
+        .stderr
+        .lines()
+        .filter(|line| line.contains("#2814") && line.contains("REST") && line.contains("GraphQL"))
+        .collect();
+    assert_eq!(stderr_disagreements.len(), 1, "stderr:\n{}", result.stderr);
+}
+
+#[test]
+fn a_pickup_pass_adds_at_most_one_github_request_and_keeps_missing_issues_to_one_graphql_query() {
+    // When REST and GraphQL agree on an empty candidate list, Pickup makes
+    // only one extra GitHub request (`api graphql`) beyond the REST baseline.
+    let idle = Scenario::new();
+    let idle_result = idle.run(&["pickup"]);
+    assert_skipped(&idle, &idle_result, NO_READY_ISSUE);
+    let listing = |state: &str, label: &str| {
+        vec![
+            "api".to_string(),
+            "--paginate".into(),
+            "--jq".into(),
+            ".[]".into(),
+            format!(
+                "repos/acme/widgets/issues?state={state}&labels={label}&sort=created&direction=desc&per_page=100"
+            ),
+        ]
+    };
+    let calls = idle.gh_calls();
+    assert_eq!(calls.len(), 8, "calls: {calls:?}");
+    assert_eq!(
+        &calls[..7],
+        &[
+            vec!["api".to_string(), "rate_limit".into()],
+            vec![
+                "api".to_string(),
+                "user".into(),
+                "--hostname".into(),
+                "github.com".into(),
+            ],
+            vec![
+                "api".to_string(),
+                "repos/acme/widgets/actions/runs?branch=main&event=push&per_page=1".into(),
+            ],
+            listing("closed", IN_PROGRESS),
+            listing("closed", AGENT_FAILED),
+            listing("open", AGENT_FAILED),
+            listing("open", READY_FOR_AGENT),
+        ]
+    );
+    assert_eq!(&calls[7][..2], &["api", "graphql"]);
+    assert!(
+        calls[7].iter().any(|arg| arg == "label=ready-for-agent"),
+        "graphql call: {:?}",
+        calls[7]
+    );
+
+    // Multiple omitted issues reuse the single GraphQL response for title and
+    // labels instead of issuing per-issue REST lookups.
+    let scenario = Scenario::new();
+    ready_issue(&scenario, 2814, &["bug"]);
+    ready_issue(&scenario, 2815, &["bug"]);
+    let mut gh = scenario.gh_state();
+    gh["rest_omits"] = serde_json::json!([2815, 2814]);
+    scenario.write_gh_state(&gh);
+    scenario.agent_does_for(2814, &agent_fixes_bug(2814, "main"));
+
+    let result = scenario.run(&["pickup"]);
+
+    let pr = pr_from(&scenario, "issue-2814");
+    assert_ended_with_pr(&result, &pr, "ready for review");
+    let graphql_listing_calls = scenario
+        .gh_calls()
+        .into_iter()
+        .filter(|call| {
+            call.starts_with(&["api".into(), "graphql".into()])
+                && call.iter().any(|arg| arg == "label=ready-for-agent")
+        })
+        .count();
+    assert_eq!(graphql_listing_calls, 1);
+    let expected = "GitHub ready-for-agent listing disagreement: REST omitted #2814 and #2815 (found via GraphQL)";
+    assert_eq!(activity_log(&scenario).matches(expected).count(), 1);
+    assert_eq!(result.stderr.matches(expected).count(), 1);
+}
+
+#[test]
+fn listing_disagreements_log_once_per_pass_across_retries_and_in_quiet_skips() {
+    // Within one Pass, passing over a reserved issue reloads candidates but logs
+    // the listing disagreement only once.
+    let scenario = Scenario::new();
+    ready_issue(&scenario, 7, &["bug"]);
+    ready_issue(&scenario, 2814, &["bug"]);
+    reserved_by_another_host(&scenario, 7);
+    let mut gh = scenario.gh_state();
+    gh["rest_omits"] = serde_json::json!([2814]);
+    scenario.write_gh_state(&gh);
+    scenario.agent_does_for(2814, &agent_fixes_bug(2814, "main"));
+
+    let result = scenario.run(&["pickup"]);
+
+    let pr = pr_from(&scenario, "issue-2814");
+    assert_ended_with_pr(&result, &pr, "ready for review");
+    assert!(
+        result.stderr.contains(&unreservable(7)),
+        "{}",
+        result.stderr
+    );
+    let expected =
+        "GitHub ready-for-agent listing disagreement: REST omitted #2814 (found via GraphQL)";
+    assert_eq!(
+        activity_log(&scenario).matches(expected).count(),
+        1,
+        "activity:\n{}",
+        activity_log(&scenario)
+    );
+    assert_eq!(
+        result.stderr.matches(expected).count(),
+        1,
+        "stderr:\n{}",
+        result.stderr
+    );
+
+    // Even when the omitted issue is ineligible (`no Ready issue`) and
+    // `activity.quiet_skips` silences stderr, the first Pass records the
+    // disagreement in `activity.log` without breaking skip deduplication;
+    // unchanged consecutive idle passes do not repeat it (ADR-0011), while a
+    // changed disagreement writes a new line, and non-quiet stderr prints once
+    // per Pass.
+    let quiet = Scenario::new();
+    quiet.user_config_is("[activity]\nquiet_skips = true\n");
+    quiet.issue_is(2814, "OPEN");
+    quiet.issue_labelled(2814, &[READY_FOR_AGENT, "needs-info"]);
+    let mut gh = quiet.gh_state();
+    gh["rest_omits"] = serde_json::json!([2814]);
+    quiet.write_gh_state(&gh);
+
+    for _ in 0..2 {
+        let skipped = quiet.run(&["pickup"]);
+        assert_eq!(skipped.code, Some(0), "stderr: {}", skipped.stderr);
+        assert!(skipped.stdout.is_empty(), "stdout: {}", skipped.stdout);
+        assert!(skipped.stderr.is_empty(), "stderr: {}", skipped.stderr);
+    }
+    let activity = activity_log(&quiet);
+    assert_eq!(
+        activity.matches(expected).count(),
+        1,
+        "activity:\n{activity}"
+    );
+    assert_eq!(
+        activity
+            .matches("Pickup run skipped: no Ready issue on acme/widgets")
+            .count(),
+        1,
+        "activity:\n{activity}"
+    );
+
+    quiet.issue_is(2815, "OPEN");
+    quiet.issue_labelled(2815, &[READY_FOR_AGENT, "needs-info"]);
+    let mut gh = quiet.gh_state();
+    gh["rest_omits"] = serde_json::json!([2814, 2815]);
+    quiet.write_gh_state(&gh);
+    let updated = quiet.run(&["pickup"]);
+    assert_eq!(updated.code, Some(0), "stderr: {}", updated.stderr);
+    assert!(updated.stderr.is_empty(), "stderr: {}", updated.stderr);
+    let changed = "GitHub ready-for-agent listing disagreement: REST omitted #2814 and #2815 (found via GraphQL)";
+    let activity = activity_log(&quiet);
+    assert_eq!(
+        activity.matches(changed).count(),
+        1,
+        "activity:\n{activity}"
+    );
+
+    // Turning off quiet_skips emits the disagreement once per Pass on stderr
+    // while keeping activity.log deduplicated.
+    quiet.user_config_is("[activity]\nquiet_skips = false\n");
+    let non_quiet = quiet.run(&["pickup"]);
+    assert_eq!(non_quiet.code, Some(0), "stderr: {}", non_quiet.stderr);
+    assert_eq!(
+        non_quiet.stderr.matches(changed).count(),
+        1,
+        "stderr:\n{}",
+        non_quiet.stderr
+    );
+    assert_eq!(
+        activity_log(&quiet).matches(changed).count(),
+        1,
+        "activity:\n{}",
+        activity_log(&quiet)
+    );
+}
+
+#[test]
+fn a_ready_issue_omitted_by_graphql_is_still_found_via_rest_and_logged() {
+    let scenario = Scenario::new();
+    ready_issue(&scenario, 2814, &["bug"]);
+    let mut gh = scenario.gh_state();
+    gh["graphql_omits"] = serde_json::json!([2814]);
+    scenario.write_gh_state(&gh);
+    scenario.agent_does_for(2814, &agent_fixes_bug(2814, "main"));
+
+    let result = scenario.run(&["pickup"]);
+
+    let pr = pr_from(&scenario, "issue-2814");
+    assert_ended_with_pr(&result, &pr, "ready for review");
+    let expected =
+        "GitHub ready-for-agent listing disagreement: GraphQL omitted #2814 (found via REST)";
+    assert_eq!(activity_log(&scenario).matches(expected).count(), 1);
+    assert_eq!(result.stderr.matches(expected).count(), 1);
+}
+
 /// With Ready issues #7 and #9, `pickup` with `extra` takes `taken` and
 /// leaves `left` labelled `ready-for-agent` with no branch on origin.
 fn pickup_takes(extra: &[&str], taken: u32, left: u32) {
@@ -415,7 +649,10 @@ exec "{git}" "$@"
     } else {
         "exit 1\n".to_string()
     };
-    scenario.agent_does(&format!("if [ \"$HOLD_READY_READ\" = 1 ]; then exit 1; fi\ntouch \"$TMPDIR/winner-started\"\nwhile [ -d \"$TMPDIR\" ] && [ ! -f \"$TMPDIR/finish-winner\" ]; do sleep 0.02; done\n{ending}"));
+    // Coordination belongs to the fixture, independently of each Session's TMPDIR.
+    let race_directory = scenario.path("tmp");
+    let race_directory = race_directory.to_str().unwrap();
+    scenario.agent_does(&format!("if [ \"$HOLD_READY_READ\" = 1 ]; then exit 1; fi\ntouch \"$PICKUP_RACE_DIR/winner-started\"\nwhile [ -d \"$PICKUP_RACE_DIR\" ] && [ ! -f \"$PICKUP_RACE_DIR/finish-winner\" ]; do sleep 0.02; done\n{ending}"));
 
     if active_history {
         // Preserve the old listing, then preserve the candidate response
@@ -459,7 +696,15 @@ exec "$(dirname "$0")/real/gh" "$@"
     };
     let stale = scenario.run_until(
         &["pickup"],
-        &[[("HOLD_READY_READ", "1")].as_slice(), &resend_env(&resend)].concat(),
+        &[
+            [
+                ("HOLD_READY_READ", "1"),
+                ("PICKUP_RACE_DIR", race_directory),
+            ]
+            .as_slice(),
+            &resend_env(&resend),
+        ]
+        .concat(),
         started,
     );
     let other_home = scenario.path("other-home");
@@ -467,7 +712,10 @@ exec "$(dirname "$0")/real/gh" "$@"
         scenario.run_from_until(
             &scenario.path("machine-2/widgets"),
             &["pickup"],
-            &[("HOME", other_home.to_str().unwrap())],
+            &[
+                ("HOME", other_home.to_str().unwrap()),
+                ("PICKUP_RACE_DIR", race_directory),
+            ],
             "tmp/winner-started",
         )
     });
@@ -1106,6 +1354,72 @@ fn an_issue_that_also_has_a_label_that_makes_an_unready_ticket_is_not_taken() {
 }
 
 #[test]
+fn pickup_preflight_advice_uses_the_issue_url_only_before_the_first_claim() {
+    for is_spec in [false, true] {
+        for never_claimed in [false, true] {
+            let scenario = Scenario::new();
+            ready_issue(&scenario, 7, &[]);
+            if is_spec {
+                scenario.spec_has_tickets(7, &[(8, &[])]);
+            }
+            if !never_claimed {
+                hand_back_spec(&scenario);
+            }
+            let path = scenario.path("manual-checkout");
+            scenario.launch_git(&[
+                "worktree",
+                "add",
+                "-b",
+                "issue-7",
+                path.to_str().unwrap(),
+                "main",
+            ]);
+            let head = scenario.launch_git(&["rev-parse", "issue-7"]);
+            let registrations = scenario.launch_git(&["worktree", "list", "--porcelain"]);
+
+            let result = scenario.run(&["pickup"]);
+
+            assert_eq!(result.code, Some(1), "{}", result.stderr);
+            assert!(
+                result
+                    .stderr
+                    .contains("the local branch issue-7 is not on origin"),
+                "{}",
+                result.stderr
+            );
+            assert!(
+                result.stderr.contains("Occupied checkout"),
+                "{}",
+                result.stderr
+            );
+            let original = "rerun the original thirdshift command";
+            let explicit = "run thirdshift https://github.com/acme/widgets/issues/7 from the Launch directory on the Base branch";
+            assert!(
+                result
+                    .stderr
+                    .contains(if never_claimed { explicit } else { original }),
+                "{}",
+                result.stderr
+            );
+            assert!(
+                !result
+                    .stderr
+                    .contains(if never_claimed { original } else { explicit }),
+                "{}",
+                result.stderr
+            );
+            assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+            assert!(scenario.claude_calls().is_empty());
+            assert_eq!(scenario.launch_git(&["rev-parse", "issue-7"]), head);
+            assert_eq!(
+                scenario.launch_git(&["worktree", "list", "--porcelain"]),
+                registrations
+            );
+        }
+    }
+}
+
+#[test]
 fn an_issue_with_an_issue_branch_on_origin_is_not_taken() {
     for branch in ["issue-7", "issue-7-branch-2"] {
         let scenario = Scenario::new();
@@ -1115,7 +1429,7 @@ fn an_issue_with_an_issue_branch_on_origin_is_not_taken() {
         let result = scenario.run(&["pickup"]);
 
         let line = format!(
-            "#7 started: {branch} is on origin; no ready-for-agent hand-back after the last Claim ended"
+            "#7 started: {branch} is on origin and thirdshift never claimed it; run thirdshift https://github.com/acme/widgets/issues/7 to continue it"
         );
         assert_skipped(&scenario, &result, &no_ready_issue_after(&[&line]));
         assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT], "{branch}");
@@ -1131,8 +1445,9 @@ fn an_issue_with_a_pull_request_from_an_issue_branch_in_any_state_is_not_taken()
 
         let result = scenario.run(&["pickup"]);
 
-        let line =
-            format!("#7 started: PR {pr}; no ready-for-agent hand-back after the last Claim ended");
+        let line = format!(
+            "#7 started: PR {pr} and thirdshift never claimed it; run thirdshift https://github.com/acme/widgets/issues/7 to continue it"
+        );
         assert_skipped(&scenario, &result, &no_ready_issue_after(&[&line]));
         assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT], "{state}");
     }
@@ -1156,7 +1471,7 @@ fn when_a_later_issue_is_ready_the_earlier_ones_lines_are_printed_and_it_is_take
     assert_ended_with_pr(&result, &pr_from(&scenario, "issue-70"), "ready for review");
     let url = scenario.issue_url(70);
     let lines = format!(
-        "thirdshift: #7 started: PR {pr}; no ready-for-agent hand-back after the last Claim ended\n\
+        "thirdshift: #7 started: PR {pr} and thirdshift never claimed it; run thirdshift https://github.com/acme/widgets/issues/7 to continue it\n\
          thirdshift: #8 labelled wontfix\n\
          thirdshift: #9 labelled in-progress\n\
          thirdshift: taking Ready issue #70 \"Issue 70\", as thirdshift {url} would\n"
@@ -1471,7 +1786,7 @@ fn an_all_closed_spec_still_requires_a_resumable_latest_branch_and_a_hand_back()
         let result = scenario.run(&["pickup"]);
 
         let reason = if case == "no hand-back" {
-            "#7 started: issue-7 is on origin; no ready-for-agent hand-back after the last Claim ended"
+            "#7 started: issue-7 is on origin and thirdshift never claimed it; run thirdshift https://github.com/acme/widgets/issues/7 to continue it"
         } else {
             EVERY_TICKET_CLOSED
         };
@@ -3513,7 +3828,10 @@ fn an_issue_written_by_an_untrusted_account_is_passed_over() {
     let scenario = Scenario::new();
     ready_issue(&scenario, 7, &[]);
     let mut state = scenario.gh_state();
+    // With an untrusted association the author is checked by membership,
+    // so it must not be the fake repository's owner, acme.
     state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "outsider"});
     scenario.write_gh_state(&state);
 
     let result = scenario.run(&["pickup"]);
@@ -3524,6 +3842,24 @@ fn an_issue_written_by_an_untrusted_account_is_passed_over() {
         &no_ready_issue_after(&["#7 issue author is not a Trusted account"]),
     );
     assert!(scenario.claude_calls().is_empty());
+}
+
+/// A GitHub App's bot opens issues with no trusted association. Its own
+/// issues are thirdshift's work: the account its credentials act as is a
+/// Trusted account. The fake's credentials act as `runner`.
+#[test]
+fn an_issue_written_by_the_account_thirdshift_acts_as_is_trusted() {
+    let scenario = Scenario::new();
+    ready_issue(&scenario, 7, &[]);
+    scenario.agent_does_for(7, &agent_opens_pr(7, "main"));
+    let mut state = scenario.gh_state();
+    state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "runner"});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
 }
 
 #[test]
@@ -3858,6 +4194,7 @@ fn started_work_requires_a_hand_back_after_the_last_claim_ended() {
         vec![claim, end, ready, Off(READY_FOR_AGENT)],
     ];
     for history in histories {
+        let never_claimed = !history.iter().any(|event| matches!(event, On(IN_PROGRESS)));
         let scenario = Scenario::new();
         ready_issue(&scenario, 7, &[]);
         scenario.origin_has_branch("issue-7", "main", &["Human or interrupted work"]);
@@ -3875,9 +4212,11 @@ fn started_work_requires_a_hand_back_after_the_last_claim_ended() {
         assert_skipped(
             &scenario,
             &result,
-            &no_ready_issue_after(&[
-                "#7 started: issue-7 is on origin; no ready-for-agent hand-back after the last Claim ended",
-            ]),
+            &no_ready_issue_after(&[if never_claimed {
+                "#7 started: issue-7 is on origin and thirdshift never claimed it; run thirdshift https://github.com/acme/widgets/issues/7 to continue it"
+            } else {
+                "#7 started: issue-7 is on origin; no ready-for-agent hand-back after the last Claim ended"
+            }]),
         );
     }
 }

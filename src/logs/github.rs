@@ -75,6 +75,7 @@ pub struct Kept {
     states: BTreeMap<String, Option<InboxState>>,
     history: BTreeMap<String, Option<InboxState>>,
     findings: BTreeMap<String, Findings>,
+    legacy_rows: BTreeMap<String, String>,
     answered_at: BTreeMap<String, String>,
     pub age: Option<Duration>,
     last_answered: Option<DateTime<Utc>>,
@@ -97,16 +98,39 @@ pub(super) struct CommandAnswer {
     /// The row's own pull request, absent when none has been resolved.
     #[serde(rename = "github_state", skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
-    #[serde(rename = "github_ci", skip_serializing_if = "Option::is_none")]
-    pub ci: Option<crate::github::InboxCi>,
-    #[serde(rename = "github_mergeable", skip_serializing_if = "Option::is_none")]
-    pub mergeable: Option<crate::github::InboxMergeable>,
+    #[serde(flatten)]
+    pub checks: PullRequestChecks,
     /// Merge or close time, when the pull request stopped waiting.
     #[serde(rename = "github_at", skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
     /// Row-specific facts and observation times, including frozen History.
     #[serde(rename = "github", skip_serializing_if = "Option::is_none")]
     observation: Option<RowAnswer>,
+}
+
+/// The CI and mergeability facts shown together on Ready for review rows.
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub(crate) struct PullRequestChecks {
+    #[serde(rename = "github_ci", skip_serializing_if = "Option::is_none")]
+    ci: Option<crate::github::InboxCi>,
+    #[serde(rename = "github_mergeable", skip_serializing_if = "Option::is_none")]
+    mergeable: Option<crate::github::InboxMergeable>,
+    #[serde(rename = "github_stale_ci", skip_serializing_if = "Option::is_none")]
+    pub stale_ci: Option<String>,
+}
+
+impl PullRequestChecks {
+    pub fn ci(&self) -> crate::github::InboxCi {
+        self.ci.unwrap_or_default()
+    }
+
+    pub fn has_merge_conflict(&self) -> bool {
+        self.mergeable == Some(crate::github::InboxMergeable::Conflicting)
+    }
+
+    pub fn needs_fix(&self) -> bool {
+        self.ci() == crate::github::InboxCi::Red || self.has_merge_conflict()
+    }
 }
 
 #[derive(Serialize)]
@@ -132,8 +156,11 @@ impl Kept {
         let state = pull_request.and_then(|url| self.pull_request(row, url));
         CommandAnswer {
             state: state.map(|state| state.state.to_string()),
-            ci: state.map(|state| state.ci),
-            mergeable: state.map(|state| state.mergeable),
+            checks: PullRequestChecks {
+                ci: state.map(|state| state.ci),
+                mergeable: state.map(|state| state.mergeable),
+                stale_ci: state.and_then(PullRequestState::stale_ci),
+            },
             at: state
                 .and_then(PullRequestState::event_time)
                 .map(str::to_owned),
@@ -146,36 +173,48 @@ impl Kept {
             .into_iter()
             .filter_map(|url| {
                 let key = self.subject_key(row, url);
-                let facts = self.history.get(&key).or_else(|| self.states.get(url))?;
+                let facts = self.history.get(key).or_else(|| self.states.get(url))?;
                 Some((
                     url.to_owned(),
                     SubjectAnswer {
                         facts: facts.clone(),
-                        answered_at: self.answered_at.get(&key).cloned(),
+                        answered_at: self.answered_at.get(key).cloned(),
                     },
                 ))
             })
             .collect();
-        let findings = self.findings.get(row).map(|facts| FindingAnswer {
+        let findings = self.finding_entry(row).map(|(key, facts)| FindingAnswer {
             facts: facts.clone(),
-            answered_at: self.answered_at.get(row).cloned(),
+            answered_at: self.answered_at.get(key).cloned(),
         });
         (!subjects.is_empty() || findings.is_some()).then_some(RowAnswer { subjects, findings })
     }
 
-    fn subject_key(&self, row: &str, url: &str) -> String {
-        let key = format!("{row}::{url}");
-        if self.history.contains_key(&key) {
-            key
-        } else if self.history.contains_key(row) {
-            row.to_owned()
-        } else {
-            url.to_owned()
-        }
+    fn subject_key<'a>(&'a self, row: &str, url: &'a str) -> &'a str {
+        self.frozen_key(row, url).unwrap_or(url)
+    }
+
+    fn frozen_key(&self, row: &str, url: &str) -> Option<&str> {
+        std::iter::once(row)
+            .chain(self.legacy_rows.get(row).map(String::as_str))
+            .find_map(|row| {
+                self.history
+                    .get_key_value(&format!("{row}::{url}"))
+                    .or_else(|| self.history.get_key_value(row))
+                    .map(|(key, _)| key.as_str())
+            })
+    }
+
+    fn finding_entry(&self, row: &str) -> Option<(&String, &Findings)> {
+        self.findings.get_key_value(row).or_else(|| {
+            self.legacy_rows
+                .get(row)
+                .and_then(|legacy| self.findings.get_key_value(legacy))
+        })
     }
 
     pub(super) fn findings(&self, row: &str) -> Option<&Findings> {
-        self.findings.get(row)
+        self.finding_entry(row).map(|(_, facts)| facts)
     }
 
     pub fn last_answered_at(&self) -> Option<String> {
@@ -231,7 +270,7 @@ impl Kept {
 
     fn state(&self, row: &str, url: &str) -> Option<&InboxState> {
         self.history
-            .get(&self.subject_key(row, url))
+            .get(self.subject_key(row, url))
             .or_else(|| self.states.get(url))
             .and_then(Option::as_ref)
     }
@@ -255,7 +294,7 @@ impl Kept {
     }
 
     pub fn is_frozen(&self, row: &str, url: &str) -> bool {
-        self.history.contains_key(row) || self.history.contains_key(&format!("{row}::{url}"))
+        self.frozen_key(row, url).is_some()
     }
 
     /// Preserve a History row's facts before another row refreshes the same
@@ -317,6 +356,7 @@ pub fn load(logs_dir: &Path) -> Kept {
                 states: file.subjects,
                 history: file.history,
                 findings: file.findings,
+                legacy_rows: BTreeMap::new(),
                 answered_at: file.answered_at,
                 age: modified.and_then(|at| at.elapsed().ok()),
                 last_answered: modified.map(DateTime::from),
@@ -329,6 +369,14 @@ pub fn load(logs_dir: &Path) -> Kept {
             ..Kept::default()
         },
     }
+}
+
+pub(super) fn load_for_snapshot(logs_dir: &Path, snapshot: &Snapshot) -> Kept {
+    let mut kept = load(logs_dir);
+    if !kept.history.is_empty() || !kept.findings.is_empty() {
+        kept.legacy_rows = snapshot.github_aliases();
+    }
+    kept
 }
 
 /// The kept pull-request facts by URL, keyed by [`pull_request_key`]. Unlike [`load`], this reads the file alone: no GitHub
@@ -378,7 +426,7 @@ pub(super) fn refresh(
     config: &UserConfig,
     fresh_for: Duration,
 ) -> Result<Kept> {
-    let mut kept = load(&config.logs_dir);
+    let mut kept = load_for_snapshot(&config.logs_dir, snapshot);
     if !snapshot
         .evaluate_inbox(config.inbox_days, &kept)
         .refresh_work()
@@ -394,7 +442,7 @@ pub(super) fn refresh(
     else {
         return Ok(kept);
     };
-    kept = load(&config.logs_dir);
+    kept = load_for_snapshot(&config.logs_dir, snapshot);
     // A pre-lock evaluation is advisory only. Plan from the answer reloaded
     // under the lock; freezes and subjects share these retained row decisions.
     let evaluation = snapshot.evaluate_inbox(config.inbox_days, &kept);
@@ -439,6 +487,16 @@ pub(super) fn refresh(
                 for subject in chunk {
                     let url = &subject.url;
                     let mut state = states.get(url).cloned();
+                    if let Some(InboxState::PullRequest(pull)) = &mut state
+                        && let Err(error) = github.refresh_inbox_base(
+                            url,
+                            pull,
+                            kept.states.get(url).and_then(Option::as_ref),
+                        )
+                    {
+                        kept.failure = Some(format!("{url}: {error:#}"));
+                        read_failed = true;
+                    }
                     if let Some(InboxState::Issue(issue)) = &mut state
                         && !issue.needs_triage
                     {
@@ -507,8 +565,7 @@ pub(super) fn refresh(
                     };
                     if !facts.waiting() {
                         facts.triaged_at = kept
-                            .findings
-                            .get(&subject.row)
+                            .findings(&subject.row)
                             .and_then(|previous| previous.triaged_at.clone())
                             .or_else(|| Some(Utc::now().to_rfc3339()));
                     }

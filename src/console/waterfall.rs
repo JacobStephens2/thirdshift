@@ -51,11 +51,7 @@ fn span_view(
                     .find(|(key, _)| key == "session")?
                     .1
                     .into_owned();
-                Some(remote.command_url(
-                    "/log",
-                    &span.command,
-                    Some(std::path::Path::new(&session)),
-                ))
+                Some(remote.command_url("/log", &span.command, Some(&session)))
             });
         }
         let choice = spans::Choice {
@@ -105,7 +101,7 @@ pub(super) async fn show(
             .replace('>', "\\u003e");
         format.render(serde_json::to_value(&view.tree)?, |_| {
             Ok(WaterfallPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 view,
                 data,
                 owning_console: owning_console(&config, &query),

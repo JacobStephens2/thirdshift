@@ -53,8 +53,9 @@ Pass-selected issue when the Command starts, so failures retain the link.
 Older records and Report-based Triage without a target keep the repository and
 Command fallback; links are never inferred from failure messages.
 
-The Inbox's **Start work** controls offer **Start Release run** to callers with
-`admin` scope when `JacobStephens2/thirdshift` has a known Launch directory.
+Open **Start work** from the shared **Pages** navigation. Issue starts require
+`run`. The page offers **Start Release run** with `admin` when
+`JacobStephens2/thirdshift` has a known Launch directory.
 Leave Version and Bump empty for an automatic minor/patch Release Pass, choose
 a pinned Bump, or supply an explicit `X.Y.Z` version. Choose Harness, Model, Effort and email preference,
 optionally check **Run release Experiment**, then confirm the request.
@@ -314,10 +315,12 @@ snapshot through live updates.
 
 Dismiss is always visible on the row in Needs you and Ready for review,
 beside Copy where available. `d` dismisses the selected row and selects the next
-one, without opening Command details. An inline dismissal shows a temporary
+one, without opening Command details. Clicking Dismiss on an inline row
+removes that row from view immediately, before the save completes; if the
+save fails, the row returns with the error shown on it. An inline dismissal shows a temporary
 `Dismissed <subject> · Undo` notice; Undo restores that Command's row. Notices
 stay while hovered, focused, saving or showing an error. Command details also
-keeps Dismiss and Undo. Both immediately
+keeps Dismiss and Undo. In Command details, both immediately
 show “Dismissing…” or
 “Taking back dismissal…” while the request is pending. The button stays disabled
 through live updates to prevent duplicate submissions. A failed request shows
@@ -340,6 +343,12 @@ Each Command with live work anywhere in it counts once, whatever its group or
 whether that section is open or hidden: a Spec run's Tickets, and the Spec run
 or Ticket run a Pass dispatched, are part of that one. The live update refreshes
 it as Commands start and end.
+
+Above that total, every Inbox folder lists this machine and its Fleet machines,
+each with its reachability, age, active runs and any error, under **Fleet
+machines** and their count. The list is folded closed on each page load. Open it
+to read it; live updates refresh its lines while keeping your open or closed
+state. The control also works by keyboard and without JavaScript.
 
 When no Commands are live on this machine, the Inbox explains that above its
 sections. It points to pull requests in Ready for review, and offers the last recorded skipped Pass reasons from Activity logs

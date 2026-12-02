@@ -489,6 +489,7 @@ fn a_spec_stops_before_starting_a_ticket_written_by_an_untrusted_account() {
     let scenario = linear_spec();
     let mut state = scenario.gh_state();
     state["author_associations"] = serde_json::json!({"21": "CONTRIBUTOR"});
+    state["issue_authors"] = serde_json::json!({"21": "outsider"});
     scenario.write_gh_state(&state);
 
     let result = scenario.run(&[&spec_url(&scenario)]);
@@ -877,7 +878,7 @@ fn a_tickets_run_started_after_thirdshift_was_replaced_can_still_start_its_base_
         ),
     );
     scenario.agent_does_for(22, &agent_lands_with_an_inherited_failure(22, "22.txt"));
-    base_fix_lands_on_the_spec_branch(&scenario, 23);
+    base_fix_lands_on_the_spec_branch(&scenario, 23, "issue-22");
 
     let result = scenario
         .run_copy_replaced_midway(&[&spec_url(&scenario), "base-fix"], |installed| {
@@ -1037,6 +1038,32 @@ fn merge_on_a_spec_self_merges_the_spec_pr_into_the_base_branch() {
 }
 
 #[test]
+fn a_merge_label_on_a_picked_up_spec_authorizes_its_spec_pr() {
+    let scenario = linear_spec();
+    scenario.user_config_is("[merge]\nlabel_from = { \"acme/widgets\" = [\"acme\"] }\n");
+    scenario.issue_labelled(SPEC, &["ready-for-agent", "merge"]);
+    let mut state = scenario.gh_state();
+    state["trust_events"]["20"] = serde_json::json!([
+        {"id": 1, "created_at": "2020-01-01T00:00:00Z", "event": "labeled", "label": {"name": "ready-for-agent"}, "actor": {"login": "acme"}},
+        {"id": 2, "created_at": "2020-01-02T00:00:00Z", "event": "labeled", "label": {"name": "merge"}, "actor": {"login": "acme"}}
+    ]);
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_spec_pr_merged(&scenario, &result);
+    let attribution = "Self-merge requested by the merge label applied by acme";
+    assert_eq!(
+        result.stderr.matches(attribution).count(),
+        1,
+        "{}",
+        result.stderr
+    );
+    let (_, saved) = support::resend::saved_notification(&scenario, "pickup");
+    assert_contains(&saved, attribution);
+}
+
+#[test]
 fn no_merge_on_a_spec_leaves_the_spec_pr_ready_while_its_tickets_still_merge() {
     let scenario = linear_spec();
     scenario.user_config_is("[merge]\nalways = true\n");
@@ -1128,6 +1155,59 @@ fn a_base_branch_that_moved_into_a_conflict_gets_a_conflict_repair_and_the_spec_
         scenario.origin_file("issue-20", "first.txt").as_deref(),
         Some("21\nbase first\n")
     );
+}
+
+#[test]
+fn sign_off_hold_ends_the_spec_run_ready_for_review() {
+    let scenario = linear_spec();
+    scenario.user_config_is(
+        r#"[delivery]
+sign_off_hold = { "acme/widgets" = { check = "test", label = "needs-sign-off" } }
+"#,
+    );
+    scenario.issue_labelled(SPEC, &["ready-for-agent"]);
+    scenario.agent_does_for_in_session(
+        SPEC,
+        1,
+        &format!(
+            "gh fake labels 2 '[\"needs-sign-off\"]'\n{}",
+            checks_on_head(RED)
+        ),
+    );
+
+    let result = scenario.run(&[&spec_url(&scenario), "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(spec_prompts(&scenario).len(), 1);
+    assert_eq!(spec_pr(&scenario)["state"], "OPEN");
+    assert_eq!(spec_pr(&scenario)["isDraft"], false);
+    assert!(scenario.issue_labels(SPEC).is_empty());
+    assert_contains(
+        &result.stderr,
+        r#"is ready for review waiting for Sign-off hold for "test" (label "needs-sign-off")"#,
+    );
+}
+
+#[test]
+fn a_spec_child_ticket_still_repairs_red_ci_with_the_sign_off_label() {
+    let scenario = linear_spec();
+    scenario.user_config_is("[delivery]\nsign_off_hold = { 'acme/widgets' = { check = 'test', label = 'needs-sign-off' } }\n");
+    scenario.agent_does_for(
+        21,
+        &format!(
+            "{}\ngh fake labels 1 '[\"needs-sign-off\"]'\n{}",
+            agent_lands(21, "first.txt"),
+            checks_on_head(RED)
+        ),
+    );
+    scenario.agent_does_for_in_session(
+        21,
+        2,
+        &format!("{}{}", commits_fix(1), checks_on_head(GREEN)),
+    );
+    let result = scenario.run(&[&spec_url(&scenario)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "MERGED");
 }
 
 #[test]
@@ -1292,7 +1372,8 @@ fn spec_whose_ticket_inherits_a_failure() -> Scenario {
 
 /// The agent, on the Base fix issue `fix`, the next after the Tickets, commits
 /// a fix and opens its PR into the Spec branch, with `test` green on its head.
-fn base_fix_lands_on_the_spec_branch(scenario: &Scenario, fix: u32) {
+fn base_fix_lands_on_the_spec_branch(scenario: &Scenario, fix: u32, ticket_branch: &str) {
+    scenario.checks_pass_after_merging_base(&[ticket_branch], "issue-20");
     scenario.agent_does_for(
         fix,
         &format!(
@@ -1310,7 +1391,7 @@ gh pr create --base issue-20 --head issue-{fix} --title "Fix CI" --body "Closes 
 #[test]
 fn a_base_fix_and_its_ticket_both_run_the_security_review() {
     let scenario = spec_whose_ticket_inherits_a_failure();
-    base_fix_lands_on_the_spec_branch(&scenario, 22);
+    base_fix_lands_on_the_spec_branch(&scenario, 22, "issue-21");
     scenario.agent_does_for_in_session(22, 2, &security_review_script(&[]));
     scenario.agent_does_for_in_session(SPEC, 2, &security_review_script(&[]));
 
@@ -1333,7 +1414,7 @@ fn a_base_fix_and_its_ticket_both_run_the_security_review() {
 #[test]
 fn with_base_fix_a_tickets_inherited_failure_gets_a_base_fix_into_the_spec_branch() {
     let scenario = spec_whose_ticket_inherits_a_failure();
-    base_fix_lands_on_the_spec_branch(&scenario, 22);
+    base_fix_lands_on_the_spec_branch(&scenario, 22, "issue-21");
 
     let result = scenario.run(&[&spec_url(&scenario), "base-fix"]);
 
@@ -1448,7 +1529,7 @@ fn with_no_base_fix_on_a_spec_a_tickets_run_links_the_checks_and_offers_no_base_
 #[test]
 fn a_ticket_that_landed_after_a_base_fix_says_so_in_the_notification_and_the_checklist() {
     let scenario = spec_whose_ticket_inherits_a_failure();
-    base_fix_lands_on_the_spec_branch(&scenario, 22);
+    base_fix_lands_on_the_spec_branch(&scenario, 22, "issue-21");
     let resend = ResendStandIn::replying(200, r#"{"id":"1"}"#);
 
     let result = run_emailing(
@@ -1507,6 +1588,7 @@ const BASE_FIX_23: &str = "https://github.com/acme/widgets/issues/23";
 #[test]
 fn two_tickets_meeting_the_same_inherited_failure_share_one_base_fix() {
     let scenario = two_tickets_with_the_same_inherited_failure();
+    scenario.checks_pass_after_merging_base(&["issue-21", "issue-22"], "issue-20");
     // The Base fix issue is the next after the Tickets.
     scenario.agent_does_for(
         23,
@@ -1646,11 +1728,30 @@ fn once_the_last_ticket_lands_the_spec_review_reviews_the_spec_branch_against_th
         "using refs/remotes/origin/main as the fixed point",
         "the `thirdshift-tdd` skill",
         "Update PR https://github.com/acme/widgets/pull/2 using the `thirdshift-pr` skill",
+        "refs/remotes/origin/main (matching `Before` captures) and `HEAD` (matching `After` captures)",
+        "gh pr edit --attach",
         "\"Unaddressed findings\"",
         "Include \"Closes #20\"",
         "You run headless",
     ] {
         assert_contains(prompt, part);
+    }
+    let child_calls: Vec<_> = scenario
+        .claude_calls()
+        .into_iter()
+        .filter(|call| call["branch"].as_str() != Some("issue-20"))
+        .collect();
+    assert!(!child_calls.is_empty());
+    for call in child_calls {
+        let child_prompt = call["prompt"].as_str().unwrap();
+        assert_contains(
+            child_prompt,
+            "For Visual evidence, run interactive UI verification locally in this Worktree",
+        );
+        assert!(
+            !child_prompt.contains("gh pr edit --attach"),
+            "{child_prompt}"
+        );
     }
     let last_landed = result.stderr.find("thirdshift: #22 landed").unwrap();
     let reviewing = result.stderr.find("spec-review: session started").unwrap();

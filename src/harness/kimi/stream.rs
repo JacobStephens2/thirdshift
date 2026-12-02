@@ -159,7 +159,7 @@ impl Decoder for KimiProgress {
                 final_message: self.message,
                 completed: self.completed,
             },
-            outcome: TurnOutcome::from_failed(self.failure.is_some()),
+            outcome: TurnOutcome::from_harness_error(self.failure.is_some()),
             diagnostic: self.failure,
         }
     }

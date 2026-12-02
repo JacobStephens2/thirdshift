@@ -16,7 +16,7 @@ use crate::progress;
 
 mod acquisition;
 mod advice;
-pub(crate) use advice::local_branch_advice;
+pub(crate) use advice::{Retry, local_branch_advice};
 #[cfg(test)]
 mod acquisition_tests;
 #[cfg(test)]
@@ -101,6 +101,12 @@ pub enum Merge<P = PendingMerge> {
     Conflicted(P),
 }
 
+pub(crate) enum BaseRelationship {
+    Behind,
+    Current,
+    Merged(Vec<String>),
+}
+
 /// A conflicted merge left for a conflict Repair: `upstream` as it was when
 /// the merge began, pinned to `commit` because another Run's fetch may move
 /// the shared remote-tracking ref before the Repair finishes.
@@ -114,6 +120,15 @@ pub struct PendingMerge {
 struct OriginCommit {
     upstream: String,
     commit: String,
+}
+
+impl OriginCommit {
+    fn merge_message(&self, branch: &str) -> String {
+        format!(
+            "Merge remote-tracking branch '{}' into {branch}",
+            self.upstream
+        )
+    }
 }
 
 /// A read-only observation of Foreign commits. Its facts share one origin
@@ -176,7 +191,7 @@ pub struct Worktree {
 enum Cleanup {
     Remove,
     Retain,
-    KeepUnpublished,
+    KeepUnpublished(UntrackedFiles),
 }
 
 impl Worktree {
@@ -189,7 +204,7 @@ impl Worktree {
         launch.fetch(&[base])?;
         let origin = fetched_origin(base, |args| launch.run(args))?;
         check_local_branch(branch, local_head(launch, branch)?.as_deref(), None)
-            .map_err(|error| local_branch_advice(launch, error))?;
+            .map_err(|error| local_branch_advice(launch, error, Retry::OriginalCommand))?;
         Self::add(launch, repo, branch, &origin.commit, &origin.upstream)
     }
 
@@ -212,7 +227,7 @@ impl Worktree {
         let origin = fetched_origin(branch, |args| launch.run(args))?;
         let local = local_head(launch, branch)?;
         check_local_branch(branch, local.as_deref(), Some(&origin.commit))
-            .map_err(|error| local_branch_advice(launch, error))?;
+            .map_err(|error| local_branch_advice(launch, error, Retry::OriginalCommand))?;
         Self::add(launch, repo, branch, &origin.commit, &origin.upstream)
     }
 
@@ -304,8 +319,23 @@ impl Worktree {
     /// removing the checkout and local branch.
     pub fn keep_unpublished_on_cleanup(&mut self) {
         if matches!(self.cleanup, Cleanup::Remove) {
-            self.cleanup = Cleanup::KeepUnpublished;
+            self.cleanup = Cleanup::KeepUnpublished(UntrackedFiles::Preserve);
         }
+    }
+
+    /// Keep unpublished work in this checkout and report whether any may remain.
+    /// Cleanup rechecks the evidence before removal.
+    pub(crate) fn preserve_unpublished_locally(&mut self) -> bool {
+        let untracked = UntrackedFiles::DiscardNamedValidationArtifacts;
+        if matches!(self.cleanup, Cleanup::Remove) {
+            self.cleanup = Cleanup::KeepUnpublished(untracked);
+        }
+        self.checkout
+            .ordinary(&self.launch, |operation| {
+                self.checkout
+                    .ensure_work_published(|args| operation.run(args), untracked)
+            })
+            .is_err()
     }
 
     /// Delete the Issue branch on origin, or do nothing if it is already gone
@@ -462,6 +492,29 @@ impl Worktree {
             Ok(!operation.merged(&origin.commit)?)
         })
     }
+
+    /// Fetch Base again and compare it to the exact watched head. For heads
+    /// without checks, identify the older heads combined with Base.
+    pub(crate) fn relationship_to_base(
+        &self,
+        base: &str,
+        head: &str,
+        check_branch_point: bool,
+    ) -> Result<BaseRelationship> {
+        self.checkout.ordinary(&self.launch, |operation| {
+            let origin = operation.sample_origin(base)?;
+            if !operation.contains(head, &origin.commit)? {
+                return Ok(BaseRelationship::Behind);
+            }
+            if check_branch_point {
+                let older_heads = operation.heads_merged_with_base(head, &origin, &self.branch)?;
+                if !older_heads.is_empty() {
+                    return Ok(BaseRelationship::Merged(older_heads));
+                }
+            }
+            Ok(BaseRelationship::Current)
+        })
+    }
 }
 
 /// Use each caller's checked Git execution and interruption policy while
@@ -545,9 +598,9 @@ impl Drop for Worktree {
         match self.cleanup {
             Cleanup::Remove => self.checkout.cleanup(&self.launch, false),
             Cleanup::Retain => self.checkout.cleanup(&self.launch, true),
-            Cleanup::KeepUnpublished => self
+            Cleanup::KeepUnpublished(untracked) => self
                 .checkout
-                .cleanup_preserving_work(&self.launch, UntrackedFiles::Preserve),
+                .cleanup_preserving_work(&self.launch, untracked),
         }
     }
 }

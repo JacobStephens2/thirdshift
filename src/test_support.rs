@@ -7,6 +7,7 @@ pub(crate) mod guidance;
 mod executable;
 pub(crate) use executable::write_executable;
 
+use std::path::Path;
 use std::process::Command;
 
 use crate::interrupt;
@@ -111,6 +112,55 @@ pub(crate) fn with_recorded_signal(test_name: &str, exercise: impl FnOnce(libc::
     }
 }
 
+/// Run the calling test in a child with its own temporary root.
+pub(crate) fn ran_in_isolated_child(configure: impl FnOnce(&Path, &mut Command)) -> bool {
+    const TEST: &str = "THIRDSHIFT_ISOLATED_TEMP_TEST";
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var(TEST).as_deref() == Ok(name) {
+        return false;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().canonicalize().unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", name, "--nocapture"])
+        .env(TEST, name)
+        .env("TMPDIR", &path);
+    configure(&path, &mut command);
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
+/// Override Git for one child. The script can delegate to THIRDSHIFT_REAL_GIT.
+pub(crate) fn shim_git(root: &Path, command: &mut Command, script: &str) {
+    let real_git = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    assert!(real_git.status.success());
+    let shim = root.join("git");
+    write_executable(
+        &shim,
+        &format!("#!/bin/sh\nset -e\n{script}\nexec \"$THIRDSHIFT_REAL_GIT\" \"$@\"\n"),
+    );
+    let search = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(root.to_path_buf()).chain(std::env::split_paths(&search)),
+    )
+    .unwrap();
+    command.env("PATH", path).env(
+        "THIRDSHIFT_REAL_GIT",
+        String::from_utf8(real_git.stdout).unwrap().trim(),
+    );
+}
+
 /// Run a single test with a Git shim in an isolated child. The parent receives
 /// its captured output; the selected child exercises the real interface.
 pub(crate) fn git_fault(name: &str, script: &str) -> Option<std::process::Output> {
@@ -118,29 +168,11 @@ pub(crate) fn git_fault(name: &str, script: &str) -> Option<std::process::Output
         return None;
     }
     let temp = tempfile::TempDir::new().unwrap();
-    let real_git = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    assert!(real_git.status.success());
-    let shim = temp.path().join("git");
-    write_executable(
-        &shim,
-        &format!("#!/bin/sh\nset -e\n{script}\nexec \"$THIRDSHIFT_REAL_GIT\" \"$@\"\n"),
-    );
-    let search = std::env::var_os("PATH").unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(temp.path().to_path_buf()).chain(std::env::split_paths(&search)),
-    )
-    .unwrap();
-    let output = Command::new(std::env::current_exe().unwrap())
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    shim_git(temp.path(), &mut command, script);
+    let output = command
         .args(["--exact", name, "--nocapture"])
-        .env("PATH", path)
         .env("THIRDSHIFT_GIT_FAULT_TEST", name)
-        .env(
-            "THIRDSHIFT_REAL_GIT",
-            String::from_utf8(real_git.stdout).unwrap().trim(),
-        )
         .env("THIRDSHIFT_FAULT_MARKER", temp.path().join("fault"))
         .output()
         .unwrap();

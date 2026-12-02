@@ -83,7 +83,7 @@ impl SkillWorktree {
     ) -> Result<Option<ReviewConflict>> {
         let _lock = lock_launch(launch)?;
         let _refs_lock = launch.lock_worktree_refs()?;
-        ownership::pull_request_conflict(launch, branch, commit)
+        acquisition::pull_request_conflict(launch, branch, commit)
     }
 
     pub fn recovered(&self) -> bool {

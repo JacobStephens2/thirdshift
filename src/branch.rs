@@ -68,9 +68,14 @@ impl Selection {
 /// early if Worktree's advisory preflight refuses the sampled local head,
 /// before the Run makes its Claim. Worktree independently checks again
 /// during acquisition and owns normal cleanup of the acquired branch.
-pub fn select(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<Selection> {
+pub fn select(
+    launch: &Git,
+    github: &GitHub,
+    issue: &IssueUrl,
+    retry: worktree::Retry<'_>,
+) -> Result<Selection> {
     select_through(&GitHubAndOrigin { launch, github }, issue)
-        .map_err(|error| worktree::local_branch_advice(launch, error))
+        .map_err(|error| worktree::local_branch_advice(launch, error, retry))
 }
 
 /// What shows an issue was started.
@@ -273,6 +278,26 @@ pub(crate) fn branch_number(issue: &IssueUrl, branch: &str) -> Option<u64> {
     }
     let k: u64 = rest.strip_prefix("-branch-")?.parse().ok()?;
     (k >= 2 && branch == branch_name(issue, k)).then_some(k)
+}
+
+/// The issue named by a canonical Issue branch, including numbered continuations.
+pub(crate) fn issue_of_branch(repo: &crate::issue::Repo, branch: &str) -> Option<IssueUrl> {
+    let number: u64 = branch
+        .strip_prefix("issue-")?
+        .split('-')
+        .next()?
+        .parse()
+        .ok()?;
+    if number == 0 {
+        return None;
+    }
+    let issue = IssueUrl::parse(&format!(
+        "https://github.com/{}/issues/{number}",
+        repo.slug()
+    ))
+    .ok()?;
+    branch_number(&issue, branch)?;
+    Some(issue)
 }
 
 fn branch_name(issue: &IssueUrl, number: u64) -> String {

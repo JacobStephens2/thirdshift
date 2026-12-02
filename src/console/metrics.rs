@@ -65,7 +65,7 @@ struct MetricsPage {
     trends: Trends,
     error: Option<String>,
     form: Form,
-    kinds: [&'static str; 9],
+    kinds: [&'static str; crate::logs::metrics::COUNTED.len()],
     windows: [(&'static str, MetricsWindow); 4],
     classes: [Class; 4],
     /// The page's own filters and window, as given, for links that keep them.
@@ -130,7 +130,7 @@ struct FleetPage {
     fleet: Fleet,
     error: Option<String>,
     form: Form,
-    kinds: [&'static str; 9],
+    kinds: [&'static str; crate::logs::metrics::COUNTED.len()],
     windows: [(&'static str, MetricsWindow); 4],
     classes: [Class; 4],
     machines: Machines,
@@ -403,7 +403,7 @@ pub(super) async fn show(
                 .load(&asked)?;
             return format.render(fleet, |fleet| {
                 Ok(FleetPage {
-                    page: super::PageContext::new(&config, &viewer.scopes),
+                    page: super::PageContext::new(&config, &viewer),
                     fleet,
                     error,
                     form: Form::of(&asked),
@@ -424,7 +424,7 @@ pub(super) async fn show(
         };
         format.render(crate::logs::metrics::trends(&config, &asked)?, |trends| {
             Ok(MetricsPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 trends,
                 error,
                 form: Form::of(&asked),

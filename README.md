@@ -59,7 +59,7 @@ Use `thirdshift help` for the command reference, or read [Ticket run behavior](d
 | Architecture improvements | `thirdshift architect` | An [Architect run](docs/guide.md#architect-runs) reviews the codebase, publishes a plan and builds it, or files an idea for triage. |
 | A security audit | `thirdshift secure` | A [Security run](docs/guide.md#security-runs) records findings privately; fixing a reproduced finding is optional. |
 | An existing pull request | `thirdshift review <PR URL>` | A [Review run](docs/guide.md#review-runs) addresses Standards and Spec findings, pushes fixes without force and comments with fixes and Unaddressed findings. `--recommend-only` posts findings without fixes. |
-| Base branch CI, conflicts or red CI on a pull request | `thirdshift fix [<PR URL or number>]` | A [Fix run](docs/guide.md#fix-runs) takes an open, ready or draft PR through Delivery and the Repair loop against its own Base branch, with an optional Self-merge. Without a target it is a Pass that checks Base branch CI first unless scoped by author, then selects the lowest-numbered eligible non-draft PR; `base <branch>` and `--author <login>` scope selection. |
+| Base branch CI, or a pull request that needs an update or repair | `thirdshift fix [<PR URL or number>]` | A [Fix run](docs/guide.md#fix-runs) takes an open, ready or draft PR through Delivery and the Repair loop against its own Base branch, with an optional Self-merge. Without a target it is a Pass that checks Base branch CI first unless scoped by author, then takes eligible non-draft PRs with a Merge conflict or CI red first. Add `behind <n>` to also update PRs at least that many commits behind. `base <branch>` and `--author <login>` scope selection. |
 | One author's waiting pull requests | `thirdshift review --author <login>` | A Pass takes the lowest-numbered eligible open pull request by that author. Reviewed heads, `in-progress` pull requests and unreviewed open bases wait. |
 | A Report: an email, chat message, transcript or alert | `thirdshift triage --file report.txt` | A [Triage run](docs/guide.md#triage-runs) investigates it read-only and files triaged issues, or with `--recommend-only` only reports what it would file. |
 | Merged factory work | `thirdshift score` | A [Scoring run](docs/guide.md#scoring-runs) samples and grades it, and proposes Bug origins; `thirdshift scores --json` lists samples, five criterion Scores, calibration and proposals by week; `thirdshift scores <pull request> --mine` records yours before revealing the model's. |
@@ -90,6 +90,8 @@ thirdshift logs 'widgets#7' --follow
 ```
 
 `status` groups Commands by what needs you, what is ready for review, what is landing and what is still working. `show` includes stages and child Ticket runs. [Session traces](docs/guide.md#logs) retain agent events and timed work; you can inspect the span tree or export a Command's whole Trace.
+
+Disposable session files and Factory skills live in each Command's private `~/.thirdshift/scratch/` directory. Completion removes it; a Paused Command or failure with Recovery keeps it until successful continuation or Dismissal. The next Command cleans orphaned scratch on this host and verified legacy Factory skills older than two days. [Host storage](docs/guide.md#logs).
 
 For a live browser view of the same Inbox, with stages, logs and Session traces:
 

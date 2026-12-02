@@ -141,6 +141,9 @@ pub(in crate::logs) struct InboxItem<'a> {
     /// A live Command given a Stop, still ending.
     pub stopping: bool,
     pub count: usize,
+    /// Fleet presentation must distinguish a legacy retention estimate from a recorded finish.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    end_time_estimated: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub collapsed: Vec<InboxItem<'a>>,
     /// A waiting group's departure, absent for rows that never waited or aged out.
@@ -188,11 +191,9 @@ impl InboxItem<'_> {
     /// Offer the Fix run only for a pull request still waiting for review
     /// whose latest kept facts show work for Delivery to repair.
     pub(in crate::logs) fn fix_command(&self) -> Option<String> {
-        (self.group == Group::ReadyForReview
-            && (self.github.ci == Some(crate::github::InboxCi::Red)
-                || self.github.mergeable == Some(crate::github::InboxMergeable::Conflicting)))
-        .then(|| record_pull_request(&self.command).map(|url| format!("thirdshift fix {url}")))
-        .flatten()
+        (self.group == Group::ReadyForReview && self.github.checks.needs_fix())
+            .then(|| record_pull_request(&self.command).map(|url| format!("thirdshift fix {url}")))
+            .flatten()
     }
 
     pub(in crate::logs) fn cause(&self) -> Option<&str> {
@@ -309,10 +310,7 @@ impl<'a> Captured<'a> {
                     });
                 (
                     facts.stop.as_ref(),
-                    command
-                        .selector()
-                        .and_then(|row| facts.dismissals.covering(&row))
-                        .cloned(),
+                    facts.dismissals.covering(&record.dismissal_key()).cloned(),
                 )
             }
             Observation::History(_) => (None, None),
@@ -537,7 +535,10 @@ pub(super) fn evaluate<'a>(
         };
         let live_problem = tree_problem.filter(|_| facts.state == "live");
         let urls = github_urls(command, captured.problem, tree_problem, &records);
-        let finding_facts = command.selector().and_then(|row| github.findings(&row));
+        let github_selector = command.github_selector();
+        let finding_facts = github_selector
+            .as_deref()
+            .and_then(|row| github.findings(row));
         let findings_waiting = matches!(command, Observation::Record(command) if command.record.security_findings_waiting)
             && finding_facts.is_none_or(|facts| facts.waiting());
         let github_settlement = github_left(captured, &records, github, ended);
@@ -692,9 +693,9 @@ pub(super) fn evaluate<'a>(
                 .min();
             evaluation.next_change = evaluation.next_change.into_iter().chain(next).min();
         }
-        if let Some(row) = command.selector() {
+        if let Some(row) = &github_selector {
             for &url in &urls {
-                if github.is_frozen(&row, url) {
+                if github.is_frozen(row, url) {
                     continue;
                 }
                 if group == Group::History && github.has_answer(url) {
@@ -720,10 +721,10 @@ pub(super) fn evaluate<'a>(
             if let Observation::Record(command) = command
                 && command.record.kind == "Security run"
                 && command.record.security_findings_waiting
-                && (group != Group::History || github.findings(&row).is_none())
+                && (group != Group::History || finding_facts.is_none())
             {
                 evaluation.refresh.findings.push(FindingSubject {
-                    row,
+                    row: row.clone(),
                     repository: command.record.repository.clone(),
                     urls: command
                         .record
@@ -752,15 +753,17 @@ pub(super) fn evaluate<'a>(
                 landing,
                 stopping,
                 count: 1,
+                end_time_estimated: group == Group::ReadyForReview
+                    && matches!(command, Observation::Record(command) if command.record.end_time_estimated),
                 collapsed: Vec::new(),
                 departure: departure.map(|(reason, at)| Departure {
                     left_from: from.expect("departed rows waited").to_string(),
                     left_reason: reason,
                     left_at: at.to_rfc3339(),
                 }),
-                github: command
-                    .selector()
-                    .map(|row| github.command_answer(&row, record_pull_request(&command), urls))
+                github: github_selector
+                    .as_deref()
+                    .map(|row| github.command_answer(row, record_pull_request(&command), urls))
                     .unwrap_or_default(),
                 dismissal,
             },
@@ -808,7 +811,7 @@ fn github_known(
     records: &[&crate::logs::command_record::CommandRecord],
     github: &Kept,
 ) -> bool {
-    let Some(row) = observation.selector() else {
+    let Some(row) = observation.github_selector() else {
         return false;
     };
     records.iter().any(|record| {
@@ -828,7 +831,10 @@ fn github_state<'a>(
     observation: &Observation<'a>,
     github: &'a Kept,
 ) -> Option<&'a PullRequestState> {
-    github.pull_request(&observation.selector()?, record_pull_request(observation)?)
+    github.pull_request(
+        &observation.github_selector()?,
+        record_pull_request(observation)?,
+    )
 }
 
 /// When an ended row stopped waiting through GitHub, with why it left.
@@ -853,7 +859,7 @@ fn github_left(
                         && !row.covers(NeedsYouKind::Finding.title())))));
     if finding_row
         && let Some(at) = observation
-            .selector()
+            .github_selector()
             .and_then(|row| github.findings(&row))
             .and_then(|facts| time(facts.triaged_at.as_deref()))
     {
@@ -872,7 +878,7 @@ fn github_work_left(
 ) -> Option<(String, DateTime<FixedOffset>)> {
     let observation = captured.command;
     if captured.problem.is_some() {
-        let row = observation.selector()?;
+        let row = observation.github_selector()?;
         let departures = records
             .iter()
             .map(|record| {

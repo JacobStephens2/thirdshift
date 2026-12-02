@@ -1,14 +1,22 @@
 //! Owned Inbox presentation for the Console, from the same observations as status.
-use anyhow::Result;
-use chrono::{DateTime, Local};
-use std::path::Path;
+mod assembly;
+#[cfg(test)]
+mod local_fleet_tests;
+mod presentation;
 
-use super::{age, ticket_text};
+use anyhow::Result;
+use chrono::{DateTime, FixedOffset, Local};
+
+use super::rows::{ConsoleDisplay, ConsoleDocument, identity};
+use super::{age, ready};
 use crate::config::UserConfig;
 use crate::logs::command_record::Issue;
-use crate::logs::dismiss::Action as DismissAction;
+use crate::logs::github::PullRequestChecks;
 use crate::logs::pass_starts::PassStart;
-use crate::logs::reading::{Command, Entry, Group, Health, IdlePass, Observation, Snapshot};
+use crate::logs::reading::{
+    Command, Entry, Group, IdlePass, InboxItem, Observation, Snapshot, path_selector,
+};
+use assembly::{Placement, Source};
 
 pub(crate) struct Inbox {
     /// Outer Command trees with live work, independent of sections and rows.
@@ -28,11 +36,109 @@ pub(crate) struct Section {
     pub group: &'static str,
     pub title: &'static str,
     pub rows: Vec<Row>,
-    pub references: Vec<String>,
+    pub references: Vec<LandingReference>,
+}
+
+impl Section {
+    const READY_FOR_REVIEW: &'static str = "ready for review";
+
+    fn is_ready_for_review(&self) -> bool {
+        self.group == Self::READY_FOR_REVIEW
+    }
+
+    fn display(&self) -> DisplaySection<'_> {
+        let rows = if self.is_ready_for_review() {
+            ready::group(self.rows.iter().collect(), |row| ready::Member {
+                repository: &row.repository,
+                pull_request: &row.pull_request,
+                order: row.order,
+                machine: &row.machine,
+                account: row.account.as_deref(),
+                selector: &row.selector,
+            })
+            .into_iter()
+            .map(|group| match group.pull_request {
+                Some(pr) => DisplayRow::PullRequest(pr, group.members),
+                None => DisplayRow::Command(group.members[0]),
+            })
+            .collect()
+        } else {
+            self.rows.iter().map(DisplayRow::Command).collect()
+        };
+        DisplaySection {
+            group: self.group,
+            title: self.title,
+            references: &self.references,
+            rows,
+        }
+    }
+}
+
+pub(crate) struct DisplaySection<'a> {
+    pub group: &'static str,
+    pub title: &'static str,
+    pub rows: Vec<DisplayRow<'a>>,
+    pub references: &'a [LandingReference],
+}
+
+impl DisplaySection<'_> {
+    pub fn is_ready_for_review(&self) -> bool {
+        self.group == Section::READY_FOR_REVIEW
+    }
+
+    pub fn status_group(&self) -> Option<&'static str> {
+        super::GroupFilter::NAMES
+            .into_iter()
+            .find_map(|(group, name)| {
+                (assembly::section_name(group) == Some(self.group)).then_some(name)
+            })
+    }
+}
+
+pub(crate) enum DisplayRow<'a> {
+    Command(&'a Row),
+    PullRequest(ready::PullRequest, Vec<&'a Row>),
+}
+
+impl<'a> DisplayRow<'a> {
+    /// The latest visible contributing Command supplies the pull request heading.
+    pub fn heading(&self) -> &'a Row {
+        match self {
+            Self::Command(row) => row,
+            Self::PullRequest(_, members) => members[0],
+        }
+    }
+
+    pub fn completion_time(&self) -> Option<DateTime<FixedOffset>> {
+        self.heading().timing.ended_or_started
+    }
+
+    pub fn needs_fix(&self) -> bool {
+        match self {
+            Self::Command(row) => row.needs_fix(),
+            Self::PullRequest(_, members) => members.iter().any(|row| row.needs_fix()),
+        }
+    }
+}
+
+pub(crate) struct LandingReference {
+    pub repository: String,
+    pub text: String,
+}
+
+impl LandingReference {
+    fn new(repository: &str, label: Option<&str>, subject: &str, kind: &str) -> Self {
+        let prefix = label.map_or_else(String::new, |label| format!("[{label}] "));
+        Self {
+            repository: repository.into(),
+            text: format!("{prefix}{subject} · {kind} · see Needs you"),
+        }
+    }
 }
 
 pub(crate) struct Row {
     order: crate::logs::reading::RowOrder,
+    pub repository: String,
     pub machine: String,
     pub console: String,
     pub stale: bool,
@@ -45,6 +151,7 @@ pub(crate) struct Row {
     pub slow: bool,
     pub log_growth: String,
     pub selector: String,
+    pub selector_label: String,
     pub can_dismiss: bool,
     pub remote_stop: bool,
     pub remote_undo: bool,
@@ -70,8 +177,8 @@ pub(crate) struct Row {
     pub left: String,
     pub harness: String,
     pub pull_request: String,
-    pub ci: Option<crate::github::InboxCi>,
-    pub merge_conflict: bool,
+    pub pr_checks: Option<PullRequestChecks>,
+    pub stale_github: bool,
     pub ticket_progress: Option<TicketProgress>,
     pub tickets: Vec<String>,
     pub children: Vec<Row>,
@@ -147,6 +254,7 @@ pub(crate) struct TicketProgress {
 pub(crate) struct Timing {
     pub finish: Option<Finish>,
     pub age: String,
+    ended_or_started: Option<DateTime<FixedOffset>>,
 }
 
 pub(crate) struct Finish {
@@ -156,27 +264,40 @@ pub(crate) struct Finish {
 
 impl Timing {
     fn new(live: bool, start: &str, end: Option<&str>, now: DateTime<Local>) -> Self {
-        if live {
-            return Self {
-                finish: None,
-                age: elapsed(start, now),
-            };
-        }
-        let finish = end.and_then(|end| {
-            DateTime::parse_from_rfc3339(end).ok().map(|time| Finish {
-                datetime: end.into(),
-                label: crate::local_time::stamp(&time),
-            })
+        let completion = end.filter(|_| !live).and_then(|end| {
+            DateTime::parse_from_rfc3339(end)
+                .ok()
+                .map(|time| (end, time))
         });
-        let age = finish.as_ref().map_or_else(
-            || "End time unknown".into(),
-            |finish| format!("{} ago", elapsed(&finish.datetime, now)),
-        );
-        Self { finish, age }
+        let finish = completion.map(|(end, time)| Finish {
+            datetime: end.into(),
+            label: crate::local_time::stamp(&time),
+        });
+        let age = match completion {
+            Some((_, time)) => format!(
+                "{} ago",
+                age(now.signed_duration_since(time).num_seconds().max(0))
+            ),
+            None if live => elapsed(start, now),
+            None => "End time unknown".into(),
+        };
+        Self {
+            finish,
+            age,
+            ended_or_started: completion
+                .map(|(_, time)| time)
+                .or_else(|| DateTime::parse_from_rfc3339(start).ok()),
+        }
     }
 }
 
 impl Row {
+    fn needs_fix(&self) -> bool {
+        self.pr_checks
+            .as_ref()
+            .is_some_and(PullRequestChecks::needs_fix)
+    }
+
     fn present_needs_you_target(&mut self, kind: &str, repository: &str) {
         if !matches!(kind, "Review run" | "Triage run") {
             return;
@@ -201,12 +322,7 @@ impl Row {
         self.target_pr = None;
     }
 
-    fn present_ready(
-        &mut self,
-        title: Option<&str>,
-        ci: Option<crate::github::InboxCi>,
-        mergeable: Option<crate::github::InboxMergeable>,
-    ) {
+    fn present_ready(&mut self, title: Option<&str>, checks: &PullRequestChecks) {
         if self.pull_request.is_empty() {
             return;
         }
@@ -217,13 +333,9 @@ impl Row {
             .unwrap_or_else(|| self.pull_request.clone());
         self.subject_url =
             Some(self.pull_request.clone()).filter(|url| url.starts_with("https://"));
-        self.title = title
-            .filter(|title| !title.trim().is_empty())
-            .unwrap_or("(title unavailable)")
-            .into();
-        self.ci = Some(ci.unwrap_or_default());
-        self.merge_conflict = mergeable == Some(crate::github::InboxMergeable::Conflicting);
-        self.fix_command = if self.ci == Some(crate::github::InboxCi::Red) || self.merge_conflict {
+        self.title = title.unwrap_or("(title unavailable)").into();
+        self.pr_checks = Some(checks.clone());
+        self.fix_command = if checks.needs_fix() {
             pull_request.map(|pr| format!("thirdshift fix {}", pr.url))
         } else {
             None
@@ -260,10 +372,10 @@ impl Row {
         self.details_url("/log", None)
     }
     pub fn session_url(&self, session: &std::path::Path) -> String {
-        self.details_url("/log", Some(session))
+        self.details_url("/log", Some(&path_selector(session)))
     }
 
-    fn details_url(&self, route: &str, session: Option<&std::path::Path>) -> String {
+    fn details_url(&self, route: &str, session: Option<&str>) -> String {
         let url = super::inspect::url(route, &self.selector, session);
         if self.console.is_empty() {
             url
@@ -287,22 +399,33 @@ impl Row {
 }
 
 impl Inbox {
+    /// Project the visible sections after machine and repository selection.
+    pub fn display_sections(&self) -> Vec<DisplaySection<'_>> {
+        self.sections.iter().map(Section::display).collect()
+    }
+
     pub(super) fn add_reservations(
         &mut self,
         values: &[serde_json::Value],
         now: DateTime<Local>,
     ) -> Result<()> {
+        let mut rows = Vec::new();
         for value in values {
-            let row = present(value, now)?;
-            if let Some(section) = self
-                .sections
-                .iter_mut()
-                .find(|section| value["group"] == section.group)
+            let checked = ConsoleDisplay::check(value.clone())?;
+            let command = checked.console();
+            if let Some(group) = command
+                .facts
+                .named_group
+                .filter(|&group| assembly::has_section(group))
             {
-                section.rows.push(row);
-                section.rows.sort_by_key(|row| row.order);
+                rows.push(Placement {
+                    group,
+                    row: presentation::checked(command, false, now),
+                    reference: None,
+                });
             }
         }
+        assembly::append(&mut self.sections, Source::Reservations, rows);
         Ok(())
     }
 
@@ -326,61 +449,46 @@ impl Inbox {
         }
     }
 
-    /// Received rows keep the owning machine's grouping and presentation facts;
-    /// this path never opens their paths or evaluates them against local GitHub.
+    /// Merge the owning machine's checked facts without reading local paths or GitHub.
     pub fn merge_remote(
         &mut self,
-        document: &super::fleet::Document,
+        document: &ConsoleDocument,
         entry: &crate::config::console::fleet::Entry,
         stale: bool,
-    ) -> Result<()> {
-        let rows = document
-            .commands
-            .iter()
-            .map(|value| present(value, chrono::Local::now()))
-            .collect::<Result<Vec<_>>>()?;
-        let listed = rows
-            .iter()
-            .map(|row| row.id.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        for (value, mut row) in document.commands.iter().zip(rows) {
-            let checked = super::text::Row::read(value)?;
-            let Some(section) = self
-                .sections
-                .iter_mut()
-                .find(|section| section.group == value["group"].as_str().unwrap_or_default())
+        failed: bool,
+    ) {
+        let now = Local::now();
+        let mut ids = Vec::new();
+        let mut rows = Vec::new();
+        for checked in document.rows() {
+            let facts = checked.command.facts;
+            ids.push(facts.id.as_str());
+            let Some(group) = facts
+                .named_group
+                .filter(|&group| assembly::has_section(group))
             else {
                 continue;
             };
-            row.children.retain(|child| !listed.contains(&child.id));
-            // `row.html` shows repository and issue number as the link text.
-            // A received document chooses `issue.url` independently, so keep
-            // the href only when it names that same GitHub issue or pull request.
-            bind_subject_link(&mut row);
-            row.tag_machine(&entry.name, &entry.address, stale);
-            let subject = row.subject.clone();
-            section.rows.push(row);
-            // Local rows were already ordered; merge with the same Needs you
-            // priorities and newest occurrence ordering, without cross-host collapse.
-            section.rows.sort_by_key(|row| row.order);
-            if checked.landing && value["group"] == "needs you" {
-                // The secondary Landing reference belongs beside all machines' rows.
-                let reference = format!(
-                    "[{}] {} · {} · see Needs you",
-                    entry.name,
-                    subject,
-                    value["needs_you_kind"].as_str().unwrap_or("Needs you")
-                );
-                if let Some(landing) = self
-                    .sections
-                    .iter_mut()
-                    .find(|section| section.group == "landing")
-                {
-                    landing.references.push(reference);
-                }
-            }
+            let row = presentation::checked(checked.command, checked.stale_github, now);
+            let reference = checked.landing_kind.map(|kind| {
+                LandingReference::new(&row.repository, Some(&entry.name), &row.subject, kind)
+            });
+            rows.push(Placement {
+                group,
+                row,
+                reference,
+            });
         }
-        Ok(())
+        assembly::append(
+            &mut self.sections,
+            Source::Peer {
+                entry,
+                stale,
+                failed,
+                ids,
+            },
+            rows,
+        );
     }
 }
 
@@ -389,9 +497,6 @@ impl Inbox {
 fn bind_subject_link(row: &mut Row) {
     if !subject_link_matches(&row.subject, row.subject_url.as_deref()) {
         row.subject_url = None;
-    }
-    for child in &mut row.children {
-        bind_subject_link(child);
     }
 }
 
@@ -417,277 +522,7 @@ pub(crate) fn subject_link_matches(subject: &str, url: Option<&str>) -> bool {
     })
 }
 
-pub(crate) fn validate_remote(document: &super::fleet::Document) -> Result<()> {
-    for value in &document.commands {
-        present(value, chrono::Local::now())?;
-    }
-    Ok(())
-}
-
-/// Pure presentation shared by local observations and received Commands.
-/// Only the local caller attaches captured paths, activity and Session inventory.
-fn present(value: &serde_json::Value, now: DateTime<Local>) -> Result<Row> {
-    use serde::Deserialize;
-    #[derive(Deserialize)]
-    struct Facts {
-        account: Option<String>,
-        repository: String,
-        kind: String,
-        issue: Option<Issue>,
-        #[serde(default)]
-        name: String,
-        state: String,
-        started_at: String,
-        ended_at: Option<String>,
-        outcome: Option<String>,
-        command_log: Option<std::path::PathBuf>,
-        cause: Option<String>,
-        pull_request: Option<String>,
-        release_url: Option<String>,
-        base_branch: Option<String>,
-        harness: Option<String>,
-        model: Option<String>,
-        effort: Option<String>,
-        stage: Option<crate::logs::reading::CurrentStage>,
-        health: Option<Health>,
-        #[serde(default)]
-        waiting_for: Vec<String>,
-        resume_command: Option<String>,
-        process_name: Option<String>,
-        github_ci: Option<crate::github::InboxCi>,
-        github_mergeable: Option<crate::github::InboxMergeable>,
-        #[serde(default)]
-        children: Vec<serde_json::Value>,
-        #[serde(default)]
-        dispatched: Vec<serde_json::Value>,
-        #[serde(default)]
-        tickets: Vec<crate::logs::command_record::TicketRecord>,
-        #[serde(default)]
-        security_findings: Vec<crate::security::RecordedFinding>,
-        #[serde(flatten)]
-        departure: Option<crate::logs::reading::Departure>,
-        dismissal: Option<crate::logs::dismiss::DismissalView>,
-    }
-    let facts: Facts = serde_json::from_value(value.clone())?;
-    let live = facts.state == "live";
-    // A child Ticket shares its outer Command log, but owns a different
-    // record. Use the owning observation's path rather than the log stem.
-    let selector = value["selector"]
-        .as_str()
-        .map(String::from)
-        .or_else(|| {
-            value["record_path"].as_str().map(|path| {
-                if facts.name.is_empty() {
-                    path.to_owned()
-                } else {
-                    format!("{path}::{}", facts.name)
-                }
-            })
-        })
-        .or_else(|| {
-            facts.command_log.as_ref().map(|path| {
-                let path = if value["source"] == "command_record" {
-                    path.with_extension("command.json")
-                } else {
-                    path.clone()
-                };
-                if facts.name.is_empty() {
-                    path.to_string_lossy().into_owned()
-                } else {
-                    format!("{}::{}", path.display(), facts.name)
-                }
-            })
-        })
-        .unwrap_or_default();
-    let process =
-        (facts.kind == "Process").then(|| facts.process_name.as_deref().unwrap_or(&facts.name));
-    let live_target = live && matches!(facts.kind.as_str(), "Fix run" | "Review run");
-    let name = if live_target {
-        &facts.kind
-    } else if value["source"] == "command_record" {
-        &facts.name
-    } else {
-        &facts.kind
-    };
-    let (subject, title) = subject(&facts.repository, name, facts.issue.as_ref(), process);
-    let subject_url = issue_url(facts.issue.as_ref());
-    let ready = value["group"] == "ready for review";
-    let ready_title = value["github"]["subjects"]
-        [facts.pull_request.as_deref().unwrap_or_default()]["facts"]["title"]
-        .as_str();
-    let group: Option<Group> = value
-        .get("group")
-        .map(|group| serde_json::from_value(group.clone()))
-        .transpose()?;
-    let kind = value
-        .get("needs_you_kind")
-        .and_then(|kind| serde_json::from_value(kind.clone()).ok());
-    let state = group
-        .map_or(facts.state.as_str(), |group| {
-            group.state_word(kind, value["stopping"] == true, &facts.state)
-        })
-        .to_owned();
-    let release_link =
-        command_release_link(&facts.kind, facts.release_url.as_deref(), &facts.repository);
-    let mut row = Row {
-        order: group
-            .unwrap_or(Group::History)
-            .row_order(kind, facts.ended_at.as_deref().or(Some(&facts.started_at))),
-        machine: String::new(),
-        console: String::new(),
-        stale: false,
-        id: identity(&format!("{selector}\0{}\0{}", facts.kind, facts.started_at)),
-        account: facts.account.clone(),
-        started_ms: timestamp(&facts.started_at),
-        occurred_ms: timestamp(facts.ended_at.as_deref().unwrap_or(&facts.started_at)),
-        live,
-        logging: live && !matches!(facts.health, Some(Health::Silent { .. })),
-        slow: matches!(facts.health, Some(Health::Slow { .. })),
-        log_growth: String::new(),
-        selector,
-        can_dismiss: facts.account.is_none()
-            && matches!(
-                value["source"].as_str(),
-                Some("command_record" | "reservation")
-            )
-            && matches!(
-                value["group"].as_str(),
-                Some("needs you" | "ready for review")
-            )
-            && value["collapsed"].as_array().is_none_or(|rows| {
-                rows.iter()
-                    .all(|row| row["account"].is_null() && row["source"] == "command_record")
-            }),
-        remote_stop: facts.account.is_none()
-            && live
-            && value["source"] == "command_record"
-            && value["parent_record"].is_null()
-            && value["stopping"] != true,
-        remote_undo: facts.account.is_none()
-            && facts.dismissal.is_some()
-            && !matches!(
-                value["group"].as_str(),
-                Some("needs you" | "ready for review")
-            ),
-        logs_url: String::new(),
-        subject,
-        subject_url,
-        target_pr: facts
-            .pull_request
-            .as_deref()
-            .filter(|_| live_target)
-            .and_then(|url| crate::review::PullRequestUrl::parse(url).ok())
-            .filter(|pr| pr.issue.repo_slug().eq_ignore_ascii_case(&facts.repository)),
-        base_branch: facts.base_branch.filter(|_| live_target),
-        release_link,
-        title,
-        command_kind: process.map_or_else(
-            || crate::logs::display_name(&facts.kind).to_owned(),
-            |name| format!("Process {name}"),
-        ),
-        state,
-        now_line: super::stage_details(
-            facts.outcome.as_deref(),
-            &facts.state,
-            facts.stage.as_ref(),
-            facts.health.as_ref(),
-            &facts.waiting_for,
-        ),
-        timing: Timing::new(live, &facts.started_at, facts.ended_at.as_deref(), now),
-        count: value["count"].as_u64().unwrap_or(1) as usize,
-        cause: facts.cause.unwrap_or_default(),
-        resume_command: facts
-            .resume_command
-            .filter(|_| facts.outcome.as_deref() == Some("paused")),
-        fix_command: None,
-        release_command: value["release_command"].as_str().map(String::from),
-        left: facts
-            .dismissal
-            .as_ref()
-            .map(|dismissal| dismissal.line())
-            .into_iter()
-            .chain(facts.departure.as_ref().map(|departure| departure.line()))
-            .collect::<Vec<_>>()
-            .join("; "),
-        harness: format!(
-            "{} · {} · {}",
-            facts.harness.as_deref().unwrap_or("unknown Harness"),
-            facts.model.as_deref().unwrap_or("default Model"),
-            facts.effort.as_deref().unwrap_or("default Effort")
-        ),
-        pull_request: facts.pull_request.unwrap_or_default(),
-        ci: None,
-        merge_conflict: false,
-        ticket_progress: (!facts.tickets.is_empty()).then(|| TicketProgress {
-            complete: facts
-                .tickets
-                .iter()
-                .filter(|ticket| {
-                    matches!(
-                        ticket.state,
-                        crate::logs::command_record::TicketState::Merged
-                    )
-                })
-                .count(),
-            total: facts.tickets.len(),
-        }),
-        tickets: facts
-            .tickets
-            .iter()
-            .map(|ticket| ticket_text(ticket, &facts.repository))
-            .collect(),
-        children: facts
-            .dispatched
-            .iter()
-            .chain(&facts.children)
-            .map(|child| present(child, now))
-            .collect::<Result<_>>()?,
-        findings: facts.security_findings,
-        sessions: Vec::new(),
-    };
-    if value["source"] == "reservation" {
-        row.state = "Reservation".into();
-        row.title = value["reservation"]["reference"]
-            .as_str()
-            .unwrap_or_default()
-            .into();
-        row.subject = facts.repository.clone();
-        row.subject_url = None;
-        row.now_line = format!(
-            "{} · {}",
-            value["blocking"].as_str().unwrap_or_default(),
-            value["owner_description"].as_str().unwrap_or_default()
-        );
-        row.timing.age = format!("Held for {}", elapsed(&facts.started_at, now));
-        row.harness.clear();
-    }
-    // Compact Inbox rows hide nested runs. Keep each Slow descendant's
-    // stage and health visible on the row that represents its work.
-    for child in row.children.iter().filter(|child| child.slow) {
-        row.now_line
-            .push_str(&format!(" · {}: {}", child.subject, child.now_line));
-        row.slow = true;
-    }
-    // Compact Inbox rows hide nested runs. Carry the dispatched Spec's
-    // recorded accounting onto its Pass without counting child attempts.
-    if row.ticket_progress.is_none() {
-        row.ticket_progress = row.children[..facts.dispatched.len()]
-            .iter()
-            .rev()
-            .find_map(|child| child.ticket_progress);
-    }
-    if ready {
-        row.present_ready(ready_title, facts.github_ci, facts.github_mergeable);
-    } else if group == Some(Group::NeedsYou) {
-        row.present_needs_you_target(&facts.kind, &facts.repository);
-    }
-    row.present_release_target(&facts.kind, &facts.repository);
-    // A record can name one repository and carry another repository's issue
-    // URL. The visible subject stays; the href has to name that same record.
-    bind_subject_link(&mut row);
-    Ok(row)
-}
-
+/// Rows matching the archive filters and the available filter choices.
 pub(crate) struct Archive {
     pub rows: Vec<Row>,
     pub repositories: Vec<String>,
@@ -797,7 +632,7 @@ pub(super) fn archive_from_read(
                 && chosen.names(entry)
         })
         .map(|entry| {
-            entry_row(
+            presentation::archived(
                 match entry {
                     Entry::Record(command) => Observation::Record(command),
                     Entry::History(command) => Observation::History(command),
@@ -814,85 +649,6 @@ pub(super) fn archive_from_read(
     })
 }
 
-fn entry_row(entry: Observation<'_>, now: DateTime<Local>, root: &std::path::Path) -> Result<Row> {
-    match entry {
-        Observation::Record(command) => row(command, now, root),
-        Observation::History(command) => {
-            let (subject, title) = subject(
-                &command.repository,
-                &command.kind,
-                command.issue.as_ref(),
-                None,
-            );
-            let mut row = Row {
-                order: Group::History.row_order(
-                    None,
-                    command.ended_at.as_deref().or(Some(&command.started_at)),
-                ),
-                machine: String::new(),
-                console: String::new(),
-                stale: false,
-                account: command.account.clone(),
-                id: identity(&match &command.account {
-                    Some(account) => format!(
-                        "history:{account}:{}:{}:{}",
-                        command.repository, command.kind, command.started_at
-                    ),
-                    None => format!(
-                        "history:{}:{}:{}",
-                        command.repository, command.kind, command.started_at
-                    ),
-                }),
-                started_ms: timestamp(&command.started_at),
-                occurred_ms: timestamp(command.ended_at.as_deref().unwrap_or(&command.started_at)),
-                live: false,
-                logging: false,
-                slow: false,
-                log_growth: String::new(),
-                selector: Observation::History(command).selector().unwrap_or_default(),
-                can_dismiss: false,
-                remote_stop: false,
-                remote_undo: false,
-                logs_url: command
-                    .command_log
-                    .as_ref()
-                    .map(|path| logs_url(path, root, command.account.as_deref()))
-                    .unwrap_or_else(|| "/?page=logs".into()),
-                subject,
-                subject_url: issue_url(command.issue.as_ref()),
-                target_pr: None,
-                base_branch: None,
-                release_link: None,
-                title,
-                command_kind: crate::logs::display_name(&command.kind).to_owned(),
-                state: command.state.into(),
-                now_line: command
-                    .outcome
-                    .clone()
-                    .unwrap_or_else(|| "unknown outcome".into()),
-                timing: Timing::new(false, &command.started_at, command.ended_at.as_deref(), now),
-                count: 1,
-                cause: String::new(),
-                resume_command: None,
-                fix_command: None,
-                release_command: None,
-                left: String::new(),
-                harness: String::new(),
-                pull_request: String::new(),
-                ci: None,
-                merge_conflict: false,
-                ticket_progress: None,
-                tickets: Vec::new(),
-                children: Vec::new(),
-                findings: Vec::new(),
-                sessions: Observation::History(command).sessions()?,
-            };
-            bind_subject_link(&mut row);
-            Ok(row)
-        }
-    }
-}
-
 pub(super) fn from_read(
     config: &UserConfig,
     snapshot: &Snapshot,
@@ -902,93 +658,25 @@ pub(super) fn from_read(
     let items = snapshot
         .evaluate_inbox(config.inbox_days, kept)
         .into_rows(false);
-    let listed: std::collections::BTreeSet<_> = items
-        .iter()
-        .filter_map(|item| item.command.selector())
-        .collect();
-    let sections = Group::ORDER
-        .into_iter()
-        .filter(|group| *group != Group::History)
-        .map(|group| {
-            let rows = items
-                .iter()
-                .filter(|item| item.group == group)
-                .map(|item| {
-                    let mut row = entry_row(item.command, now, &config.logs_dir)?;
-                    row.order = item.order();
-                    // Ready dispatched Runs have their own Inbox row, in
-                    // whichever group they reached. Preserve the full tree in
-                    // history/show without duplicating DOM IDs.
-                    row.children
-                        .retain(|child| !listed.contains(&child.selector));
-                    row.state = item.state_word().into();
-                    if group == Group::NeedsYou
-                        && let Observation::Record(command) = item.command
-                    {
-                        row.present_needs_you_target(
-                            &command.record.kind,
-                            &command.record.repository,
-                        );
-                    }
-                    if group == Group::ReadyForReview && !row.pull_request.is_empty() {
-                        let title = kept
-                            .pull_request(&row.selector, &row.pull_request)
-                            .and_then(|pr| pr.title.as_deref());
-                        row.present_ready(title, item.github.ci, item.github.mergeable);
-                    }
-                    // Needs you may replace the subject with its pull request
-                    // after `present` checked the recorded issue link.
-                    bind_subject_link(&mut row);
-                    row.count = item.count;
-                    row.cause = item.cause().unwrap_or_default().into();
-                    row.can_dismiss = DismissAction::for_row(item) == Some(DismissAction::Dismiss);
-                    row.left = item
-                        .dismissal
-                        .as_ref()
-                        .map(|dismissal| dismissal.line())
-                        .into_iter()
-                        .chain(item.left_line())
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    Ok(row)
-                })
-                .collect::<Result<_>>()?;
-            let references = items
-                .iter()
-                .filter(|item| {
-                    group == Group::Landing && item.landing && item.group == Group::NeedsYou
-                })
-                .filter_map(|item| {
-                    let Observation::Record(command) = item.command else {
-                        return None;
-                    };
-                    let (subject, _) = row_subject(&command.record);
-                    let subject = match &command.account {
-                        Some(account) => format!("[{account}] {subject}"),
-                        None => subject,
-                    };
-                    Some(format!(
-                        "{subject} · {} · see Needs you",
-                        item.needs_you_kind.expect("Needs you has a kind").title()
-                    ))
-                })
-                .collect();
-            Ok(Section {
-                group: match group {
-                    Group::NeedsYou => "needs you",
-                    Group::ReadyForReview => "ready for review",
-                    Group::Landing => "landing",
-                    Group::Working => "working",
-                    Group::Done => "done",
-                    Group::Resolved => "resolved",
-                    Group::History => unreachable!(),
-                },
-                title: group.title(),
-                rows,
-                references,
-            })
-        })
-        .collect::<Result<_>>()?;
+    let stale_github =
+        super::stale_github_answer(kept.age.map(|age| age.as_secs()), kept.failure.is_some());
+    let mut selectors = Vec::new();
+    let mut rows = Vec::with_capacity(items.len());
+    for item in &items {
+        selectors.extend(item.command.selector());
+        let evaluated = presentation::Evaluated {
+            item,
+            kept,
+            stale_github,
+        };
+        rows.push(Placement {
+            group: item.group,
+            row: evaluated.present(now, &config.logs_dir)?,
+            reference: local_landing_reference(item),
+        });
+    }
+    let mut sections = assembly::empty_sections();
+    assembly::append(&mut sections, Source::Local(selectors), rows);
     Ok(Inbox {
         active_runs: snapshot.active_runs(),
         sections,
@@ -1002,13 +690,27 @@ pub(super) fn from_read(
     })
 }
 
-fn row_subject(facts: &crate::logs::command_record::CommandRecord) -> (String, String) {
-    subject(
+fn local_landing_reference(item: &InboxItem<'_>) -> Option<LandingReference> {
+    if !item.landing || item.group != Group::NeedsYou {
+        return None;
+    }
+    let Observation::Record(command) = item.command else {
+        return None;
+    };
+    let facts = &command.record;
+    let (subject, _) = subject(
         &facts.repository,
         &facts.name,
         facts.issue.as_ref(),
         facts.process_label(),
-    )
+    );
+    let kind = item.needs_you_kind.expect("Needs you has a kind").title();
+    Some(LandingReference::new(
+        &facts.repository,
+        command.account.as_deref(),
+        &subject,
+        kind,
+    ))
 }
 
 pub(crate) fn subject(
@@ -1044,52 +746,6 @@ pub(crate) fn issue_url(issue: Option<&Issue>) -> Option<String> {
         .filter(|url| url.starts_with("https://"))
 }
 
-fn row(command: &Command, now: DateTime<Local>, root: &Path) -> Result<Row> {
-    fn attach_local(
-        row: &mut Row,
-        command: &Command,
-        now: DateTime<Local>,
-        root: &Path,
-    ) -> Result<()> {
-        let facts = &command.record;
-        let (log_length, session_length) = command.activity_lengths();
-        // A Pass's dispatched Runs share its storage path. Their immutable
-        // Command facts distinguish them without tying identity to ordering.
-        row.id = identity(&format!(
-            "{}\0{}\0{}\0{}\0{}",
-            command.record_path.to_string_lossy(),
-            facts.kind,
-            facts.name,
-            facts.issue.as_ref().map_or("", |issue| issue.url.as_str()),
-            facts.started_at
-        ));
-        row.log_growth = format!("{log_length}:{session_length}");
-        row.selector = Observation::Record(command).selector().unwrap_or_default();
-        row.logs_url = logs_url(&command.record_path, root, command.account.as_deref());
-        row.timing = Timing::new(
-            row.live,
-            &facts.started_at,
-            facts
-                .ended_at
-                .as_deref()
-                .filter(|_| !facts.end_time_estimated),
-            now,
-        );
-        row.sessions = command.sessions()?;
-        for (child, command) in row
-            .children
-            .iter_mut()
-            .zip(command.dispatched.iter().chain(&command.children))
-        {
-            attach_local(child, command, now, root)?;
-        }
-        Ok(())
-    }
-    let mut row = present(&serde_json::to_value(command)?, now)?;
-    attach_local(&mut row, command, now, root)?;
-    Ok(row)
-}
-
 fn logs_url(path: &std::path::Path, root: &std::path::Path, account: Option<&str>) -> String {
     let relative = if account.is_some() {
         Ok(path)
@@ -1103,17 +759,6 @@ fn logs_url(path: &std::path::Path, root: &std::path::Path, account: Option<&str
 
 fn timestamp(value: &str) -> i64 {
     DateTime::parse_from_rfc3339(value).map_or(0, |time| time.timestamp_millis())
-}
-
-fn identity(value: &str) -> String {
-    // Encode the exact storage identity: issue numbers and timestamps alone
-    // can collide, and DOM IDs cannot contain whitespace.
-    let encoded: String = value
-        .as_bytes()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    format!("command-{encoded}")
 }
 
 fn elapsed(time: &str, now: DateTime<Local>) -> String {
@@ -1144,7 +789,16 @@ fn outcome_kind(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::outcome_kind;
+    use super::super::rows::WireDocument;
+    use super::{ConsoleDisplay, Row, outcome_kind, presentation};
+
+    fn present(
+        value: &serde_json::Value,
+        now: chrono::DateTime<chrono::Local>,
+    ) -> anyhow::Result<Row> {
+        let checked = ConsoleDisplay::check(value.clone())?;
+        Ok(presentation::checked(checked.console(), false, now))
+    }
 
     #[test]
     fn outcome_kinds_drop_the_pr_issue_or_error_they_name() {
@@ -1181,6 +835,81 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fleet_console_preserves_presentation_for_object_form_enums() {
+        use crate::config::console::fleet::Entry;
+        use serde_json::json;
+
+        let input = json!({
+            "version": 2, "hostname": "owner-host", "active_runs": 1,
+            "commands": [
+                {
+                    "source": "legacy_log", "group": "needs you", "needs_you_kind": {"slow": null},
+                    "landing": true, "stopping": false, "count": 1,
+                    "selector": "/owner/canonical.log", "repository": "acme/canonical-control",
+                    "kind": "Run", "state": "live", "started_at": "2026-11-26T10:00:00Z",
+                    "children": [{
+                        "group": {"ready for review": null}, "selector": "/owner/nested.log",
+                        "repository": "acme/nested-control", "kind": "Run", "state": "done",
+                        "started_at": "2026-11-26T10:00:00Z",
+                        "pull_request": "https://github.com/acme/nested-control/pull/42",
+                        "github_ci": "red"
+                    }]
+                },
+                {
+                    "source": "reservation", "group": {"needs you": null},
+                    "landing": false, "stopping": false, "count": 1,
+                    "selector": "/owner/wire-object.json", "repository": "acme/wire-object-marker",
+                    "kind": "Run", "state": "live", "started_at": "2026-11-26T10:00:00Z",
+                    "reservation": {"reference": "origin"}, "blocking": "Architect run",
+                    "owner_description": "Held", "release_command": "thirdshift release-reservation"
+                }
+            ]
+        });
+        let document = serde_json::from_value::<WireDocument>(input)
+            .unwrap()
+            .admit_console("owner")
+            .unwrap();
+        let mut inbox = super::Inbox {
+            active_runs: 0,
+            sections: [("needs you", "Needs you"), ("landing", "Landing")]
+                .into_iter()
+                .map(|(group, title)| super::Section {
+                    group,
+                    title,
+                    rows: Vec::new(),
+                    references: Vec::new(),
+                })
+                .collect(),
+            idle_passes: Vec::new(),
+            pass_starts: Vec::new(),
+            github_quota_wait: None,
+            plan_usage_banner: None,
+            warning: None,
+            github_warning: None,
+        };
+        inbox.merge_remote(
+            &document,
+            &Entry::link("owner".into(), "https://owner.example.test".into()),
+            false,
+            false,
+        );
+
+        let [parent] = inbox.sections[0].rows.as_slice() else {
+            panic!("only the row with a string group belongs in Needs you");
+        };
+        assert_eq!(parent.selector, "/owner/canonical.log");
+        let [child] = parent.children.as_slice() else {
+            panic!("the nested Command should still render");
+        };
+        assert_eq!(child.selector, "/owner/nested.log");
+        assert!(child.pr_checks.is_none());
+        let [reference] = inbox.sections[1].references.as_slice() else {
+            panic!("the Needs you Command should still have a Landing reference");
+        };
+        assert!(reference.text.ends_with(" · Needs you · see Needs you"));
+    }
+
     /// `row.html` puts `subject_url` in the subject link while the visible
     /// text is the row's repository and issue number. A Fleet document chooses
     /// those independently, so a mismatched URL must not become that href.
@@ -1211,7 +940,7 @@ mod tests {
                 }]
             })
         };
-        let document: crate::logs::status::fleet::Document = serde_json::from_value(serde_json::json!({
+        let document = serde_json::from_value::<WireDocument>(serde_json::json!({
             "version": 2,
             "hostname": "remote-host",
             "active_runs": 0,
@@ -1270,6 +999,8 @@ mod tests {
             ],
             "machines": []
         }))
+        .unwrap()
+        .admit_console("remote")
         .unwrap();
         let mut inbox = super::Inbox {
             active_runs: 0,
@@ -1294,20 +1025,19 @@ mod tests {
             warning: None,
             github_warning: None,
         };
-        inbox
-            .merge_remote(
-                &document,
-                &Entry {
-                    name: "remote".into(),
-                    address: "https://fleet.example".into(),
-                    hostname: None,
-                    thirdshift_version: None,
-                    scopes: Vec::new(),
-                    last_contact: None,
-                },
-                false,
-            )
-            .unwrap();
+        inbox.merge_remote(
+            &document,
+            &Entry {
+                name: "remote".into(),
+                address: "https://fleet.example".into(),
+                hostname: None,
+                thirdshift_version: None,
+                scopes: Vec::new(),
+                last_contact: None,
+            },
+            false,
+            false,
+        );
         let rows = &inbox.sections[0].rows;
         assert_eq!(rows.len(), 5);
         let row = |title: &str| {
@@ -1387,7 +1117,7 @@ mod tests {
             matches!(group, "done" | "resolved" | "history")
         }
 
-        let done = super::present(
+        let done = present(
             &make(
                 "done",
                 None,
@@ -1413,7 +1143,7 @@ mod tests {
         );
         assert_eq!(done.target_pr, None);
 
-        let needs = super::present(
+        let needs = present(
             &make(
                 "needs you",
                 Some("Failed"),
@@ -1439,7 +1169,7 @@ mod tests {
         );
 
         for group in ["resolved", "history"] {
-            let preserved = super::present(
+            let preserved = present(
                 &make(
                     group,
                     None,
@@ -1467,7 +1197,7 @@ mod tests {
             );
         }
 
-        let unlinked = super::present(
+        let unlinked = present(
             &make(
                 "done",
                 None,
@@ -1483,7 +1213,7 @@ mod tests {
         assert_eq!(unlinked.subject_url, None);
         assert_eq!(unlinked.release_link, None);
 
-        let without_pr = super::present(
+        let without_pr = present(
             &make(
                 "needs you",
                 Some("Failed"),
@@ -1508,7 +1238,7 @@ mod tests {
             })
         );
 
-        let ticket = super::present(
+        let ticket = present(
             &serde_json::json!({
                 "repository": "acme/widgets",
                 "kind": "Run",
@@ -1619,15 +1349,16 @@ mod tests {
             ));
         }
 
-        let document: crate::logs::status::fleet::Document =
-            serde_json::from_value(serde_json::json!({
-                "version": 2,
-                "hostname": "remote-host",
-                "active_runs": 0,
-                "commands": commands,
-                "machines": []
-            }))
-            .unwrap();
+        let document = serde_json::from_value::<WireDocument>(serde_json::json!({
+            "version": 2,
+            "hostname": "remote-host",
+            "active_runs": 0,
+            "commands": commands,
+            "machines": []
+        }))
+        .unwrap()
+        .admit_console("remote")
+        .unwrap();
         let mut inbox = super::Inbox {
             active_runs: 0,
             sections: vec![super::Section {
@@ -1643,20 +1374,19 @@ mod tests {
             warning: None,
             github_warning: None,
         };
-        inbox
-            .merge_remote(
-                &document,
-                &Entry {
-                    name: "remote".into(),
-                    address: "https://fleet.example".into(),
-                    hostname: None,
-                    thirdshift_version: None,
-                    scopes: Vec::new(),
-                    last_contact: None,
-                },
-                false,
-            )
-            .unwrap();
+        inbox.merge_remote(
+            &document,
+            &Entry {
+                name: "remote".into(),
+                address: "https://fleet.example".into(),
+                hostname: None,
+                thirdshift_version: None,
+                scopes: Vec::new(),
+                last_contact: None,
+            },
+            false,
+            false,
+        );
 
         let rows = &inbox.sections[0].rows;
         let row = |marker: &str| {

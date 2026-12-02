@@ -4,7 +4,7 @@ const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { mkdtemp, mkdir, readFile, writeFile, appendFile, utimes, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
+const { delimiter, join, resolve } = require("node:path");
 const { createInterface } = require("node:readline");
 const { chromium } = require("./playwright.cjs");
 const { record: traceRecord } = require("./session-trace.cjs");
@@ -15,7 +15,11 @@ before(async () => {
   home = await mkdtemp(join(tmpdir(), "thirdshift-console-"));
   const configDir = join(home, ".thirdshift");
   const records = join(configDir, "logs/acme/widgets/commands/issue");
+  const bin = join(home, "bin");
   await mkdir(records, { recursive: true });
+  // The tests supply kept GitHub facts, independently of the host's gh and network.
+  await mkdir(bin);
+  await writeFile(join(bin, "gh"), "#!/bin/sh\necho 'GitHub unavailable in the Inbox fixture' >&2\nexit 1\n", { mode: 0o755 });
   await writeFile(join(configDir, "config.toml"), '[console]\nport = 0\nfleet = [{ name = "other.example.test", address = "https://other.example.test" }]\n');
   for (let number = 1; number <= 10; number++) {
     const now = new Date().toISOString();
@@ -42,7 +46,9 @@ before(async () => {
     security_findings: [{ title: 'Bound <input> before storage', severity: 'high', url: 'https://github.com/acme/widgets/security/advisories/GHSA-test' }]
   }));
   server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift"), ["console", "--no-sign-in"], {
-    env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "inherit"]
+    env: { ...process.env, HOME: home, PATH: [bin, process.env.PATH].join(delimiter),
+      THIRDSHIFT_GITHUB_INTERVAL_MS: "3600000" },
+    stdio: ["ignore", "pipe", "inherit"]
   });
   exited = once(server, "exit");
   const lines = createInterface({ input: server.stdout });
@@ -65,6 +71,107 @@ async function pageFor(t, options) {
   const page = await context.newPage();
   return page;
 }
+
+async function readStartupGitHubAnswer(cache) {
+  // The startup read can overwrite a kept-answer fixture installed before it finishes.
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    try {
+      return await readFile(cache, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      assert.ok(Date.now() < deadline, 'Console completed its startup GitHub read');
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+}
+
+test('Repository filtering preserves Machine and section through native form navigation', async t => {
+  const directory = join(home, '.thirdshift/logs/acme/widgets/commands/issue');
+  const base = JSON.parse(await readFile(join(directory, '1-fixture.command.json'), 'utf8'));
+  const paths = [601, 602].map(number => join(directory, `${number}-fixture.command.json`));
+  const fixtures = ['acme/widgets', 'acme/gadgets'].map((repository, index) => ({
+    ...base, kind: 'Run', name: `repository-filter-${index}`, repository,
+    issue: index ? null : { number: 601, url: 'https://github.com/acme/widgets/issues/601', title: 'Filter completed work' },
+    outcome: 'merged', cause: null, tickets: [],
+  }));
+  try {
+    await Promise.all(paths.map((path, index) => replaceRecord(path, JSON.stringify(fixtures[index]))));
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      for (const javaScriptEnabled of [true, false]) {
+        const page = await pageFor(t, { viewport, javaScriptEnabled });
+        await page.goto(`${origin}/?section=done`);
+        const form = page.locator('.machine-filter');
+        const machine = await form.locator('[name="machine"] option').nth(1).getAttribute('value');
+        await form.locator('[name="machine"]').selectOption(machine);
+        await form.locator('[name="repository"]').selectOption('acme/widgets');
+        if (javaScriptEnabled) {
+          const title = `Live filter update at ${viewport.width}px`;
+          await replaceRecord(paths[0], JSON.stringify({ ...fixtures[0],
+            issue: { ...fixtures[0].issue, title },
+          }));
+          await page.locator('details[data-group="done"] .issue-title').getByText(title, { exact: true }).waitFor();
+          assert.equal(await form.locator('[name="machine"]').inputValue(), machine);
+          assert.equal(await form.locator('[name="repository"]').inputValue(), 'acme/widgets');
+        }
+        await Promise.all([
+          page.waitForURL(url => url.searchParams.get('repository') === 'acme/widgets'),
+          form.getByRole('button', { name: 'Filter', exact: true }).click(),
+        ]);
+        assert.equal(new URL(page.url()).searchParams.get('section'), 'done');
+        assert.equal(new URL(page.url()).searchParams.get('machine'), machine);
+        const rows = page.locator('details[data-group="done"] > .commands > .command');
+        assert.equal(await rows.count(), 1);
+        assert.match(await rows.textContent(), /acme\/widgets#601/);
+        assert.equal(await page.locator('.folders [data-group="done"] .count').textContent(), '1');
+        assert.equal(await form.locator('[name="machine"]').inputValue(), machine);
+        assert.equal(await form.locator('[name="repository"]').inputValue(), 'acme/widgets');
+        assert.deepEqual(await form.locator('[name="repository"] option').allTextContents(),
+          ['Every repository', 'acme/gadgets', 'acme/widgets']);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+        for (const section of ['working', 'done']) {
+          await Promise.all([
+            page.waitForURL(url => url.searchParams.get('section') === section),
+            page.locator(`.folders [data-group="${section}"]`).click(),
+          ]);
+          assert.equal(new URL(page.url()).searchParams.get('repository'), 'acme/widgets');
+          assert.equal(new URL(page.url()).searchParams.get('machine'), machine);
+        }
+        await form.locator('[name="repository"]').selectOption('');
+        await Promise.all([
+          page.waitForURL(url => !url.searchParams.get('repository')),
+          form.getByRole('button', { name: 'Filter', exact: true }).click(),
+        ]);
+        assert.equal(await rows.count(), 2);
+        assert.equal(new URL(page.url()).searchParams.get('section'), 'done');
+        assert.equal(new URL(page.url()).searchParams.get('machine'), machine);
+        await page.goto(`${origin}/?section=done&repository=unused%2Frepository`);
+        assert.equal(await rows.count(), 0);
+        await page.locator('details[data-group="done"]').getByText('Nothing here.', { exact: true }).waitFor();
+        await page.close();
+      }
+    }
+  } finally {
+    await Promise.all(paths.map(path => rm(path, { force: true })));
+  }
+});
+
+test('Submitting Repository after navigating from Overview keeps the displayed folder', async t => {
+  const page = await pageFor(t);
+  // No live refresh can accidentally repair the form before submission.
+  await page.route('**/events', route => route.abort());
+  await page.goto(`${origin}/?section=overview`);
+  await page.locator('.folders [data-group="done"]').click();
+  await page.waitForURL(url => url.searchParams.get('section') === 'done');
+  const form = page.locator('.machine-filter');
+  await form.locator('[name="repository"]').selectOption('acme/widgets');
+  await Promise.all([
+    page.waitForURL(url => url.searchParams.get('repository') === 'acme/widgets'),
+    form.getByRole('button', { name: 'Filter', exact: true }).click(),
+  ]);
+  assert.equal(new URL(page.url()).searchParams.get('section'), 'done',
+    'submitting Repository must preserve the displayed Done section');
+});
 
 test('Done headers keep Command kinds and outcomes readable on desktop and phones', async t => {
   const directory = join(home, '.thirdshift/logs/acme/widgets/commands/issue');
@@ -342,6 +449,28 @@ test('Paused rows and Command details copy the saved resume command', async t =>
   }
 });
 
+test('A Sign-off hold names its check and label in Ready for review', async t => {
+  const path = join(home, '.thirdshift/logs/acme/widgets/commands/issue/1-fixture.command.json');
+  const original = await readFile(path, 'utf8');
+  const cause = 'Sign-off hold for "Visual sign-off" (label "needs-sign-off")';
+  const pullRequest = 'https://github.com/acme/widgets/pull/224';
+  try {
+    await replaceRecord(path, JSON.stringify({
+      ...JSON.parse(original), outcome: 'ready for review', pull_request: pullRequest, cause, tickets: [],
+    }));
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await pageFor(t, { viewport });
+      await page.goto(origin);
+      await folder(page, 'ready for review').click();
+      const row = page.locator('#inbox [data-group="ready for review"] li.command[data-state="Ready"]')
+        .filter({ has: page.locator('a[href="' + pullRequest + '"]') });
+      await row.getByText(cause, { exact: true }).waitFor();
+    }
+  } finally {
+    await replaceRecord(path, original);
+  }
+});
+
 test('Copy fix command works on ready Inbox rows and in Command details', async t => {
   const logs = join(home, '.thirdshift/logs');
   const path = join(logs, 'acme/widgets/commands/issue/1-fixture.command.json');
@@ -612,6 +741,58 @@ const folder = (page, group) => page.locator(`#inbox .folders a[data-group="${gr
 const shownGroup = page => page.locator('#inbox > .group:not([hidden])');
 const shownGroups = page => shownGroup(page).evaluateAll(groups => groups.map(group => group.dataset.group));
 const overviewGroups = ['needs you', 'ready for review', 'landing', 'working', 'done', 'resolved'];
+
+test('Copied status command is unavailable for a link-only Machine', async t => {
+  const page = await pageFor(t);
+  await page.goto(`${origin}/?section=working&machine=other.example.test`);
+  const button = page.getByRole('button', { name: 'Copy CLI command for Working' });
+  await button.waitFor();
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await button.getAttribute('data-copy-group-command'), null);
+});
+
+test('Copy CLI command follows the displayed Inbox group and Machine', async t => {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    const page = await pageFor(t, { viewport });
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    await page.goto(origin);
+    const folders = page.getByRole('navigation', { name: 'Inbox sections' });
+    const machine = page.locator('.machine-filter select[name="machine"]');
+    const local = await machine.locator('option').nth(1).getAttribute('value');
+    await machine.selectOption(local);
+
+    for (const group of overviewGroups) {
+      const section = page.locator(`#inbox > [data-group="${group}"]`);
+      const button = section.getByRole('button', { name: /^Copy CLI command/ });
+      const slug = group.replaceAll(' ', '-');
+      const groupCommand = `thirdshift status --group ${slug}`;
+      const open = await section.getAttribute('open');
+      await button.click({ timeout: 3000 });
+      await section.getByText('Copied.', { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), groupCommand);
+      assert.equal(await section.getAttribute('open'), open);
+    }
+
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await folders.locator('[data-group="done"]').click();
+    const done = page.locator('#inbox > [data-group="done"]');
+    const button = done.getByRole('button', { name: /^Copy CLI command/ });
+    await button.focus();
+    await page.keyboard.press('Space');
+    await done.getByText('Copied.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'thirdshift status --group done --local');
+    assert.equal(await done.getAttribute('open'), '');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await button.click();
+    const dialog = page.getByRole('dialog', { name: 'Inbox information' });
+    await dialog.waitFor();
+    assert.equal(await dialog.locator('textarea').inputValue(), 'thirdshift status --group done --local');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+});
 
 test('Inbox group headings fold independently by pointer and keyboard on desktop and phone', async t => {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -928,6 +1109,25 @@ async function showDetails(page, row) {
   await row.locator(':scope > .row-head > .state').click();
 }
 
+test('Command details shows the saved Run notification safely on desktop and phone', async t => {
+  const path = join(home, '.thirdshift/logs/acme/widgets/commands/issue/1-fixture.notification.txt');
+  const text = 'Subject: Result <script>\n\nRecommendation:\nhttps://github.com/acme/widgets/issues/7\nReset: 2026-11-18T12:34:56.123Z\n<script>unsafe()</script>\n' + 'long'.repeat(100);
+  await writeFile(path, text);
+  try {
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await pageFor(t, { viewport });
+      await page.goto(origin);
+      await showDetails(page, page.locator('#inbox .command[data-command*="1-fixture.command.json"]'));
+      const notification = page.getByRole('region', { name: 'Run notification', exact: true });
+      await notification.waitFor();
+      assert.equal(await notification.locator('pre').textContent(), text);
+      assert.equal(await notification.locator('script').count(), 0);
+      assert.equal(await notification.locator('a').getAttribute('href'), 'https://github.com/acme/widgets/issues/7');
+      assert.equal(await notification.evaluate(node => node.scrollWidth > node.clientWidth), false);
+    }
+  } finally { await rm(path, { force: true }); }
+});
+
 test('Command details shows recent Command output and follows new output on desktop and phone', async t => {
   const log = join(home, '.thirdshift/logs/acme/widgets/commands/issue/1-fixture.log');
   const original = await readFile(log, 'utf8');
@@ -1146,6 +1346,116 @@ test('inline Dismiss and notice Undo keep pending and error feedback through liv
   }
 });
 
+test('inline Dismiss removes the row before the request settles and restores it on failure', async t => {
+  const page = await pageFor(t);
+  await page.goto(origin);
+  const waiting = '#inbox > [data-group="needs you"] .command';
+  const rows = page.locator(waiting);
+  const count = await rows.count();
+  const row = rows.first();
+  const command = await row.getAttribute('data-command');
+  const nextCommand = await rows.nth(1).getAttribute('data-command');
+  const secondPath = await rows.nth(1).locator(':scope > .row-head form[data-dismiss] [name="command"]').inputValue();
+  const secondOriginal = await readFile(secondPath, 'utf8');
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(`${origin}/dismiss`, async route => {
+    await held;
+    await route.continue();
+  });
+  try {
+    await row.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await page.waitForFunction(({ waiting, count }) => document.querySelectorAll(waiting).length === count - 1, { waiting, count });
+    assert.equal(await page.locator(`${waiting}[data-command="${command}"]`).count(), 0);
+    await page.waitForFunction(next => document.querySelector('.command[aria-current="true"]')?.dataset.command === next, nextCommand);
+    // A live refresh landing while the request is held must not resurrect the row.
+    const updated = JSON.parse(secondOriginal);
+    updated.cause = 'Live refresh while Dismiss is held';
+    await replaceRecord(secondPath, JSON.stringify(updated));
+    await page.waitForFunction(() => document.body.textContent.includes('Live refresh while Dismiss is held'));
+    assert.equal(await page.locator(`${waiting}[data-command="${command}"]`).count(), 0);
+    release();
+    const notice = page.locator('#dismissal-notices > [role="status"]').filter({ hasText: 'Dismissed' });
+    await notice.waitFor();
+    await page.waitForFunction(({ waiting, count }) => document.querySelectorAll(waiting).length === count - 1, { waiting, count });
+    await page.locator(`#inbox > [data-group="done"] .command[data-command="${command}"]`).waitFor({ state: 'attached' });
+    assert.equal(await page.locator(`#inbox > [data-group="done"] .command[data-command="${command}"]`).count(), 1);
+    await notice.getByRole('button', { name: 'Undo', exact: true }).click();
+    await page.waitForFunction(({ waiting, count }) => document.querySelectorAll(waiting).length === count, { waiting, count });
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+    await replaceRecord(secondPath, secondOriginal);
+  }
+  // A failed save restores the row in place with the error and an enabled button.
+  const failedRow = page.locator(`${waiting}[data-command="${command}"]`);
+  await failedRow.waitFor();
+  await page.route(`${origin}/dismiss`, route => route.fulfill({ status: 409, body: 'Please retry Dismiss' }));
+  try {
+    await failedRow.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    const form = failedRow.locator(':scope > .row-head form[data-dismiss]');
+    await form.getByText('Could not save the dismissal: Please retry Dismiss', { exact: true }).waitFor();
+    assert.equal(await failedRow.count(), 1);
+    assert.equal(await failedRow.evaluate(el => el.nextElementSibling?.dataset.command), nextCommand);
+    assert.equal(await form.locator('button').isEnabled(), true);
+    assert.equal(await page.locator('#dismissal-notices form').count(), 0);
+    assert.equal(await rows.count(), count);
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+test('Inbox ignores a pre-Dismiss live response delivered after the saved refresh', { timeout: 20000 }, async t => {
+  const page = await pageFor(t);
+  const captured = Promise.withResolvers();
+  const releaseOld = Promise.withResolvers();
+  const releaseNext = Promise.withResolvers();
+  let holdingOld = false;
+  let holdingNext = false;
+  await page.route(url => url.origin === origin && url.pathname === '/', async route => {
+    const request = route.request();
+    if (request.isNavigationRequest() || request.redirectedFrom()) return route.continue();
+    if (!holdingOld) {
+      holdingOld = true;
+      const response = await route.fetch();
+      captured.resolve(await response.text());
+      await releaseOld.promise;
+      return route.fulfill({ response });
+    }
+    if (holdingNext) await releaseNext.promise;
+    return route.continue();
+  });
+
+  let recordPath;
+  try {
+    await page.goto(origin);
+    const row = page.locator('#inbox > [data-group="needs you"] .command').first();
+    const command = await row.getAttribute('data-command');
+    recordPath = await row.locator(':scope > .row-head form[data-dismiss] [name="command"]').inputValue();
+    const waiting = page.locator(`#inbox > [data-group="needs you"] .command[data-command="${command}"]`);
+    const done = page.locator(`#inbox > [data-group="done"] .command[data-command="${command}"]`);
+    assert.ok((await captured.promise).includes(`data-command="${command}"`));
+    await waiting.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await done.waitFor({ state: 'attached' });
+    await page.waitForFunction(() => !document.querySelector('#dismissal-notices button').disabled);
+
+    // The queued subscription GET proves the older refresh finished. Hold its
+    // response so a later correct render cannot erase a transient reappearance.
+    const next = page.waitForRequest(request => request.method() === 'GET' &&
+      new URL(request.url()).pathname === '/' && !request.redirectedFrom());
+    holdingNext = true;
+    releaseOld.resolve();
+    await next;
+    assert.equal(await waiting.count(), 0, 'the pre-Dismiss Inbox must not restore the saved row');
+    assert.equal(await done.count(), 1);
+  } finally {
+    releaseOld.resolve();
+    releaseNext.resolve();
+    await page.unrouteAll({ behavior: 'wait' });
+    if (recordPath) await rm(recordPath.replace(/\.json$/, '.dismiss.json'), { force: true });
+  }
+});
+
 test('the Inbox opens with Details closed, and Dismiss works by keyboard from Details beside a clicked row', async t => {
   const page = await pageFor(t);
   const observer = await pageFor(t);
@@ -1203,6 +1513,7 @@ for (const [outcome, group] of [['failed', 'needs you'], ['ready for review', 'r
         await row.waitFor();
         await row.getByRole('button', { name: 'Dismiss', exact: true }).click();
         await row.waitFor({ state: 'detached' });
+        await notice.waitFor();
         await page.waitForFunction(() => !document.querySelector('#dismissal-notices button').disabled);
         await page.mouse.move(0, 0);
         await page.clock.fastForward(10001);
@@ -1359,12 +1670,41 @@ test("Shift+T switches all built-in Themes and saves hidden sections across brow
   } finally { await writeFile(join(home, '.thirdshift/config.toml'), '[console]\nport = 0\n'); }
 });
 
+function contrastRatio(a, b) {
+  const luminance = rgb => rgb.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+  const first = luminance(a), second = luminance(b);
+  return (Math.max(first, second) + .05) / (Math.min(first, second) + .05);
+}
+
+function renderedTextColors(root) {
+  const rgb = color => color.match(/[\d.]+/g).slice(0, 3).map(Number);
+  const texts = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const pairs = [];
+  while (texts.nextNode()) {
+    const node = texts.currentNode;
+    const label = node.textContent.trim();
+    if (!label) continue;
+    const range = document.createRange();
+    range.selectNode(node);
+    const bounds = range.getBoundingClientRect();
+    if (!bounds.width || !bounds.height) continue;
+    const style = getComputedStyle(node.parentElement);
+    let surface = node.parentElement;
+    while (surface && getComputedStyle(surface).backgroundColor === 'rgba(0, 0, 0, 0)') surface = surface.parentElement;
+    if (!surface) continue;
+    pairs.push({
+      name: `rendered ${label.slice(0, 30)}`,
+      text: rgb(style.color),
+      background: rgb(getComputedStyle(surface).backgroundColor),
+    });
+  }
+  return pairs;
+}
+
 test("every built-in Theme text pair meets AA in both system modes, including solid tags", async t => {
   const page = await pageFor(t);
   const failures = [];
   const { APCAcontrast, sRGBtoY } = await import('apca-w3');
-  const luminance = rgb => rgb.map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
-  const ratio = (a, b) => (Math.max(luminance(a), luminance(b)) + .05) / (Math.min(luminance(a), luminance(b)) + .05);
   await page.goto(origin);
   const backgrounds = { focus: ['rgb(247, 247, 245)', 'rgb(18, 18, 20)'], plain: ['rgb(252, 252, 251)', 'rgb(17, 18, 20)'], press: ['rgb(232, 230, 225)', 'rgb(10, 10, 10)'], signal: ['rgb(250, 250, 250)', 'rgb(17, 19, 21)'], garden: ['rgb(246, 240, 225)', 'rgb(22, 26, 20)'], factory: ['rgb(227, 230, 232)', 'rgb(28, 29, 31)'] };
   for (const family of ['focus', 'plain', 'press', 'signal', 'garden', 'factory']) {
@@ -1390,29 +1730,19 @@ test("every built-in Theme text pair meets AA in both system modes, including so
             pairs.push({ name: `on-${state}`, text: color(`on-${state}`), background: color(state) });
           }
           probe.remove();
-          const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-          while (texts.nextNode()) {
-            const node = texts.currentNode;
-            if (!node.textContent.trim()) continue;
-            const range = document.createRange(); range.selectNode(node);
-            if (!range.getBoundingClientRect().width || !range.getBoundingClientRect().height) continue;
-            const style = getComputedStyle(node.parentElement);
-            let parent = node.parentElement;
-            while (parent && getComputedStyle(parent).backgroundColor === 'rgba(0, 0, 0, 0)') parent = parent.parentElement;
-            if (!parent) continue;
-            pairs.push({ name: `rendered ${node.textContent.trim().slice(0, 30)}`, text: style.color.match(/[\d.]+/g).slice(0, 3).map(Number), background: getComputedStyle(parent).backgroundColor.match(/[\d.]+/g).slice(0, 3).map(Number) });
-          }
           return { pairs, background: getComputedStyle(document.body).backgroundColor };
         }, theme);
+        const rendered = await page.locator('body').evaluate(renderedTextColors);
         assert.equal(background, backgrounds[family][(mode === 'auto' ? system : mode) === 'dark' ? 1 : 0], `${theme} must respect the chosen mode on ${system}`);
-        for (const pair of pairs) {
-          if (ratio(pair.text, pair.background) < 4.5) failures.push(`${theme} (${system}): ${pair.name} = ${ratio(pair.text, pair.background)}`);
+        for (const pair of [...pairs, ...rendered]) {
+          const ratio = contrastRatio(pair.text, pair.background);
+          if (ratio < 4.5) failures.push(`${theme} (${system}): ${pair.name} = ${ratio}`);
           if (family === 'focus' && !pair.name.startsWith('on-')) {
             assert.ok(Math.abs(APCAcontrast(sRGBtoY(pair.text), sRGBtoY(pair.background))) >= 45, `${theme}: ${pair.name} below APCA Lc 45`);
           }
           if (pair.name.startsWith('on-')) {
-            const best = Math.max(ratio([0, 0, 0], pair.background), ratio([255, 255, 255], pair.background));
-            assert.equal(ratio(pair.text, pair.background), best, `${theme}: ${pair.name} must use the better black or white`);
+            const best = Math.max(contrastRatio([0, 0, 0], pair.background), contrastRatio([255, 255, 255], pair.background));
+            assert.equal(ratio, best, `${theme}: ${pair.name} must use the better black or white`);
           }
         }
       }
@@ -2048,6 +2378,154 @@ for (const storage of ['blocked', 'read-only', 'malformed']) {
   });
 }
 
+test('Ready for review filters and stably sorts through live updates', async t => {
+  const logs = join(home, '.thirdshift/logs');
+  const dir = join(logs, 'acme/widgets/commands/issue');
+  const cache = join(logs, 'github-inbox.json');
+  const changed = join(logs, 'github-inbox.changed');
+  const previous = await readStartupGitHubAnswer(cache);
+  const base = JSON.parse(await readFile(join(dir, '1-fixture.command.json'), 'utf8'));
+  const now = Math.floor(Date.now() / 1000) * 1000;
+  const minutesAgo = minutes => new Date(now - minutes * 60_000).toISOString();
+  const fixtures = [
+    // PR number, CI, mergeability, start and completion (minutes ago).
+    [610, 'green', 'mergeable', 19, 1],
+    [611, 'red', 'mergeable', 16, 2],
+    [612, 'pending', 'unknown', 15, 3],
+    [613, 'green', 'conflicting', 17, 4],
+    [614, 'no_checks', 'mergeable', 12, 6],
+    [615, 'red', 'conflicting', 11, 5],
+    [616, undefined, undefined, 7, null],
+    [617, 'pending', 'conflicting', 9, 7],
+  ];
+  const paths = [];
+  const subjects = {};
+  const pull = number => `https://github.com/acme/widgets/pull/${number}`;
+  const publish = async label => {
+    await replaceRecord(cache, JSON.stringify({ version: 1, subjects }));
+    await writeFile(changed, label);
+  };
+  const page = await pageFor(t, { viewport: { width: 390, height: 844 } });
+  try {
+    const writeReady = async (stem, number, start, end) => {
+      const path = join(dir, `${stem}-fixture.command.json`);
+      paths.push(path);
+      await replaceRecord(path, JSON.stringify({ ...base, started_at: minutesAgo(start),
+        ended_at: end === null ? null : minutesAgo(end), kind: 'Run',
+        issue: null, outcome: 'ready for review', cause: null, tickets: [], pull_request: pull(number) }));
+      // Local legacy records estimate their completion from the record's modification time.
+      if (end === null) {
+        const estimatedEnd = new Date(minutesAgo(8));
+        await utimes(path, estimatedEnd, estimatedEnd);
+      }
+    };
+    for (const [number, ci, mergeable, start, end] of fixtures) {
+      await writeReady(number, number, start, end);
+      if (ci) subjects[pull(number)] = { state: 'Open', ci, mergeable, title: `Review ${number}` };
+    }
+    // The two Commands overlap, so both still contribute to PR #610.
+    await writeReady('610-overlap', 610, 18, 10);
+    await publish('Review filter fixture');
+    await page.goto(origin);
+    const section = page.getByRole('group', { name: 'Ready for review', exact: true });
+    const rows = section.locator(':scope > .commands > li > :is(.row-head, .review-heading) > :is(.subject, h4) > a');
+    const order = () => rows.evaluateAll(links => links.map(link => Number(link.href.split('/').at(-1))));
+    const show = section.getByRole('combobox', { name: 'Show', exact: true });
+    const sort = section.getByRole('combobox', { name: 'Sort', exact: true });
+    const apply = section.getByRole('button', { name: 'Apply', exact: true });
+    const submit = (name, value) => Promise.all([
+      page.waitForURL(url => url.searchParams.get(name) === value),
+      apply.click(),
+    ]);
+    assert.deepEqual(await order(), [610, 611, 612, 613, 615, 614, 617, 616]);
+    assert.equal(await show.locator('option:checked').textContent(), 'All pull requests');
+    assert.equal(await sort.locator('option:checked').textContent(), 'Most recent first');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await sort.selectOption({ label: 'CI red or Merge conflict first' });
+    await submit('ready_sort', 'problems-first');
+    assert.deepEqual(await order(), [611, 613, 615, 617, 610, 612, 614, 616]);
+
+    // Refresh the sorted rows while Show is still being edited.
+    await show.selectOption({ label: 'Hide CI red or Merge conflict' });
+    subjects[pull(611)].ci = 'green';
+    await publish('Red CI recovered');
+    await rows.first().filter({ hasText: '#613' }).waitFor();
+    assert.deepEqual(await order(), [613, 615, 617, 610, 611, 612, 614, 616]);
+    assert.equal(await show.locator('option:checked').textContent(), 'Hide CI red or Merge conflict');
+    await submit('ready_filter', 'hide-problems');
+    assert.deepEqual(await order(), [610, 611, 612, 614, 616]);
+
+    subjects[pull(611)].ci = 'red';
+    await publish('CI failed again');
+    await rows.filter({ hasText: '#611' }).waitFor({ state: 'detached' });
+    assert.deepEqual(await order(), [610, 612, 614, 616]);
+    assert.match(await section.locator(':scope > summary').textContent(), /Ready for review 4/);
+    assert.equal(await show.locator('option:checked').textContent(), 'Hide CI red or Merge conflict');
+    assert.equal(await sort.locator('option:checked').textContent(), 'CI red or Merge conflict first');
+    for (const number of [610, 612, 614, 616]) {
+      subjects[pull(number)] = { state: 'Open', ci: 'red', title: `Review ${number}` };
+    }
+    await publish('All rows now need fixes');
+    await section.getByText('All pull requests here have CI red or a Merge conflict.').waitFor();
+    assert.deepEqual(await order(), []);
+    assert.equal(await page.getByRole('region', { name: 'No running Commands' })
+      .getByRole('link', { name: 'Ready for review', exact: true }).count(), 1,
+      'the idle notice still points to waiting pull requests when their rows are filtered');
+    await show.selectOption({ label: 'All pull requests' });
+    await submit('ready_filter', '');
+    assert.deepEqual(await order(), [610, 611, 612, 613, 615, 614, 617, 616]);
+
+    await sort.selectOption({ label: 'Oldest first' });
+    await submit('ready_sort', 'oldest-first');
+    // The legacy Command starts when #617 completed. Keep their existing order for the tie.
+    const oldestFirst = [617, 616, 614, 615, 613, 612, 611, 610];
+    assert.deepEqual(await order(), oldestFirst);
+    const group = section.locator('.review-group');
+    assert.equal(await group.locator('.review-heading time').getAttribute('datetime'), minutesAgo(1));
+    await group.getByText('2 contributing Commands', { exact: true }).click();
+    assert.deepEqual(await group.locator('.review-members .row-head time').evaluateAll(
+      times => times.map(time => time.dateTime)), [minutesAgo(1), minutesAgo(10)]);
+
+    const folder = page.getByRole('navigation', { name: 'Inbox sections' }).locator('[data-group="ready for review"]');
+    await folder.click();
+    await page.waitForURL(url => url.searchParams.get('section') === 'ready-for-review');
+    assert.equal(new URL(page.url()).searchParams.get('ready_sort'), 'oldest-first');
+    await page.reload();
+    assert.deepEqual(await order(), oldestFirst);
+    assert.equal(await sort.inputValue(), 'oldest-first');
+
+    const filters = page.locator('.machine-filter');
+    const machine = filters.getByRole('combobox', { name: 'Machine' });
+    const localMachine = await machine.locator('option').nth(1).getAttribute('value');
+    for (const [name, label, value] of [
+      ['machine', 'Machine', localMachine], ['repository', 'Repository', 'acme/widgets'],
+    ]) {
+      await filters.getByRole('combobox', { name: label }).selectOption(value);
+      await Promise.all([
+        page.waitForURL(url => url.searchParams.get(name) === value),
+        filters.getByRole('button', { name: 'Filter', exact: true }).click(),
+      ]);
+      assert.equal(new URL(page.url()).searchParams.get('ready_sort'), 'oldest-first');
+      assert.deepEqual(await order(), oldestFirst);
+    }
+
+    await show.selectOption({ label: 'Hide CI red or Merge conflict' });
+    await submit('ready_filter', 'hide-problems');
+    assert.deepEqual(await order(), []);
+    for (const number of [616, 612, 610]) subjects[pull(number)].ci = 'green';
+    await publish('Three pull requests now have green CI');
+    await rows.first().filter({ hasText: '#616' }).waitFor();
+    assert.deepEqual(await order(), [616, 612, 610]);
+    assert.equal(await show.inputValue(), 'hide-problems');
+    assert.equal(await sort.inputValue(), 'oldest-first');
+  } finally {
+    await page.close();
+    for (const path of paths) await rm(path, { force: true });
+    await replaceRecord(cache, previous);
+    await writeFile(changed, 'Review filter fixture removed');
+  }
+});
+
 test('Ready rows link PR subjects, show titles and CI across widths, and update live', async t => {
   const logs = join(home, '.thirdshift/logs');
   const dir = join(logs, 'acme/widgets/commands/issue');
@@ -2059,7 +2537,7 @@ test('Ready rows link PR subjects, show titles and CI across widths, and update 
   });
   const base = JSON.parse(await readFile(join(dir, '1-fixture.command.json'), 'utf8'));
   const states = [
-    [229, 'green', 'CI green', 'ready', 'conflicting'], [230, 'red', 'CI red', 'urgent', 'mergeable'],
+    [229, 'green', 'CI green', 'ci-green', 'conflicting'], [230, 'red', 'CI red', 'urgent', 'mergeable'],
     [231, 'pending', 'CI pending', 'look', 'unknown'], [232, 'no_checks', 'No CI checks', 'done', 'conflicting'],
     [233, undefined, 'CI unknown', 'done'], [234, null, 'CI unknown', 'done'],
   ];
@@ -2080,6 +2558,32 @@ test('Ready rows link PR subjects, show titles and CI across widths, and update 
     await replaceRecord(cache, JSON.stringify({ version: 1, subjects }));
     await writeFile(changed, 'CI fixture');
     const rowFor = (page, number) => page.locator(`.command:has(> .row-head > .subject a[href="https://github.com/acme/widgets/pull/${number}"])`);
+    const page = await pageFor(t);
+    const { APCAcontrast, sRGBtoY } = await import('apca-w3');
+    const themes = [
+      ['focus-light', 'dark'], ['focus-dark', 'light'],
+      ...['focus', 'plain', 'press', 'signal', 'garden', 'factory'].flatMap(family =>
+        ['light', 'dark'].map(system => [`${family}-auto`, system])),
+    ];
+    for (const path of ['/', '/?section=ready-for-review']) {
+      await page.goto(`${origin}${path}`);
+      const row = rowFor(page, 229);
+      const badge = row.locator('.ci').getByText('CI green', { exact: true });
+      await badge.waitFor();
+      await row.getByText('Merge conflict', { exact: true }).waitFor();
+      for (const [theme, system] of themes) {
+        await page.emulateMedia({ colorScheme: system });
+        await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+        const [{ text, background }] = await badge.evaluate(renderedTextColors);
+        const context = `${path} ${theme} on ${system}`;
+        if (theme.startsWith('focus-')) {
+          const [red, green, blue] = text;
+          assert.ok(green > red && green > blue, `${context}: CI green text is rgb(${text.join(', ')})`);
+          assert.ok(Math.abs(APCAcontrast(sRGBtoY(text), sRGBtoY(background))) >= 45, `${context}: CI green below APCA Lc 45`);
+        }
+        assert.ok(contrastRatio(text, background) >= 4.5, `${context}: CI green below AA contrast`);
+      }
+    }
     for (const javaScriptEnabled of [true, false]) {
       const page = await pageFor(t, { javaScriptEnabled });
       await page.goto(`${origin}/?section=ready-for-review`);
@@ -2130,8 +2634,6 @@ test('Ready rows link PR subjects, show titles and CI across widths, and update 
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       }
     }
-    const page = await pageFor(t);
-    await page.goto(`${origin}/?section=ready-for-review`);
     const row = rowFor(page, 229);
     await row.locator('.merge-conflict').waitFor();
     subjects['https://github.com/acme/widgets/pull/229'].mergeable = 'mergeable';
@@ -2582,17 +3084,7 @@ test('Ready for review copies rendered context in Overview and its folder withou
   const path = join(dir, '2174-copy.command.json');
   const log = join(dir, '2174-copy.log');
   const cache = join(logs, 'github-inbox.json');
-  // The Console's startup GitHub read must finish before installing kept facts.
-  // Otherwise its older answer can overwrite this fixture in an isolated run.
-  const deadline = Date.now() + 15000;
-  let previous;
-  while (previous === undefined) {
-    previous = await readFile(cache, 'utf8').catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
-    assert.ok(Date.now() < deadline, 'Console completed its startup GitHub read');
-    if (previous === undefined) await new Promise(resolve => setTimeout(resolve, 25));
-  }
+  const previous = await readStartupGitHubAnswer(cache);
   const fixture = JSON.parse(await readFile(join(dir, '1-fixture.command.json'), 'utf8'));
   const pr = 'https://github.com/acme/widgets/pull/2174';
   const subjects = { [pr]: { state: 'Open', ci: 'red', mergeable: 'conflicting', title: 'Copy ready PR context' } };
@@ -2992,7 +3484,7 @@ test('the active-run total follows live trees, stays visible and fits every Them
     assert.equal(await total.locator('strong').textContent(), '2 active runs');
     // Hidden sections and every built-in Theme keep the total readable on a phone.
     await writeFile(config, '[console]\nport = 0\nhidden_sections = ["needs-you", "ready-for-review", "landing", "working", "done", "resolved"]\n');
-    await page.waitForFunction(() => document.querySelectorAll('#inbox > details:not([hidden])').length === 0);
+    await page.waitForFunction(() => document.querySelectorAll('#inbox > details.group:not([hidden])').length === 0);
     for (const family of ['focus', 'plain', 'press', 'signal', 'garden', 'factory']) {
       for (const mode of ['light', 'dark']) {
         await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, `${family}-${mode}`);
@@ -3149,5 +3641,61 @@ test('Release run Done and Needs you headers link the bump PR and published Rele
     }
   } finally {
     await Promise.all([donePath, needsPath, unlinkedPath].map(path => rm(path, { force: true })));
+  }
+});
+
+test('a failed Dismiss after a live refresh restores the server-rendered row', async t => {
+  const page = await pageFor(t);
+  await page.goto(origin);
+  const waiting = '#inbox > [data-group="needs you"] .command';
+  const row = page.locator(waiting).first();
+  const command = await row.getAttribute('data-command');
+  const recordPath = await row.locator(':scope > .row-head form[data-dismiss] [name="command"]').inputValue();
+  const original = await readFile(recordPath, 'utf8');
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  await page.route(`${origin}/dismiss`, async route => {
+    await held;
+    await route.fulfill({ status: 409, body: 'Please retry Dismiss' });
+  });
+  try {
+    await row.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    await page.waitForFunction(({ sel, cmd }) => ![...document.querySelectorAll(sel)].some(r => r.dataset.command === cmd), { sel: waiting, cmd: command });
+    const updated = JSON.parse(original);
+    updated.cause = 'Server cause while Dismiss is held';
+    await replaceRecord(recordPath, JSON.stringify(updated));
+    await page.waitForFunction(() => window.__refreshSeen = true).catch(() => {});
+    await page.waitForTimeout(500);
+    release();
+    const restored = page.locator(`${waiting}[data-command="${command}"]`);
+    await restored.waitFor();
+    await restored.locator('form[data-dismiss]').getByText('Could not save the dismissal: Please retry Dismiss', { exact: true }).waitFor();
+    assert.ok((await restored.textContent()).includes('Server cause while Dismiss is held'));
+  } finally {
+    release();
+    await page.unrouteAll({ behavior: 'wait' });
+    await replaceRecord(recordPath, original);
+  }
+});
+
+test('a failed Dismiss returns focus to the restored row', async t => {
+  const page = await pageFor(t);
+  await page.goto(origin);
+  const waiting = '#inbox > [data-group="needs you"] .command';
+  const row = page.locator(waiting).first();
+  const command = await row.getAttribute('data-command');
+  await page.route(`${origin}/dismiss`, route => route.fulfill({ status: 409, body: 'Please retry Dismiss' }));
+  try {
+    await row.getByRole('button', { name: 'Dismiss', exact: true }).click();
+    const restored = page.locator(`${waiting}[data-command="${command}"]`);
+    await restored.locator('form[data-dismiss]').getByText('Could not save the dismissal: Please retry Dismiss', { exact: true }).waitFor();
+    const focus = await page.evaluate(cmd => ({
+      current: document.querySelector('.command[aria-current="true"]')?.dataset.command,
+      activeInRestored: document.querySelector(`.command[data-command="${cmd}"]`)?.contains(document.activeElement),
+    }), command);
+    assert.equal(focus.current, command);
+    assert.equal(focus.activeInRestored, true);
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
   }
 });

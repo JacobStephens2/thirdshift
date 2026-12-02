@@ -21,7 +21,16 @@
   {% include "console/header.html" %}
   {% include "console/nav.html" %}
   {% if !page.consoles.is_empty() %}{% include "console/machine_controls.html" %}{% endif %}
-  <div id="inbox-start">{% if let Some(start) = start %}{% include "console/start_form.html" %}{% include "console/start_confirm.html" %}{% endif %}</div>
+  {% if title == "Inbox" %}
+  <div data-live-start>
+    {% if let Some(start) = start %}
+    {% if !start.repositories.is_empty() %}
+    <div data-start-area data-csrf="{{ csrf }}"><div data-start-result role="status" aria-live="polite"></div></div>
+    {% include "console/start_confirm.html" %}
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
   <main {% if title == "Inbox" %}id="inbox" class="one-line"{% else if archive.is_some() %}class="one-line"{% endif %}>
     <div class="page-title"><h2>{{ title }}</h2><code>{{ cli }}</code></div>
     {% match archive %}{% when Some with (archive) %}
@@ -40,16 +49,25 @@
       <ul class="commands">{% for item in archive.rows %}{{ self.row(item, false)|safe }}{% endfor %}</ul>
     </details>
     {% when None %}
-    <form method="get" class="machine-filter"><label>Machine <select name="machine"><option value="">Whole Fleet</option><option value="{{ page.hostname }}"{% if machine == page.hostname %} selected{% endif %}>{{ page.hostname }}</option>{% for item in page.consoles %}<option value="{{ item.name }}"{% if machine == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label><input type="hidden" name="section" value="{{ self.slug(self.folder()) }}"><button>Filter</button></form>
+    <form method="get" class="machine-filter" data-inbox-filter>
+      <label>Machine <select name="machine"><option value="">Whole Fleet</option><option value="{{ page.hostname }}"{% if machine == page.hostname %} selected{% endif %}>{{ page.hostname }}</option>{% for item in page.consoles %}{% if item.name != page.hostname %}<option value="{{ item.name }}"{% if machine == item.name %} selected{% endif %}>{{ item.name }}</option>{% endif %}{% endfor %}</select></label>
+      <label>Repository <select name="repository"><option value="">Every repository</option>{% for value in repositories %}<option {% if value.eq_ignore_ascii_case(repository) %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
+      <input type="hidden" name="section" value="{{ self.slug(self.folder()) }}">
+      {% for (name, value) in ready_review.query_pairs() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+      <button>Filter</button>
+    </form>
+    {# Folded on each page load, without folds.js: live updates keep the reader's choice until the next load. #}
+    <details id="fleet-machines"><summary>Fleet machines <span class="count">{{ machines.len() }}</span></summary>
     <ul class="fleet-machines" aria-label="Fleet machines">{% for item in machines %}<li data-reachability="{{ item.reachability }}"><a href="{{ item.address }}">{{ item.name }}</a> · {{ item.reachability }} · {{ item.age }} · {{ item.active_runs }} active{% if !item.error.is_empty() %} · {{ item.error }}{% endif %}</li>{% endfor %}</ul>
-    <nav class="folders" aria-label="Inbox sections"><a href="{{ self.folder_url("overview") }}" data-group="overview"{% if self.folder() == "overview" %} aria-current="page"{% endif %}><span>Overview</span></a>{% for section in inbox.sections %}<a href="{{ self.folder_url(section.group) }}" data-group="{{ section.group }}"{% if section.rows.is_empty() %} data-empty{% endif %}{% if self.hidden(section.group) %} hidden{% endif %}{% if self.folder() == section.group %} aria-current="page"{% endif %}><span>{{ section.title }}</span><span class="count">{{ section.rows.len() }}</span></a>{% endfor %}</nav>
+    </details>
+    <nav class="folders" aria-label="Inbox sections"><a href="{{ self.folder_url("overview") }}" data-group="overview"{% if self.folder() == "overview" %} aria-current="page"{% endif %}><span>Overview</span></a>{% for section in sections %}<a href="{{ self.folder_url(section.group) }}" data-group="{{ section.group }}"{% if section.rows.is_empty() %} data-empty{% endif %}{% if self.hidden(section.group) %} hidden{% endif %}{% if self.folder() == section.group %} aria-current="page"{% endif %}><span>{{ section.title }}</span><span class="count">{{ section.rows.len() }}</span></a>{% endfor %}</nav>
     {% match inbox.warning %}{% when Some with (warning) %}<p role="status">Warning: {{ warning|readable }}</p>{% when None %}{% endmatch %}
     {% match inbox.github_warning %}{% when Some with (warning) %}<p role="status">Warning: {{ warning|readable }}</p>{% when None %}{% endmatch %}
     <p class="active-runs" role="status"><strong>{{ self.active_runs() }}</strong> <span>Each outer Command counts once, in any section: a Spec run's Tickets, and the run a Pass dispatched, are part of its run.</span></p>
     {% if self.idle() %}
     <section class="idle-notice" aria-label="No running Commands">
       <h3>{% if machines.len() > 1 %}No Commands are running in this Fleet.{% else %}No Commands are running on this machine.{% endif %}</h3>
-      {% if self.ready_for_review() > 0 %}<p>Pull requests are waiting in {% if self.hidden("ready for review") %}Ready for review (hidden; show it with Sections or <code>thirdshift console sections --show ready-for-review</code>){% else %}<a href="{{ self.folder_url("ready for review") }}">Ready for review</a>{% endif %}.</p>{% endif %}
+      {% if let Some(group) = self.waiting_review_group() %}<p>Pull requests are waiting in {% if self.hidden(group) %}Ready for review (hidden; show it with Sections or <code>thirdshift console sections --show ready-for-review</code>){% else %}<a href="{{ self.folder_url(group) }}">Ready for review</a>{% endif %}.</p>{% endif %}
       {% if inbox.idle_passes.is_empty() %}
       <p>No Pass is currently recorded as skipped.</p>
       {% else %}
@@ -67,16 +85,46 @@
     {% endif %}
     {% match inbox.github_quota_wait %}{% when Some with (wait) %}<p class="github-quota-wait" role="status">{{ wait|readable }}</p>{% when None %}{% endmatch %}
     {% match inbox.plan_usage_banner %}{% when Some with (banner) %}<p class="plan-usage-exhausted" role="status">{{ banner|readable }}</p>{% when None %}{% endmatch %}
-    {% for section in inbox.sections %}
+    {% for section in sections %}
     <details id="group-{{ loop.index }}" class="group" data-group="{{ section.group }}" aria-label="{{ section.title }}"{% if self.folded_in_overview(section.group) %} data-overview-folded{% endif %}{% if !self.shown(section.group) %} hidden{% endif %}{% if self.opens(section.group) %} open{% endif %}>
-      <summary><h3>{{ section.title }} <span class="count">{{ section.rows.len() }}</span></h3></summary>
+      <summary><h3>{{ section.title }} <span class="count">{{ section.rows.len() }}</span></h3>
+        <span class="group-copy"><button type="button" id="group-{{ loop.index }}-copy" aria-label="Copy CLI command for {{ section.title }}"{% if let Some(command) = self.group_command(section) %} data-copy-group-command="{{ command }}"{% else %} disabled title="Select a local or paired Machine to copy a status command"{% endif %}>Copy CLI command</button><span data-copy-status role="status"></span></span>
+      </summary>
+      {% if section.is_ready_for_review() %}
+      <form method="get" class="ready-review-filter" data-inbox-filter>
+        <label>Show <select id="ready-review-show" name="{{ ReadyReview::FILTER_PARAM }}">
+          <option value="">All pull requests</option>
+          <option value="{{ ReadyReview::HIDE_PROBLEMS }}"{% if ready_review.hide_problems %} selected{% endif %}>Hide CI red or Merge conflict</option>
+        </select></label>
+        <label>Sort <select id="ready-review-sort" name="{{ ReadyReview::SORT_PARAM }}">
+          <option value="">Most recent first</option>
+          <option value="{{ ReadyReview::OLDEST_FIRST }}"{% if ready_review.sort == ReadyReviewSort::Oldest %} selected{% endif %}>Oldest first</option>
+          <option value="{{ ReadyReview::PROBLEMS_FIRST }}"{% if ready_review.sort == ReadyReviewSort::ProblemsFirst %} selected{% endif %}>CI red or Merge conflict first</option>
+        </select></label>
+        <input type="hidden" name="section" value="{{ self.slug(self.folder()) }}">
+        {% if !machine.is_empty() %}<input type="hidden" name="machine" value="{{ machine }}">{% endif %}
+        {% if !repository.is_empty() %}<input type="hidden" name="repository" value="{{ repository }}">{% endif %}
+        <button>Apply</button>
+      </form>
+      {% endif %}
       {# Retention is each owning machine's inbox.days, which Fleet machines may set differently, so no length is shown. #}
       {% if section.group == "done" %}<p class="section-help">Ended within the last 24 hours, with nothing waiting for you.</p>
       {% else if section.group == "resolved" %}<p class="section-help">Older Commands with nothing waiting for you, kept here until their retention period ends. Retention counts from when the Command ended or its waiting work was dealt with: dismissed, settled on GitHub or handed to a later Command on the same issue or pull request. Its length is <code>inbox.days</code> in the owning machine's User config. After it, rows stay in the owning machine's <a href="/history">History</a>.</p>{% endif %}
-      {% if section.rows.is_empty() && section.references.is_empty() %}<p class="empty">Nothing here.</p>{% endif %}
+      {% if section.is_ready_for_review() && ready_review.empty_after_filter %}<p class="empty">All pull requests here have CI red or a Merge conflict.</p>
+      {% else if section.rows.is_empty() && section.references.is_empty() %}<p class="empty">Nothing here.</p>{% endif %}
       {# Only the rendered, auto-escaped RowTemplate is trusted as HTML. #}
-      <ul class="commands">{% for item in section.rows %}{{ self.row(item, true)|safe }}{% endfor %}</ul>
-      {% for reference in section.references %}<p>{{ reference|linkify }}</p>{% endfor %}
+      <ul class="commands">
+        {%- for item in section.rows -%}
+        {%- match item -%}
+        {%- when status::DisplayRow::Command with (row) -%}{{ self.row(row, true)|safe }}
+        {%- when status::DisplayRow::PullRequest with (pr, members) -%}
+        {%- let latest = item.heading() -%}
+        {%- if members.len() > 1 -%}{% include "console/review_group.html" %}
+        {%- else -%}{{ self.review_single(latest, pr.id.as_str())|safe }}{%- endif -%}
+        {%- endmatch -%}
+        {%- endfor -%}
+      </ul>
+      {% for reference in section.references %}<p>{{ reference.text|linkify }}</p>{% endfor %}
     </details>
     {% endfor %}
     {% if !self.idle() && !inbox.idle_passes.is_empty() %}

@@ -46,6 +46,8 @@
 //!  "user_email"?: "<address>" | null,
 //!  "sub_issues"?: {"<number>": [<number>, ...]},
 //!  "labels"?: {"<number>": ["<label>", ...]},
+//!  "rest_omits"?: [<number>, ...],
+//!  "graphql_omits"?: [<number>, ...],
 //!  "repo_labels"?: ["<label>", ...],
 //!  "issue_urls"?: {"<number>": "<full Issue URL>"},
 //!  "blocked_by"?: {"<number>": [<number>, ...]},
@@ -294,7 +296,7 @@ const BOOLEAN_FLAGS: [&str; 7] = [
 ];
 
 /// `--flag` values by name; a boolean flag's is `None`.
-type Flags = BTreeMap<String, Option<String>>;
+type Flags = BTreeMap<String, Vec<Option<String>>>;
 
 /// Split args into positionals and the --flag values.
 fn parse(args: &[&str]) -> (Vec<String>, Flags) {
@@ -305,13 +307,19 @@ fn parse(args: &[&str]) -> (Vec<String>, Flags) {
         if arg.starts_with('-') {
             let name = arg.trim_start_matches('-');
             if BOOLEAN_FLAGS.contains(&name) {
-                flags.insert(name.to_owned(), None);
+                flags.entry(name.to_owned()).or_default().push(None);
             } else if let Some((name, value)) = name.split_once('=') {
-                flags.insert(name.to_owned(), Some(value.to_owned()));
+                flags
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(Some(value.to_owned()));
             } else {
                 i += 1;
                 let value = args.get(i).unwrap_or_else(|| panic!("{arg} needs a value"));
-                flags.insert(name.to_owned(), Some((*value).to_owned()));
+                flags
+                    .entry(name.to_owned())
+                    .or_default()
+                    .push(Some((*value).to_owned()));
             }
         } else {
             positional.push(arg.to_owned());
@@ -323,7 +331,10 @@ fn parse(args: &[&str]) -> (Vec<String>, Flags) {
 
 /// The value of `--name`, if it was given one.
 fn flag<'a>(flags: &'a Flags, name: &str) -> Option<&'a str> {
-    flags.get(name).and_then(Option::as_deref)
+    flags
+        .get(name)
+        .and_then(|values| values.last())
+        .and_then(Option::as_deref)
 }
 
 /// Fail unless `-R`/`--repo`, if given, names the fake's repo.
@@ -405,12 +416,51 @@ fn unsupported_jq(jq: Option<&str>) -> ! {
     )
 }
 
+/// Model local-reference rewriting and attachment order without network uploads.
+/// Deliberately read each capture: publish-recipe tests can detect unsafe reads.
+fn attached_body(flags: &Flags) -> String {
+    let body_file = flag(flags, "body-file");
+    let mut body = body_file
+        .map(|path| fs::read_to_string(path).unwrap())
+        .unwrap_or_else(|| flag(flags, "body").unwrap_or("").to_owned());
+    for (index, value) in flags.get("attach").into_iter().flatten().enumerate() {
+        let value = value.as_deref().expect("--attach needs a file");
+        let (path, alt) = value.split_once('#').unwrap_or((value, "capture"));
+        let candidate = Path::new(path);
+        let resolved = if candidate.is_absolute() || candidate.exists() {
+            candidate.to_owned()
+        } else {
+            Path::new(body_file.unwrap_or("."))
+                .parent()
+                .unwrap()
+                .join(candidate)
+        };
+        let _bytes = fs::read(&resolved).expect("attachment must be readable");
+        let url = format!("https://github.com/user-attachments/assets/fake-{index}");
+        if body.contains(path) {
+            if path.ends_with(".mp4") {
+                let suffix = format!("]({path})");
+                if let Some(line) = body
+                    .lines()
+                    .find(|line| line.starts_with("![") && line.ends_with(&suffix))
+                {
+                    body = body.replace(line, &url);
+                }
+            }
+            body = body.replace(path, &url);
+        } else if path.ends_with(".mp4") {
+            body.push_str(&format!("\n\n{url}\n"));
+        } else {
+            body.push_str(&format!("\n\n![{alt}]({url})\n"));
+        }
+    }
+    body
+}
+
 fn pr_create(state: &mut Json, flags: &Flags) {
     let n = prs(state).len() + 1;
     let url = format!("https://github.com/{}/pull/{n}", state.at("repo").str());
-    let body = flag(flags, "body-file")
-        .map(|path| fs::read_to_string(path).unwrap())
-        .unwrap_or_else(|| flag(flags, "body").unwrap_or("").to_owned());
+    let body = attached_body(flags);
     state.at_mut("prs").items_mut().push(object([
         ("number", number(n)),
         ("url", string(&url)),
@@ -440,11 +490,23 @@ fn pr_create(state: &mut Json, flags: &Flags) {
 /// By head branch, its newest PR, or by number. `--jq .<field>` prints that
 /// one field raw, as gh does for a string.
 fn pr_view(state: &mut Json, positional: &[String], flags: &Flags) {
+    if flag(flags, "json") == Some("reviewDecision") {
+        run_hook(state, "on_review_decision", &[]);
+    }
     let name = &positional[0];
     let at = selected_pr(state, name);
     let pr = &prs(state)[at];
     let wanted = wanted_fields(flags);
     let mut fields = pr_fields(pr, &wanted);
+    if wanted.iter().any(|field| field == "labels") {
+        let number = pr.at("number").python();
+        let labels = issue_labels(state, &number)
+            .iter()
+            .chain(pr.get("labels").map(Json::items).unwrap_or_default())
+            .map(|label| object([("name", label.clone())]))
+            .collect();
+        fields.set("labels", Array(labels));
+    }
     fields.set("title", pr.at("title").clone());
     let mut fields = json_fields(&fields, &wanted);
     if let Some(jq) = flag(flags, "jq") {
@@ -624,7 +686,7 @@ fn pr_edit(state: &mut Json, positional: &[String], flags: &Flags) {
     let at = selected_pr(state, &positional[0]);
     let pr = &mut state.at_mut("prs").items_mut()[at];
     ensure_open(pr);
-    let body = fs::read_to_string(flag(flags, "body-file").expect("no --body-file")).unwrap();
+    let body = attached_body(flags);
     pr.set("body", string(body));
     save(state);
 }
@@ -1432,6 +1494,10 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
         return;
     }
     let path = &positional[0];
+    if let Some(comparison) = state.get("comparisons").and_then(|all| all.get(path)) {
+        println!("{comparison}");
+        return;
+    }
     if path == "rate_limit" {
         let reset = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1586,6 +1652,9 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
         assert_eq!(flag(flags, "jq"), Some(".[]"));
         for (n, issue_state) in matching_issues(state, &wanted_state, query.get("labels").copied())
         {
+            if query.contains_key("labels") && is_omitted(state, "rest_omits", n) {
+                continue;
+            }
             let mut issue = issue_fields(state, &n.to_string(), issue_state);
             issue.set("html_url", issue.at("url").clone());
             println!("{issue}");
@@ -2344,6 +2413,22 @@ fn record_run(state: &mut Json, mut run: Json) {
 fn graphql(state: &Json, args: &[&str]) {
     let mut variables = api_fields(args);
     let query = variables.remove("query").unwrap_or_default();
+    if query.contains("mergeQueue(branch:") {
+        let base = variables.get("base").expect("merge queue query has a base");
+        let queue = if state.get("merge_queue_base").and_then(Json::as_str) == Some(base) {
+            object([("id", string("queue"))])
+        } else {
+            Null
+        };
+        println!(
+            "{}",
+            object([(
+                "data",
+                object([("repository", object([("mergeQueue", queue)]))])
+            )])
+        );
+        return;
+    }
     if scoring::packet(state, &query, &variables) {
         return;
     }
@@ -2352,6 +2437,10 @@ fn graphql(state: &Json, args: &[&str]) {
     }
     if query.contains("ScoringPullRequests") {
         scoring_search(state, &variables);
+        return;
+    }
+    if query.contains("issues(") && query.contains("labels: [$label]") {
+        repository_issues(state, &variables);
         return;
     }
     if (query.contains("pullRequest(number:") || query.contains("issue(number:"))
@@ -2493,6 +2582,76 @@ fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
     );
 }
 
+fn is_omitted(state: &Json, field: &str, issue: i64) -> bool {
+    state
+        .get(field)
+        .map(Json::items)
+        .unwrap_or_default()
+        .iter()
+        .any(|entry| entry.as_i64() == Some(issue))
+}
+
+fn repository_issues(state: &Json, variables: &BTreeMap<String, String>) {
+    check_repo_is(
+        state,
+        Some(&format!("{}/{}", variables["owner"], variables["repo"])),
+    );
+    let label = &variables["label"];
+    let matching: Vec<_> = matching_issues(state, "OPEN", Some(label))
+        .into_iter()
+        .filter(|(n, _)| !is_omitted(state, "graphql_omits", *n))
+        .collect();
+    let offset: usize = variables
+        .get("after")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let end = (offset + 100).min(matching.len());
+    let nodes: Vec<Json> = matching[offset..end]
+        .iter()
+        .map(|(n, issue_state)| {
+            let key = n.to_string();
+            let fields = issue_fields(state, &key, issue_state);
+            let labels = issue_labels(state, &key)
+                .iter()
+                .map(|name| object([("name", name.clone())]))
+                .collect();
+            object([
+                ("url", fields.at("url").clone()),
+                ("title", fields.at("title").clone()),
+                (
+                    "labels",
+                    object([
+                        ("pageInfo", object([("hasNextPage", Bool(false))])),
+                        ("nodes", Array(labels)),
+                    ]),
+                ),
+            ])
+        })
+        .collect();
+    println!(
+        "{}",
+        object([(
+            "data",
+            object([(
+                "repository",
+                object([(
+                    "issues",
+                    object([
+                        (
+                            "pageInfo",
+                            object([
+                                ("hasNextPage", Bool(end < matching.len())),
+                                ("endCursor", string(end.to_string())),
+                            ])
+                        ),
+                        ("nodes", Array(nodes)),
+                    ])
+                )])
+            )])
+        )])
+    );
+}
+
 /// The Inbox's batched query: one `alias:
 /// repository(owner: "owner", name: "repo") { issue/pullRequest(number: n) { ... }
 /// }` entry per subject, answered alias by alias with the query's own
@@ -2571,6 +2730,9 @@ fn inbox_states(state: &Json, query: &str) {
                             ("state", pr.at("state").clone()),
                             ("mergedAt", at("mergedAt")),
                             ("closedAt", at("closedAt")),
+                            ("baseRefName", at("base")),
+                            ("baseRef", at("baseRef")),
+                            ("headRefOid", at("headRefOid")),
                             (
                                 "mergeable",
                                 if subject.contains("mergeable") {
@@ -3077,6 +3239,13 @@ pub fn main(args: Vec<String>) {
         (positional, flags)
     };
     match args.as_slice() {
+        ["--version"] => println!(
+            "gh version {} (2026-10-23)",
+            state
+                .get("version")
+                .and_then(Json::as_str)
+                .unwrap_or("2.103.2")
+        ),
         ["auth", "token", "--hostname", "github.com"] => {
             if let Some(token) = state.get("auth_token").and_then(Json::as_str) {
                 println!("{token}");

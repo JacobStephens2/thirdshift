@@ -1,5 +1,6 @@
 //! Own checked synchronization, preservation and disposal of the acquired instance.
 
+use std::borrow::Borrow;
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -8,7 +9,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
 
-use super::acquisition::registrations;
+use super::acquisition::{Registration, registrations};
 use super::{Merge, OriginCommit, PendingMerge, local_head, lock_launch};
 use crate::git::Git;
 use crate::host;
@@ -17,9 +18,18 @@ use crate::progress;
 
 #[path = "review_recovery.rs"]
 mod review_recovery;
-pub(super) use review_recovery::pull_request_conflict;
+pub(super) use review_recovery::conflict_fingerprint;
 pub(super) use review_recovery::{Publication, recover as recover_review};
-pub(super) use review_recovery::{clean_retained, restart_retained, retained_pull_request};
+pub(super) use review_recovery::{RetainedReview, restart_retained};
+
+const OPERATION_MARKERS: [&str; 6] = [
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+];
 
 pub(super) struct Checkout {
     root: Directory,
@@ -32,8 +42,14 @@ pub(super) struct Checkout {
 impl Checkout {
     /// Called while acquisition recovery is armed and its lock is held.
     pub(super) fn capture(launch: &Git, path: &Path, branch: Option<&str>) -> Result<Self> {
+        let owner = Self::pin(launch, path, branch)?;
+        owner.inspect(launch)?;
+        Ok(owner)
+    }
+
+    fn pin(launch: &Git, path: &Path, branch: Option<&str>) -> Result<Self> {
         let git = Git::new(path).completion();
-        let owner = Self {
+        Ok(Self {
             root: Directory::open(path.to_path_buf())?,
             admin: Directory::open(PathBuf::from(
                 git.run(&["rev-parse", "--absolute-git-dir"])?,
@@ -41,9 +57,7 @@ impl Checkout {
             common: Directory::open(launch.common_dir()?.canonicalize()?)?,
             branch: branch.map(str::to_string),
             preserve_local_branch: false,
-        };
-        owner.inspect(launch)?;
-        Ok(owner)
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -199,17 +213,34 @@ impl Checkout {
     pub(super) fn cleanup_preserving_work(&self, launch: &Git, untracked: super::UntrackedFiles) {
         self.cleanup_checked(launch, false, &|| {
             let git = Git::new(self.path()).completion();
-            if super::uncommitted_changes(|args| git.run(args), untracked)? {
-                bail!("the worktree has uncommitted changes");
-            }
-            if !git
-                .run(&["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"])?
-                .is_empty()
-            {
-                bail!("the worktree has unpushed commits");
-            }
-            Ok(())
+            self.ensure_work_published(|args| git.run(args), untracked)
         });
+    }
+
+    pub(super) fn ensure_work_published(
+        &self,
+        run: impl Fn(&[&str]) -> Result<String>,
+        untracked: super::UntrackedFiles,
+    ) -> Result<()> {
+        self.ensure_no_unfinished_operation()?;
+        if super::uncommitted_changes(&run, untracked)? {
+            bail!("the worktree has uncommitted changes");
+        }
+        if !run(&["rev-list", "--max-count=1", "HEAD", "--not", "--remotes"])?.is_empty() {
+            bail!("the worktree has unpushed commits");
+        }
+        Ok(())
+    }
+
+    fn ensure_no_unfinished_operation(&self) -> Result<()> {
+        for marker in OPERATION_MARKERS {
+            match fs::symlink_metadata(self.admin.path.join(marker)) {
+                Ok(_) => bail!("the worktree has an unfinished Git operation"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("cannot inspect unfinished Git operation"),
+            }
+        }
+        Ok(())
     }
 
     fn cleanup_checked(&self, launch: &Git, kept: bool, evidence: &dyn Fn() -> Result<()>) {
@@ -305,13 +336,41 @@ impl Checkout {
     }
 
     pub(super) fn inspect(&self, launch: &Git) -> Result<String> {
+        self.inspect_current(launch, false)
+    }
+
+    fn inspect_for_retained_review(&self, launch: &Git) -> Result<String> {
+        self.inspect_current(launch, true)
+    }
+
+    fn inspect_current(&self, launch: &Git, require_sole_checkout: bool) -> Result<String> {
+        self.inspect_with(
+            launch,
+            || {
+                let mut entries = registrations(launch)?;
+                let index = entries
+                    .iter()
+                    .position(|entry| entry.path == self.root.path)
+                    .context("original checkout registration is missing")?;
+                if require_sole_checkout {
+                    entries[index].require_sole_checkout(&entries)?;
+                }
+                Ok(entries.swap_remove(index))
+            },
+            |branch| local_head(launch, branch),
+        )
+    }
+
+    fn inspect_with<Entry: Borrow<Registration>, Head: AsRef<str>>(
+        &self,
+        launch: &Git,
+        registration: impl FnOnce() -> Result<Entry>,
+        local: impl FnOnce(&str) -> Result<Option<Head>>,
+    ) -> Result<String> {
         self.verify_directory_identity()?;
         self.verify_repository(launch)?;
-        let entries = registrations(launch)?;
-        let entry = entries
-            .iter()
-            .find(|entry| entry.path == self.root.path)
-            .context("original checkout registration is missing")?;
+        let entry = registration()?;
+        let entry = entry.borrow();
         if entry.locked {
             bail!("checkout registration is locked");
         }
@@ -355,7 +414,7 @@ impl Checkout {
             bail!("checkout and registration ownership evidence is inconsistent");
         }
         if let Some(branch) = &self.branch
-            && local_head(launch, branch)?.as_deref() != Some(&head)
+            && local(branch)?.as_ref().map(AsRef::as_ref) != Some(head.as_str())
         {
             bail!("attached Issue ref does not match checkout HEAD");
         }
@@ -363,6 +422,18 @@ impl Checkout {
         self.verify_repository(launch)?;
         self.verify_directory_identity()?;
         Ok(head)
+    }
+
+    fn ensure_registration_unlocked(&self) -> Result<()> {
+        if self.admin.path == self.common.path {
+            return Ok(());
+        }
+        let lock = self.admin.path.join("locked");
+        match fs::symlink_metadata(&lock) {
+            Ok(_) => bail!("checkout registration is locked"),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error).with_context(|| format!("cannot inspect {}", lock.display())),
+        }
     }
 
     pub(super) fn verify_removed(
@@ -676,7 +747,58 @@ impl<'a> Operation<'a> {
     }
 
     pub(super) fn merged(&self, rev: &str) -> Result<bool> {
-        self.succeeds(&["merge-base", "--is-ancestor", rev, "HEAD"])
+        self.contains("HEAD", rev)
+    }
+
+    pub(super) fn contains(&self, head: &str, ancestor: &str) -> Result<bool> {
+        self.succeeds(&["merge-base", "--is-ancestor", ancestor, head])
+    }
+
+    pub(super) fn heads_merged_with_base(
+        &self,
+        head: &str,
+        base: &OriginCommit,
+        branch: &str,
+    ) -> Result<Vec<String>> {
+        use std::collections::{BTreeSet, HashMap};
+        let base_merge_message = base.merge_message(branch);
+        let base = base.commit.as_str();
+        let history = self.run(&[
+            "log",
+            "--reverse",
+            "--topo-order",
+            "--no-show-signature",
+            "--no-notes",
+            "--no-decorate",
+            "--format=%H %P%x00%s",
+            &format!("{base}..{head}"),
+        ])?;
+        // Visit parents before children. An unseen parent belongs to Base's
+        // history. Include earlier Base updates so several unchecked updates
+        // cannot hide an original head that had checks.
+        let mut contains_base = HashMap::from([(base, true)]);
+        let mut combined = BTreeSet::new();
+        for line in history.lines() {
+            let (commits, subject) = line.split_once('\0').context("missing commit subject")?;
+            let mut parents = commits.split_ascii_whitespace();
+            let commit = parents.next().context("missing commit ID")?;
+            let current = parents
+                .clone()
+                .any(|parent| contains_base.get(parent) == Some(&true));
+            let brought_in_older_base = parents
+                .clone()
+                .any(|parent| !contains_base.contains_key(parent));
+            if current || brought_in_older_base {
+                combined.extend(parents.filter(|parent| contains_base.get(parent) == Some(&false)));
+            } else if subject == base_merge_message && parents.clone().nth(1).is_some() {
+                // A rewritten Base can remove an earlier Delivery merge's
+                // Base parent from its history. The first parent is the head
+                // Delivery combined with that earlier Base tip.
+                combined.extend(parents.take(1));
+            }
+            contains_base.insert(commit, current);
+        }
+        Ok(combined.into_iter().map(str::to_owned).collect())
     }
 
     /// Boolean probes are gated but never retried or reinterpreted as errors
@@ -688,10 +810,7 @@ impl<'a> Operation<'a> {
     /// Merge the exact sampled commit, preserving the readable upstream label
     /// and allowing a merge even when the repository config demands ff-only.
     pub(super) fn merge(&self, origin: OriginCommit, branch: &str) -> Result<Merge> {
-        let message = format!(
-            "Merge remote-tracking branch '{}' into {branch}",
-            origin.upstream
-        );
+        let message = origin.merge_message(branch);
         match self.run(&["merge", "--no-edit", "--ff", "-m", &message, &origin.commit]) {
             Ok(_) => Ok(Merge::Clean {
                 commit: origin.commit,

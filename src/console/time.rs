@@ -34,7 +34,7 @@ pub(super) async fn show(
         let by_repository = super::query_value(&query, "view") == "repository";
         format.render(read.json(&config, true)?, |_| {
             Ok(TimePage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 title: if stages { "Stages" } else { "Lanes" },
                 hours: hours.to_string(),
                 by_repository,

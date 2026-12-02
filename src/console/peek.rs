@@ -31,6 +31,7 @@ pub(super) struct Peek {
     pub resume_command: Option<String>,
     pub fix_command: Option<String>,
     pub output: Option<String>,
+    pub notification: Option<String>,
     pub log_url: String,
     pub waterfall_url: String,
     pub owning_console: Option<String>,
@@ -87,11 +88,13 @@ impl Peek {
         csrf: String,
         config: &crate::config::UserConfig,
     ) -> Self {
-        let output = inspection.details["command_log"]
-            .as_str()
-            .and_then(|path| super::logs::preview(config, std::path::Path::new(path)).ok());
+        let output = inspection
+            .command_log
+            .as_deref()
+            .and_then(|path| super::logs::preview(config, path).ok());
         let steps = step_facts(
             &inspection.details,
+            inspection.command_log.as_deref(),
             inspection.accepted_log_directory.as_deref(),
         );
         let mut peek = Self::from_details(command.clone(), inspection.details);
@@ -159,7 +162,15 @@ impl Peek {
         peek
     }
 
-    fn from_details(command: String, value: Value) -> Self {
+    fn from_details(command: String, mut value: Value) -> Self {
+        let notification = value
+            .as_object_mut()
+            .and_then(|fields| fields.remove("notification"))
+            .and_then(|value| {
+                serde_json::from_value::<crate::logs::status::inspect::SavedNotification>(value)
+                    .ok()
+            })
+            .map(|notification| notification.text());
         let issue = serde_json::from_value::<crate::logs::Issue>(value["issue"].clone()).ok();
         let name = value["name"]
             .as_str()
@@ -190,11 +201,7 @@ impl Peek {
             for session in sessions.iter().filter_map(Value::as_str) {
                 logs.push(Log {
                     name: session.into(),
-                    url: crate::logs::status::inspect::url(
-                        "/log",
-                        &command,
-                        Some(std::path::Path::new(session)),
-                    ),
+                    url: crate::logs::status::inspect::url("/log", &command, Some(session)),
                 });
             }
         }
@@ -203,6 +210,7 @@ impl Peek {
             command.replace('\'', "'\\''")
         );
         Self {
+            notification,
             output: None,
             log_url: crate::logs::status::inspect::url("/log", &command, None),
             waterfall_url: crate::logs::status::inspect::url("/waterfall", &command, None),
@@ -309,14 +317,18 @@ fn unsuccessful(value: &Value) -> bool {
     })
 }
 
-fn step_facts(value: &Value, accepted: Option<&std::path::Path>) -> Vec<Fact> {
+fn step_facts(
+    value: &Value,
+    command_log: Option<&std::path::Path>,
+    accepted: Option<&std::path::Path>,
+) -> Vec<Fact> {
     if value.get("kind").and_then(Value::as_str) != Some("Process") {
         return Vec::new();
     }
-    let Some(log) = value.get("command_log").and_then(Value::as_str) else {
+    let Some(log) = command_log else {
         return Vec::new();
     };
-    crate::logs::status::inspect::process_steps(std::path::Path::new(log), accepted)
+    crate::logs::status::inspect::process_steps(log, accepted)
         .into_iter()
         .enumerate()
         .map(|(index, step)| {
@@ -459,6 +471,7 @@ mod tests {
                 "issue": {"number": 7, "url": "https://github.com/acme/widgets/issues/7",
                     "title": "Widgets <script>alert(1)</script>"}
             }),
+            command_log: None,
             fix_command: None,
             dismissal: Some(crate::logs::dismiss::Action::Dismiss),
             can_stop: true,
@@ -497,6 +510,7 @@ mod tests {
         let inspection = crate::logs::stop::Inspection {
             security_details: false,
             details,
+            command_log: None,
             fix_command: None,
             dismissal: None,
             can_stop: false,
@@ -664,6 +678,20 @@ mod tests {
         Peek::remote("acme/widgets#7".into(), value, None, &remote)
             .render()
             .unwrap()
+    }
+
+    #[test]
+    fn remote_notification_renders_only_the_received_text() {
+        let html = remote_details(json!({
+            "command_log": "/unavailable/remote.log",
+            "notification": {"subject": "Remote <subject>", "body": "Advice\nhttps://github.com/acme/widgets/issues/7\n<script>unsafe()</script>\n"}
+        }));
+        assert!(html.contains("Subject: Remote &#60;subject&#62;"), "{html}");
+        assert!(html.contains("Advice\n<a href="), "{html}");
+        assert!(!html.contains("<script>unsafe()</script>"), "{html}");
+        assert_eq!(html.matches("aria-label=\"Run notification\"").count(), 1);
+        let absent = remote_details(json!({"notification": null}));
+        assert!(!absent.contains("aria-label=\"Run notification\""));
     }
 
     fn heading(html: &str) -> &str {

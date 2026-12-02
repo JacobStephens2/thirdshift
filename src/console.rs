@@ -76,6 +76,7 @@ fn hostname() -> String {
 /// The machine identity and look shared by the Console's reader pages.
 struct PageContext {
     scopes: Vec<Scope>,
+    start_access: bool,
     hostname: String,
     consoles: Vec<crate::config::console::fleet::Entry>,
     theme: String,
@@ -85,15 +86,34 @@ struct PageContext {
 }
 
 impl PageContext {
-    fn new(config: &UserConfig, scopes: &[Scope]) -> Self {
+    fn new(config: &UserConfig, viewer: &auth::Viewer) -> Self {
+        let start_access = viewer.scopes.contains(&Scope::Run)
+            || viewer.scopes.contains(&Scope::Admin)
+            || !fleet_control::controls(config, viewer).is_empty();
+        Self::with_start_access(config, viewer, start_access)
+    }
+
+    fn with_start_access(config: &UserConfig, viewer: &auth::Viewer, start_access: bool) -> Self {
         Self {
-            scopes: scopes.to_vec(),
+            scopes: viewer.scopes.clone(),
+            start_access,
             hostname: hostname(),
             consoles: config.console.fleet.clone(),
             theme: config.console.theme.clone(),
             resources: resources::Status::new(config),
             plan_usage: plan_usage::Warning::new(config),
         }
+    }
+
+    fn with_machine_controls(
+        config: &UserConfig,
+        viewer: &auth::Viewer,
+        permitted: impl FnMut(&fleet_control::Target) -> bool,
+    ) -> (Self, Vec<fleet_control::Target>) {
+        let mut targets = fleet_control::controls(config, viewer);
+        let page = Self::with_start_access(config, viewer, !targets.is_empty());
+        targets.retain(permitted);
+        (page, targets)
     }
 
     fn can_act(&self) -> bool {
@@ -104,6 +124,9 @@ impl PageContext {
     }
     fn can_admin(&self) -> bool {
         self.scopes.contains(&Scope::Admin)
+    }
+    fn can_start(&self) -> bool {
+        self.start_access
     }
     fn can_security(&self) -> bool {
         self.scopes.contains(&Scope::Security)
@@ -243,6 +266,7 @@ enum View {
     ApproveEvalTask,
     CronJobs,
     LaunchDirectories,
+    StartPage,
     StartRun,
     StartOptions,
     FleetRun,
@@ -535,6 +559,17 @@ const PAGES: &[PageRoute] = &[
         cli: &["thirdshift launch-directories --json"],
         method: Method::GET,
         view: View::LaunchDirectories,
+    },
+    PageRoute {
+        path: "/start",
+        api: "",
+        scope: None,
+        cli: &[
+            "thirdshift start acme/widgets 7",
+            "thirdshift release 1.2.3",
+        ],
+        method: Method::GET,
+        view: View::StartPage,
     },
     PageRoute {
         path: "/api/v1/start-options",
@@ -958,6 +993,7 @@ const PAGES: &[PageRoute] = &[
         cli: &[
             "thirdshift status --local",
             "thirdshift status --local --json",
+            "thirdshift status --local --group needs-you --json",
         ],
         method: Method::GET,
         view: View::Inbox,
@@ -1083,6 +1119,7 @@ const PAGES: &[PageRoute] = &[
 ];
 
 pub fn serve(no_sign_in: bool) -> Result<()> {
+    crate::config::console::set_theme_warning_reporter(look::log_theme_fallback);
     let config = UserConfig::load()?;
     ensure!(
         no_sign_in || !config.console.allowed_emails.is_empty(),
@@ -1103,8 +1140,8 @@ pub fn serve(no_sign_in: bool) -> Result<()> {
         let watched = executable.clone();
         let (changes, notifier, observer) = changes::observe(&config, &executable, &assets)?;
         let github = github::follow();
-        let fleet = fleet_inbox::Fleet::new();
-        let fleet_poller = fleet.follow(notifier.clone());
+        let fleet = fleet_inbox::Fleet::new(notifier.clone());
+        let fleet_poller = fleet.follow();
         let mut control = changes.clone();
         println!("http://{}", listener.local_addr()?);
         std::io::stdout().flush()?;
@@ -1198,6 +1235,7 @@ fn router(no_sign_in: bool, changes: changes::Receiver) -> Router {
             (View::ApproveEvalTask, Method::POST) => post(experiments::approve),
             (View::CronJobs, Method::GET) => get(cronjobs::show),
             (View::LaunchDirectories, Method::GET) => get(known_launch_directories),
+            (View::StartPage, Method::GET) => get(start_controls::show),
             (View::StartRun, Method::POST) => post(start::submit),
             (View::StartOptions, Method::GET) => get(start_controls::options),
             (View::FleetRun, Method::POST) => post(fleet_control::submit),
@@ -1313,20 +1351,96 @@ fn router(no_sign_in: bool, changes: changes::Receiver) -> Router {
         .layer(middleware::from_fn(auth::headers))
 }
 
+#[derive(Default)]
+struct ReadyReview {
+    hide_problems: bool,
+    sort: ReadyReviewSort,
+    empty_after_filter: bool,
+}
+
+#[derive(Default, PartialEq, Eq)]
+enum ReadyReviewSort {
+    #[default]
+    MostRecent,
+    Oldest,
+    ProblemsFirst,
+}
+
+impl ReadyReview {
+    const FILTER_PARAM: &'static str = "ready_filter";
+    const SORT_PARAM: &'static str = "ready_sort";
+    const HIDE_PROBLEMS: &'static str = "hide-problems";
+    const OLDEST_FIRST: &'static str = "oldest-first";
+    const PROBLEMS_FIRST: &'static str = "problems-first";
+
+    fn from_query(query: &Option<String>) -> Self {
+        Self {
+            hide_problems: query_value(query, Self::FILTER_PARAM) == Self::HIDE_PROBLEMS,
+            sort: match query_value(query, Self::SORT_PARAM).as_str() {
+                Self::OLDEST_FIRST => ReadyReviewSort::Oldest,
+                Self::PROBLEMS_FIRST => ReadyReviewSort::ProblemsFirst,
+                _ => ReadyReviewSort::MostRecent,
+            },
+            ..Self::default()
+        }
+    }
+
+    fn query_pairs(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        [
+            self.hide_problems
+                .then_some((Self::FILTER_PARAM, Self::HIDE_PROBLEMS)),
+            match self.sort {
+                ReadyReviewSort::MostRecent => None,
+                ReadyReviewSort::Oldest => Some((Self::SORT_PARAM, Self::OLDEST_FIRST)),
+                ReadyReviewSort::ProblemsFirst => Some((Self::SORT_PARAM, Self::PROBLEMS_FIRST)),
+            },
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn apply(&mut self, sections: &mut [status::DisplaySection<'_>]) {
+        let Some(section) = sections
+            .iter_mut()
+            .find(|section| section.is_ready_for_review())
+        else {
+            return;
+        };
+        if self.hide_problems {
+            let had_rows = !section.rows.is_empty();
+            section.rows.retain(|row| !row.needs_fix());
+            self.empty_after_filter = had_rows && section.rows.is_empty();
+        }
+        match self.sort {
+            ReadyReviewSort::Oldest => {
+                section
+                    .rows
+                    .sort_by_key(status::DisplayRow::completion_time);
+            }
+            ReadyReviewSort::ProblemsFirst if !self.hide_problems => {
+                section.rows.sort_by_key(|row| !row.needs_fix());
+            }
+            ReadyReviewSort::MostRecent | ReadyReviewSort::ProblemsFirst => {}
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "console/inbox.html")]
-struct InboxPage {
+struct InboxPage<'a> {
     page: PageContext,
     targets: Vec<fleet_control::Target>,
     start: Option<start_controls::Form>,
     csrf: String,
     hidden_sections: Vec<String>,
     cli: &'static str,
-    inbox: Inbox,
+    inbox: &'a Inbox,
+    sections: Vec<status::DisplaySection<'a>>,
     title: &'static str,
     archive: Option<status::Archive>,
     outcome: String,
     repository: String,
+    repositories: Vec<String>,
     /// How many Failed Commands a Metrics failure link chose, if it chose any.
     chosen: Option<usize>,
     /// That link's query pairs, kept when History's own filters change.
@@ -1334,10 +1448,12 @@ struct InboxPage {
     /// The `section` the URL asked for, as its slug.
     section: String,
     machine: String,
+    group_machine_args: Option<String>,
     machines: Vec<fleet_inbox::Machine>,
+    ready_review: ReadyReview,
 }
 
-impl InboxPage {
+impl InboxPage<'_> {
     fn hidden(&self, group: &str) -> bool {
         self.hidden_sections
             .iter()
@@ -1346,8 +1462,7 @@ impl InboxPage {
 
     /// An explicit visible section filters the Inbox; otherwise show Overview.
     fn folder(&self) -> &'static str {
-        self.inbox
-            .sections
+        self.sections
             .iter()
             .find(|section| !self.hidden(section.group) && slug(section.group) == self.section)
             .map_or("overview", |section| section.group)
@@ -1371,12 +1486,25 @@ impl InboxPage {
     fn slug(&self, group: &str) -> String {
         slug(group)
     }
+
+    fn group_command(&self, section: &status::DisplaySection<'_>) -> Option<String> {
+        let group = section.status_group()?;
+        let machine = self.group_machine_args.as_deref()?;
+        Some(format!("thirdshift status --group {group}{machine}"))
+    }
+
     fn folder_url(&self, group: &str) -> String {
         let mut url = reqwest::Url::parse("http://localhost/").expect("fixed URL");
-        url.query_pairs_mut().append_pair("section", &slug(group));
+        let mut query = url.query_pairs_mut();
+        query.append_pair("section", &slug(group));
         if !self.machine.is_empty() {
-            url.query_pairs_mut().append_pair("machine", &self.machine);
+            query.append_pair("machine", &self.machine);
         }
+        if !self.repository.is_empty() {
+            query.append_pair("repository", &self.repository);
+        }
+        query.extend_pairs(self.ready_review.query_pairs());
+        drop(query);
         format!(
             "/{}",
             url.query()
@@ -1385,7 +1513,7 @@ impl InboxPage {
         )
     }
     fn needs_you(&self) -> usize {
-        self.inbox.sections[0].rows.len()
+        self.sections[0].rows.len()
     }
 
     fn idle(&self) -> bool {
@@ -1396,22 +1524,87 @@ impl InboxPage {
         status::active_runs_text(self.inbox.active_runs)
     }
 
-    fn ready_for_review(&self) -> usize {
-        self.inbox.sections[1].rows.len()
+    fn waiting_review_group(&self) -> Option<&'static str> {
+        self.sections
+            .iter()
+            .find(|section| {
+                section.is_ready_for_review()
+                    && (self.ready_review.empty_after_filter || !section.rows.is_empty())
+            })
+            .map(|section| section.group)
+    }
+
+    fn review_owners(&self, members: &[&Row]) -> Vec<String> {
+        let mut owners = std::collections::BTreeSet::new();
+        for member in members {
+            owners.insert(match &member.account {
+                Some(account) => format!("{} · {account}", member.machine),
+                None => member.machine.clone(),
+            });
+        }
+        owners.into_iter().collect()
+    }
+
+    fn review_warnings(&self, members: &[&Row]) -> Vec<&'static str> {
+        use crate::github::InboxCi;
+        let mut warnings = Vec::new();
+        for ci in [InboxCi::Red, InboxCi::Unknown] {
+            if members
+                .iter()
+                .filter_map(|member| member.pr_checks.as_ref())
+                .any(|checks| checks.ci() == ci)
+            {
+                warnings.push(ci.label());
+            }
+        }
+        if members
+            .iter()
+            .filter_map(|member| member.pr_checks.as_ref())
+            .any(crate::logs::github::PullRequestChecks::has_merge_conflict)
+        {
+            warnings.push("Merge conflict");
+        }
+        if members.iter().any(|member| {
+            member.stale
+                || member.stale_github
+                || member
+                    .pr_checks
+                    .as_ref()
+                    .is_some_and(|checks| checks.stale_ci.is_some())
+        }) {
+            warnings.push("Stale or unavailable facts");
+        }
+        warnings
     }
 
     fn urgent(&self) -> bool {
-        !self.inbox.sections[0].rows.is_empty()
+        self.needs_you() > 0
     }
 
     fn row<'a>(&'a self, row: &'a Row, can_copy: bool) -> RowTemplate<'a> {
         RowTemplate {
             row,
+            id: &row.id,
+            review_member: false,
             start: self.start.as_ref(),
             csrf: &self.csrf,
             can_copy,
             can_act: self.page.can_act(),
             can_security: self.page.can_security(),
+        }
+    }
+
+    fn review_single<'a>(&'a self, row: &'a Row, id: &'a str) -> RowTemplate<'a> {
+        RowTemplate {
+            id,
+            ..self.row(row, true)
+        }
+    }
+
+    fn review_member<'a>(&'a self, row: &'a Row) -> RowTemplate<'a> {
+        RowTemplate {
+            review_member: true,
+            ..self.row(row, true)
         }
     }
 }
@@ -1420,6 +1613,8 @@ impl InboxPage {
 #[template(path = "console/row.html")]
 struct RowTemplate<'a> {
     row: &'a Row,
+    id: &'a str,
+    review_member: bool,
     start: Option<&'a start_controls::Form>,
     csrf: &'a str,
     can_copy: bool,
@@ -1443,6 +1638,8 @@ impl RowTemplate<'_> {
     fn child<'a>(&'a self, row: &'a Row) -> RowTemplate<'a> {
         RowTemplate {
             row,
+            id: &row.id,
+            review_member: false,
             start: self.start,
             csrf: self.csrf,
             can_copy: false,
@@ -1469,13 +1666,17 @@ fn age(at: &chrono::DateTime<chrono::Utc>) -> String {
     format!("{count} {unit}{} ago", if count == 1 { "" } else { "s" })
 }
 
-fn query_value(query: &Option<String>, key: &str) -> String {
-    let url = reqwest::Url::parse(&format!(
+fn query_url(query: &Option<String>) -> reqwest::Url {
+    reqwest::Url::parse(&format!(
         "http://localhost/?{}",
         query.as_deref().unwrap_or_default()
     ))
-    .expect("fixed URL");
-    url.query_pairs()
+    .expect("fixed URL")
+}
+
+fn query_value(query: &Option<String>, key: &str) -> String {
+    query_url(query)
+        .query_pairs()
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.into_owned())
         .unwrap_or_default()
@@ -1541,12 +1742,26 @@ async fn render_page(
 ) -> Response {
     // The shared observations and templates stay blocking, off the async executor.
     api::read(format, move || {
+        let mut groups = status::GroupFilter::default();
+        if format == api::Format::Json && archive_page.is_none() {
+            for (_, value) in query_url(&query)
+                .query_pairs()
+                .filter(|(name, _)| name == "group")
+            {
+                if let Err(error) = groups.add(&value) {
+                    return Ok(api::error(StatusCode::BAD_REQUEST, error));
+                }
+            }
+        }
         let config = UserConfig::load()?;
         let read = status::Read::capture(&config, false)?;
-        let all = archive_page.is_some() || query_value(&query, "all") == "true";
+        let chosen = metrics::chosen(&config, &query)?;
+        if format == api::Format::Json {
+            let all = archive_page.is_some() || query_value(&query, "all") == "true";
+            return Ok(axum::Json(read.json_with_groups(&config, all, &groups)?).into_response());
+        }
         let outcome = query_value(&query, "outcome");
         let repository = query_value(&query, "repository");
-        let chosen = metrics::chosen(&config, &query)?;
         let (title, cli) = match archive_page {
             Some(status::ArchivePage::History) => {
                 ("History", "thirdshift status --local --all --json")
@@ -1557,43 +1772,78 @@ async fn render_page(
             ),
             None => ("Inbox", "thirdshift status"),
         };
-        format.render(read.json(&config, all)?, |_| {
-            let mut inbox = read.inbox(&config)?;
-            let machine = query_value(&query, "machine");
-            let machines = if archive_page.is_none() {
-                fleet.merge(&config, &mut inbox, &machine, viewer.fleet_person())?
-            } else {
-                Vec::new()
-            };
-            let targets = fleet_control::controls(&config, &viewer);
-            Ok(InboxPage {
-                page: PageContext::new(&config, &viewer.scopes),
-                start: if archive_page.is_none() {
-                    start_controls::Form::fleet(&config, &viewer, &targets)
-                } else {
-                    None
-                },
-                csrf: viewer.csrf,
-                targets,
-                hidden_sections: config.console.hidden_sections.clone(),
-                cli,
-                inbox,
-                title,
-                archive: archive_page
-                    .map(|page| {
-                        read.archive(&config, page, &outcome, &repository, chosen.as_deref())
-                    })
-                    .transpose()?,
-                outcome,
-                repository,
-                chosen: chosen.map(|commands| commands.len()),
-                drilldown: metrics::drilldown(&query)?,
-                section: query_value(&query, "section"),
-                machine,
-                machines,
+        let mut inbox = read.inbox(&config)?;
+        let machine = query_value(&query, "machine");
+        let machines = if archive_page.is_none() {
+            fleet.merge(&config, &mut inbox, &machine, viewer.fleet_person())
+        } else {
+            Vec::new()
+        };
+        // Choices include every section on the selected Machine, before
+        // narrowing rows. The active-run total stays Machine-wide.
+        let mut repositories: Vec<_> = inbox
+            .sections
+            .iter()
+            .flat_map(|section| &section.rows)
+            .map(|row| row.repository.clone())
+            .collect();
+        repositories.sort_by_cached_key(|repository| repository.to_ascii_lowercase());
+        repositories.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+        if archive_page.is_none() && !repository.is_empty() {
+            for section in &mut inbox.sections {
+                section
+                    .rows
+                    .retain(|row| row.repository.eq_ignore_ascii_case(&repository));
+                section
+                    .references
+                    .retain(|reference| reference.repository.eq_ignore_ascii_case(&repository));
             }
-            .render()?)
-        })
+        }
+        let mut sections = inbox.display_sections();
+        let mut ready_review = ReadyReview::default();
+        if archive_page.is_none() {
+            ready_review = ReadyReview::from_query(&query);
+            ready_review.apply(&mut sections);
+        }
+        let targets = fleet_control::controls(&config, &viewer);
+        let page = PageContext::with_start_access(&config, &viewer, !targets.is_empty());
+        let group_machine_args = match machine.as_str() {
+            "" => Some(String::new()),
+            name if name == page.hostname => Some(" --local".into()),
+            name if archive_page.is_none() && fleet::PairedMachine::load(&config, name).is_ok() => {
+                shlex::try_quote(name)
+                    .ok()
+                    .map(|name| format!(" --machine {name}"))
+            }
+            _ => None,
+        };
+        let html = InboxPage {
+            page,
+            start: (archive_page.is_none() && targets.iter().any(|target| target.run))
+                .then(|| start_controls::Form::fleet(&config, &viewer, &targets)),
+            csrf: viewer.csrf,
+            targets,
+            hidden_sections: config.console.hidden_sections.clone(),
+            cli,
+            inbox: &inbox,
+            sections,
+            title,
+            archive: archive_page
+                .map(|page| read.archive(&config, page, &outcome, &repository, chosen.as_deref()))
+                .transpose()?,
+            outcome,
+            repository,
+            repositories,
+            chosen: chosen.map(|commands| commands.len()),
+            drilldown: metrics::drilldown(&query)?,
+            section: query_value(&query, "section"),
+            machine,
+            group_machine_args,
+            machines,
+            ready_review,
+        }
+        .render()?;
+        Ok(Html(html).into_response())
     })
     .await
 }
@@ -1788,28 +2038,20 @@ fn user_asset(path: &str) -> Response {
             _ => StatusCode::NOT_FOUND.into_response(),
         };
     }
-    match themes::names() {
-        Ok(names) => {
-            let css: String = names
-                .iter()
-                .filter(|name| !crate::config::console::theme_names().contains(name))
-                .filter_map(|name| Theme::export(name).ok())
-                .map(|theme| theme.stylesheet())
-                .collect();
-            (
-                [
-                    (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                css,
-            )
-                .into_response()
-        }
-        Err(error) => {
-            eprintln!("thirdshift Console: Theme stylesheet failed: {error:#}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    let css: String = look::available_theme_names()
+        .iter()
+        .filter(|name| !crate::config::console::is_builtin_theme(name))
+        .filter_map(|name| Theme::export(name).ok())
+        .map(|theme| theme.stylesheet())
+        .collect();
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        css,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

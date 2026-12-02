@@ -26,6 +26,7 @@ pub(crate) use quota::{Quota, QuotaWait};
 
 mod advisories;
 mod base_ci;
+mod base_comparison;
 pub(crate) mod release;
 pub(crate) use base_ci::{BaseCiAction, TipCi};
 pub(crate) mod review;
@@ -275,11 +276,31 @@ impl GitHub {
         connection: &str,
         what: &str,
     ) -> Result<(Value, Vec<Value>)> {
+        self.paged_connection(
+            what,
+            connection,
+            |after| self.issue_query(issue, query, after),
+            |json| &json["data"]["repository"]["issue"][connection],
+        )
+    }
+
+    fn paged_connection(
+        &self,
+        what: &str,
+        connection: &str,
+        mut fetch: impl FnMut(Option<&str>) -> Result<Value>,
+        extract: impl Fn(&Value) -> &Value,
+    ) -> Result<(Value, Vec<Value>)> {
         let mut after = None;
         let mut all = Vec::new();
         loop {
-            let json = self.issue_query(issue, query, after.as_deref())?;
-            let page = &json["data"]["repository"]["issue"][connection];
+            let json = fetch(after.as_deref())?;
+            if json.get("errors").is_some_and(|errors| !errors.is_null()) {
+                bail!(CommandFailure::InvalidResponse(
+                    "gh api graphql returned errors".into()
+                ));
+            }
+            let page = extract(&json);
             all.extend(nodes(page, connection)?.iter().cloned());
             let info = &page["pageInfo"];
             if !info["hasNextPage"].as_bool().with_context(|| {
@@ -392,6 +413,110 @@ impl GitHub {
     /// be a while behind an issue just opened. Pull requests are excluded.
     pub fn open_issues_labelled(&self, repo: &str, label: Label) -> Result<Vec<ListedIssue>> {
         self.issues_labelled(repo, label, "open")
+    }
+
+    /// Open Pass candidate issues labelled `label` in `repo`, taking the
+    /// union of the REST label filter and GraphQL `repository.issues` so a
+    /// stale REST label index cannot hide eligible work, returning any
+    /// disagreement between the two sources in [`LabelledCandidates`].
+    pub fn open_candidate_issues(&self, repo: &str, label: Label) -> Result<LabelledCandidates> {
+        if !valid_repo_slug(repo) {
+            bail!("invalid repository name");
+        }
+        let (owner, name) = repo.split_once('/').expect("validated repository slug");
+        let rest = self.issues_labelled(repo, label, "open")?;
+        let graphql = self.graphql_open_issues_labelled(owner, name, label)?;
+
+        let mut issues = Vec::new();
+        let mut rest_numbers = HashSet::new();
+        for item in rest {
+            if rest_numbers.insert(item.issue.number) {
+                issues.push(item);
+            }
+        }
+
+        let mut graphql_numbers = HashSet::new();
+        let mut omitted_by_rest = Vec::new();
+        for (mut item, more_labels) in graphql {
+            let number = item.issue.number;
+            if !graphql_numbers.insert(number) {
+                continue;
+            }
+            if !rest_numbers.contains(&number) {
+                if more_labels {
+                    item.labels = self.issue_labels(&item.issue)?;
+                }
+                omitted_by_rest.push(number);
+                issues.push(item);
+            }
+        }
+        omitted_by_rest.sort_unstable();
+
+        let mut omitted_by_graphql: Vec<u64> = rest_numbers
+            .into_iter()
+            .filter(|number| !graphql_numbers.contains(number))
+            .collect();
+        omitted_by_graphql.sort_unstable();
+
+        Ok(LabelledCandidates {
+            issues,
+            label,
+            omitted_by_rest,
+            omitted_by_graphql,
+        })
+    }
+
+    fn graphql_open_issues_labelled(
+        &self,
+        owner: &str,
+        repo: &str,
+        label: Label,
+    ) -> Result<Vec<(ListedIssue, bool)>> {
+        let query = format!("query={OPEN_ISSUES_LABELLED_QUERY}");
+        let owner_arg = format!("owner={owner}");
+        let repo_arg = format!("repo={repo}");
+        let label_arg = format!("label={}", label.name());
+        let (_, nodes) = self.paged_connection(
+            "issues",
+            "issues",
+            |after| {
+                let mut args = vec![
+                    "api", "graphql", "-f", &query, "-f", &owner_arg, "-f", &repo_arg, "-f",
+                    &label_arg,
+                ];
+                let cursor;
+                if let Some(after) = after {
+                    cursor = format!("after={after}");
+                    args.extend(["-f", &cursor]);
+                }
+                self.gh_json(&args)
+            },
+            |json| &json["data"]["repository"]["issues"],
+        )?;
+        nodes
+            .iter()
+            .map(|node| {
+                let labels = &node["labels"];
+                let more_labels = labels["pageInfo"]["hasNextPage"].as_bool().context(
+                    CommandFailure::InvalidResponse(
+                        "gh api graphql output has an issue with no labels hasNextPage".into(),
+                    ),
+                )?;
+                Ok((
+                    ListedIssue {
+                        issue: node_issue(node)?,
+                        title: node["title"]
+                            .as_str()
+                            .context(CommandFailure::InvalidResponse(
+                                "gh api graphql output has an issue with no title".into(),
+                            ))?
+                            .to_string(),
+                        labels: named(self::nodes(labels, "labels")?),
+                    },
+                    more_labels,
+                ))
+            })
+            .collect()
     }
 
     /// Every closed issue labelled `label` in the repository `repo`, an
@@ -740,9 +865,41 @@ impl GitHub {
     /// discovery and by number after capture. Policy belongs to the pull
     /// request owner.
     pub fn pr_snapshot(&self, issue: &IssueUrl, selector: &str) -> Result<Option<PrSnapshot>> {
-        let Some(json) = self.optional_pr_view(issue, selector, SNAPSHOT_FIELDS)? else {
+        self.pr_snapshot_requiring_label(issue, selector, None)
+    }
+
+    pub fn pr_snapshot_requiring_label(
+        &self,
+        issue: &IssueUrl,
+        selector: &str,
+        label: Option<&str>,
+    ) -> Result<Option<PrSnapshot>> {
+        let labelled_fields;
+        let fields = if label.is_some() {
+            labelled_fields = format!("{SNAPSHOT_FIELDS},labels");
+            &labelled_fields
+        } else {
+            SNAPSHOT_FIELDS
+        };
+        let Some(json) = self.optional_pr_view(issue, selector, fields)? else {
             return Ok(None);
         };
+        let has_required_label = if let Some(label) = label {
+            let label = label.to_lowercase();
+            let labels = json["labels"]
+                .as_array()
+                .context(CommandFailure::InvalidResponse(
+                    "gh output has no labels array".into(),
+                ))?;
+            labels.iter().any(|entry| {
+                entry["name"]
+                    .as_str()
+                    .is_some_and(|name| name.to_lowercase() == label)
+            })
+        } else {
+            true
+        };
+
         let mergeable = match json["mergeable"].as_str() {
             Some("MERGEABLE") => Mergeable::Yes,
             Some("CONFLICTING") => Mergeable::No,
@@ -754,6 +911,7 @@ impl GitHub {
         Ok(Some(PrSnapshot {
             pr: PullRequest::from_json(&json)?,
             mergeable,
+            has_required_label,
             head_commit: json["headRefOid"]
                 .as_str()
                 .context(CommandFailure::InvalidResponse(
@@ -971,10 +1129,43 @@ impl GitHub {
             })
     }
 
-    /// One guarded merge request, with a merge commit and without auto-merge
-    /// or local branch deletion (ADR 0004). Delivery owns reconciliation.
+    /// Whether GitHub has a merge queue for the named Base branch.
+    pub fn base_has_merge_queue(&self, issue: &IssueUrl, base: &str) -> Result<bool> {
+        let response = self.gh_json(&[
+            "api",
+            "graphql",
+            "-f",
+            "query=query($owner: String!, $repo: String!, $base: String!) { repository(owner: $owner, name: $repo) { mergeQueue(branch: $base) { id } } }",
+            "-f",
+            &format!("owner={}", issue.owner),
+            "-f",
+            &format!("repo={}", issue.repo),
+            "-f",
+            &format!("base={base}"),
+        ])?;
+        let queue = response["data"]["repository"]
+            .get("mergeQueue")
+            .context("GitHub did not report whether Base has a merge queue")?;
+        Ok(queue["id"].as_str().is_some_and(|id| !id.is_empty()))
+    }
+
+    /// A merge commit without auto-merge or local branch deletion (ADR 0004).
     pub fn merge(&self, issue: &IssueUrl, number: u64, head: &str) -> Result<()> {
-        self.gh(&[
+        self.merge_if_base_current(issue, number, head, &mut || Ok(true))
+            .map(drop)
+    }
+
+    /// Request a guarded merge commit on `head`.
+    /// Delivery owns reconciliation, and guards every attempt, including after
+    /// a quota wait. A refused guard returns false without sending the request.
+    pub(crate) fn merge_if_base_current(
+        &self,
+        issue: &IssueUrl,
+        number: u64,
+        head: &str,
+        base_current: &mut dyn FnMut() -> Result<bool>,
+    ) -> Result<bool> {
+        let args = [
             "pr",
             "merge",
             &number.to_string(),
@@ -983,7 +1174,12 @@ impl GitHub {
             "--merge",
             "--match-head-commit",
             head,
-        ])
+        ];
+        let Some(output) = self.output_if(&args, None, base_current)? else {
+            return Ok(false);
+        };
+        Self::ensure_success(&args, &output)?;
+        Ok(true)
     }
 
     /// Current check runs and commit statuses on `sha`, with conclusions as
@@ -1232,13 +1428,18 @@ impl GitHub {
     /// it exits non-zero.
     fn gh_stdout(&self, args: &[&str]) -> Result<String> {
         let output = self.output(args)?;
+        Self::ensure_success(args, &output)?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
+    fn ensure_success(args: &[&str], output: &Output) -> Result<()> {
         if !output.status.success() {
             bail!(CommandFailure::rejected(
                 format!("gh {}", args.join(" ")),
-                &output
+                output
             ));
         }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(())
     }
 
     /// Every item of the `field` list of the GitHub API's `path`, across all its
@@ -1309,12 +1510,26 @@ impl GitHub {
     }
 
     fn output_with_input(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
+        Ok(self
+            .output_if(args, input, || Ok(true))?
+            .expect("an unconditional call always starts gh"))
+    }
+
+    fn output_if(
+        &self,
+        args: &[&str],
+        input: Option<&[u8]>,
+        mut before_attempt: impl FnMut() -> Result<bool>,
+    ) -> Result<Option<Output>> {
         let mut secondary_retries = 0;
         let mut reset_retried = false;
         loop {
+            if !before_attempt()? {
+                return Ok(None);
+            }
             let output = self.raw_output_with_input(args, input)?;
             if output.status.success() {
-                return Ok(output);
+                return Ok(Some(output));
             }
             match quota::Limit::of(args, &output.stderr) {
                 Some(quota::Limit::Primary(resource)) => {
@@ -1323,7 +1538,7 @@ impl GitHub {
                             if !self.wait_for_quota
                                 || !quota::command::wait(reset, resource, self.interruption)?
                             {
-                                return Ok(output);
+                                return Ok(Some(output));
                             }
                         }
                         // The window reset after the request failed: retry
@@ -1334,7 +1549,7 @@ impl GitHub {
                         {
                             reset_retried = true;
                         }
-                        None => return Ok(output),
+                        None => return Ok(Some(output)),
                     }
                 }
                 Some(quota::Limit::Secondary)
@@ -1346,7 +1561,7 @@ impl GitHub {
                     ));
                     self.interruption.pause(quota::wait::minute())?;
                 }
-                _ => return Ok(output),
+                _ => return Ok(Some(output)),
             }
         }
     }
@@ -1543,6 +1758,65 @@ pub struct ListedIssue {
     pub labels: Labels,
 }
 
+/// Open candidate issues gathered from REST and GraphQL, together with the
+/// numbers omitted by either source.
+#[derive(Debug, Clone)]
+pub struct LabelledCandidates {
+    pub issues: Vec<ListedIssue>,
+    label: Label,
+    pub(crate) omitted_by_rest: Vec<u64>,
+    pub(crate) omitted_by_graphql: Vec<u64>,
+}
+
+impl LabelledCandidates {
+    /// The label queried across REST and GraphQL.
+    pub(crate) fn label(&self) -> Label {
+        self.label
+    }
+
+    /// One-line description when REST and GraphQL disagreed, naming each
+    /// missing issue lowest number first.
+    pub fn disagreement(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.omitted_by_rest.is_empty() {
+            parts.push(format!(
+                "REST omitted {} (found via GraphQL)",
+                crate::issue::format_numbers(&self.omitted_by_rest)
+            ));
+        }
+        if !self.omitted_by_graphql.is_empty() {
+            parts.push(format!(
+                "GraphQL omitted {} (found via REST)",
+                crate::issue::format_numbers(&self.omitted_by_graphql)
+            ));
+        }
+        (!parts.is_empty()).then(|| {
+            format!(
+                "GitHub {} listing disagreement: {}",
+                self.label,
+                parts.join("; ")
+            )
+        })
+    }
+}
+
+const OPEN_ISSUES_LABELLED_QUERY: &str = "\
+query($owner: String!, $repo: String!, $label: String!, $after: String) {
+  repository(owner: $owner, name: $repo) {
+    issues(first: 100, after: $after, labels: [$label], states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        url
+        title
+        labels(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { name }
+        }
+      }
+    }
+  }
+}";
+
 /// An open issue labelled for a Pickup run to take, as the Pickup run reads
 /// what its listing doesn't give.
 pub struct Candidate {
@@ -1675,6 +1949,7 @@ pub struct PrSnapshot {
     pub mergeable: Mergeable,
     pub head_commit: String,
     pub from_fork: bool,
+    pub has_required_label: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1793,7 +2068,7 @@ impl InboxSubject {
             ),
             Self::PullRequest => (
                 "pullRequest",
-                "url title state mergedAt closedAt mergeable commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
+                "url title state mergedAt closedAt mergeable headRefOid baseRefName baseRef { target { oid } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
             ),
         }
     }
@@ -1862,6 +2137,8 @@ pub(crate) struct PullRequestState {
     pub ci: InboxCi,
     #[serde(default)]
     pub mergeable: InboxMergeable,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_comparison: Option<base_comparison::BaseComparison>,
 }
 
 /// Mergeability is independent of head CI. Old or computing answers imply no conflict.
@@ -1926,16 +2203,24 @@ impl PullRequestState {
         self.merged_at.as_deref().or(self.closed_at.as_deref())
     }
 
+    pub fn stale_ci(&self) -> Option<String> {
+        self.base_comparison.as_ref()?.stale_ci()
+    }
+
     fn from_json(url: &str, json: &Value) -> Result<Self> {
         let state = parse_pr_state(json["state"].as_str(), url)?;
+        let ci = InboxCi::from_json(json);
         let at = |name: &str| json[name].as_str().map(String::from);
         Ok(PullRequestState {
             state,
             title: at("title"),
             merged_at: at("mergedAt"),
             closed_at: at("closedAt"),
-            ci: InboxCi::from_json(json),
+            ci,
             mergeable: InboxMergeable::from_json(json),
+            base_comparison: (state == PrState::Open && ci == InboxCi::Green)
+                .then(|| base_comparison::BaseComparison::from_json(json))
+                .flatten(),
         })
     }
 }

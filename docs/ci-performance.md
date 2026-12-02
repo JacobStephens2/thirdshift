@@ -71,6 +71,14 @@ nightly's single `cargo test` worker keeps its existing budget; the gates only
 read their architecture's result. Removed macOS jobs are excluded from these
 active bounds.
 
+The `site-test` job uses Playwright's Ubuntu 24.04 image with Chromium and its
+native dependencies already installed. APT stalled at the public Ubuntu
+archive in [CI 46444553425](https://github.com/JacobStephens2/thirdshift/actions/runs/46444553425/job/141938330392),
+using the entire job budget before the site tests started. When updating
+Playwright in `site/package-lock.json`, update the image tag in `.github/workflows/ci.yml`
+to the same version. The `console-test` job installs its dependencies from
+the public Ubuntu HTTPS archive and security mirrors.
+
 Release samples: PR runs [40614474450](https://github.com/JacobStephens2/thirdshift/actions/runs/40614474450),
 [40613734215](https://github.com/JacobStephens2/thirdshift/actions/runs/40613734215),
 [40609348838](https://github.com/JacobStephens2/thirdshift/actions/runs/40609348838),

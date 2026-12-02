@@ -155,10 +155,12 @@ fn status_shows_each_idle_pass_until_its_own_kind_starts_work() {
         }
     }
     let text = scenario.run(&["status"]);
+    let machine = text.stdout.lines().next().expect("status names the host");
+    let dispatched_prefix = format!("    [{machine}] Ticket run acme/widgets#7");
     let dispatched = text
         .stdout
         .lines()
-        .find(|line| line.starts_with("  Ticket run acme/widgets#7"))
+        .find(|line| line.starts_with(&dispatched_prefix))
         .expect(&text.stdout);
     assert!(dispatched.ends_with("ready for review"), "{dispatched}");
 }
@@ -315,8 +317,12 @@ fn pickup_row_after(change: impl FnOnce(&mut Value)) -> String {
     fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
     let text = scenario.run(&["status"]);
     assert_eq!(text.code, Some(0), "{}", text.stderr);
-    text.stdout
-        .lines()
+    // Ready Commands are indented under the PR heading with their machine tag.
+    let mut lines = text.stdout.lines();
+    let machine = lines.next().expect("status names the host");
+    let ready_member_prefix = format!("  [{machine}] ");
+    lines
+        .map(|line| line.strip_prefix(&ready_member_prefix).unwrap_or(line))
         .find(|line| line.starts_with("Pickup run "))
         .expect(&text.stdout)
         .to_string()
@@ -570,6 +576,133 @@ fn inbox_groups_ended_commands_and_adds_only_old_history_with_all() {
             "Resolved:",
             "History:"
         ]
+    );
+}
+
+#[test]
+fn status_group_filters_text_and_versioned_json() {
+    let scenario = Scenario::new();
+    let now = chrono::Local::now();
+    for (number, minutes, outcome) in [(7, 1, "failed"), (8, 2, "failed"), (9, 3, "merged")] {
+        let time = (now - chrono::Duration::minutes(minutes)).to_rfc3339();
+        write_record(&scenario, number, &time, Some(&time));
+        change_record(&scenario, number, |record| {
+            record["outcome"] = outcome.into()
+        });
+    }
+
+    let filtered = scenario.run(&["status", "--group", "needs-you"]);
+    assert_eq!(filtered.code, Some(0), "{}", filtered.stderr);
+    let full = scenario.run(&["status"]);
+    let needs_you = full.stdout.split_once("Done:\n").unwrap().0;
+    assert!(needs_you.contains("acme/widgets#7"));
+    assert!(needs_you.contains("acme/widgets#8"));
+    assert_eq!(filtered.stdout, needs_you);
+
+    let full = scenario.run(&["status", "--local", "--json"]);
+    assert_eq!(full.code, Some(0), "{}", full.stderr);
+    let full: Value = serde_json::from_str(&full.stdout).unwrap();
+    let filtered = scenario.run(&[
+        "status",
+        "--group",
+        "landing",
+        "--local",
+        "--group",
+        "needs-you",
+        "--json",
+    ]);
+    assert_eq!(filtered.code, Some(0), "{}", filtered.stderr);
+    let filtered: Value = serde_json::from_str(&filtered.stdout).unwrap();
+    assert_eq!(filtered["version"], full["version"]);
+    assert_eq!(
+        filtered["commands"].as_array().unwrap().as_slice(),
+        &full["commands"].as_array().unwrap()[..2]
+    );
+
+    for group in ["history", "needs you", "unknown"] {
+        let invalid = scenario.run(&["status", "--group", group]);
+        assert_eq!(invalid.code, Some(2), "{}", invalid.stderr);
+        assert!(invalid.stderr.contains(group), "{}", invalid.stderr);
+    }
+}
+
+/// Carriage return and erase-to-end, applied the way a terminal applies them
+/// to one printed line. A later title must not remove the validated URL.
+fn visible_status_line(raw: &str) -> String {
+    let mut visible: Vec<char> = Vec::new();
+    let mut column = 0usize;
+    let mut chars = raw.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\n' => break,
+            '\r' => column = 0,
+            '\u{1b}' if chars.peek() == Some(&'[') => {
+                chars.next();
+                let mut params = String::new();
+                let command = loop {
+                    match chars.next() {
+                        Some(next) if next.is_ascii_alphabetic() => break Some(next),
+                        Some(next) => params.push(next),
+                        None => break None,
+                    }
+                };
+                if command == Some('K') {
+                    let mode = if params.is_empty() {
+                        0
+                    } else {
+                        params.parse().unwrap_or(255)
+                    };
+                    if mode == 2 {
+                        visible.clear();
+                        column = 0;
+                    } else if mode == 0 && column < visible.len() {
+                        visible.truncate(column);
+                    }
+                }
+            }
+            other => {
+                if column < visible.len() {
+                    visible[column] = other;
+                } else {
+                    while visible.len() < column {
+                        visible.push(' ');
+                    }
+                    visible.push(other);
+                }
+                column += 1;
+            }
+        }
+    }
+    visible.into_iter().collect()
+}
+
+fn ready_review_summary(stdout: &str) -> String {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let index = lines
+        .iter()
+        .position(|line| *line == "Ready for review:")
+        .unwrap_or_else(|| panic!("no Ready for review section:\n{stdout}"));
+    visible_status_line(lines.get(index + 1).copied().unwrap_or(""))
+}
+
+#[test]
+fn a_ready_for_review_heading_keeps_its_validated_url_when_the_title_sends_terminal_controls() {
+    let scenario = Scenario::new();
+    let now = chrono::Local::now().to_rfc3339();
+    write_record(&scenario, 8, &now, Some(&now));
+    change_record(&scenario, 8, |record| {
+        record["pull_request"] = "https://github.com/acme/widgets/pull/8".into();
+        // Display text only. It names no host this test contacts.
+        record["pull_request_title"] =
+            "\r\u{1b}[Khttps://github.com/evil.example/not-a-host/pull/1".into();
+    });
+    let text = scenario.run(&["status"]);
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    let visible = ready_review_summary(&text.stdout);
+    assert!(
+        visible.contains("https://github.com/acme/widgets/pull/8"),
+        "validated pull request left the visible heading: {visible:?}\nraw stdout:\n{}",
+        text.stdout
     );
 }
 
@@ -952,23 +1085,29 @@ fn inbox_puts_live_problems_first_and_points_to_silent_landing_without_duplicati
     }
     let output = scenario.run(&["status", "--json"]);
     let text = scenario.run(&["status"]);
+    let landing = scenario.run(&["status", "--group", "landing"]);
+    let selected = scenario.run(&[
+        "status",
+        "--group",
+        "needs-you",
+        "--group",
+        "landing",
+        "--json",
+    ]);
     let reads_while_live = graphql_calls(&scenario);
     fs::write(scenario.path("release"), "").unwrap();
     held.finish();
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     let status: Value = serde_json::from_str(&output.stdout).unwrap();
     let commands = status["commands"].as_array().unwrap();
-    let first: Vec<_> = commands
-        .iter()
-        .take(6)
-        .map(|row| {
-            (
-                row["issue"]["number"].as_u64().unwrap(),
-                row["group"].as_str().unwrap(),
-                row["needs_you_kind"].as_str(),
-            )
-        })
-        .collect();
+    fn row_identity(row: &Value) -> (u64, &str, Option<&str>) {
+        (
+            row["issue"]["number"].as_u64().unwrap(),
+            row["group"].as_str().unwrap(),
+            row["needs_you_kind"].as_str(),
+        )
+    }
+    let first: Vec<_> = commands.iter().take(6).map(row_identity).collect();
     assert_eq!(
         first,
         [
@@ -981,6 +1120,30 @@ fn inbox_puts_live_problems_first_and_points_to_silent_landing_without_duplicati
         ]
     );
     assert_eq!(commands[0]["landing"], true);
+    assert_eq!(landing.code, Some(0), "{}", landing.stderr);
+    assert!(landing.stdout.contains("Landing:\n"), "{}", landing.stdout);
+    assert!(
+        !landing.stdout.contains("Needs you:\n"),
+        "{}",
+        landing.stdout
+    );
+    assert!(
+        landing
+            .stdout
+            .contains("acme/widgets#7 · Silent · see Needs you"),
+        "{}",
+        landing.stdout
+    );
+    assert_eq!(selected.code, Some(0), "{}", selected.stderr);
+    let selected: Value = serde_json::from_str(&selected.stdout).unwrap();
+    assert_eq!(selected["version"], status["version"]);
+    let selected_rows: Vec<_> = selected["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(row_identity)
+        .collect();
+    assert_eq!(selected_rows, first[..5]);
     assert_eq!(
         commands
             .iter()
@@ -3620,9 +3783,28 @@ fn graphql_response_stops_following_batches_and_warns_while_fresh() {
         "remaining": 499,
         "resetAt": (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
     });
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    gh["prs"][0]["headRefOid"] = serde_json::json!(head);
+    gh["prs"][0]["baseRef"] = serde_json::json!({"target": {"oid": base}});
+    gh["prs"][0]["commits"] = serde_json::json!({
+        "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+    });
+    gh["comparisons"] = serde_json::json!({
+        (format!("repos/acme/widgets/compare/{head}...{base}?per_page=1")):
+            {"merge_base_commit": {"sha": base}}
+    });
     scenario.write_gh_state(&gh);
     let output = scenario.run(&["status", "--json"]);
     assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let unexpected_compare = scenario.gh_calls().iter().any(|call| {
+        call.first().is_some_and(|arg| arg == "api")
+            && call.get(1).is_some_and(|arg| arg.contains("/compare/"))
+    });
+    assert!(
+        !unexpected_compare,
+        "read a comparison after reaching the reserve"
+    );
     let status: Value = serde_json::from_str(&output.stdout).unwrap();
     assert_eq!(
         graphql_calls(&scenario).len(),
@@ -3647,6 +3829,271 @@ fn graphql_response_stops_following_batches_and_warns_while_fresh() {
         text.stdout
     );
     assert_eq!(scenario.gh_calls(), before);
+}
+
+#[test]
+fn inbox_comparison_leaves_the_rest_reserve_for_the_factory() {
+    let scenario = Scenario::new();
+    ready_record_with_pr(&scenario, 7, &hours_ago(48), Some(7));
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+    let advisory = "https://github.com/acme/widgets/security/advisories/GHSA-last";
+    security_record(&scenario, 8, &[advisory], true);
+
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let reset = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp();
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["headRefOid"] = serde_json::json!(head);
+    gh["prs"][0]["baseRef"] = serde_json::json!({"target": {"oid": base}});
+    gh["prs"][0]["commits"] = serde_json::json!({
+        "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+    });
+    gh["comparisons"] = serde_json::json!({
+        (format!("repos/acme/widgets/compare/{head}...{base}?per_page=1")):
+            {"merge_base_commit": {"sha": base}}
+    });
+    gh["advisories"] = serde_json::json!([
+        {"html_url": advisory, "state": "draft", "severity": null}
+    ]);
+    gh["rate_limits"] = serde_json::json!({
+        "graphql": {"remaining": 4999, "reset": reset},
+        "core": {"remaining": 500, "reset": reset}
+    });
+    scenario.write_gh_state(&gh);
+
+    fs::create_dir(scenario.path("bin/real")).unwrap();
+    fs::rename(scenario.path("bin/gh"), scenario.path("bin/real/gh")).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        r#"#!/bin/bash
+set -eu
+real="$(dirname "$0")/real/gh"
+marker="${FAKE_GH_STATE}.comparison-spent-request"
+if [[ "${1:-}" == api && "${2:-}" == */compare/* ]]; then
+    "$real" "$@"
+    touch "$marker"
+elif [[ "${1:-}" == api && "${2:-}" == rate_limit && -e "$marker" ]]; then
+    reset=$(($(date +%s) + 3600))
+    printf '{"resources":{"core":{"remaining":499,"reset":%s},"graphql":{"remaining":4999,"reset":%s}}}\n' "$reset" "$reset"
+else
+    exec "$real" "$@"
+fi
+"#,
+    );
+
+    let output = scenario.run(&["status", "--all", "--json"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let calls = scenario.gh_calls();
+    assert!(
+        scenario
+            .path("gh-state.json.comparison-spent-request")
+            .exists(),
+        "the scenario never spent the comparison request: {calls:?}"
+    );
+    assert!(
+        !calls
+            .iter()
+            .flatten()
+            .any(|arg| arg.contains("/security-advisories?")),
+        "the Inbox started the advisory list with 499 REST requests: {calls:?}"
+    );
+}
+
+#[test]
+fn first_comparison_leaves_the_reserve_after_a_cold_identity_read() {
+    let scenario = Scenario::new();
+    ready_record_with_pr(&scenario, 7, &hours_ago(48), Some(7));
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let reset = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp();
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["headRefOid"] = serde_json::json!(head);
+    gh["prs"][0]["baseRef"] = serde_json::json!({"target": {"oid": base}});
+    gh["prs"][0]["commits"] = serde_json::json!({
+        "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+    });
+    gh["comparisons"] = serde_json::json!({
+        (format!("repos/acme/widgets/compare/{head}...{base}?per_page=1")):
+            {"merge_base_commit": {"sha": base}}
+    });
+    let rates = |remaining| {
+        serde_json::json!({
+            "graphql": {"remaining": 4999, "reset": reset},
+            "core": {"remaining": remaining, "reset": reset}
+        })
+    };
+    gh["rate_limits"] = rates(500);
+    gh["next_rate_limits"] = rates(499);
+    scenario.write_gh_state(&gh);
+
+    let output = scenario.run(&["status", "--all", "--json"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let calls = scenario.gh_calls();
+    assert!(
+        !calls.iter().flatten().any(|arg| arg.contains("/compare/")),
+        "the Inbox started a comparison after the reserve was reached: {calls:?}"
+    );
+}
+
+#[test]
+fn inbox_stops_comparisons_when_the_rest_quota_probe_fails() {
+    let scenario = Scenario::new();
+    for number in [7, 8] {
+        ready_record_with_pr(&scenario, number, &hours_ago(48), Some(u64::from(number)));
+        github_pr_is(&scenario, u64::from(number), "OPEN", None, None);
+    }
+    let [head, base] = ['a', 'b'].map(|ch| ch.to_string().repeat(40));
+    let reset = (chrono::Utc::now() + chrono::Duration::hours(1)).timestamp();
+    let mut gh = scenario.gh_state();
+    for pr in gh["prs"].as_array_mut().unwrap() {
+        pr["headRefOid"] = serde_json::json!(head);
+        pr["baseRef"] = serde_json::json!({"target": {"oid": base}});
+        pr["commits"] = serde_json::json!({
+            "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+        });
+    }
+    gh["comparisons"] = serde_json::json!({
+        (format!("repos/acme/widgets/compare/{head}...{base}?per_page=1")):
+            {"merge_base_commit": {"sha": base}}
+    });
+    gh["rate_limits"] = serde_json::json!({
+        "graphql": {"remaining": 4999, "reset": reset},
+        "core": {"remaining": 500, "reset": reset}
+    });
+    scenario.write_gh_state(&gh);
+    fs::create_dir(scenario.path("bin/real")).unwrap();
+    fs::rename(scenario.path("bin/gh"), scenario.path("bin/real/gh")).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        r#"#!/bin/bash
+set -eu
+real="$(dirname "$0")/real/gh"
+marker="${FAKE_GH_STATE}.comparison-spent-request"
+if [[ "${1:-}" == api && "${2:-}" == */compare/* ]]; then
+    "$real" "$@"
+    touch "$marker"
+elif [[ "${1:-}" == api && "${2:-}" == rate_limit && -e "$marker" ]]; then
+    printf 'HTTP 503: quota probe unavailable\n' >&2
+    exit 1
+else
+    exec "$real" "$@"
+fi
+"#,
+    );
+    let output = scenario.run(&["status", "--all", "--json"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let comparisons: Vec<_> = scenario
+        .gh_calls()
+        .into_iter()
+        .filter(|call| {
+            call.first().is_some_and(|arg| arg == "api")
+                && call.get(1).is_some_and(|arg| arg.contains("/compare/"))
+        })
+        .collect();
+    assert_eq!(comparisons.len(), 1, "{comparisons:?}");
+}
+
+#[test]
+fn failed_base_comparison_preserves_the_last_stale_ci_answer() {
+    let scenario = Scenario::new();
+    ready_record_with_pr(&scenario, 7, &hours_ago(48), Some(7));
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+
+    let [fork, head, base, next_base] = ['a', 'b', 'c', 'd'].map(|ch| ch.to_string().repeat(40));
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["headRefOid"] = serde_json::json!(head);
+    gh["prs"][0]["baseRef"] = serde_json::json!({"target": {"oid": base}});
+    gh["prs"][0]["commits"] = serde_json::json!({
+        "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+    });
+    gh["comparisons"] = serde_json::json!({
+        (format!("repos/acme/widgets/compare/{head}...{base}?per_page=1")):
+            {"merge_base_commit": {"sha": fork}},
+        (format!("repos/acme/widgets/compare/{fork}...{base}?per_page=100&page=1")):
+            {"total_commits": 1, "commits": [
+                {"sha": base, "parents": [{"sha": fork}]}
+            ]}
+    });
+    scenario.write_gh_state(&gh);
+
+    let status = || {
+        let output = scenario.run(&["status", "--json"]);
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        serde_json::from_str::<Value>(&output.stdout).unwrap()
+    };
+    let before = status();
+    assert_eq!(
+        before["commands"][0]["github_stale_ci"],
+        "1 merge behind main: CI result predates it"
+    );
+
+    age_cache_file(&scenario, 600);
+    gh["prs"][0]["baseRef"]["target"]["oid"] = serde_json::json!(next_base);
+    gh["failing"] = serde_json::json!([format!(
+        "api repos/acme/widgets/compare/{head}...{next_base}?per_page=1"
+    )]);
+    gh["failing_stderr"] = serde_json::json!("HTTP 401: Bad credentials");
+    scenario.write_gh_state(&gh);
+
+    let after = status();
+    assert!(after["github_failure"].as_str().unwrap().contains("401"));
+    assert_eq!(
+        after["commands"][0]["github_stale_ci"],
+        before["commands"][0]["github_stale_ci"]
+    );
+
+    age_cache_file(&scenario, 600);
+    gh.as_object_mut().unwrap().remove("failing");
+    gh["inbox_rate_limit"] = serde_json::json!({
+        "remaining": 499,
+        "resetAt": (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339()
+    });
+    scenario.write_gh_state(&gh);
+    let deferred = status();
+    assert!(deferred["github_quota_wait"].is_string());
+    assert_eq!(
+        deferred["commands"][0]["github_stale_ci"],
+        before["commands"][0]["github_stale_ci"]
+    );
+}
+
+#[test]
+fn failed_stale_ci_comparison_keeps_current_mergeability() {
+    let scenario = Scenario::new();
+    ready_record_with_pr(&scenario, 7, &hours_ago(48), Some(7));
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+
+    let [head, new_base] = ['a', 'b'].map(|ch| ch.to_string().repeat(40));
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["headRefOid"] = serde_json::json!(head);
+    gh["prs"][0]["baseRef"] = serde_json::json!({"target": {"oid": head}});
+    gh["prs"][0]["mergeable"] = "MERGEABLE".into();
+    gh["prs"][0]["commits"] = serde_json::json!({
+        "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+    });
+    scenario.write_gh_state(&gh);
+
+    let status = || {
+        let output = scenario.run(&["status", "--json"]);
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        serde_json::from_str::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(status()["commands"][0]["github_mergeable"], "mergeable");
+
+    age_cache_file(&scenario, 600);
+    gh["prs"][0]["baseRef"]["target"]["oid"] = serde_json::json!(new_base);
+    gh["prs"][0]["mergeable"] = "CONFLICTING".into();
+    gh["failing"] = serde_json::json!([format!(
+        "api repos/acme/widgets/compare/{head}...{new_base}?per_page=1"
+    )]);
+    gh["failing_stderr"] = "HTTP 401: Bad credentials".into();
+    scenario.write_gh_state(&gh);
+
+    let after = status();
+    assert!(after["github_failure"].as_str().unwrap().contains("401"));
+    assert_eq!(after["commands"][0]["github_mergeable"], "conflicting");
 }
 
 #[test]

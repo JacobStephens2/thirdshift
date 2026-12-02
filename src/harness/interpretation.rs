@@ -28,6 +28,7 @@ pub struct Interpretation {
     decoder: Box<dyn Decoder>,
     retained: Option<Box<dyn Retained>>,
     security: Option<Security>,
+    safeguard_refusal: Option<SafeguardRefusal>,
     models: models::Models,
     events: Option<Vec<event::Event>>,
     work_started: bool,
@@ -117,12 +118,13 @@ impl Ended {
 pub(super) enum TurnOutcome {
     NotFailed,
     Failed,
+    HarnessError,
 }
 
 impl TurnOutcome {
-    pub(super) fn from_failed(failed: bool) -> Self {
+    pub(super) fn from_harness_error(failed: bool) -> Self {
         if failed {
-            Self::Failed
+            Self::HarnessError
         } else {
             Self::NotFailed
         }
@@ -196,6 +198,7 @@ enum Failure {
         refusal: Option<SafeguardRefusal>,
         before_first_turn: bool,
         session_id: Option<String>,
+        harness_error: bool,
         plan_usage_exhausted: bool,
         /// Boxed so the rarely-set limit doesn't bloat every `Result`.
         plan_usage_limit: Option<Box<limits::Limit>>,
@@ -214,6 +217,8 @@ pub struct SessionFailure {
     pub session_id: Option<String>,
     /// Kernel or manager evidence supplied by the Session's execution owner.
     pub oom_killed: bool,
+    /// The Harness's own structured execution error ended the session.
+    harness_error: bool,
     /// A structured Harness wire frame, never agent-writable text, said the
     /// subscription's Plan usage refused included work during the session:
     /// the failure a Step may be routed away from.
@@ -263,6 +268,10 @@ impl fmt::Display for SessionFailure {
 impl std::error::Error for SessionFailure {}
 
 impl SessionFailure {
+    pub fn is_harness_error(&self) -> bool {
+        self.harness_error && !self.plan_usage_exhausted
+    }
+
     /// How the session ended, without the Harness's diagnostic: the session's
     /// agent can write that, so it stays off GitHub.
     pub fn without_diagnostic(&self) -> String {
@@ -272,6 +281,7 @@ impl SessionFailure {
             before_first_turn: self.before_first_turn,
             session_id: None,
             oom_killed: self.oom_killed,
+            harness_error: self.harness_error,
             plan_usage_exhausted: self.plan_usage_exhausted,
             plan_usage_limit: None,
             status: self.status,
@@ -297,6 +307,7 @@ impl SessionFailure {
             before_first_turn: false,
             session_id: None,
             oom_killed: false,
+            harness_error: false,
             plan_usage_exhausted: false,
             plan_usage_limit: None,
             status: ExitStatus::from_raw(code << 8),
@@ -325,6 +336,7 @@ impl Failure {
                 refusal,
                 before_first_turn,
                 session_id,
+                harness_error,
                 plan_usage_exhausted,
                 plan_usage_limit,
             } => {
@@ -335,6 +347,7 @@ impl Failure {
                     before_first_turn,
                     session_id,
                     oom_killed: false,
+                    harness_error,
                     plan_usage_exhausted,
                     plan_usage_limit: plan_usage_limit.map(|limit| *limit),
                 });
@@ -354,6 +367,7 @@ impl Interpretation {
             decoder,
             retained: None,
             security: None,
+            safeguard_refusal: None,
             models: models::Models::default(),
             events: None,
             work_started: false,
@@ -388,6 +402,7 @@ impl Interpretation {
     /// Apply refusal and Model reporting rules independently of the session's log label.
     pub fn for_security(mut self, requested_model: Option<&str>) -> Self {
         self.security = Some(Security::new(requested_model));
+        self.safeguard_refusal = None;
         self
     }
 
@@ -485,6 +500,9 @@ impl Interpretation {
             if matches!(fact, Evidence::WorkStarted) {
                 self.work_started = true;
             }
+            if let Evidence::SafeguardRefusal(refusal) = fact {
+                self.safeguard_refusal = Some(refusal);
+            }
             if let Evidence::ObservedModel { name, .. } = &fact
                 && !self.models.include(name)
             {
@@ -530,7 +548,11 @@ impl Interpretation {
         let mut facts = self.decoder.complete();
         facts.report.events = self.events.unwrap_or_default();
         facts.report.models = self.models.into_names();
-        let refusal = self.security.and_then(|security| security.refusal);
+        // Security reporting exposes a typed refusal and can fail a
+        // successful result. Elsewhere refusal evidence only prevents the
+        // error from qualifying for Harness-error routing.
+        let refused = self.safeguard_refusal.is_some();
+        let refusal = self.security.and(self.safeguard_refusal);
         if refusal.is_some() {
             facts.outcome = TurnOutcome::Failed;
         }
@@ -544,7 +566,7 @@ impl Interpretation {
             .and_then(|status| recovered.map(|()| status))
             .map_err(Failure::Execution)
             .and_then(|status| {
-                if !status.success() || matches!(facts.outcome, TurnOutcome::Failed) {
+                if !status.success() || !matches!(facts.outcome, TurnOutcome::NotFailed) {
                     Err(Failure::Rejected {
                         status,
                         diagnostic: facts.diagnostic,
@@ -552,6 +574,8 @@ impl Interpretation {
                         before_first_turn: !self.work_started
                             && !facts.report.events.iter().any(work_started),
                         session_id: facts.ended.session_id,
+                        harness_error: !refused
+                            && matches!(facts.outcome, TurnOutcome::HarnessError),
                         plan_usage_exhausted: self.plan_usage_exhausted,
                         plan_usage_limit: self.plan_usage_limit.map(Box::new),
                     })

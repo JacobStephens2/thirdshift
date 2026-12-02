@@ -22,7 +22,7 @@ pub(crate) fn watching(config: &UserConfig) -> Result<Watching> {
     let now = Local::now();
     let snapshot = Snapshot::for_user(config, now)?;
     let mut watching = Watching::default();
-    let kept = crate::logs::github::load(&config.logs_dir);
+    let kept = crate::logs::github::load_for_snapshot(&config.logs_dir, &snapshot);
     watching.deadline = kept.next_warning_change();
     if let Some(at) = crate::reservation::inbox::next_change(config) {
         deadline(at, now, &mut watching);

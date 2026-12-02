@@ -331,7 +331,7 @@ impl TicketSource {
                             let outcome = crate::security::review::Outcome::of(
                                 Ok(review),
                                 sessions.last_log_of(session::Kind::SecurityReview),
-                            );
+                            )?;
                             if let Some(hold) = outcome.hold() {
                                 return Err(hold.into());
                             }
@@ -833,7 +833,12 @@ pub(super) fn run_issue_branch(
         Ok(dir) => Git::new(dir),
         Err(error) => return Err(failed_before_steps(notification, error.into())),
     };
-    let selection = match branch::select(&launch_git, &GitHub::new(), &issue) {
+    let selection = match branch::select(
+        &launch_git,
+        &GitHub::new(),
+        &issue,
+        crate::worktree::Retry::OriginalCommand,
+    ) {
         Ok(selection) => selection,
         Err(error) => return Err(failed_before_steps(notification, error)),
     };
@@ -932,6 +937,7 @@ pub(super) fn run_issue_branch(
             issue: &issue,
             branch: &branch,
             base: &base,
+            scope: prompt::TicketScope::Standard,
             on_origin,
             selection: &selection,
             logs: &logs,
@@ -942,7 +948,10 @@ pub(super) fn run_issue_branch(
             pull_request: PullRequest::new(&issue, &branch, &base, GitHub::new()),
             reviews: Vec::new(),
             spec_tickets: None,
-            child_asks: ChildAsks::default(),
+            child_asks: ChildAsks {
+                sign_off_hold: config.sign_off_hold(&repo).cloned(),
+                ..ChildAsks::default()
+            },
             failure: None,
         };
         let result = execute_issue_steps(name, &prepared, &mut issue_run);
@@ -996,15 +1005,24 @@ pub(super) fn run_issue_branch(
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
     drop(held);
-    logs::ended(outcome);
-    if let Ok(comment_url) = &result
+    if result.is_ok()
+        && let Some(delivered) = completed.last_delivery()
+        && let Some(hold) = delivered.sign_off_hold()
+    {
+        let line = crate::run_ending::sign_off_ready(delivered.url(), hold);
+        progress::step(&line);
+        logs::ended(&line);
+        logs::complete(Goal::ReadyForReview.outcome(), Some(&hold.to_string()));
+    } else if let Ok(comment_url) = &result
         && not_reproduced
     {
+        logs::ended(outcome);
         logs::complete(
             "bug not reproduced",
             Some(&format!("bug not reproduced: {comment_url}")),
         );
     } else {
+        logs::ended(outcome);
         logs::complete(
             outcome,
             cause.as_deref().or(completed.architecture_end.as_deref()),
@@ -1030,7 +1048,12 @@ pub(super) fn run_security_review(
         .as_ref()
         .context("the Issue-branch worktree is gone")?;
     let before_each = || prepare_for_session(issue_run.issue, prepared.started, checkout.path());
-    let text = prompt::security_review(issue_run.issue, issue_run.base, issue_run.branch);
+    let text = prompt::security_review(
+        issue_run.issue,
+        issue_run.base,
+        issue_run.branch,
+        issue_run.scope,
+    );
     let mut logs = session::Logs::of_process_review(&issue_run.issue.repo(), index + 1);
     if let Some(identity) = &prepared.dispatched {
         logs = logs.for_child(issue_run.issue, identity.clone());
@@ -1057,7 +1080,7 @@ pub(super) fn run_security_review(
     let review = match review {
         Ok(review) => review,
         Err(error) if error.is::<delivery::UntrustedEdit>() => return Err(error),
-        Err(error) => crate::security::review::Outcome::of(Err(error), log),
+        Err(error) => crate::security::review::Outcome::of(Err(error), log)?,
     };
     let entry = review.entry();
     issue_run.reviews.push(review);
@@ -1118,6 +1141,7 @@ pub(super) fn run_delivery(
     };
     let published = (delivery::Delivery {
         security_review: false,
+        scope: issue_run.scope,
         child_asks: &child_asks,
         issue: issue_run.issue,
         base: issue_run.base,
@@ -1126,6 +1150,7 @@ pub(super) fn run_delivery(
         } else {
             Goal::ReadyForReview
         },
+        merge_label: None,
         base_fix: issue_run.base_fix,
         logs: issue_run.logs,
         started,
@@ -1142,22 +1167,16 @@ pub(super) fn run_delivery(
             .map(|tickets| tickets.checklist.as_str()),
     );
     match published {
-        Ok(url) => {
+        Ok(resolution) => {
+            let url = resolution.url().to_owned();
             issue_run.delivered = true;
-            issue_run.merged = merge;
+            issue_run.merged = resolution.goal() == Some(Goal::Merged);
             prepared
                 .completed
                 .lock()
                 .expect("completed Runs")
                 .resolutions
-                .push(crate::run::Resolution::PullRequest {
-                    url: url.clone(),
-                    goal: if merge {
-                        Goal::Merged
-                    } else {
-                        Goal::ReadyForReview
-                    },
-                });
+                .push(resolution);
             let merge_result = if !merge_follows {
                 None
             } else if asked && forbid {
@@ -1222,7 +1241,7 @@ pub(super) fn run_implement(
         issue,
         run.base,
         checkout,
-        crate::implement::opening(issue, run.base, selection),
+        crate::implement::opening(issue, run.base, selection, run.scope),
         Some(&labels),
     )?;
     let mut pr = PullRequest::new(issue, checkout.branch(), run.base, GitHub::new());

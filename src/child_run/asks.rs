@@ -10,6 +10,7 @@ use crate::harness::Choice;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ChildAsks {
     pub delivery_limits: crate::delivery::Limits,
+    pub sign_off_hold: Option<crate::config::SignOffHold>,
     /// The Harness, Model and Effort a child Run's sessions run on, as the
     /// Command's checks settled them.
     pub harness: Choice,
@@ -35,6 +36,7 @@ impl ChildAsks {
     pub fn of(asks: &Asks) -> ChildAsks {
         ChildAsks {
             delivery_limits: asks.delivery_limits.clone(),
+            sign_off_hold: asks.sign_off_hold.clone(),
             harness: asks.harness.clone(),
             security_review_harness: asks.security_review_harness.clone(),
             security_review_default: asks.security_review_default.clone(),

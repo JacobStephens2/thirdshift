@@ -403,6 +403,9 @@ fn body(
     took: Duration,
 ) -> String {
     let mut text = format!("Result:       {}\n", account.outcome);
+    if let Some(hold) = account.sign_off_hold {
+        text += &format!("Waiting for:  {hold}\n");
+    }
     if let Subject::Issue {
         issue,
         title,
@@ -532,6 +535,12 @@ fn body(
         if review.dispatched.is_some() {
             text += &format!("Dispatched:   {}\n", account.outcome);
         }
+    }
+    for label in account.merge_labels {
+        text += &format!(
+            "Self-merge:   {}\n",
+            crate::merge_label::requested_by(&notification_field(&label.actor))
+        );
     }
     if let Some(pr_url) = account.pr_url {
         if input.is_none_or(|input| input.url != pr_url) {
@@ -761,6 +770,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: Some(Path::new(LOG)),
+            merge_labels: &[],
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -769,6 +779,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: vec![PR],
@@ -787,6 +798,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: None,
+            merge_labels: &[],
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -795,6 +807,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: Vec::new(),

@@ -2,30 +2,17 @@
 //! The Console poller can reuse this blocking fetch-and-merge path off its executor.
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::config::{UserConfig, console::fleet::Entry};
 use crate::resend_key::Credentials;
 
-pub(super) const VERSION: u32 = 2;
-const TIMEOUT: Duration = Duration::from_secs(3);
+use super::rows::{ConsoleDocument, Document, WireDocument};
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Document {
-    pub version: u32,
-    pub hostname: String,
-    pub active_runs: usize,
-    // Keep the owning machine's Command-specific metadata intact. Fleet merging
-    // never re-evaluates its GitHub facts, collapse decisions or account ownership.
-    pub commands: Vec<Value>,
-    #[serde(default)]
-    pub machines: Vec<Machine>,
-    #[serde(flatten)]
-    other: Map<String, Value>,
-}
+const TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Machine {
@@ -47,10 +34,10 @@ pub(crate) enum Reachability {
     NeedsUpdate,
 }
 
-pub(super) fn local(value: Value, now: DateTime<Utc>) -> Result<Document> {
-    let mut document: Document = serde_json::from_value(value)?;
+pub(super) fn local(value: Value, now: DateTime<Utc>) -> Result<WireDocument> {
+    let mut document: WireDocument = serde_json::from_value(value)?;
+    document.tag(None)?;
     let hostname = &document.hostname;
-    tag(&mut document.commands, hostname, hostname)?;
     document.machines = vec![Machine {
         name: hostname.clone(),
         hostname: Some(hostname.clone()),
@@ -62,36 +49,15 @@ pub(super) fn local(value: Value, now: DateTime<Utc>) -> Result<Document> {
     Ok(document)
 }
 
-fn tag(rows: &mut [Value], machine: &str, name: &str) -> Result<()> {
-    for row in rows {
-        let fields = row.as_object_mut().context("invalid Command")?;
-        fields.insert("machine".into(), machine.into());
-        fields.insert("machine_name".into(), name.into());
-        for field in ["children", "dispatched", "collapsed"] {
-            if let Some(nested) = fields.get_mut(field) {
-                tag(
-                    nested.as_array_mut().context("invalid Command tree")?,
-                    machine,
-                    name,
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
-
 /// `None` and the local hostname both mean the entire Fleet. An explicit other
 /// name selects only that entry. Link-only entries never receive a request.
-pub(crate) fn fetch_and_merge(
+pub(super) fn fetch_and_merge(
     config: &UserConfig,
-    mut local: Document,
+    mut local: WireDocument,
     machine: Option<&str>,
     all: bool,
 ) -> Result<Document> {
     let selected = machine.filter(|name| *name != local.hostname);
-    if selected.is_none() && config.console.fleet.is_empty() {
-        return Ok(local);
-    }
     let credentials = Credentials::read()?;
     if let Some(name) = selected {
         ensure!(
@@ -112,6 +78,7 @@ pub(crate) fn fetch_and_merge(
             .other
             .insert("pass_starts".into(), Value::Array(vec![]));
     }
+    let mut local = local.check_cli()?;
     let client = reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
         .redirect(reqwest::redirect::Policy::none())
@@ -146,26 +113,19 @@ pub(crate) fn fetch_and_merge(
         machine.fetched_at = Utc::now();
         local.machines.push(machine);
     }
-    // Both local and received rows are validated presentations. Sorting uses the
-    // same key as the owning Inbox, without re-evaluating groups or collapsing
-    // independent Commands from different machines.
-    let mut rows = local
-        .commands
-        .into_iter()
-        .map(|value| Ok((super::text::Row::read(&value)?.order(), value)))
-        .collect::<Result<Vec<_>>>()?;
-    rows.sort_by_key(|(order, _)| *order);
-    local.commands = rows.into_iter().map(|(_, value)| value).collect();
+    local.commands.sort_by_cached_key(super::rows::Row::order);
     Ok(local)
 }
 
-pub(crate) fn fetch(
+fn fetch(
     client: &reqwest::blocking::Client,
     entry: &Entry,
     token: &str,
     all: bool,
 ) -> std::result::Result<Document, (Reachability, String)> {
-    fetch_for_person(client, entry, token, all, None)
+    fetch_wire(client, entry, token, all, None)?
+        .admit_cli(&entry.name)
+        .map_err(|error| (Reachability::NeedsUpdate, error.message().into()))
 }
 
 pub(crate) fn fetch_for_person(
@@ -174,7 +134,19 @@ pub(crate) fn fetch_for_person(
     token: &str,
     all: bool,
     person: Option<&str>,
-) -> std::result::Result<Document, (Reachability, String)> {
+) -> std::result::Result<ConsoleDocument, (Reachability, String)> {
+    fetch_wire(client, entry, token, all, person)?
+        .admit_console(&entry.name)
+        .map_err(|error| (Reachability::NeedsUpdate, error.message().into()))
+}
+
+fn fetch_wire(
+    client: &reqwest::blocking::Client,
+    entry: &Entry,
+    token: &str,
+    all: bool,
+    person: Option<&str>,
+) -> std::result::Result<WireDocument, (Reachability, String)> {
     use Reachability::{NeedsUpdate, Refused, Unreachable};
     // Recheck edited config before transmitting the saved bearer token.
     crate::console::fleet::pairing_address(&entry.address)
@@ -206,7 +178,7 @@ pub(crate) fn fetch_for_person(
         };
         return Err((state, format!("Inbox request returned HTTP {status}")));
     }
-    let mut document: Document = response.json().map_err(|error| {
+    response.json().map_err(|error| {
         if error.is_timeout() || error.is_body() {
             (
                 Unreachable,
@@ -215,16 +187,5 @@ pub(crate) fn fetch_for_person(
         } else {
             (NeedsUpdate, "incompatible Inbox response".into())
         }
-    })?;
-    tag(&mut document.commands, &document.hostname, &entry.name)
-        .map_err(|_| (NeedsUpdate, "invalid Inbox Command tree".into()))?;
-    if document.version != VERSION
-        || document
-            .commands
-            .iter()
-            .any(|row| !row.is_object() || super::text::Row::read(row).is_err())
-    {
-        return Err((NeedsUpdate, "unsupported Inbox version or rows".into()));
-    }
-    Ok(document)
+    })
 }

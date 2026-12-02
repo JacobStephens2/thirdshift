@@ -273,6 +273,7 @@ fn pass_filters_conflicting_states_claims_failures_parent_specs_and_untrusted_te
     }
     let mut state = scenario.gh_state();
     state["author_associations"]["8"] = json!("NONE");
+    state["issue_authors"]["8"] = json!("outsider");
     for (number, kind) in [(9, "body"), (10, "title")] {
         state["edits"][number.to_string()] =
             json!([{"kind":kind,"by":"stranger","at":"2019-01-01T00:00:00Z"}]);
@@ -422,7 +423,9 @@ fn reserved_or_stale_candidates_give_way_to_the_next_issue() {
                 "closed" => "s['issues']['7']='CLOSED'",
                 "state" => "s['labels']['7']=['ready-for-human']",
                 "claimed" => "s['labels']['7']=['needs-triage','in-progress']",
-                "author" => "s.setdefault('author_associations',{})['7']='NONE'",
+                "author" => {
+                    "s.setdefault('author_associations',{})['7']='NONE'; s.setdefault('issue_authors',{})['7']='outsider'"
+                }
                 "edit" => {
                     "s.setdefault('edits',{})['7']=[dict(kind='body',by='stranger',at='2020-01-01T00:00:00Z')]"
                 }
@@ -462,4 +465,41 @@ fn reserved_or_stale_candidates_give_way_to_the_next_issue() {
             );
         }
     }
+}
+
+#[test]
+fn a_needs_triage_issue_omitted_by_rest_is_found_via_graphql_and_logged() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_is(2814, "OPEN");
+    scenario.issue_labelled(2814, &["needs-triage"]);
+    let mut gh = scenario.gh_state();
+    gh["rest_omits"] = json!([2814]);
+    scenario.write_gh_state(&gh);
+    scenario.agent_does(RECOMMEND);
+
+    let result = scenario.run(&["triage"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(2814), ["ready-for-human", "bug"]);
+    let expected =
+        "GitHub needs-triage listing disagreement: REST omitted #2814 (found via GraphQL)";
+    let activity = std::fs::read_to_string(scenario.path(&format!("{LOGS}/activity.log"))).unwrap();
+    assert_eq!(
+        activity.matches(expected).count(),
+        1,
+        "activity:\n{activity}"
+    );
+    assert_eq!(
+        result.stderr.matches(expected).count(),
+        1,
+        "stderr:\n{}",
+        result.stderr
+    );
+    let graphql_listing_calls = scenario
+        .gh_calls_of("api", "graphql")
+        .into_iter()
+        .filter(|call| call.iter().any(|arg| arg == "label=needs-triage"))
+        .count();
+    assert_eq!(graphql_listing_calls, 1);
 }

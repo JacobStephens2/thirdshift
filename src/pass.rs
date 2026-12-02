@@ -53,6 +53,7 @@ pub enum Dispatch<'a> {
         issue: &'a IssueUrl,
         is_spec: bool,
         base: &'a str,
+        claim_generation: usize,
     },
 }
 
@@ -92,6 +93,11 @@ pub trait Outside {
     fn step(&mut self, line: String);
     /// Record that `pass` was skipped for `reason`.
     fn skipped(&mut self, pass: Pass, reason: &dyn Display);
+    /// Hand on `line` as a progress line and record it in the Activity
+    /// log, once per change: Architect idea `issue` carries `needs-triage`
+    /// and a label that keeps the Triage Pass from taking it, so it does
+    /// not hold off an Architect run.
+    fn conflicted_architect_idea(&mut self, issue: u64, line: String);
     /// Check the Harness, Model and Effort the pass's sessions, and the run
     /// it dispatches, run on, failing if they can't run. If it `dispatches`
     /// a run, or may, check those of that run's Security review too, where
@@ -267,6 +273,11 @@ impl Outside for LaunchAndGitHub<'_> {
         logs::skipped(pass, self.repo, reason);
     }
 
+    fn conflicted_architect_idea(&mut self, issue: u64, line: String) {
+        progress::step(line.clone());
+        logs::conflicted_architect_idea(self.repo, issue, &line);
+    }
+
     fn check_harness(&mut self, dispatches: bool) -> Result<()> {
         let mut security = self
             .flags
@@ -371,7 +382,12 @@ impl Outside for LaunchAndGitHub<'_> {
     /// The run's asks are the Architect plan's or the Ready issue's, from
     /// the command's flags and the User config, on the checked Harness.
     fn dispatch(&mut self, dispatch: Dispatch) -> Ended {
-        let from_pickup = matches!(dispatch, Dispatch::ReadyIssue { .. });
+        let pickup_claim_generation = match &dispatch {
+            Dispatch::ReadyIssue {
+                claim_generation, ..
+            } => Some(*claim_generation),
+            Dispatch::SecurityFix { .. } | Dispatch::ArchitectPlan { .. } => None,
+        };
         let security_fix_findings = match &dispatch {
             Dispatch::SecurityFix { finding, .. } => std::slice::from_ref(*finding),
             Dispatch::ArchitectPlan { .. } | Dispatch::ReadyIssue { .. } => &[],
@@ -387,6 +403,7 @@ impl Outside for LaunchAndGitHub<'_> {
                 issue,
                 is_spec,
                 base,
+                ..
             } => (
                 issue,
                 Asks::of_ready_issue(issue, is_spec, self.flags, self.config),
@@ -414,10 +431,11 @@ impl Outside for LaunchAndGitHub<'_> {
             self.harness,
             security_fix_findings,
         );
-        let started_by = if from_pickup {
+        let started_by = if let Some(claim_generation) = pickup_claim_generation {
             StartedBy::Pickup {
                 base,
                 skip_authors: self.skip_authors,
+                claim_generation,
             }
         } else {
             StartedBy::Dispatch { base }
@@ -532,6 +550,9 @@ mod in_memory {
         Step(String),
         /// It recorded that it was skipped, for this reason.
         Skipped(String),
+        /// It noted this Architect idea's conflicting labels, on its
+        /// progress output and in the Activity log.
+        ConflictedArchitectIdea(String),
         /// It checked its Harness, Model and Effort.
         HarnessCheck,
         /// It checked Node.js for the Security audit validators.
@@ -953,6 +974,10 @@ mod in_memory {
             self.calls.push(Call::Skipped(reason.to_string()));
         }
 
+        fn conflicted_architect_idea(&mut self, _: u64, line: String) {
+            self.calls.push(Call::ConflictedArchitectIdea(line));
+        }
+
         fn check_harness(&mut self, _dispatches: bool) -> Result<()> {
             self.calls.push(Call::HarnessCheck);
             if self.harness_failing {
@@ -1112,6 +1137,7 @@ mod in_memory {
                     issue,
                     is_spec,
                     base,
+                    ..
                 } => Call::DispatchReadyIssue {
                     issue: issue.number,
                     is_spec,
@@ -1234,6 +1260,7 @@ mod in_memory {
     pub fn ready_for_review() -> Ended {
         Ended {
             outcome: Ok(Reached {
+                merge_label: None,
                 resolution: crate::run::Resolution::PullRequest {
                     url: PR_URL.to_string(),
                     goal: Goal::ReadyForReview,

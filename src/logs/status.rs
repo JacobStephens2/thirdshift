@@ -3,25 +3,70 @@
 pub(crate) mod fleet;
 mod inbox;
 pub mod inspect;
+mod ready;
+pub(crate) mod rows;
 mod target;
 mod text;
 pub(crate) mod time;
 mod watching;
-pub(crate) use inbox::validate_remote;
 pub(crate) use inbox::{Archive, ArchivePage};
-pub(crate) use inbox::{Inbox, Row, issue_url, subject, subject_link_matches};
+pub(crate) use inbox::{
+    DisplayRow, DisplaySection, Inbox, Row, issue_url, subject, subject_link_matches,
+};
 pub(crate) use target::GitHubTarget;
 pub(crate) use watching::{Process, watching};
 
 use anyhow::Result;
 use chrono::Local;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::command_record::CommandRecord;
 use super::pass_starts::PassStart;
 use super::reading::{Command, Group, IdlePass, Snapshot};
 use crate::config::UserConfig;
 use crate::issue::IssueUrl;
+
+/// A selection of Inbox groups. An empty selection shows the full status.
+#[derive(Default)]
+pub(crate) struct GroupFilter(Vec<Group>);
+
+impl GroupFilter {
+    const NAMES: [(Group, &'static str); 6] = [
+        (Group::NeedsYou, "needs-you"),
+        (Group::ReadyForReview, "ready-for-review"),
+        (Group::Landing, "landing"),
+        (Group::Working, "working"),
+        (Group::Done, "done"),
+        (Group::Resolved, "resolved"),
+    ];
+
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        Self::NAMES.into_iter().map(|(_, name)| name)
+    }
+
+    pub fn add(&mut self, name: &str) -> Result<()> {
+        let Some((group, _)) = Self::NAMES.into_iter().find(|&(_, slug)| slug == name) else {
+            anyhow::bail!(
+                "unknown Inbox group {name:?}; choose from {}",
+                Self::names().collect::<Vec<_>>().join(", ")
+            );
+        };
+        self.0.push(group);
+        Ok(())
+    }
+
+    fn includes(&self, group: Group) -> bool {
+        self.0.is_empty() || self.0.contains(&group)
+    }
+
+    fn retain_wire_rows(&self, document: &mut rows::WireDocument) {
+        if !self.0.is_empty() {
+            document.commands.retain(|row| {
+                Group::deserialize(&row["group"]).is_ok_and(|group| self.includes(group))
+            });
+        }
+    }
+}
 
 #[derive(Serialize)]
 struct Status<'a> {
@@ -61,7 +106,7 @@ impl Read {
         let kept = if refresh {
             super::github::refresh(&snapshot, config, super::github::FRESH_FOR)?
         } else {
-            super::github::load(&config.logs_dir)
+            super::github::load_for_snapshot(&config.logs_dir, &snapshot)
         };
         Ok(Self {
             snapshot,
@@ -81,7 +126,7 @@ impl Read {
             .collect::<Result<Vec<_>, _>>()?;
         commands.extend(self.reservations.iter().cloned());
         Ok(Status {
-            version: fleet::VERSION,
+            version: rows::VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
             active_runs: self.snapshot.active_runs(),
             commands,
@@ -96,14 +141,21 @@ impl Read {
     }
 
     pub fn json(&self, config: &UserConfig, all: bool) -> Result<serde_json::Value> {
-        Ok(serde_json::to_value(self.document(config, all)?)?)
+        self.json_with_groups(config, all, &GroupFilter::default())
     }
 
-    pub fn document(&self, config: &UserConfig, all: bool) -> Result<fleet::Document> {
-        fleet::local(
+    pub fn json_with_groups(
+        &self,
+        config: &UserConfig,
+        all: bool,
+        groups: &GroupFilter,
+    ) -> Result<serde_json::Value> {
+        let mut document = fleet::local(
             serde_json::to_value(self.status(config, all)?)?,
             self.now.into(),
-        )
+        )?;
+        groups.retain_wire_rows(&mut document);
+        Ok(serde_json::to_value(document)?)
     }
 
     pub fn inbox(&self, config: &UserConfig) -> Result<Inbox> {
@@ -134,7 +186,7 @@ impl Read {
     }
 
     pub fn times(&self, hours: f64, by_repository: bool) -> Result<time::Views> {
-        time::from_read(&self.snapshot, self.now, hours, by_repository)
+        time::from_read(self, hours, by_repository)
     }
 }
 
@@ -221,7 +273,13 @@ pub(super) fn print_history(command: &super::reading::HistoricalCommand) {
     );
 }
 
-pub fn show(json: bool, all: bool, machine: Option<&str>, local_only: bool) -> Result<()> {
+pub fn show(
+    json: bool,
+    all: bool,
+    machine: Option<&str>,
+    local_only: bool,
+    groups: &GroupFilter,
+) -> Result<()> {
     let config = UserConfig::load()?;
     let waiting = config.effective_waiting_line_interval();
     if waiting != config.waiting_line_interval {
@@ -235,15 +293,24 @@ pub fn show(json: bool, all: bool, machine: Option<&str>, local_only: bool) -> R
         eprintln!("thirdshift: account {account}: logs unavailable or unreadable");
     }
     let status = read.status(&config, all)?;
-    let local = fleet::local(serde_json::to_value(&status)?, read.now.into())?;
-    let document = if local_only {
-        local
-    } else {
-        fleet::fetch_and_merge(&config, local, machine, all)?
-    };
+    let mut local = fleet::local(serde_json::to_value(&status)?, read.now.into())?;
     let include_local = machine.is_none_or(|machine| machine == status.hostname);
+    let merge = !local_only && (!include_local || !config.console.fleet.is_empty());
+    if json && !merge {
+        groups.retain_wire_rows(&mut local);
+        println!("{}", serde_json::to_string_pretty(&local)?);
+        return Ok(());
+    }
+    let mut document = if merge {
+        fleet::fetch_and_merge(&config, local, machine, all)?
+    } else {
+        local.check_cli()?
+    };
     let tags = document.machines.len() > 1 || !include_local;
     if json {
+        document
+            .commands
+            .retain(|row| groups.includes(row.metadata.group));
         println!("{}", serde_json::to_string_pretty(&document)?);
     } else {
         println!("{}", status.hostname);
@@ -267,35 +334,41 @@ pub fn show(json: bool, all: bool, machine: Option<&str>, local_only: bool) -> R
         if include_local && let Some(warning) = read.kept.warning() {
             println!("Warning: {warning}");
         }
-        let rows: Vec<_> = document
-            .commands
-            .iter()
-            .map(text::Row::read)
-            .collect::<Result<_>>()?;
-        for group in Group::ORDER {
-            let items: Vec<_> = rows.iter().filter(|row| row.group == group).collect();
+        let rows = &document.commands;
+        for group in Group::ORDER
+            .into_iter()
+            .filter(|&group| groups.includes(group))
+        {
+            let items: Vec<_> = rows
+                .iter()
+                .filter(|row| row.metadata.group == group)
+                .collect();
             let references: Vec<_> = rows
                 .iter()
-                .filter(|row| {
-                    group == Group::Landing && row.landing && row.group == Group::NeedsYou
-                })
+                .filter(|row| group == Group::Landing && row.lands_from_needs_you())
                 .collect();
             if items.is_empty() && references.is_empty() {
                 continue;
             }
             println!("{}:", group.title());
-            for item in items {
-                item.print(tags);
+            if group == Group::ReadyForReview {
+                text::print_ready(items, tags);
+            } else {
+                for item in items {
+                    item.print(tags);
+                }
             }
             for item in references {
                 item.print_reference(tags);
             }
         }
-        for pass in status.idle_passes.iter().filter(|_| include_local) {
-            println!("{}", pass.line());
-        }
-        for pass in status.pass_starts.iter().filter(|_| include_local) {
-            println!("{}", pass.line());
+        if include_local && groups.0.is_empty() {
+            for pass in status.idle_passes {
+                println!("{}", pass.line());
+            }
+            for pass in status.pass_starts {
+                println!("{}", pass.line());
+            }
         }
         if include_local && let Some(wait) = status.github_quota_wait {
             println!("{wait}");
@@ -305,6 +378,10 @@ pub fn show(json: bool, all: bool, machine: Option<&str>, local_only: bool) -> R
         }
     }
     Ok(())
+}
+
+fn stale_github_answer(age_seconds: Option<u64>, failed: bool) -> bool {
+    age_seconds.map_or(failed, |age| age >= super::github::FRESH_FOR.as_secs())
 }
 
 /// The Inbox's total of outer Command trees with live work, in every group.

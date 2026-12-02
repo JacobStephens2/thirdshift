@@ -84,6 +84,9 @@ pub(super) fn run(
     let title = format!("Fix CI on {base}: {}", ci::title_check_names(&failed));
     logs::issue_title(Some(title.clone()));
     let mut asks = Asks::of_run(&repository, &command.flags, config);
+    if command.merge_base_fix {
+        asks.goal = Goal::Merged;
+    }
     asks.harness = harness.clone();
     let child_asks = ChildAsks::of(&asks);
     let mut repair_base = BaseFix::new(
@@ -102,10 +105,12 @@ pub(super) fn run(
     let mut target = PullRequest::new(&repository, &branch, base, github);
     let outcome = Delivery {
         security_review: false,
+        scope: crate::prompt::TicketScope::Standard,
         child_asks: &child_asks,
         issue: &repository,
         base,
         goal: asks.goal,
+        merge_label: None,
         base_fix: &mut repair_base,
         logs: &logs,
         started: Utc::now() - crate::run::STARTED_MARGIN,

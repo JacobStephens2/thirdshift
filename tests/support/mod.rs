@@ -52,7 +52,7 @@ pub mod scoring;
 pub mod session_trace;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -95,10 +95,11 @@ pub const OWNER: &str = "acme";
 pub const REPO: &str = "widgets";
 
 /// Every Factory skill, by the name a session finds it under.
-pub const FACTORY_SKILLS: [&str; 12] = [
+pub const FACTORY_SKILLS: [&str; 13] = [
     "thirdshift-triage",
     "thirdshift-to-questionnaire",
     "thirdshift-implement",
+    "thirdshift-verify-ui",
     "thirdshift-code-review",
     "thirdshift-pr",
     "thirdshift-tdd",
@@ -1368,6 +1369,24 @@ test -f {root}/{COPY_REPLACED}
         });
     }
 
+    /// Commit `branch` so `.thirdshift-review-input.md` is a symlink to `target`.
+    pub fn commit_review_input_symlink(&self, branch: &str, target: &Path) {
+        self.push_from_seed(branch, |seed| {
+            git(seed, &["checkout", "-q", branch]);
+            symlink(target, seed.join(".thirdshift-review-input.md")).unwrap();
+            git(seed, &["add", ".thirdshift-review-input.md"]);
+            git(
+                seed,
+                &[
+                    "commit",
+                    "-q",
+                    "-m",
+                    "Point the review input at another file",
+                ],
+            );
+        });
+    }
+
     /// Clone origin into a scratch `seed`, let `commit` make commits on
     /// `branch` there, push `branch` and delete the clone.
     fn push_from_seed(&self, branch: &str, commit: impl FnOnce(&Path)) {
@@ -1376,6 +1395,32 @@ test -f {root}/{COPY_REPLACED}
         commit(&seed);
         git(&seed, &["push", "-q", "origin", branch]);
         fs::remove_dir_all(&seed).unwrap();
+    }
+
+    /// Report green CI when this branch is checked after bringing in Base.
+    pub fn checks_pass_after_merging_base(&self, branches: &[&str], base: &str) {
+        let merges = branches
+            .iter()
+            .map(|branch| {
+                format!(r#""Merge remote-tracking branch 'origin/{base}' into {branch}""#)
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+        let mut state = self.gh_state();
+        state["on_ci_read"] = json!({
+            "times": 20,
+            "seen": [],
+            "script": format!(
+                r#"
+case "$(git show -s --format=%s "$FAKE_CI_SHA")" in
+  {merges})
+    gh fake checks "$FAKE_CI_SHA" '[{{"name":"test","conclusion":"success"}}]'
+    ;;
+esac
+"#
+            ),
+        });
+        self.write_gh_state(&state);
     }
 
     /// Add a PR from `head` into `base` in `state` (`OPEN`, `CLOSED` or

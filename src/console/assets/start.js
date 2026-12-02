@@ -5,18 +5,46 @@ export function initStarts(refresh) {
   let sending = false;
   const buttons = () => document.querySelectorAll('[data-start-enable]');
 
+  function updateRepositories(current, replacement) {
+    const matches = (option, repository, machine) => option.value === repository && option.dataset.machine === machine;
+    for (const choices of replacement.querySelectorAll('[data-start-form] select[name="repository"]')) {
+      const select = current.querySelector(`#${choices.id}`);
+      if (select.innerHTML === choices.innerHTML) continue;
+      const selected = select.selectedOptions[0];
+      const options = [...choices.options];
+      const index = options.findIndex(option => matches(option, selected?.value, selected?.dataset.machine));
+      select.replaceChildren(...options);
+      if (index >= 0) select.selectedIndex = index;
+      if (pending && select.form.dataset.startForm === (pending.request.command ?? '')
+          && !options.some(option => matches(option, pending.request.repository, pending.machine))) {
+        pending = undefined;
+        dialog.close();
+      }
+    }
+  }
+
   function update(next) {
-    const current = document.getElementById('inbox-start');
-    const replacement = next?.getElementById('inbox-start');
+    const current = document.querySelector('[data-live-start]');
+    const replacement = next?.querySelector('[data-live-start]');
     // A scope change can introduce or remove the confirmation controls.
     // Otherwise keep the person's form edits and the submission result.
     const permission = node => {
       const controls = node?.querySelector('[data-start-area]');
-      return controls ? `${controls.dataset.startRun}:${controls.dataset.startRelease}` : '';
+      return controls ? `${controls.dataset.startRun}:${controls.dataset.startRelease}:${controls.dataset.startInbox}` : '';
     };
-    if (current && replacement && !sending && permission(current) !== permission(replacement)) {
-      current.replaceChildren(...replacement.childNodes);
-      pending = undefined;
+    if (current && replacement && !sending) {
+      if (permission(current) !== permission(replacement)) {
+        current.replaceChildren(...replacement.childNodes);
+        pending = undefined;
+      } else {
+        updateRepositories(current, replacement);
+      }
+    }
+    if (next) {
+      const currentLink = document.querySelector('[data-start-link]');
+      const nextLink = next.querySelector('[data-start-link]');
+      if (currentLink && !nextLink) currentLink.remove();
+      if (!currentLink && nextLink) document.querySelector('nav[aria-label="Pages"] a[href="/account"]').before(nextLink);
     }
     area = document.querySelector('[data-start-area]');
     dialog = document.getElementById('start-confirm');
@@ -26,14 +54,16 @@ export function initStarts(refresh) {
   }
   update();
 
-  function review(request, harness, machine = '', machineName = machine) {
+  function review(request, harness, machine = '', machineName = machine, body = JSON.stringify(request)) {
     if (sending) return;
     update();
     if (!dialog) return;
-    pending = { request, machine };
+    pending = { request, body, machine };
     const releaseMode = request.command === 'release' && !request.version ? (request.bump ? ` --${request.bump}` : ' automatic minor or patch Pass') : '';
     dialog.querySelector('[data-start-description]').textContent = `${request.command ?? 'ticket'}${request.version ? ` ${request.version}` : releaseMode} on ${request.repository}${request.issue ? ` issue ${request.issue}` : ''}${request.pull_request ? ` pull request ${request.pull_request}` : ''}, ${harness ? `with Harness ${harness}` : 'using User config and CLI defaults'}${machineName ? ` on machine ${machineName}` : ''}.`;
-    dialog.querySelector('[data-start-summary]').textContent = JSON.stringify(request, null, 2);
+    // A server-supplied threshold may exceed JavaScript's exact integer range.
+    const largeThreshold = Number.isInteger(request.behind) && !Number.isSafeInteger(request.behind);
+    dialog.querySelector('[data-start-summary]').textContent = largeThreshold ? body : JSON.stringify(request, null, 2);
     dialog.showModal();
   }
   document.addEventListener('submit', event => {
@@ -65,8 +95,11 @@ export function initStarts(refresh) {
   // Delegation includes rows introduced or replaced by the Inbox's live morph.
   document.addEventListener('click', event => {
     const button = event.target.closest('[data-start-request]');
-    if (button) review(JSON.parse(button.dataset.startRequest), button.dataset.startHarness,
-      button.dataset.startMachine ?? area?.dataset.machine, button.dataset.startMachineName);
+    if (button) {
+      const body = button.dataset.startRequest;
+      review(JSON.parse(body), button.dataset.startHarness,
+        button.dataset.startMachine ?? area?.dataset.machine, button.dataset.startMachineName, body);
+    }
     if (event.target.closest('[data-start-cancel]')) dialog.close();
   });
   document.addEventListener('close', event => {
@@ -75,7 +108,7 @@ export function initStarts(refresh) {
   document.addEventListener('click', async event => {
     if (!event.target.closest('[data-start-accept]')) return;
     if (!pending || sending) return;
-    const { request, machine } = pending;
+    const { body, machine } = pending;
     sending = true;
     for (const button of buttons()) button.disabled = true;
     accept.disabled = true;
@@ -84,12 +117,12 @@ export function initStarts(refresh) {
     try {
       const response = await fetch(machine ? `/fleet/runs?machine=${encodeURIComponent(machine)}` : '/api/v1/runs', {
         method: 'POST', headers: { 'content-type': 'application/json', 'x-csrf-token': area.dataset.csrf },
-        body: JSON.stringify(request)
+        body
       });
       const value = await response.json();
       if (!response.ok) throw new Error(value.error ?? `Start failed (${response.status}).`);
       result.replaceChildren(document.createTextNode(value.name ? `Started Command ${value.name}.` : `Pass skipped: ${value.reason}`));
-      if (value.name) {
+      if (value.name && area.dataset.startInbox !== 'false') {
         const link = document.createElement('a');
         link.href = `/?command=${encodeURIComponent(value.name)}${machine ? `&machine=${encodeURIComponent(machine)}` : ''}`;
         link.textContent = 'Open Inbox';

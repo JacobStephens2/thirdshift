@@ -49,7 +49,7 @@ document.addEventListener("toggle", event => {
 document.addEventListener("focusin", event => {
   const row = event.target.closest(".command");
   if (row) select(row, { scroll: false });
-  else if (event.target.matches('#inbox > .group > summary')) select(event.target, { scroll: false });
+  else if (event.target.matches('#inbox > .group > summary, .review-group > details > summary')) select(event.target, { scroll: false });
 });
 document.addEventListener("click", event => {
   if (!event.target.closest('a, button, input, select, textarea')) {
@@ -64,6 +64,16 @@ function growth() {
   return new Map([...document.querySelectorAll(".command")].map(row => [row.id, logLengths(row)]));
 }
 
+function refreshedTarget(id, wasSummary, reviewGroupId) {
+  const node = id ? document.getElementById(id) : null;
+  const reviewGroup = reviewGroupId ? document.getElementById(reviewGroupId) : null;
+  if (node && !node.matches('.review-group') && (!reviewGroup || reviewGroup.contains(node))) {
+    return wasSummary ? node.querySelector(':scope > summary') : node;
+  }
+  const group = reviewGroup ?? node;
+  return group?.matches('.review-group') ? group.querySelector(':scope > details > summary') : group;
+}
+
 function morph(html) {
   const next = new DOMParser().parseFromString(html, "text/html");
   const current = document.getElementById("inbox");
@@ -72,10 +82,14 @@ function morph(html) {
   const active = document.activeElement;
   const focused = active?.id || active?.closest("details")?.id;
   const wasSummary = active?.matches("summary");
+  const focusedReview = active?.closest('.review-group')?.id;
   const position = [scrollX, scrollY];
   const selection = selected?.id || selected?.closest('details')?.id;
   const selectedSummary = selected?.matches('summary');
+  const selectedReview = selected?.closest('.review-group')?.id;
   const previousGrowth = growth();
+  const filters = new Map([...current.querySelectorAll('[data-inbox-filter] select')]
+    .map(input => [input.name, input.value]));
   Idiomorph.morph(current, replacement, {
     callbacks: {
       beforeNodeMorphed(node) {
@@ -87,13 +101,17 @@ function morph(html) {
       }
     }
   });
+  hideOptimisticallyDismissedRows();
+  // A live refresh must keep choices the person has not submitted yet.
+  for (const input of current.querySelectorAll('[data-inbox-filter] select')) {
+    const value = filters.get(input.name);
+    if ([...input.options].some(option => option.value === value)) input.value = value;
+  }
   updateStarts(next);
-  const focusedNode = document.getElementById(focused);
-  (wasSummary ? focusedNode?.querySelector("summary") : focusedNode)?.focus({ preventScroll: true });
+  refreshedTarget(focused, wasSummary, focusedReview)?.focus({ preventScroll: true });
   // Focus cannot enter a folded section. Keep the logical row selected so
   // it remains selected, and regains focus, when that section is reopened.
-  const selectedNode = document.getElementById(selection);
-  select(selectedSummary ? selectedNode?.querySelector('summary') : selectedNode, { scroll: false });
+  select(refreshedTarget(selection, selectedSummary, selectedReview), { scroll: false });
   window.scrollTo(...position);
   document.title = next.title;
   document.querySelector('link[rel="icon"]').href = next.querySelector('link[rel="icon"]').getAttribute("href");
@@ -143,6 +161,8 @@ function morphTimePage(html) {
   loadLook();
 }
 
+let refreshRequests = 0;
+let inboxResponseFloor = 0;
 async function refresh() {
   if (observesCommands) {
     if (timePage?.matches('[data-span-page]')) {
@@ -157,12 +177,15 @@ async function refresh() {
       activity();
       loadLook();
     } else {
+      const request = ++refreshRequests;
       const url = stages?.url() ?? location.href;
       const response = await fetch(url, { cache: "no-store" });
       if (!response.ok) throw new Error("Inbox unavailable");
       const html = await response.text();
       if (timePage) morphTimePage(html);
       else {
+        if (request <= inboxResponseFloor) return;
+        inboxResponseFloor = request;
         morph(html);
         // A folder opened while this answer was on its way outranks it.
         if (url !== location.href) showFolder(urlFolder()?.dataset.group);
@@ -178,6 +201,15 @@ function startUpdates() {
 const observesCommands = document.getElementById('inbox') || timePage;
 if (observesCommands) startUpdates();
 const updateStarts = initStarts(() => observesCommands ? refresh() : Promise.resolve());
+const startPage = document.querySelector('[data-watch-start]');
+if (startPage) {
+  // Fleet scopes can change without a local notice. Refresh Start work without reading Fleet Inbox records.
+  watchCommands(async () => {
+    const response = await fetch(location.href, { cache: 'no-store' });
+    if (response.redirected || (!response.ok && response.status !== 403)) throw new Error('Start work unavailable');
+    updateStarts(new DOMParser().parseFromString(await response.text(), 'text/html'));
+  }, { fleet: false, interval: Number(startPage.dataset.watchStart) });
+}
 
 function stopPeekUpdates() {
   if (observesCommands) return;
@@ -207,13 +239,60 @@ function showDismissal() {
   }
 }
 
+function snapshotRow(row) {
+  return {
+    row,
+    parent: row.parentElement,
+    nextSibling: row.nextSibling,
+    nextId: row.nextElementSibling?.id || null,
+    groupId: row.closest('details')?.id || null,
+    hadSelection: false
+  };
+}
+
+// A refresh landing while a Dismiss is in flight must not bring its row back.
+// Keep the server-rendered row it inserts, so a later restore shows that row.
+function hideOptimisticallyDismissedRows() {
+  for (const form of document.querySelectorAll('#inbox form[data-dismiss]')) {
+    const state = dismissals.get(dismissalKey(form));
+    if (!state?.optimistic || !state.pending || state.action !== form.action) continue;
+    const fresh = form.closest('.command');
+    if (!fresh || fresh.closest('.review-members')) continue;
+    const hadSelection = state.optimistic.hadSelection;
+    state.optimistic = snapshotRow(fresh);
+    state.optimistic.hadSelection = hadSelection;
+    fresh.remove();
+  }
+}
+
+function restoreOptimisticallyDismissedRow(command) {
+  const state = dismissals.get(command);
+  const entry = state?.optimistic;
+  if (!entry) return;
+  const { row, parent, nextSibling, nextId, groupId } = entry;
+  if (!row.isConnected && !document.getElementById(row.id)) {
+    const target = parent?.isConnected ? parent
+      : document.getElementById(groupId)?.querySelector(':scope > ul.commands, :scope > .commands');
+    if (!target) return;
+    const sibling = nextSibling?.parentElement === target ? nextSibling
+      : nextId ? [...target.children].find(child => child.id === nextId) : null;
+    if (sibling) target.insertBefore(row, sibling);
+    else target.append(row);
+  }
+  const restored = refreshedTarget(row.id, false, null);
+  if (entry.hadSelection && restored) {
+    select(restored);
+    restored.focus({ preventScroll: true });
+  }
+}
+
 function removeDismissalNotice(command) {
   for (const form of document.querySelectorAll('#dismissal-notices form')) {
     if (dismissalKey(form) === command) form.parentElement.remove();
   }
 }
 
-function dismissalNotice(form, subject) {
+function dismissalNotice(form, subject, owner) {
   const command = dismissalKey(form);
   removeDismissalNotice(command);
   const notices = document.querySelector('#dismissal-notices');
@@ -227,11 +306,13 @@ function dismissalNotice(form, subject) {
   if (form.elements.machine) undo.append(form.elements.machine.cloneNode(true));
   const button = document.createElement('button');
   button.textContent = 'Undo';
+  if (owner) button.setAttribute('aria-label', `Undo dismissal on ${owner}`);
   const status = document.createElement('span');
   status.setAttribute('role', 'status');
   undo.append(button, status);
   notices.append(notice);
-  notice.append(`Dismissed ${subject} · `, undo);
+  notice.append(`Dismissed ${subject}${owner ? ` · ${owner}` : ''} · `, undo);
+  showDismissal();
   // Keep Undo reachable while someone is using it, saving it, or retrying it.
   function expire() {
     if (!notice.isConnected) return;
@@ -402,7 +483,7 @@ async function loadPeek(url) {
 }
 
 function items() {
-  return [...document.querySelectorAll('main .group > summary, main .command, main .log-row')]
+  return [...document.querySelectorAll('main .group > summary, .review-group > details > summary, main .command, main .log-row')]
     .filter(element => {
       for (let parent = element.parentElement; parent; parent = parent.parentElement) {
         if (parent.hidden || (parent.tagName === 'DETAILS' && !parent.open && element !== parent.firstElementChild)) return false;
@@ -414,7 +495,7 @@ function items() {
 
 const sectionLetters = { overview: 'u', 'needs you': 'n', 'ready for review': 'r', landing: 'l', working: 'w', done: 'd', resolved: 'v' };
 const targets = new Map();
-for (const link of document.querySelectorAll('nav[aria-label="Pages"] a')) {
+for (const link of document.querySelectorAll('nav[aria-label="Pages"] a[data-jump]')) {
   targets.set(link.dataset.jump, { label: link.textContent.replace(/^\d+ /, ''), go: () => link.click() });
 }
 for (const link of document.querySelectorAll('#inbox .folders a[data-group]')) {
@@ -452,13 +533,14 @@ function inboxContext(row) {
 }
 
 document.addEventListener('click', async event => {
-  const copy = event.target.closest('[data-copy-context]');
+  const copy = event.target.closest('[data-copy-context], [data-copy-group-command]');
   if (!copy) return;
-  const row = copy.closest('.command');
-  const text = inboxContext(row);
+  const groupCommand = copy.dataset.copyGroupCommand;
+  const owner = copy.closest(groupCommand ? '.group' : '.command');
+  const text = groupCommand ?? inboxContext(owner);
   try {
     await navigator.clipboard.writeText(text);
-    document.getElementById(row.id)?.querySelector('[data-copy-status]')?.replaceChildren('Copied.');
+    document.getElementById(owner.id)?.querySelector('[data-copy-status]')?.replaceChildren('Copied.');
   } catch {
     // Keep a selectable snapshot outside the live Inbox so updates cannot erase it.
     const dialog = document.getElementById('copy-context');
@@ -506,13 +588,24 @@ document.addEventListener('submit', async event => {
   const undo = new URL(form.action).pathname === '/dismiss/undo';
   const row = form.closest('.one-line .command');
   const subject = row?.querySelector(':scope > .row-head > .subject').textContent;
-  const visible = row ? items().filter(item => item.matches('.command')) : [];
-  const next = visible[(visible.indexOf(row) + 1) % visible.length];
+  const member = row?.closest('.review-members');
   const state = {
     action: form.action, pending: true,
     message: undo ? 'Taking back dismissal…' : 'Dismissing…'
   };
   dismissals.set(command, state);
+  if (row && !member && !undo) {
+    state.optimistic = snapshotRow(row);
+    if (selected === row) {
+      const visible = items().filter(item => item.matches('.command'));
+      const next = visible[(visible.indexOf(row) + 1) % visible.length];
+      state.optimistic.hadSelection = true;
+      const nextRow = next !== row ? document.getElementById(next?.id) : null;
+      select(nextRow);
+      nextRow?.focus({ preventScroll: true });
+    }
+    row.remove();
+  }
   showDismissal();
   let saved = false;
   try {
@@ -521,14 +614,11 @@ document.addEventListener('submit', async event => {
     });
     if (!response.ok) throw new Error(await response.text());
     saved = true;
-    if (row && !undo) {
-      dismissalNotice(form, subject);
-      if (selected === row) {
-        const nextRow = next !== row ? document.getElementById(next?.id) : null;
-        select(nextRow);
-        nextRow?.focus({ preventScroll: true });
-      }
-    }
+    // A GET already in flight may have read the Inbox before the save.
+    inboxResponseFloor = refreshRequests;
+    // The owning Inbox can now show a newly uncovered Needs you kind.
+    delete state.optimistic;
+    if (row && !undo) dismissalNotice(form, subject, member ? row.dataset.machine : null);
     if (undo) removeDismissalNotice(command);
     pendingPeek?.abort();
     pendingPeek = null;
@@ -540,6 +630,10 @@ document.addEventListener('submit', async event => {
       : `Could not save the dismissal: ${error.message}`;
   } finally {
     state.pending = false;
+    if (!saved) {
+      restoreOptimisticallyDismissedRow(command);
+      delete state.optimistic;
+    }
     showDismissal();
   }
 });
@@ -557,7 +651,7 @@ document.addEventListener('click', event => {
     // One-line rows, in the Inbox, History and Security, open their Details.
     if (row.closest('.one-line')) showPeek(row);
   }
-  else if (event.target.closest('main .group > summary')) {
+  else if (!event.target.closest('button') && event.target.closest('main .group > summary')) {
     const summary = event.target.closest('summary');
     if (summary.parentElement.open || !selected?.matches('.command') || !summary.parentElement.contains(selected)) select(summary);
   }

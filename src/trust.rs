@@ -55,6 +55,63 @@ impl fmt::Display for IssueText {
     }
 }
 
+/// Why a linked closing issue must not be handed to a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UntrustedClosingIssue {
+    Author,
+    Edited(IssueText),
+}
+
+impl fmt::Display for UntrustedClosingIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Author => f.write_str("author is not a Trusted account"),
+            Self::Edited(text) => {
+                write!(
+                    f,
+                    "{text} edited by an account that is not a Trusted account"
+                )
+            }
+        }
+    }
+}
+
+/// An issue that cannot be used as a linked closing issue.
+#[derive(Debug)]
+pub struct UnusableClosingIssue {
+    issue: IssueUrl,
+    why: UntrustedClosingIssue,
+}
+
+impl UnusableClosingIssue {
+    pub(crate) fn new(issue: &IssueUrl, why: UntrustedClosingIssue) -> Self {
+        Self {
+            issue: issue.clone(),
+            why,
+        }
+    }
+}
+
+impl fmt::Display for UnusableClosingIssue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}/{}#{} {}; starting no further session",
+            self.issue.owner, self.issue.repo, self.issue.number, self.why
+        )
+    }
+}
+
+impl std::error::Error for UnusableClosingIssue {}
+
+/// An issue's author: their `authorAssociation` with its repository, and
+/// their login if GitHub still knows the account.
+#[derive(Clone, Debug)]
+pub struct Author {
+    pub association: String,
+    pub login: Option<String>,
+}
+
 /// A `ready-for-agent` labelling or an edit of an issue: the account that
 /// made it, if GitHub still knows it, and when.
 #[derive(Clone, Debug)]
@@ -65,8 +122,8 @@ pub struct Action {
 
 /// What the rule reads of GitHub about an issue.
 pub trait Reads {
-    /// The `authorAssociation` of `issue`'s author with its repository.
-    fn author_association(&self, issue: &IssueUrl) -> Result<String>;
+    /// `issue`'s author.
+    fn author(&self, issue: &IssueUrl) -> Result<Author>;
     /// Every `ready-for-agent` labelling of `issue`, oldest first.
     fn ready_labellings(&self, issue: &IssueUrl) -> Result<Vec<Action>>;
     /// Every edit of `issue`'s `text`, each read only when
@@ -77,8 +134,9 @@ pub trait Reads {
         issue: &IssueUrl,
         text: IssueText,
     ) -> Result<impl Iterator<Item = Result<Action>>>;
-    /// Whether `login` is a collaborator on `issue`'s repository or a member
-    /// of the organization that owns it.
+    /// Whether `login` is a collaborator on `issue`'s repository, a member
+    /// of the organization that owns it, or the account thirdshift's own
+    /// credentials act as.
     fn is_member(&self, issue: &IssueUrl, login: &str) -> Result<bool>;
 }
 
@@ -103,6 +161,12 @@ pub fn issue_trust(reads: &impl Reads, issue: &IssueUrl) -> Result<Option<Untrus
         .map(UntrustedIssue::Edited))
 }
 
+/// Whether `issue`'s author is a Trusted account: by association, else, as
+/// for an actor, by membership or as the account thirdshift acts as.
+pub fn trusted_author(reads: &impl Reads, issue: &IssueUrl) -> Result<bool> {
+    Check::new(reads).trusted_author(issue)
+}
+
 /// Check a Ticket before its Run starts: its author, and every edit to
 /// its body or title made since the later of the Ticket's and its
 /// `spec`'s last ready-for-agent labellings by a Trusted account, or
@@ -123,6 +187,23 @@ pub fn ticket_trust(
     Ok(check
         .untrusted_edit(ticket, since)?
         .map(UntrustedIssue::Edited))
+}
+
+/// Check a linked closing issue: its author must be a Trusted account, and
+/// no account that is not one may have edited its title or body. The author
+/// is read first; edits are read only after that passes, body before title.
+/// `None` means the issue may be used.
+pub fn closing_issue_trust(
+    reads: &impl Reads,
+    issue: &IssueUrl,
+) -> Result<Option<UntrustedClosingIssue>> {
+    let mut check = Check::new(reads);
+    if !check.trusted_author(issue)? {
+        return Ok(Some(UntrustedClosingIssue::Author));
+    }
+    Ok(check
+        .untrusted_edit(issue, None)?
+        .map(UntrustedClosingIssue::Edited))
 }
 
 /// The first edit to `issue`'s body or title made after `since`, or ever
@@ -172,8 +253,17 @@ impl<'a, R: Reads> Check<'a, R> {
         }
     }
 
-    fn trusted_author(&self, issue: &IssueUrl) -> Result<bool> {
-        Ok(trusted_association(&self.reads.author_association(issue)?))
+    /// An author with no trusted association, such as a GitHub App's bot,
+    /// is still trusted by membership, as an actor is.
+    fn trusted_author(&mut self, issue: &IssueUrl) -> Result<bool> {
+        let author = self.reads.author(issue)?;
+        if trusted_association(&author.association) {
+            return Ok(true);
+        }
+        match author.login {
+            Some(login) => self.trusted_actor(issue, &login),
+            None => Ok(false),
+        }
     }
 
     fn untrusted_edit(
@@ -271,6 +361,7 @@ mod tests {
     #[derive(Default)]
     struct Issue {
         association: Option<&'static str>,
+        author: Option<&'static str>,
         labellings: Vec<Action>,
         body_edits: Vec<Action>,
         title_edits: Vec<Action>,
@@ -302,8 +393,12 @@ mod tests {
     }
 
     impl Reads for InMemory {
-        fn author_association(&self, issue: &IssueUrl) -> Result<String> {
-            Ok(self.issue(issue).association.unwrap_or("OWNER").to_string())
+        fn author(&self, issue: &IssueUrl) -> Result<Author> {
+            let issue = self.issue(issue);
+            Ok(Author {
+                association: issue.association.unwrap_or("OWNER").to_string(),
+                login: issue.author.map(str::to_string),
+            })
         }
 
         fn ready_labellings(&self, issue: &IssueUrl) -> Result<Vec<Action>> {
@@ -348,6 +443,27 @@ mod tests {
 
     fn ticket_trust_of(reads: &InMemory) -> Option<UntrustedIssue> {
         ticket_trust(reads, &url(ISSUE), &url(SPEC)).unwrap()
+    }
+
+    /// A GitHub App's bot has no trusted association on the issues it
+    /// opens, but the rule trusts it as it would trust it as an actor.
+    #[test]
+    fn an_author_with_no_trusted_association_is_trusted_by_membership() {
+        let reads = InMemory::with(Issue {
+            association: Some("NONE"),
+            author: Some("member"),
+            ..ready()
+        });
+        assert_eq!(issue_trust_of(&reads), None);
+
+        let reads = InMemory::with(Issue {
+            association: Some("NONE"),
+            author: Some("outsider"),
+            ..ready()
+        });
+        assert_eq!(issue_trust_of(&reads), Some(UntrustedIssue::Author));
+        assert_eq!(*reads.looked_up.borrow(), ["outsider"]);
+        assert!(reads.edits_read.borrow().is_empty());
     }
 
     #[test]
@@ -631,6 +747,89 @@ mod tests {
         assert_eq!(
             untrusted_edit(&reads, &url(ISSUE), Some(at(1))).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn a_linked_closing_issue_needs_a_trusted_author_before_its_edits_are_read() {
+        for association in ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR"] {
+            let reads = InMemory::with(Issue {
+                association: Some(association),
+                body_edits: vec![by("outsider", 2)],
+                ..Issue::default()
+            });
+
+            assert_eq!(
+                closing_issue_trust(&reads, &url(ISSUE)).unwrap(),
+                Some(UntrustedClosingIssue::Author)
+            );
+            assert!(reads.edits_read.borrow().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_linked_closing_issue_refuses_any_untrusted_title_or_body_edit() {
+        let body = InMemory::with(Issue {
+            body_edits: vec![by("acme", 1), by("outsider", 2)],
+            ..Issue::default()
+        });
+        assert_eq!(
+            closing_issue_trust(&body, &url(ISSUE)).unwrap(),
+            Some(UntrustedClosingIssue::Edited(IssueText::Body))
+        );
+
+        let title = InMemory::with(Issue {
+            title_edits: vec![unknown(1)],
+            ..Issue::default()
+        });
+        assert_eq!(
+            closing_issue_trust(&title, &url(ISSUE)).unwrap(),
+            Some(UntrustedClosingIssue::Edited(IssueText::Title))
+        );
+        assert_eq!(
+            UnusableClosingIssue::new(&url(ISSUE), UntrustedClosingIssue::Edited(IssueText::Body))
+                .to_string(),
+            "acme/widgets#7 body edited by an account that is not a Trusted account; starting no further session"
+        );
+    }
+
+    #[test]
+    fn a_trusted_authors_edits_by_trusted_accounts_may_be_used() {
+        let reads = InMemory::with(Issue {
+            association: Some("COLLABORATOR"),
+            body_edits: vec![by("reader", 1)],
+            title_edits: vec![by("acme", 2)],
+            ..Issue::default()
+        });
+
+        assert_eq!(closing_issue_trust(&reads, &url(ISSUE)).unwrap(), None);
+    }
+
+    #[test]
+    fn closing_issue_stop_names_distinct_issues_with_the_same_number() {
+        let urls = [
+            "https://github.com/acme/widgets/issues/7",
+            "https://github.com/acme/other/issues/7",
+        ];
+        let [first, second] = urls.map(|input| {
+            let issue = IssueUrl::parse(input).unwrap();
+            UnusableClosingIssue::new(&issue, UntrustedClosingIssue::Author).to_string()
+        });
+        assert!(first.starts_with("acme/widgets#7 "), "{first}");
+        assert!(second.starts_with("acme/other#7 "), "{second}");
+    }
+
+    #[test]
+    fn a_failed_membership_read_does_not_make_a_closing_issue_usable() {
+        let reads = InMemory::with(Issue {
+            body_edits: vec![by("broken", 1)],
+            ..Issue::default()
+        });
+
+        let error = closing_issue_trust(&reads, &url(ISSUE)).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("could not check Trusted account membership"),
+            "{error:#}"
         );
     }
 }

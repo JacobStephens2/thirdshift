@@ -75,15 +75,8 @@ pub(super) struct Target {
     pub admin: bool,
 }
 
-pub(super) fn targets(config: &UserConfig, viewer: &Viewer, scope: Scope) -> Vec<Target> {
-    choices(config, viewer, &[scope])
-}
-
 pub(super) fn controls(config: &UserConfig, viewer: &Viewer) -> Vec<Target> {
-    choices(config, viewer, &[Scope::Run, Scope::Admin])
-}
-
-fn choices(config: &UserConfig, viewer: &Viewer, required: &[Scope]) -> Vec<Target> {
+    let required = [Scope::Run, Scope::Admin];
     let mut targets = Vec::new();
     if required.iter().any(|scope| viewer.scopes.contains(scope)) {
         targets.push(Target {

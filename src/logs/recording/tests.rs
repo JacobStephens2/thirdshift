@@ -570,6 +570,7 @@ fn a_command_record_write_failure_warns_once_and_keeps_the_outcome() {
     memory.0.lock().unwrap().record_write_fails = false;
     let ended = crate::run::Ended {
         outcome: Ok(crate::run::Reached {
+            merge_label: None,
             resolution: crate::run::Resolution::PullRequest {
                 url: "https://github.com/acme/widgets/pull/1".into(),
                 goal: crate::run::Goal::ReadyForReview,
@@ -666,6 +667,7 @@ fn completion_metrics_place_each_stage_against_repository_history() {
     memory.0.lock().unwrap().now = Some(time("2026-10-03T12:10:00-04:00"));
     let ended = crate::run::Ended {
         outcome: Ok(crate::run::Reached {
+            merge_label: None,
             resolution: crate::run::Resolution::PullRequest {
                 url: "https://github.com/acme/widgets/pull/1".into(),
                 goal: crate::run::Goal::ReadyForReview,
@@ -953,6 +955,7 @@ fn session_commands_save_their_run_metrics_at_completion() {
         memory.0.lock().unwrap().now = Some(time("2026-10-03T12:08:00-04:00"));
         let ended = crate::run::Ended {
             outcome: Ok(crate::run::Reached {
+                merge_label: None,
                 resolution: crate::run::Resolution::PullRequest {
                     url: "https://github.com/acme/widgets/pull/1".into(),
                     goal: crate::run::Goal::ReadyForReview,
@@ -2121,4 +2124,93 @@ fn older_command_records_without_release_url_read_and_omit_when_absent() {
     assert_eq!(parsed.release_url, None);
     let serialized = serde_json::to_value(&parsed).unwrap();
     assert!(serialized.get("release_url").is_none(), "{serialized}");
+}
+
+#[test]
+fn listing_disagreement_logs_once_per_repo_label_and_keeps_idle_pass_skip_history() {
+    let memory = Scripted::default();
+    let repo = issue().repo();
+    let mut record = Record::new(memory.clone());
+    record.begin(Begin::PickupRun);
+    record.configured(&config(true));
+
+    let msg_ready =
+        "GitHub ready-for-agent listing disagreement: REST omitted #2814 (found via GraphQL)";
+    record.listing_disagreement(&repo, crate::labels::READY_FOR_AGENT, msg_ready);
+    // Repeated lookup for the same (repo, label) in the same Pass is deduplicated.
+    record.listing_disagreement(&repo, crate::labels::READY_FOR_AGENT, msg_ready);
+    // Distinct label in the same Pass still logs.
+    let msg_triage =
+        "GitHub needs-triage listing disagreement: REST omitted #9 (found via GraphQL)";
+    record.listing_disagreement(&repo, crate::labels::NEEDS_TRIAGE, msg_triage);
+    record.skipped(Pass::Pickup, &repo, "no Ready issue on acme/widgets");
+
+    // Held quiet skip leaves terminal empty, while activity.log receives one line per unique disagreement.
+    assert!(memory.terminal().is_empty(), "{:?}", memory.terminal());
+    let activity = memory.file(ACTIVITY);
+    assert_eq!(activity.matches(msg_ready).count(), 1, "{activity}");
+    assert_eq!(activity.matches(msg_triage).count(), 1, "{activity}");
+    assert!(
+        activity.contains("Pickup run skipped: no Ready issue on acme/widgets"),
+        "{activity}"
+    );
+    assert_eq!(
+        activity::last_of(&activity, Kind::Pass(Pass::Pickup)).map(|(_, line)| line),
+        Some("Pickup run skipped: no Ready issue on acme/widgets")
+    );
+
+    // Across subsequent idle Passes, unchanged disagreements deduplicate in
+    // activity.log (ADR-0011) while still printing once per Pass when non-quiet,
+    // and changed disagreements are appended.
+    let mut second_pass = Record::new(memory.clone());
+    second_pass.begin(Begin::PickupRun);
+    second_pass.configured(&config(false));
+    second_pass.listing_disagreement(&repo, crate::labels::READY_FOR_AGENT, msg_ready);
+    second_pass.skipped(Pass::Pickup, &repo, "no Ready issue on acme/widgets");
+    let msg_changed = "GitHub ready-for-agent listing disagreement: REST omitted #2814 and #2815 (found via GraphQL)";
+    let mut third_pass = Record::new(memory.clone());
+    third_pass.begin(Begin::PickupRun);
+    third_pass.configured(&config(false));
+    third_pass.listing_disagreement(&repo, crate::labels::READY_FOR_AGENT, msg_changed);
+    third_pass.skipped(Pass::Pickup, &repo, "no Ready issue on acme/widgets");
+
+    let activity = memory.file(ACTIVITY);
+    assert_eq!(activity.matches(msg_ready).count(), 1, "{activity}");
+    assert_eq!(activity.matches(msg_changed).count(), 1, "{activity}");
+    assert_eq!(
+        activity
+            .matches("Pickup run skipped: no Ready issue on acme/widgets")
+            .count(),
+        1,
+        "{activity}"
+    );
+}
+
+#[test]
+fn conflicted_architect_idea_logs_once_per_change_per_idea() {
+    let memory = Scripted::default();
+    let repo = issue().repo();
+    let line = "Architect idea #5 \"Issue 5\" is labelled needs-triage and ready-for-human, \
+                so it is not waiting for triage: https://github.com/acme/widgets/issues/5";
+
+    for _ in 0..2 {
+        let mut record = Record::new(memory.clone());
+        record.begin(Begin::ArchitectRun);
+        record.configured(&config(false));
+        record.conflicted_architect_idea(&repo, 5, line);
+    }
+    let changed = "Architect idea #5 \"Issue 5\" is labelled needs-triage and wontfix, \
+                   so it is not waiting for triage: https://github.com/acme/widgets/issues/5";
+    let other = "Architect idea #6 \"Issue 6\" is labelled needs-triage and ready-for-human, \
+                 so it is not waiting for triage: https://github.com/acme/widgets/issues/6";
+    let mut record = Record::new(memory.clone());
+    record.begin(Begin::ArchitectRun);
+    record.configured(&config(false));
+    record.conflicted_architect_idea(&repo, 5, changed);
+    record.conflicted_architect_idea(&repo, 6, other);
+
+    let activity = memory.file(ACTIVITY);
+    assert_eq!(activity.matches(line).count(), 1, "{activity}");
+    assert_eq!(activity.matches(changed).count(), 1, "{activity}");
+    assert_eq!(activity.matches(other).count(), 1, "{activity}");
 }

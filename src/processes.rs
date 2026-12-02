@@ -97,6 +97,8 @@ struct ProcessFile {
     /// Filled by `run` from the merge flag or `merge_always`. Parsing leaves
     /// this ready for review; `check` never merges.
     goal: Goal,
+    /// The merge choice inherited by a published issue, if already decided.
+    dispatched_goal: Option<Goal>,
     security_review: bool,
     security_flags: Flags,
     security_fix: bool,
@@ -437,6 +439,7 @@ struct Prepared {
     limits: Limits,
     /// `Merged` only when this run was asked to Self-merge.
     goal: Goal,
+    dispatched_goal: Option<Goal>,
     security_review: bool,
     security_flags: Flags,
     security_fix: bool,
@@ -452,6 +455,7 @@ struct Prepared {
 #[derive(Default)]
 struct CompletedRuns {
     resolutions: Vec<crate::run::Resolution>,
+    merge_labels: Vec<crate::merge_label::MergeLabel>,
     failed: bool,
     /// Direct branch Processes retain the same failure facts as dispatched Runs.
     failed_run: Option<crate::failed_run::FailedRun>,
@@ -463,12 +467,22 @@ struct CompletedRuns {
     security_findings: Option<Vec<crate::security::RecordedFinding>>,
 }
 
+impl CompletedRuns {
+    fn last_delivery(&self) -> Option<&crate::run::Resolution> {
+        self.resolutions
+            .iter()
+            .rev()
+            .find(|resolution| resolution.goal().is_some())
+    }
+}
+
 /// The Issue branch a run is delivering, beside the throwaway worktrees.
 struct IssueRun<'a> {
     checkout: &'a mut Option<Worktree>,
     issue: &'a IssueUrl,
     branch: &'a str,
     base: &'a str,
+    scope: prompt::TicketScope,
     on_origin: bool,
     selection: &'a Selection,
     logs: &'a session::Logs,
@@ -495,6 +509,7 @@ struct StepRun<'a> {
     security_flags: &'a Flags,
     security_fix: bool,
     goal: Goal,
+    dispatched_goal: Option<Goal>,
     limits: &'a Limits,
     completed: &'a Mutex<CompletedRuns>,
     killed_work: &'a Mutex<BTreeMap<usize, Vec<String>>>,
@@ -509,7 +524,47 @@ struct StepRun<'a> {
     selection: Option<&'a Selection>,
     /// The Base branch checked out in the Launch directory.
     base: &'a str,
+    scope: prompt::TicketScope,
     steps: &'a [ResolvedStep],
+}
+
+impl Prepared {
+    fn step_run<'a>(
+        &'a self,
+        process: &'a str,
+        step: &'a ResolvedStep,
+        continuation: Option<(String, String)>,
+        checkout: Option<&'a Worktree>,
+        selection: Option<&'a Selection>,
+        scope: prompt::TicketScope,
+    ) -> StepRun<'a> {
+        StepRun {
+            source: &self.source,
+            process,
+            plan_only: self.plan_only,
+            security_flags: &self.security_flags,
+            security_fix: self.security_fix,
+            goal: self.goal,
+            dispatched_goal: self.dispatched_goal,
+            limits: &self.limits,
+            completed: &self.completed,
+            killed_work: &self.killed_work,
+            issue_branch: names_issue_worktree(
+                step.worktree.as_deref(),
+                self.issue_worktree.as_deref(),
+            ),
+            choice: &step.choice,
+            issue: self.issue.as_ref(),
+            dispatched: self.dispatched.as_ref(),
+            started: self.started,
+            continuation,
+            checkout,
+            selection,
+            base: &self.base,
+            scope,
+            steps: &self.steps,
+        }
+    }
 }
 
 /// Results and start times of Steps that have already finished.
@@ -614,6 +669,7 @@ fn run(command: &ProcessRun) -> Result<String> {
         ));
     }
     file.goal = goal;
+    file.dispatched_goal = command.goal.or((goal == Goal::Merged).then_some(goal));
     file.plan_only = command.plan_only;
     file.security_review = Flags {
         security_review: command.security_review,
@@ -791,10 +847,16 @@ fn notify(
             .iter()
             .all(|resolution| resolution.goal() == Some(Goal::Merged));
     let not_reproduced = completed.unreproduced_bug.as_ref();
+    let delivered = completed.last_delivery();
+    let sign_off_hold = delivered
+        .and_then(crate::run::Resolution::sign_off_hold)
+        .filter(|_| outcome == "succeeded");
     let account_outcome = if outcome == "succeeded" && not_reproduced.is_some() {
         "bug not reproduced"
     } else if merged {
         Goal::Merged.outcome()
+    } else if sign_off_hold.is_some() {
+        Goal::ReadyForReview.outcome()
     } else {
         outcome
     };
@@ -817,22 +879,12 @@ fn notify(
         interrupted: outcome == "interrupted",
         pr_url: failed
             .and_then(|failed| failed.pr_url.as_deref())
-            .or_else(|| {
-                completed
-                    .resolutions
-                    .iter()
-                    .rev()
-                    .find_map(|resolution| match resolution {
-                        crate::run::Resolution::PullRequest { url, .. } => Some(url.as_str()),
-                        crate::run::Resolution::NotReproduced { .. }
-                        | crate::run::Resolution::ArchitectureReview { .. }
-                        | crate::run::Resolution::BaseCiUnchanged { .. } => None,
-                    })
-            }),
+            .or_else(|| delivered.map(crate::run::Resolution::url)),
         release_url: failed.and_then(|failed| failed.release_url.as_deref()),
         advice: &[],
         base_fix: None,
         log: failed.and_then(|failed| failed.log.as_deref()),
+        merge_labels: &completed.merge_labels,
         ticket_lines: failed.map_or(&[], |failed| failed.ticket_lines.as_slice()),
         triage: None,
         review: completed
@@ -845,6 +897,7 @@ fn notify(
                 dispatched: None,
             }),
         failed_reproduction: None,
+        sign_off_hold,
         pre_audit_failure: None,
         security_findings: completed.security_findings.as_deref(),
         security_findings_waiting: false,
@@ -1185,57 +1238,26 @@ fn run_parallel(
     issue_run: Option<&IssueRun<'_>>,
 ) -> Vec<(Duration, DateTime<Utc>, Result<String>)> {
     let (checkout, continuing) = held_issue_branch(issue_run);
-    let steps = &prepared.steps;
-    let base = prepared.base.as_str();
-    let goal = prepared.goal;
-    let limits = &prepared.limits;
-    let completed = &prepared.completed;
-    let killed_work = &prepared.killed_work;
     let selection = issue_run.map(|run| run.selection);
-    thread::scope(|scope| {
+    let scope = issue_run.map_or(prompt::TicketScope::Standard, |run| run.scope);
+    thread::scope(|thread_scope| {
         let mut handles = Vec::with_capacity(group.len());
         for (offset, step) in group.iter().enumerate() {
             let cwd = step_dir(prepared, step, checkout).to_path_buf();
-            let choice = step.choice.clone();
             let earlier = prior.results.to_vec();
             let began = prior.began.to_vec();
-            let process = process.to_string();
             let results = results.to_path_buf();
             let first = group_start + offset == 0;
-            let issue = prepared.issue.clone();
-            let dispatched = prepared.dispatched.as_ref();
-            let started_at = prepared.started;
             let continuation = step_continuation(prepared, step, continuing.as_ref());
-            let issue_branch =
-                names_issue_worktree(step.worktree.as_deref(), prepared.issue_worktree.as_deref());
-            handles.push(scope.spawn(move || {
+            handles.push(thread_scope.spawn(move || {
                 let started = Instant::now();
                 let began_at = Utc::now();
                 let prior = PriorSteps {
                     results: &earlier,
                     began: &began,
                 };
-                let run = StepRun {
-                    source: &prepared.source,
-                    process: &process,
-                    plan_only: prepared.plan_only,
-                    security_flags: &prepared.security_flags,
-                    security_fix: prepared.security_fix,
-                    goal,
-                    limits,
-                    completed,
-                    killed_work,
-                    issue_branch,
-                    choice: &choice,
-                    issue: issue.as_ref(),
-                    dispatched,
-                    started: started_at,
-                    continuation,
-                    checkout,
-                    selection,
-                    base,
-                    steps,
-                };
+                let run =
+                    prepared.step_run(process, step, continuation, checkout, selection, scope);
                 let outcome = run_step_in(&run, &cwd, step, &prior, &results, first);
                 (started.elapsed(), began_at, outcome)
             }));
@@ -1327,30 +1349,14 @@ fn run_step(
     issue_run: Option<&IssueRun<'_>>,
 ) -> Result<String> {
     let (checkout, continuing) = held_issue_branch(issue_run);
-    let run = StepRun {
-        source: &prepared.source,
+    let run = prepared.step_run(
         process,
-        plan_only: prepared.plan_only,
-        security_flags: &prepared.security_flags,
-        security_fix: prepared.security_fix,
-        goal: prepared.goal,
-        limits: &prepared.limits,
-        completed: &prepared.completed,
-        killed_work: &prepared.killed_work,
-        issue_branch: names_issue_worktree(
-            step.worktree.as_deref(),
-            prepared.issue_worktree.as_deref(),
-        ),
-        choice: &step.choice,
-        issue: prepared.issue.as_ref(),
-        dispatched: prepared.dispatched.as_ref(),
-        started: prepared.started,
-        continuation: step_continuation(prepared, step, continuing.as_ref()),
+        step,
+        step_continuation(prepared, step, continuing.as_ref()),
         checkout,
-        selection: issue_run.map(|run| run.selection),
-        base: &prepared.base,
-        steps: &prepared.steps,
-    };
+        issue_run.map(|run| run.selection),
+        issue_run.map_or(prompt::TicketScope::Standard, |run| run.scope),
+    );
     run_step_in(
         &run,
         step_dir(prepared, step, checkout),
@@ -1635,8 +1641,7 @@ fn run_published(
     if !viewed.is_open {
         bail!("the issue {} is closed", issue.url);
     }
-    let association = trust::Reads::author_association(&github, &issue)?;
-    if !trust::trusted_association(&association) {
+    if !trust::trusted_author(&github, &issue)? {
         bail!("#{}'s author is not a Trusted account", issue.number);
     }
     let started = prior
@@ -1660,11 +1665,11 @@ fn run_published(
     logs::dispatching(Work::Run(&issue), run.choice, &[]);
     let config = UserConfig::load()?;
     let flags = Flags {
-        goal: Some(if run.limits.forbid_self_merge {
-            Goal::ReadyForReview
+        goal: if run.limits.forbid_self_merge {
+            Some(Goal::ReadyForReview)
         } else {
-            run.goal
-        }),
+            run.dispatched_goal
+        },
         security_fix: Some(if run.security_fix {
             crate::security::FixAsk::Allow
         } else {
@@ -1693,11 +1698,11 @@ fn run_published(
     match ended.outcome {
         Ok(reached) => {
             let url = reached.resolution.url().to_string();
-            run.completed
-                .lock()
-                .expect("completed Runs")
-                .resolutions
-                .push(reached.resolution);
+            let mut completed = run.completed.lock().expect("completed Runs");
+            completed.resolutions.push(reached.resolution);
+            if let Some(label) = reached.merge_label {
+                completed.merge_labels.push(*label);
+            }
             Ok(url)
         }
         Err(failed) => {
@@ -2090,6 +2095,7 @@ fn prepare_from(
         base: source.base.to_string(),
         limits: file.limits,
         goal: file.goal,
+        dispatched_goal: file.dispatched_goal,
         security_review: file.security_review,
         security_flags: file.security_flags,
         security_fix: file.security_fix,
@@ -2730,6 +2736,7 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         steps,
         limits,
         goal: Goal::ReadyForReview,
+        dispatched_goal: None,
         security_review: false,
         security_fix: false,
         plan_only: false,

@@ -17,7 +17,7 @@ A [Ticket run](#what-a-ticket-run-does), one issue in and one pull request out, 
 - **[Pickup run](#pickup-runs)**, `thirdshift pickup`: takes the lowest-numbered **Ready issue** by default, the highest-numbered with `pickup.order = "highest-first"` or `highest-first` on the command, and runs it.
 - **[Security run](#security-runs)**, `thirdshift secure`: audits the **Base branch** and records each **Security finding** privately. It is report-only by default; with fixing allowed, it fixes one finding it reproduced.
 - **[Review run](#review-runs)**, `thirdshift review <PR URL>`: reviews an existing pull request, addresses its Standards and Spec findings and posts one comment. Add `merge` for an opt-in Self-merge, or `--recommend-only` to get findings without fixes.
-- **[Fix run](#fix-runs)**, `thirdshift fix [<PR URL or number>]`: takes an existing pull request through Delivery and the Repair loop against its own Base branch, without repeating implementation or initial code review. With no target, a Pass first checks Base branch CI unless scoped by author, then selects the lowest-numbered eligible non-draft PR with a Merge conflict or CI red.
+- **[Fix run](#fix-runs)**, `thirdshift fix [<PR URL or number>]`: takes an existing pull request through Delivery and the Repair loop against its own Base branch, without repeating implementation or initial code review. With no target, a Pass first checks Base branch CI unless scoped by author, then gives eligible PRs with a Merge conflict or CI red priority. A configured threshold or `behind <n>` also lets it update PRs that are behind.
 - **[Triage run](#triage-runs)**, `thirdshift triage`: investigates a **Report** and files shaped issues, or recommends them with `--recommend-only`.
 
 Architect, Pickup and Security runs, `review --author <login>`, and `fix` with no PR target are **Passes**, as is a Custom process started with no issue and no Issue-branch worktree: they take no Issue URL, so your operating system's scheduler can start them. A Custom process started with an issue is not a Pass. A file that declares an Issue-branch worktree is refused when no issue is given, before any session, rather than skipped. See [A Pickup run on a schedule](#a-pickup-run-on-a-schedule), [Architect runs every few minutes](#architect-runs-every-few-minutes) for Architect runs, and [Security runs on a schedule, with fixing allowed](#security-runs-on-a-schedule-with-fixing-allowed) for Security runs.
@@ -55,6 +55,10 @@ From a clone of the issue's repository, `thirdshift <Issue URL>`:
 8. Cleans up: removes the worktree, the local Issue branch and the temporary directory the Factory skills were written out to, whether the Ticket run succeeded or not. The one exception is a **Failed ticket run** whose work could not be pushed: see below.
 
 CI watch quota exhaustion follows the [Command's Quota wait policy](#delivery-and-pull-request-identity): reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.
+
+A **Sign-off hold** leaves a mergeable PR ready for review after a Ticket, Spec or Fix run when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
+
+With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.
 
 ### Worktree ownership and cleanup
 
@@ -129,6 +133,13 @@ The designed behaviour described in this manual is implemented. Known gaps and p
 
 Every Console page's tab title names the serving host. The Inbox keeps its Needs you count beside the host, including through live updates.
 
+Open Command details to read a saved [Run notification](#run-notifications),
+including its subject and full body, locally or across the Fleet. The same text
+is available with `thirdshift show <command>` and in its JSON/API view, whether
+or not email is enabled. Security notifications require the `security` scope.
+
+Lanes and Stages show each run's recorded issue title, falling back to its pull-request title from the kept GitHub answer (or its recorded PR title). With neither title, a Custom process keeps its Process label; other runs show `(title unavailable)`. A recorded pull request links to GitHub beside the issue link, labelled with its title when available or `PR #N` otherwise.
+
 ### Other local accounts
 
 By default, the Console and `thirdshift status` show only the serving OS account's Commands. Set `other_accounts = "readable"` under `[console]` in the User config to include other local accounts whose logs can be read, or use `other_accounts = ["conductor", "operator"]` to consider only named accounts. `"none"` is the default.
@@ -146,7 +157,17 @@ Other-account Commands carry their OS account name in every Inbox section (inclu
 
 ### Inbox
 
-`thirdshift status` names this host and shows the **Inbox** across every repository in the selected log sources and every live [Fleet](#fleet) entry. It counts active runs across those machines, such as `2 active runs`, with a per-machine breakdown. Each owning machine supplies its rows' groups; the caller does not regroup them. The count takes each Command with live work anywhere in it once, whatever its group: a Spec run with two parallel Tickets is one, and a Pass with the Spec run or Ticket run it dispatched, their Tickets and any Base fix, is one. A live child still counts when its outer record has ended or died; ended, died, ready and skipped work counts none. The Inbox groups come in this order:
+Run `thirdshift status --group needs-you` to see just the Needs you group. The
+group names are `needs-you`, `ready-for-review`, `landing`, `working`, `done`
+and `resolved`. Repeat `--group` to select several groups. The selected groups
+keep their usual Inbox order. Combine the filter with `--local` or
+`--machine <name>` to select a machine, and with `--json` to keep only the
+selected groups in the versioned `commands` array. Active-run counts still
+cover the selected machines. An unknown group name exits with code 2.
+The owning machine's API accepts the same names as repeated query parameters,
+for example `GET /api/v1/status?group=needs-you&group=landing`.
+
+`thirdshift status` names this host and shows the **Inbox** across every repository in the selected log sources and every live [Fleet](#fleet) entry. It counts active runs across those machines, such as `2 active runs`, with a per-machine breakdown. Each owning machine decides which section holds each Command. The count takes each Command with live work anywhere in it once, whatever its section: a Spec run with two parallel Tickets is one, and a Pass with the Spec run or Ticket run it dispatched, their Tickets and any Base fix, is one. A live child still counts when its outer record has ended or died; ended, died, ready and skipped work counts none. The Inbox sections come in this order:
 
 - **Needs you:** live Silent Ticket runs, then step-2 Slow Ticket runs (at least twice the top of their Usual range and at least five minutes past it), then ended problems newest first: Died, Failed, Paused (a plan-limit stop), Triage (a Stop without requeue), or a Security finding waiting on a decision. An ended problem leaves when a later Command on the same issue starts on this machine, or when GitHub shows its issue closed or its pull request merged. A Triage row also leaves once its issue loses `needs-triage`; Resolved counts from the first read showing the label gone. Architect and Security runs use the issue and pull request of the Spec run or Ticket run they dispatched. A failed Ticket run whose pull request closed unmerged stays while its issue is open. GitHub settlement does not move live Silent or step-2 Slow rows. A row GitHub can speak for no longer ages out; rows with no issue or pull request, no Command record, no read yet or nothing GitHub can find still age out after `inbox.days` (7 by default), straight to History. Reopening an issue brings back a row still in Done or Resolved. Dismissals hold across GitHub changes; Undo uses the latest kept facts. Failures with the same nonempty cause collapse into one item with a count; unknown causes stay separate.
 - **Ready for review:** Commands that ended ready, with a pull request. One leaves when a later Command on the same issue starts on this machine, or when GitHub shows its pull request merged or closed; a pull request GitHub still shows as open keeps its row however old it is. A row GitHub can't speak for still leaves after `inbox.days`: one with no pull request, one with no Command record, one not read yet, or one whose pull request GitHub can't resolve. A merged pull request takes its row to Resolved for `inbox.days` from the merge time (a closed one from the close time); a pull request reopened while its row is in Done or Resolved brings the row back. From History on, a row keeps what GitHub last showed and its issue and pull request aren't read again. The Console reads ready rows' pull requests and Needs you rows' issues and pull requests in a batched query in the background once a minute, even with no pages open, and keeps the answer in one file on the machine. Changed answers wake open Inbox pages; unchanged reads leave pages idle. `status` uses the same answer while it is under 5 minutes old, and otherwise reads GitHub itself. Neither timing is a User config setting. The reads never write to GitHub. `status --json` gives each row what GitHub last showed and when, and how old the Inbox's answer is.
@@ -156,6 +177,8 @@ Other-account Commands carry their OS account name in every Inbox section (inclu
 - **Resolved:** older completions with nothing waiting, back to `inbox.days` after they ended, after the later Command started for a row one took up, after GitHub shows its issue closed, its pull request merged (or closed for a ready row), or its triage label removed, or after the dismissal for a dismissed row. A row that ages out of Needs you goes straight to History. In the Console, Done and Resolved each say under their heading, even when empty, what they hold, from when Resolved's retention runs and that its length is the owning machine's `inbox.days`. Neither means the Command succeeded or that anything is left to do. Any row in Needs you or Ready for review, live ones included, leaves on a [Dismissal](#dismissing-a-row).
 
 When GitHub cannot answer, each row keeps the group its last facts give it; a row never read goes by age. Once the last good read is more than 5 minutes old, `status` and the Console warn with when GitHub last answered and why the latest read failed. Before the first good read, the warning says GitHub has not answered yet. A successful read clears the failure warning. `status --json` carries `github_last_answered_at` (an RFC 3339 time, or null before the first answer) and `github_failure` (the latest read failure, or null after success), alongside `github_answer_age_seconds`.
+
+One row represents each validated pull request in Ready for review, even when several visible Commands worked on it. The Console counts distinct PRs after applying Machine and Repository filters. Commands with missing or invalid PR identities keep separate rows. A row with several contributing Commands shows the latest completion and lets you expand the list to open each Command's details and logs on its owning machine. Warnings flag any member's red or unknown CI, Merge conflict or stale facts, with individual checks beside each Command. `thirdshift status` prints the PR once, with the contributing Commands and their selectors indented underneath. `status --json` and `/api/v1/status` retain each Command and its facts in the `commands` array.
 
 The Console's Ready for review subjects link to the recorded pull request and display its title, including Review runs without an issue. The existing batched GitHub refresh supplies titles for older records too, and title changes update open pages. Older caches or unavailable titles keep the PR link with **(title unavailable)**; failed reads retain the last title. Without a PR, rows use their issue subject and title, or the Command subject when neither exists. A Release run with a published `release_url` keeps its bump PR as the row's main link and adds `Release v<version>` beside it across Inbox and History; rows without `release_url` render as before. Activating the subject link opens GitHub directly without opening Command details.
 
@@ -435,7 +458,7 @@ Version 1 wraps the selected Command in this shape:
 }
 ```
 
-The Command excerpt omits the common fields documented for `status --json`; all those fields are retained, including process identity, issue, Harness, Model, Effort and nullable outcome. `children` and `dispatched` retain the same recursive shape. `session_logs` lists the selected Ticket run's Session trace paths, including original sessions and Resumes that share a stage. `latest_event` is optional, present only when a live Ticket run has a readable event, including in child Ticket runs. History without a Command record uses the same Activity-log or Session-trace shape as `status --all --json`, with Session traces discovered by issue/kind and exact Command owner, without invented stages or liveness.
+The Command excerpt omits the common fields documented for `status --json`; all those fields are retained, including process identity, issue, Harness, Model, Effort and nullable outcome. `children` and `dispatched` retain the same recursive shape. `session_logs` lists the selected Ticket run's Session trace paths, including original sessions and Resumes that share a stage. When a path in `command_log` or `session_logs` contains non-UTF-8 bytes, Details returns an opaque `path-bytes:` selector. Pass it verbatim as the Command argument or the `--session` value, respectively. `latest_event` is optional, present only when a live Ticket run has a readable event, including in child Ticket runs. History without a Command record uses the same Activity-log or Session-trace shape as `status --all --json`, with Session traces discovered by issue/kind and exact Command owner, without invented stages or liveness.
 
 `logs` writes the Command log verbatim. `--session <kind>` writes that kind's latest Session trace as raw JSON lines; `implement` and `spec-review` include a later Resume, and `repair` selects the latest numbered Repair. A missing log or session kind gives an error. `--follow` first prints the selected log, then flushes appended bytes until the captured outer Command process exits, including output written after its outcome was recorded. A Ticket shares its Command's Command log but selects its own Session traces. The selected Command and Session trace stay fixed while following. Exact-file following (`logs --file <id> --follow`) and the Console also drain through writer exit; an exact Session trace becomes complete when its owning record names a later Session. Retained files without a captured writer are finite. Each exact-file or Console read first checks that the selected file is still in the log inventory: removing it, or replacing its owner, repository or kind folder or the file itself with a symlink, ends the read with an error. Following by Command is unaffected. The CLI emits raw bytes; the Console holds an unfinished live line until its newline arrives or the selected file is complete.
 
@@ -502,11 +525,21 @@ To open this machine's Inbox locally, run:
 thirdshift console --no-sign-in
 ```
 
-Open the localhost address it prints. The Console shows the same Inbox as `thirdshift status`, with live stages, logs and Session traces. It opens on Overview, showing Needs you, Ready for review, Landing and Working together under labeled headings with counts, with Done and Resolved folded below them: open either to see what finished without leaving the page. The folders beside the one-line rows filter to an individual section; `/?section=done` opens Done and `/?section=overview` returns to Overview. Hidden sections stay hidden in Overview, and these views work without JavaScript. A clicked row's Command details open alongside on a wide screen. Ended rows show their relative age, with the recorded finish in this machine's time zone on hover, or in full without JavaScript, for example **Ended 2026-10-23 19:03 EDT · 52 min ago**. Every date and time the Console shows reads this way, to the minute. This is time since finish, not run duration. Nested Ticket runs and History use each Command's own finish time; missing or invalid finish times say **End time unknown**. The finish information also works without JavaScript. With `run`, use **Start work** on Inbox or **Run now** on Cron jobs to request a Command with confirmation. The Console starts work only when asked; the CLI and operating system's scheduler remain available too.
+Open the localhost address it prints. The Console shows the same Inbox as `thirdshift status`, with live stages, logs and Session traces. It opens on Overview, showing Needs you, Ready for review, Landing and Working together under labeled headings with counts, with Done and Resolved folded below them: open either to see what finished without leaving the page. The folders beside the one-line rows filter to an individual section; `/?section=done` opens Done and `/?section=overview` returns to Overview. Hidden sections stay hidden in Overview, and these views work without JavaScript. A clicked row's Command details open alongside on a wide screen. Ended rows show their relative age, with the recorded finish in this machine's time zone on hover, or in full without JavaScript, for example **Ended 2026-10-23 19:03 EDT · 52 min ago**. Every date and time the Console shows reads this way, to the minute. This is time since finish, not run duration. Nested Ticket runs and History use each Command's own finish time; missing or invalid finish times say **End time unknown**. The finish information also works without JavaScript. With `run`, use **Start work** in Pages or **Run now** on Cron jobs to request a Command with confirmation. The Console starts work only when asked; the CLI and operating system's scheduler remain available too.
 
-Click the serving machine's name in the Console header to return to Overview (`/?section=overview`) from another page or section, clearing any machine filter.
+Choose **Machine** and **Repository** above the Inbox to narrow every section and its count, including Done. Repository choices come from the Inbox rows on the selected Machine, or the whole Fleet when no Machine is chosen. For example, `/?section=done&repository=acme/widgets` shows that repository's Done rows. Section links keep both filters; **Every repository** clears the repository choice. The active-runs count still includes all repositories on the selected Machine or Fleet. These filters work without JavaScript and apply only to the Console page.
 
-Every top-level Inbox row offers **Copy** in Overview and individual folders, including Ready for review. Paste its rendered context into an agent chat: section, owning machine, Command selector, repository, displayed title, state, any CI and Merge conflict facts, causes and Tickets, with absolute issue, pull request, Details and log links. It includes `thirdshift show '<command>' --json`, qualified with `--machine '<name>'` for Fleet rows. Copy works by mouse or keyboard without changing Command details or fetching logs or additional GitHub data. If clipboard access is refused or unavailable, the **Inbox information** dialog selects a snapshot for copying by keyboard and keeps it through live updates.
+Click the serving machine's name in the Console header to return to Overview (`/?section=overview`) from another page or section, clearing the Machine and Repository filters.
+
+Choose **Copy CLI command** on any Inbox group heading in Overview or in its
+folder to share that group's `thirdshift status --group` command. The button
+includes `--machine <name>` for a selected Fleet machine or `--local` for the
+serving machine. Whole Fleet uses the group flag alone. Repository and Ready for
+review controls filter the Console page. A link-only Machine offers a link to
+its own Console. If the browser cannot write to the clipboard, the Console
+selects the command in a dialog for manual copying.
+
+Inbox Command rows offer **Copy** in Overview and individual folders. In Ready for review, open a grouped PR to copy the context for an individual Command. The copied context includes the section, owning machine, Command selector, repository, displayed title, state, any CI and Merge conflict facts, causes and Tickets, with absolute issue, pull request, Details and log links. It includes `thirdshift show '<command>' --json`, qualified with `--machine '<name>'` for Fleet rows. Copy works by mouse or keyboard without changing Command details or fetching logs or additional GitHub data. If clipboard access is refused or unavailable, the **Inbox information** dialog selects a snapshot for copying by keyboard and keeps it through live updates.
 
 Live Fix runs and Review runs show a clickable **PR #number** beside their repository and run type in compact Working rows, including Overview, on desktop and phone. Explicit targets and Pass-selected targets use the same presentation for local and Fleet Commands. A Fix Pass repairing Base branch CI shows the exact selected **Base branch** before a PR exists, and keeps that branch visible alongside the PR link once published. Older records without a recorded target keep their repository and Command label.
 
@@ -822,8 +855,16 @@ by later Console API tickets appear when they are served.
 | Plan usage | `/api/v1/plan-usage` (`fleet=true`, `machine=<name>` or `local=true`); the Fleet by default once a Fleet machine is paired, saved or reported | `plan-usage` (`--fleet`, `--machine <name>`, `--local`) |
 | Cron jobs, Resources, Console log, Theme export | `/api/v1/cronjobs`, `/api/v1/resources`, `/api/v1/console-log`, `/api/v1/themes/<name>` | `cronjobs`, `resources`, `console log`, `console theme export <name>` (already JSON) |
 | Known Launch directories | `/api/v1/launch-directories` | `launch-directories` |
-| Selected Theme and hidden sections | `/api/v1/look` | `console sections` |
+| Theme in effect and hidden sections | `/api/v1/look` | `console sections` |
 | Available Themes | `/api/v1/themes` | `console theme list` |
+
+The Console uses `focus-auto` if the selected Theme is missing or invalid.
+The CLI warns on stderr when it loads User config with an unavailable Theme.
+The running Console records the fallback and its reason in the Console log
+when the warning first appears or changes. The saved `console.theme` stays in
+place, so restoring a valid Theme file brings it back. To change the saved
+selection, use the Themes picker or run `thirdshift console theme focus-auto`.
+Selecting an unavailable Theme is still refused.
 
 Finite log reads support `--json`, returning `{"version":1,"contents":"..."}`;
 `--follow` stays a separate streaming option. Other-account Commands retain
@@ -920,7 +961,7 @@ CLI-only. Updates, imports and judgments name their requester
 in the Console log.
 
 Every attempted API change records its holder or session address, endpoint and
-HTTP outcome in the Console log; reads add no events. Activity log lines for
+HTTP outcome in the Console log. Activity log lines for
 token Stops and Dismissals say `by token <holder>`, alongside the CLI and
 Console callers already recorded there. A token naming a person records
 `by <person> from the Console on <holder>`, naming both. Token secrets and action bodies are
@@ -944,22 +985,23 @@ An account without `crontab` can use the config list alone.
 
 A client with `run` starts work with structured JSON:
 
-On the Console's Inbox, a signed-in person with `run` can open **Start work**,
+From the Console's **Pages** navigation, a signed-in person with `run` can open **Start work**,
 choose a repository from the known Launch directories and enter an issue number
 or URL. **Shared options** offers merge, email, Harness, Model, Effort, parallel
 Tickets, Base fix, Security review, Security fix and closing Security findings.
 **Review start** shows the request and its Harness; only **Start now** submits
-it. Cancel or Escape starts nothing. The result names the new Command, which
-appears in the Inbox, or explains a refused start. Check Inbox and logs before
-retrying after a lost response.
+it. Cancel or Escape starts nothing. The result names the new Command and offers
+**Open Inbox** when you have `read`, or explains a refused start. Check Inbox and
+logs before retrying after a lost response.
 
 On **Cron jobs**, **Run now** offers the same confirmation for each recognizable
 Pass, preserving its CLI arguments. Literal `cd` directories and Pass arguments
 are supported; shell expressions and per-invocation environment wrappers remain
 display-only. The result names a Command
 or gives the Pass's skip reason, with a link to Inbox for started work.
-Both controls require JavaScript and are hidden without `run`. Each confirmed
-start uses the same scoped, CSRF-protected API as a client.
+Issue starts and Run now require JavaScript and `run`. The Start work page
+also offers Release starts with `admin`. Each confirmed start uses the same
+scoped, CSRF-protected API as a client.
 
 ```sh
 curl -H "Authorization: Bearer $THIRDSHIFT_TOKEN" \
@@ -988,7 +1030,7 @@ which also starts a Spec run when the issue has Tickets. Every request names
 | `pickup` | Optional `base`, `order` (`lowest-first` or `highest-first`), `skip_authors` (login array); shared run options, `parallel`, `security_close` |
 | `secure` | Optional `base`; shared run options, `parallel`, `security_close` |
 | `review` | Required `pull_request` URL or `author` login; optional `recommend_only`, `email`, `harness`, `model`, `effort`, `security_review` |
-| `fix` | Optional `pull_request` URL for a targeted Fix run, or `base` and `author` for a Fix Pass; optional `merge`, `base_fix`, `email`, `harness`, `model`, `effort` |
+| `fix` | Optional `pull_request` URL for a targeted Fix run, or `base`, `author` and nonnegative integer `behind` for a Fix Pass. Also accepts `merge`, `base_fix`, `email`, `harness`, `model` and `effort`. |
 | `process` | Required `name`; optional `issue` or `pull_request` URL, `plan_only`, `merge`, `email`, `harness`, `model`, `effort`, `security_review`, `security_fix`, `security_close` |
 | `skill` | Required `name`; optional `issue` |
 | `score` | No options; uses the CLI's machine-wide Scoring lock and fixed Scoring repository |
@@ -1137,7 +1179,7 @@ Native macOS (including Intel macOS) and native Windows have no binary. Apple Si
 The user account that runs thirdshift needs:
 
 - The selected **Harness** installed and authenticated: **`claude`** (Claude Code, the default), **`codex`** (Codex CLI), **`agy`** (Google Antigravity CLI), **`grok`** (Grok Build), **`muse`** (Muse Code), **`opencode`** (OpenCode, with a configured Model provider), or **`kimi`** (Kimi Code CLI, signed in or with a configured provider). See [Harness, Model and Effort](#harness-model-and-effort) for each CLI's flags and quirks.
-- **`gh`** (GitHub CLI), logged in. For a fine-grained personal access token, grant repository permissions **Contents**, **Issues** and **Pull requests** read and write, plus **Actions** and **Commit statuses** read. If `check-runs` returns HTTP 403, CI watch, CI-fix Repairs and Score packets read the latest GitHub Actions workflow jobs instead, alongside commit statuses. Checks from non-Actions apps are unavailable through this fallback.
+- **`gh`** (GitHub CLI), logged in (`gh >= 2.103.2` to attach `.png` and H.264 `.mp4` **Visual evidence** via `--attach`). For a fine-grained personal access token, grant repository permissions **Contents**, **Issues** and **Pull requests** read and write, plus **Actions** and **Commit statuses** read. If `check-runs` returns HTTP 403, CI watch, CI-fix Repairs and Score packets read the latest GitHub Actions workflow jobs instead, alongside commit statuses. Checks from non-Actions apps are unavailable through this fallback.
 - **`git`** with a global `user.name` and `user.email`, and credentials that can push to the repository (`gh auth setup-git` makes git use `gh`'s login). The agents commit as this identity; without it, an agent may borrow the author of the last commit.
 - **`node`** (Node.js) on `PATH`, for a [Security run](#security-runs) only: the Security audit's report validators run on it.
 
@@ -1155,10 +1197,10 @@ When a Harness session ends normally, fails or is stopped, thirdshift stops its 
 
 On Linux without a user manager, cleanup is best effort: each session carries a unique `THIRDSHIFT_SESSION` environment marker, and thirdshift finds processes belonging to the same OS user with that exact marker. It sends SIGTERM, waits the existing ten-second grace period, then sends SIGKILL to survivors. A process that clears its environment can escape this fallback. Parallel sessions have different markers and scopes. Cleanup logs a count when it kills survivors; a sweep failure logs a warning and leaves the Command's outcome unchanged. This cleans up work from the current session, not processes older versions already leaked.
 
-File cleanup removes thirdshift's own worktree, local Issue branch and the temporary directory it wrote the Factory skills out to. The `.git/info/exclude` entry that keeps the linked skills out of git, `/.claude/skills/thirdshift-*`, or `/.agents/skills/thirdshift-*` on the other Harnesses, is added once and left in place, as every worktree of the repository shares the file. Each home skill linked from `~/.thirdshift/skills` adds its own entry for that name, and that entry is left in place too. Other files an agent creates as your user stay. For example, one Ticket run downloaded a JDK to `~/.local/jdk/` because the server had no Java, installed Playwright in `/tmp/pw`, and left a pull request body draft in `/tmp/`. This is by design, but worth knowing:
+File cleanup removes thirdshift's own worktree, local Issue branch and Command scratch, including the extracted Factory skills and session `mktemp` files. Paused Commands and failures with Recovery retain scratch until successful continuation or Dismissal; see [Logs](#logs). The `.git/info/exclude` entry that keeps the linked skills out of git, `/.claude/skills/thirdshift-*`, or `/.agents/skills/thirdshift-*` on the other Harnesses, is added once and left in place, as every worktree of the repository shares the file. Each home skill linked from `~/.thirdshift/skills` adds its own entry for that name, and that entry is left in place too. Files an agent creates outside Command scratch, such as a downloaded JDK in `~/.local/jdk/`, stay:
 
 - **Install the target repository's toolchains up front** (language runtimes, package managers, test tools), so the agents don't download their own on every Ticket run.
-- **For UI work, install the headless browser dependencies**, e.g. `libgbm1` on Ubuntu server, which headless Chromium needs. Without it, agents can't take screenshots to check a UI change and fall back to reading the code.
+- **For UI work, run `thirdshift setup` up front** to verify `gh >= 2.103.2`, `ffmpeg` on `PATH`, and Playwright headless Chromium readiness (including system libraries such as `libgbm1` on Ubuntu). Setup prints `Visual evidence: WARN` and install/upgrade commands when anything is missing and offers to install them interactively; when tools are absent or blocked, sessions record the explicit limitation under `## Evidence` rather than failing the PR.
 
 ### Usage and cost
 
@@ -1197,9 +1239,26 @@ thirdshift merge https://github.com/acme/widgets/issues/7
 
 `thirdshift --merge <Issue URL>` does the same, and either goes before or after the URL. The agent gets the same implement prompt either way; the differences are the Self-merge at the end and the review of [Foreign commits](#foreign-commits-in-a-ticket-run-that-self-merges). To have every Ticket run on a machine Self-merge, set `merge.always` in the [User config](#user-config); `no-merge` (or `--no-merge`), before or after the URL, then makes one Ticket run end ready for review instead. Giving a flag twice, or `merge` together with `no-merge`, is an argument error.
 
-A Ticket run that Self-merges ends in one of four ways:
+A repository can also opt in to a `merge` label on its issues through
+[`merge.label_from`](#user-config). If the label is on the issue at the Claim
+and the login that last applied it is listed for the repository, it requests
+Self-merge even with `merge.always = false`. On a Spec, it requests Self-merge
+of the Spec PR. `no-merge` and `--no-merge` override the label. A
+`merge` label on a pull request has no effect.
+
+A Ticket run asked to Self-merge can end in five ways:
 
 - **Merged**: exit `0`, the pull request's URL on stdout, and `PR <url> is merged` as stderr's last line.
+- **Ready for review**: thirdshift checks the issue again immediately before
+  requesting Self-merge. If the authorization came from the label and it was
+  removed or reapplied, could not be verified, or an account that is not a
+  Trusted account edited the issue title or body after the labelling, the run
+  exits `0` and leaves the pull request ready for review. The usual Self-merge
+  guards apply, including merge holds, protected paths, Security findings and
+  required reviews. When the label authorizes a completed Self-merge, the
+  Command log and Run notification name the login that applied it. GitHub
+  records times to the second, so an untrusted edit with the same timestamp
+  as the labelling also cancels it.
 - **Review required**: the PR's `reviewDecision` is `REVIEW_REQUIRED` or `CHANGES_REQUESTED` just before a Self-merge attempt. Exit `1`, the PR URL on stdout, and `PR <url> needs an approving review before it can merge; it is ready for review` on stderr and in the Run notification. The Run notification and Activity log summary name `review required`. The PR stays ready, the Claim is kept, and no merge attempt or further Repair round runs. An empty or `APPROVED` decision, or a failed read, leaves the existing merge behavior in place.
 - **Policy refusal**: GitHub refused the merge and a round of merging the Base branch and watching CI found nothing left to fix. Exit `1`, the pull request's URL on stdout, and GitHub's error on stderr. The pull request stays open and ready for review, not a draft, for you to merge by hand or to change the repository's settings. thirdshift never reads GitHub's error text to decide this.
 - **Any other failure**: a [Failed ticket run](#failed-ticket-runs), as for a Ticket run without `merge`.
@@ -2101,11 +2160,11 @@ These are host snapshots, not resource reservations or per-session budgets: simu
 **Plan usage** covers the five subscription Harnesses, `claude`, `codex`, `muse`, `agy` and `grok`: those whose allowance comes in **Plan windows**, such as a five-hour or a weekly window, and sometimes a monthly spend cap. `opencode` and `kimi` bill an API key per token, with no Plan window to run out, so Plan usage leaves them out: they are never shown, and a route to one is available whenever its CLI is installed. Each machine saves its own Plan usage in `~/.thirdshift/plan-usage.json`, from two sources:
 
 - **Passively**, as every running session's structured stream arrives, at no cost: Claude Code's `rate_limit_event` frames at every utilization and status, and its API errors naming a spend or window limit; Codex's `token_count` events with their Plan windows; and the terminal usage-limit error of any of the five. Text an agent wrote, and a bare HTTP 429 throttle, never count.
-- **On demand**, through each CLI's official reads that spend no tokens: `codex app-server`'s `account/rateLimits/read` (account id, plan, windows, credits and spend control), `muse serve`'s `usage/read` and `account/read`, and `claude auth status --json`, which names the plan and account but no windows. `agy` and `grok` have no such read, so only their sessions update them. thirdshift never calls an undocumented web or OAuth endpoint and never reads a Harness's own credentials. Viewing runs these reads at most once a minute per Harness, and routing runs Codex's and Muse's before choosing a route whose saved state is missing, more than five minutes old or past a reset. Nothing runs them on a timer: an idle Console makes none.
+- **On demand**, through each CLI's official reads that spend no tokens: `codex app-server`'s `account/rateLimits/read` (account id, plan, windows, credits and spend control), `muse serve`'s `usage/refresh` and `account/read`, and `claude auth status --json`, which names the plan and account but no windows. Muse Code 1.4.24's documented experimental `usage/refresh` fetches fresh five-hour and weekly windows; `usage/read` only returns what that server has already observed. Muse requests use JSON-RPC 2.0. A failed or empty Muse read shows `usage read failed: <message>` in the CLI and Console, keeping any previously observed windows and cooldowns. `agy` and `grok` have no such read, so only their sessions update them. thirdshift never calls an undocumented web or OAuth endpoint and never reads a Harness's own credentials. Viewing runs these reads at most once a minute per Harness, and routing runs Codex's and Muse's before choosing a route whose saved state is missing, more than five minutes old or past a reset. Nothing runs them on a timer: an idle Console makes none.
 
 A structured limit puts its Harness in a cooldown until the reset it reported. With no reset reported, the cooldown lasts an hour, and each time the Harness is refused again after one lapses, twice as long as the last, up to six hours. Once a cooldown lapses the route is *revalidating*: `codex` and `muse` are read again before a route is chosen, and `claude`, `agy` and `grok`, which have no window read, take the next session once, going back into a longer cooldown if they refuse it before its first turn. A monthly spend cap that outlasts a weekly reset is found this way, without hammering the account.
 
-The view lists every subscription Harness the User config names, in `harness.default`, `harness.routes`, `security.harness` or `security.routes`, in route order, with the route sessions would take now marked active, then any other with a saved observation or signed in on the machine. A Harness nothing names, observed nowhere and not signed in is left out, while a named one whose CLI is missing or signed out is shown as such, so misconfiguration stays visible.
+The view lists every subscription Harness the User config names, in `harness.default`, `harness.routes`, `security.harness` or `security.routes`, in route order, with the route sessions would take now marked active. It also lists other Harnesses with a saved observation and installed Harnesses that are signed in or reported a read failure. A configured CLI that is missing or signed out is shown as such.
 
 ```sh
 thirdshift plan-usage
@@ -2120,15 +2179,15 @@ thirdshift plan-usage --push
 
 Once a **Fleet** machine is paired, or a saved or reported view of one exists, `plan-usage` shows the Fleet unless `--local` or `--machine` names one machine; `--fleet` asks for it explicitly, and `--machine` with this machine's own name is `--local`. It reads `/api/v1/plan-usage?local=true` from each paired machine, so no machine relays another's, and lists each machine with its `status`: `ok`, `cached` when it cannot be reached and the view this machine last read from it stands in, `reported` when it pushed its own view (see [Reporting outward](#reporting-outward)), or `unavailable`, `refused`, `incompatible` or `link-only`. A cached or reported view carries `last_seen` or `pushed_at`; a retired machine's last view stays until its saved file under `~/.thirdshift/logs/fleet-plan-usage/` is removed.
 
-The Fleet view shows each subscription login once. Machines whose `claude` reports the same organization and email, whose `codex` reports the same account id, or whose `muse` reports the same account label share a row, which names every machine on it, shows the freshest observation and on which machine it was made, and lists each machine's routes to it. `agy` and `grok` report no account, so each machine's row stays its own, as does any login whose account is unknown or differs. The version 1 Fleet JSON has `machine` (null for the whole Fleet), `machines` and `harnesses`, each with `harness`, `identity`, `machines`, `observed_on`, `active_on` and `routes`, each route naming its `machine`, beside the observation's own fields.
+The Fleet view shows each subscription login once. Machines whose `claude` reports the same organization and email, whose `codex` reports the same account id, or whose `muse` reports the same account label share a row, which names every machine on it, shows the freshest observation and on which machine it was made, and lists each machine's routes to it. If the most recent Muse read failed, the CLI and full Console details show the error and the machine that reported it alongside the freshest observation. `agy` and `grok` report no account, so each machine's row stays its own, as does any login whose account is unknown or differs. The version 1 Fleet JSON has `machine` (null for the whole Fleet), `machines` and `harnesses`, each with `harness`, `identity`, `machines`, `observed_on`, `active_on` and `routes`, each route naming its `machine`, beside the observation's own fields. A failed read adds `read_error_on` to name its machine.
 
 `--clear [<harness>]` forgets the cooldowns and revalidation backoff recorded on this machine, for one subscription Harness or all, so the next factory session tries those routes again. It acts on this machine only; clear another machine's on that machine or its Console.
 
-The Console's **Plan usage** page (`/plan-usage`, `g` then `p`) shows the same view, the Fleet by default, with a Machine selector for **Fleet**, **This machine** or one machine, and a **Clear cooldowns** form for viewers with `act`. Every Console page's header shows **Plan usage · N routes limited** beside the host admission status, linking to the page, while any route this machine's User config names is in cooldown or at or above its `max_utilization`; its title lists those routes. The header reads only what is saved and runs no non-billed read. **Resources** stays this host's memory, load and disk alone.
+The Console's **Plan usage** page (`/plan-usage`, `g` then `p`) opens with a compact **By Harness** summary of all five subscription Harnesses above the machine details. It shows Plan windows, reset times, active cooldowns, included-usage and spend restrictions, limited routes and observation ages, without machine names. Different account identities keep separate sub-rows; unidentified Logins, including `agy` and `grok`, show their freshest observation. The Machine selector scopes both the summary and the details to **Fleet** (the default), **This machine** or one machine. The full Login and machine sections follow, with a **Clear cooldowns** form for viewers with `act`. Every Console page's header shows **Plan usage · N routes limited** beside the host admission status, linking to the page, while any route this machine's User config names is in cooldown or at or above its `max_utilization`; its title lists those routes. The header reads only what is saved and runs no non-billed read. **Resources** stays this host's memory, load and disk alone.
 
 #### Routing by Plan usage
 
-With no routes configured, every session runs on `harness.default`, as before, with no fallback to another Harness, except that a Security session on a `security.harness` other than `harness.default` still falls back to `harness.default`, as below. To let a factory Command move to another subscription when one runs out, list routes in the [User config](#user-config), edited by hand, with `thirdshift config` or on the Console's **User config** page:
+With no routes configured, every session runs on `harness.default`, as before, with no fallback to another Harness, except that a Security session on a `security.harness` other than `harness.default` still falls back to `harness.default`, as below. To let a factory Command move to another subscription after a Plan-usage limit or a Harness error, list routes in the [User config](#user-config), edited by hand, with `thirdshift config` or on the Console's **User config** page:
 
 ```toml
 [harness]
@@ -2144,7 +2203,7 @@ routes = ["codex"]
 - `harness.routes`, default `[]`, is the ordered list of routes. An entry is a Harness's name, which runs with its `[harness.<name>]` Model and Effort, or an inline table with `harness` and any of `model`, `effort`, `max_utilization` and `allow_credits`, so one Harness can appear twice with two Models. A Command that names no Harness, Model or Effort runs on the first route, in place of `harness.default`, and only a route named here, never an unlisted Harness or a paid API credential, is taken.
 - `harness.max_utilization`, from 1 to 100, default `100`, is the utilization of a Plan window at which a route gives way to the next. At `100` a route gives way only once a window is used up; `85` keeps a reserve for interactive work. A route's own `max_utilization` overrides it.
 - `allow_credits`, default `false`, lets a route spend credit balances once its included Plan windows are used up. Without it, Codex's credits are left alone, and every headless `agy` session passes `--settings '{"useG1Credits":false}'`, so Antigravity's personal Google AI credits are never spent; a Codex route with `allow_credits = true` and a ceiling of `100` stays available at a used-up window, or in its cooldown, while Codex reports credits and no reached spend control, and an `agy` route with it runs without that setting, leaving the choice to agy's own settings. A Harness named on the command, by a Step or by `harness.default` alone never spends credits.
-- `security.routes`, default `[]`, lists the routes for [Security runs](#security-runs) and [Security reviews](#security-review) in the same form, tried after `security.harness`. When it is empty, a plan-limited `security.harness`, or one that cannot start before its first turn, walks `harness.routes` instead, and with that empty too, falls back to `harness.default` ([ADR 0021](adr/0021-a-command-may-run-its-security-review-on-another-harness.md)), even when the limit came after work began.
+- `security.routes`, default `[]`, lists the routes for [Security runs](#security-runs) and [Security reviews](#security-review) in the same form, tried after `security.harness`. When it is empty, the Step walks `harness.routes` instead. When both lists are empty, a plan-limited `security.harness`, or one that cannot start before its first turn, can still fall back to `harness.default` ([ADR 0021](adr/0021-a-command-may-run-its-security-review-on-another-harness.md)).
 
 [Setup](#user-config) writes `routes = []`, `max_utilization = 100` and `security.routes = []` and asks about none of them, even when several subscription Harnesses are installed and signed in, so routing is always something you turn on.
 
@@ -2154,7 +2213,7 @@ A routed Command chooses a route for each session **Step** on its own: an implem
 - **During the Step**, when a session stops on its Harness's own structured Plan-usage limit, the Step starts again, as a fresh session, on the next route not yet tried; each route is tried at most once a Step. A session is never resumed on another Harness. A route whose CLI fails its startup checks is passed over the same way.
 - **After work began**, a session that stopped mid-Step keeps its local commits; its uncommitted changes are discarded with `git reset --hard HEAD` and `git clean -fd`, which leave the factory's excluded handover files and linked skills alone. A conflict **Repair** aborts its merge and merges the same pinned commit again, so the next route starts from the same conflict. An implement session that made commits, or whose branch now has an open pull request, starts again with the [Continuation](#continuation) prompt instead of the fresh one. No Session prompt says a limit was reached.
 
-The Factory skills of every route's Harness are linked into the worktree before the first session, so a Step that switches finds its skills. An explicit `harness`, `model` or `effort` on the command, a Custom process Step's own `harness`, an [Experiment](#experiments) and a [Scoring run](#scoring-runs) stay pinned to what they name and never route; a cybersecurity safeguard refusal never routes and still holds Self-merge; and a transient HTTP 429, an expired login or any other failure is not a Plan-usage limit. A pinned Command whose one Harness reaches a confirmed limit ends as a Paused Command, as below, without trying another.
+The Factory skills of every route's Harness are linked into the worktree before the first session, so a Step that switches finds its skills. An explicit `harness`, `model` or `effort` on the command, a Custom process Step's own `harness`, an [Experiment](#experiments) and a [Scoring run](#scoring-runs) stay pinned to what they name and never route. A cybersecurity safeguard refusal never routes and still holds Self-merge. A transient HTTP 429, an expired login or any other failure is not a Plan-usage limit. A **Harness error** reported by the Harness's own structured execution result also starts the Step again on the next untried available route. The progress line names the Harness that errored and the route taken next. A Harness error adds no cooldown. When no route can take over, the Command fails and prints its usual Recovery. A pinned Command whose one Harness reaches a confirmed Plan-usage limit ends as a Paused Command.
 
 The pull request's and Run notification's `Built with` line keeps one tuple, so Scoring still reads it: the Harness, Model and Effort the implement session ran on, else the Command's first route; each Session trace's `.models.json`, the Command record and the Run notification's `Session models` list name the Harness and Model each Step actually ran on.
 
@@ -2820,6 +2879,39 @@ skipped. While the repository is at its [Command limit](#the-command-limit), a P
 
 A **User config** at `~/.thirdshift/config.toml` sets this machine's defaults for every Ticket run. It is optional: with no file, or one that says nothing about a setting, a Ticket run does only what its command asks for.
 
+To let particular GitHub logins request Self-merge with an issue's `merge`
+label, add them to the existing `[merge]` section, keyed by quoted
+`owner/repo`. Set it on every host that runs Pickup for that repository.
+Repositories with a missing or empty list ignore the label.
+
+```toml
+[merge]
+label_from = { "owner/repo" = ["maintainer-login"] }
+```
+
+Configure one **Sign-off hold** per repository with `delivery.sign_off_hold`. Repository keys and label names match without regard to case. Check names match exactly. Config validation rejects blank checks or labels, repository keys that differ only in case, and the factory's `in-progress` reservation label. Add the entry on each machine that runs on the repository.
+
+After saving the User config and any entered Credentials, `thirdshift setup`
+checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
+`ffmpeg` on `PATH`, and an installed Playwright Chromium executable. It checks
+Playwright's standard cache (`~/.cache/ms-playwright` on Linux,
+`~/Library/Caches/ms-playwright` on macOS), or `PLAYWRIGHT_BROWSERS_PATH` when
+set. A browser folder without an executable does not pass.
+
+Setup prints `Visual evidence: PASS` when all three are present. Otherwise it
+prints `Visual evidence: WARN (need ...)`, names the missing or outdated tools, and shows the exact repair
+commands: Homebrew on macOS; `apt` (including GitHub's package repository for
+an up-to-date `gh`) and Playwright's Chromium installation on Debian/Ubuntu.
+Playwright installation needs Node.js and npm; Setup includes their installation
+when Chromium is missing. On a terminal, one `Install or upgrade Visual evidence
+tools now? [y/N]` prompt offers to run those commands in the foreground.
+Enter or `N` leaves the host unchanged; `y` runs the commands, checks again,
+and reports the updated status. An installer failure or interruption warns and
+keeps the saved User config and Credentials; missing host tools later rely on
+the explicit limitation rule under `## Evidence`. Without a terminal, Setup only
+reports status and commands, runs no installer, and exits `0`. A passing check
+asks no install question.
+
 Read every setting with its value and default, read one, or set one:
 
 ```sh
@@ -2829,6 +2921,8 @@ thirdshift config spec.parallel 6
 thirdshift config harness.codex.model gpt-6.1-sol --json
 thirdshift config console.hidden_sections '["done", "resolved"]'
 thirdshift config email.to_by_repo '{ "acme/widgets" = "team@example.com" }'
+thirdshift config fix.behind '{ "acme/widgets" = 25 }'
+thirdshift config delivery.sign_off_hold '{ "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }'
 ```
 
 All three forms accept `--json`, before or after their arguments. The whole
@@ -2837,6 +2931,19 @@ returns its `key`, `value`, `default`, `editable` and `reason`. Strings accept
 bare text or TOML quotes; arrays and maps use TOML. `null` means no default
 for `email.to`. A write validates exactly as `setup` does and preserves the
 other settings, comments and layout. An invalid value leaves the file intact.
+
+To let [Fix Passes](#fix-runs) on this machine update a repository's older
+pull requests, set a threshold in commits behind its Base branch.
+
+```toml
+[fix]
+behind = { "acme/widgets" = 25 }
+```
+
+The map uses quoted, case-insensitive `owner/repo` keys and whole numbers from
+zero up. No entry means the repository has no threshold. A `behind <n>` word
+on a Fix Pass overrides its entry for that invocation, including `behind 0` to
+switch off selection by distance.
 
 Open **User config** in the Console navigation (`/config`) to see the same
 inventory. A session with `admin` can save one setting at a time; a `read`
@@ -2874,6 +2981,9 @@ always = true   # every Ticket run Self-merges, without the merge word
 
 [base]
 fix = true      # every Ticket run may start a Base fix, without the base-fix word
+
+[delivery]
+sign_off_hold = { "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }
 
 [launch]
 pull = true     # every Ticket run first fast-forwards your checkout of the Base branch
@@ -2933,6 +3043,7 @@ launch_directories = []  # additional known Launch directories for API starts; c
 
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
+label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by "owner/repo"; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false
@@ -2950,6 +3061,9 @@ to_by_repo = {}                 # Run notification recipients keyed by "owner/re
 [review]
 merge = false          # Review runs Self-merge only with this opt-in or a merge command word; default false
 commands_by_repo = {}   # extra validation commands for each "owner/repo" in every Review run; default empty
+
+[fix]
+behind = {}   # minimum commits behind the Base branch for each "owner/repo" in a Fix Pass; default empty
 
 [logs]
 dir = "~/.thirdshift/logs"   # the root of the logs, each repository's in <owner>/<repo>/; default ~/.thirdshift/logs
@@ -3098,7 +3212,7 @@ Every session of a command, its implement session, each Repair and Resume, a Spe
 thirdshift https://github.com/<owner>/<repo>/issues/<n> model claude-opus-5-5 effort high
 ```
 
-For each of the three, the command wins, then the [User config](#user-config), then the default. The Harness's default is `claude`; the Model's and the Effort's are nothing, which leaves them to the Harness, so with no flag and no `[harness]` section sessions run exactly as `claude -p` would. When the User config lists `harness.routes`, a command that names none of the three runs on its first route instead of `harness.default`, and **Plan usage** may move each session Step to a later route; see [Routing by Plan usage](#routing-by-plan-usage). A command that names any of them stays on what it names. A Model and Effort set in the User config come from the chosen Harness's own section, so `harness claude` over a `codex` default takes `[harness.claude]`, while `model` and `effort` on the command apply to whichever Harness is chosen. Names are passed to Claude Code as given: `--model` and `--effort` when set. Grok Build takes `-m <model>` and `--reasoning-effort <effort>`. Codex takes them as it names them, which the check below settles: `-m <model>` and `-c model_reasoning_effort="<effort>"` when set.
+For each of the three, the command wins, then the [User config](#user-config), then the default. The Harness's default is `claude`; the Model's and the Effort's are nothing, which leaves them to the Harness, so with no flag and no `[harness]` section sessions run exactly as `claude -p` would. When the User config lists `harness.routes`, a command that names none of the three runs on its first route instead of `harness.default`, and **Plan usage** or a **Harness error** may move each session Step to a later route. See [Routing by Plan usage](#routing-by-plan-usage). A command that names any of them stays on what it names. A Model and Effort set in the User config come from the chosen Harness's own section, so `harness claude` over a `codex` default takes `[harness.claude]`, while `model` and `effort` on the command apply to whichever Harness is chosen. Names are passed to Claude Code as given: `--model` and `--effort` when set. Grok Build takes `-m <model>` and `--reasoning-effort <effort>`. Codex takes them as it names them, which the check below settles: `-m <model>` and `-c model_reasoning_effort="<effort>"` when set.
 
 With `harness codex`, every session runs `codex exec --json --dangerously-bypass-approvals-and-sandbox` in the Ticket run's worktree, with stdin set to null, and with `-c project_doc_fallback_filenames=["CLAUDE.md"]`, so Codex reads `CLAUDE.md` where a repository has no `AGENTS.md`. Codex's sandbox is off: on a stock Ubuntu machine it can't start, and commits and pushes from a worktree write outside it, so the worktree is the only boundary, as with Claude's auto mode ([ADR-0012](adr/0012-factory-skills-linked-into-the-worktree-codex-unsandboxed.md)). The Factory skills are linked into the worktree's `.agents/skills/`, kept out of git with `/.agents/skills/thirdshift-*` in `.git/info/exclude`, and each prompt's first line loads its skill as `$thirdshift-<skill>`. `codex exec` kills what the agent left running as it exits, so a session whose turn ends with a command or a sub-agent call still running (started, never completed) gets a Resume, as on Claude: `codex exec … resume <session id>`, with the Model, Effort, bypass flag and `CLAUDE.md` fallback given again, as Codex keeps none of them. An interrupt sends a Codex session SIGINT, the only signal Codex stops cleanly on, before the SIGTERM and SIGKILL every session gets, each 10 seconds apart. Progress lines come from Codex's `item.*` events, the session-ended line gives its token totals, as Codex reports no turns or cost, and the final message is the last `agent_message`. A session whose turn fails (`turn.failed`), or that exits non-zero, fails the Ticket run with Codex's error in the cause; an `error` event Codex retries does not. Each Codex session adds a `trust_level = "trusted"` entry for the repository to `~/.codex/config.toml`, and your `~/.claude/` instructions and hooks don't reach it.
 
@@ -3204,6 +3318,16 @@ Setup validates the Credentials before asking questions on a terminal. For email
 
 #### Run notifications
 
+Email can be turned off while monitoring the Console: Command details shows the
+saved Run notification's subject and full body below its facts, including across
+the Fleet. `thirdshift show <command>` prints the same text; `show --json` and
+`GET /api/v1/peek?command=<command>` return `command.notification` as
+`{ "subject": "…", "body": "…" }`, or `null` when none is available. Security
+details, including their notification, require the `security` scope in the
+Console and its API. Live Commands, skipped Passes and dispatched children can
+have no saved notification. Missing, unreadable, malformed or oversized files
+(over 4 MiB) leave the rest of Command details available.
+
 A Command that waited for primary GitHub quota includes one line, `Waited <duration> for the GitHub quota (<resource>)`, totaling its waits and its child Ticket runs' waits. A Command that never waited has no such line; secondary-limit retries add none.
 
 `--email` (or `email`) asks a Ticket run for a **Run notification**: one email, sent when the Ticket run ends, whatever the outcome. The word after the flag is the address only if it contains `@` and doesn't start with `https://`, so the Issue URL is never taken for it; otherwise the email goes to the matching `email.to_by_repo` entry, falling back to `email.to`. With `email.always = true` in the [User config](#user-config), a Ticket run asks for one without the flag, and `--no-email` (or `no-email`) skips it for that Ticket run; an address after `--email` still wins over both configured recipients. Giving a flag twice, or any two of `--email`, `--email-unless-merged` and `--no-email`, is an argument error.
@@ -3293,15 +3417,20 @@ Command, its issue, labels, Claim and pull request stay as they are, and nothing
 is written to GitHub. The Activity log records each dismissal and each one taken
 back, naming the Unix user and the CLI. `dismiss --json` reports what it did.
 
-In the Console, any signed-in account can click **Dismiss** on the row in Needs
-you or Ready for review, or in Command details beside Stop when available.
-With JavaScript, `d` dismisses the selected row and selects the next row; text
-fields and open dialogs keep their keys. An inline dismissal shows a temporary
+In the Console, viewers with permission can click **Dismiss** on the row for a
+Command in Needs you or Ready for review, or in Command details beside Stop when available.
+For a grouped PR, expand **contributing Commands** and use the control beside
+the intended Command. Dismiss and Undo go to that Command's owning machine.
+The PR stays in Ready for review while another visible Command still waits.
+With JavaScript, `d` dismisses the selected Command. On a standalone row it
+also selects the next row. Text fields and open dialogs keep their keys. An inline dismissal shows a temporary
 `Dismissed <subject> · Undo` notice. Undo restores that Command's row. Notices
 stay while hovered, focused, saving or showing an error. Without JavaScript,
 rows retain their full Dismiss form. One click dismisses, with no confirmation
 page. A dismissed row also offers **Undo** in Command details.
-While either request is pending, its buttons show “Dismissing…” or
+Clicking Dismiss on a standalone inline row removes it from view immediately.
+If the save fails, the row returns with the error shown on it. In a grouped PR
+or Command details, while either request is pending, its buttons show “Dismissing…” or
 “Taking back dismissal…” and stay disabled, including through live updates.
 A failed request shows the error and lets you retry. Command details shows each
 button's CLI form beside it. Both posts require a session and a valid CSRF token, open
@@ -3309,6 +3438,30 @@ pages update together, and the Activity log names the account's email and the
 Console.
 
 ### Logs
+
+Each Command owns a private directory under `~/.thirdshift/scratch/`. All its
+sessions and child Ticket runs use a `TMPDIR` inside it, and its Factory skills
+are extracted there too. Sessions use `mktemp`; explicit temporary path templates
+use `$TMPDIR`. Sandboxed sessions each see only their own temporary subdirectory;
+sealed and Trial sandboxes expose it as `/sandbox/tmp`, backed by Command scratch,
+so mounting temporary storage does not expose the host home.
+Command logs, Session traces and recorded artifacts stay in their documented
+locations rather than disposable scratch.
+
+Normal completion and interruption remove scratch. A Paused Command or a failed
+Command with a Recovery command keeps it for inspection, including after an
+interruption that leaves Recovery. A successful continuation or Dismissal removes
+the retained directory; unrelated Commands leave it alone. Undoing a Dismissal
+cannot restore deleted scratch files.
+
+At startup, each Command removes orphaned scratch only on the owning host's
+proof that its process is gone, using the same process clocks as reservation
+recovery. Live owners, other hosts and uncertain process probes are kept.
+Startup also removes legacy `thirdshift-skills-*` directories in the system
+temporary directory older than two days, only when owned by the current user
+and containing only known Factory skill paths and `LICENSE`, without symlinks
+or extra user files. Removals are logged. Repository `.agents/skills` and files
+sessions write outside their scratch directory are outside this cleanup.
 
 Export a Command's whole **Trace** for another tool with:
 
@@ -3370,7 +3523,7 @@ each with its compiled-in file's hash. A run with no Process file has no hash.
 Older records can omit these fields. Status, the Console,
 the Activity log and Run notifications keep their existing run-type names.
 
-When a Command that produces a [Run notification](#run-notifications) ends, its subject and body are saved beside its Command log as `<Command log stem>.notification.txt`, whether or not email is enabled. For example, `7-20261003T120000-0400~aB3cD4eF5gH6iJ7k.log` has `7-20261003T120000-0400~aB3cD4eF5gH6iJ7k.notification.txt` beside it. The file starts with `Subject: <subject>`, then a blank line and the exact plain-text email body. A Pickup run writes one for the issue it took, and a Spec run writes one covering its Tickets; dispatched Ticket runs, Ticket runs inside a Spec run and Base fixes write none of their own. A skipped Pass writes none. A failed write produces a `warning:` line and leaves the outcome unchanged. These files are not included in `thirdshift logs` or the Console's log inventory.
+When a Command that produces a [Run notification](#run-notifications) ends, its subject and body are saved beside its Command log as `<Command log stem>.notification.txt`, whether or not email is enabled. For example, `7-20261003T120000-0400~aB3cD4eF5gH6iJ7k.log` has `7-20261003T120000-0400~aB3cD4eF5gH6iJ7k.notification.txt` beside it. The file starts with `Subject: <subject>`, then a blank line and the exact plain-text email body. A Pickup run writes one for the issue it took, and a Spec run writes one covering its Tickets; dispatched Ticket runs, Ticket runs inside a Spec run and Base fixes write none of their own. A skipped Pass writes none. A failed write produces a `warning:` line and leaves the outcome unchanged. Read the saved subject and body in Console Command details (also across the Fleet), `thirdshift show <command>` or its JSON/API view. These files remain outside `thirdshift logs` and the Console's log inventory.
 
 A Resume is logged as its session's kind plus `-resume`, e.g. `implement-resume.logs.jsonl`.
 
@@ -3382,7 +3535,7 @@ Command logs and Session traces insert `~<token>` immediately after the stamp. T
 
 The code review writes `summary.json` beside its reports with counts of actionable findings by Standards and Spec, including findings later fixed. Declined or accepted observations that require no change are excluded; a review with no actionable findings records zero. At Ticket run or Review run completion, the review's originating Session stage keeps these in its Run metrics as `review_findings`, with `standards` and `spec` counts. Missing or invalid summaries are `null`, and an unavailable axis is `null` rather than zero. A Resume updates that same review's summary; another review keeps its own counts. `show --json` reads these retained counts without parsing report prose. A release changing this Factory skill needs an Experiment once #977 exists. A standards report, a spec report or that summary is kept beside the Session trace only when the review reports directory is a real directory and the report is a regular file inside it. A symlink, whether the directory or a report, is refused in a progress line and the session's outcome stays as it is. A missing report is skipped.
 
-The **Activity log**, `activity.log`, is a short running record of what the factory did on the repository ([ADR-0011](adr/0011-thirdshift-keeps-a-per-repository-activity-log.md)). A Ticket run, a Spec run or a Pass writes a line when it starts work, naming its Command log, and one when it ends, with its outcome; a Ticket run you type by hand writes them too, and the run a Pass dispatched, a Spec run's Tickets and a Base fix write none of their own. A skipped Pass writes a line only when its reason differs from the last line of its own kind, so a repository that sits idle shows one line, not one per pass, and the first skip after a pass that did work always shows: that is when the repository went idle. A warning about the [User config](#user-config), such as an ignored `pickup.limit`, is written as `User config warning: <warning>` by the first Command on the repository to see it, and again only when it differs from the last such line, though every Command prints it on stderr. Every line starts with the local date and time:
+The **Activity log**, `activity.log`, is a short running record of what the factory did on the repository ([ADR-0011](adr/0011-thirdshift-keeps-a-per-repository-activity-log.md)). A Ticket run, a Spec run or a Pass writes a line when it starts work, naming its Command log, and one when it ends, with its outcome; a Ticket run you type by hand writes them too, and the run a Pass dispatched, a Spec run's Tickets and a Base fix write none of their own. A skipped Pass writes a line only when its reason differs from the last line of its own kind, so a repository that sits idle shows one line, not one per pass, and the first skip after a pass that did work always shows: that is when the repository went idle. A warning about the [User config](#user-config), such as an ignored `pickup.limit`, is written as `User config warning: <warning>` by the first Command on the repository to see it, and again only when it differs from the last such line, though every Command prints it on stderr. An Architect run that sees a conflicted Architect idea, labelled `needs-triage` and a triage outcome, writes `Architect idea #<n> "<title>" is labelled needs-triage and <label>, so it is not waiting for triage: <Issue URL>` once per change per idea, as [An Architect idea waits for triage](#an-architect-idea-waits-for-triage) describes. Every line starts with the local date and time:
 
 ```
 2026-10-03 02:00:01 Pickup run skipped: no Ready issue on acme/widgets
@@ -3450,7 +3603,7 @@ Without `base-fix` or `base.fix`, or with `no-base-fix`, an Inherited failure fa
 Running thirdshift again on an issue picks up where the last Ticket run stopped ([ADR-0002](adr/0002-existing-issue-branch-means-continue.md)). It looks at the highest-numbered Issue branch:
 
 - **No Issue branch yet**: a fresh Ticket run creates `issue-<n>` from the Base branch.
-- **The branch exists with no pull request, or an open one**: the Ticket run is a **Continuation**. It checks out that branch, and the agent builds on its commits instead of starting over, then creates the pull request or updates the open one. With an open pull request, that pull request's base is the Base branch, whatever you have checked out.
+- **The branch exists with no pull request, or an open one**: the Ticket run is a **Continuation**. It checks out that branch, and the agent builds on its commits instead of starting over, then creates the pull request or updates the open one. With an open pull request, that pull request's base is the Base branch, whatever you have checked out. Whenever commits modify rendered UI files on the branch (or an open pull request lacks accurate Visual evidence), the session runs interactive UI verification and attaches or refreshes captures via `gh pr edit --attach`, leaving existing Visual evidence untouched when commits only alter non-UI backend or test files.
 - **The branch's pull request was merged or closed**: finished work is never reopened. The Ticket run starts fresh on the next number, `issue-<n>-branch-2`, `-3`, and so on. A number counts as used even if GitHub deleted the branch after merging.
 
 So you can retry a Failed ticket run with the same command, or start an issue on one server and continue it on another.
@@ -3461,7 +3614,7 @@ A Ticket run is not idempotent: re-running builds on whatever is already on the 
 
 <a name="failed-runs" id="failed-runs"></a>
 
-A **Failed ticket run** is one that ends, including by Ctrl-C or a closed terminal, without an open pull request from its Issue branch that targets the Base branch, is mergeable and has passing CI, or, for a Ticket run that Self-merges, without that pull request merged. Causes include the session exiting non-zero, no pull request or one with the wrong base, running out of Repairs, CI red only on **Inherited failures** (`CI red on <check>[, <check>…], which also fails on <base> at <short sha>; fix <base> first`), a CI-fix Repair that finds nothing on the branch to fix (a **declined CI fix**: the head is unchanged after it, and its one Check re-run left CI red or could not happen), and a Base branch that keeps moving while CI runs, or in a Ticket run that Self-merges, an Issue branch that keeps getting Foreign commits.
+A **Failed ticket run** ends without completing Delivery, including by Ctrl-C or a closed terminal. A successful Ticket run delivers a mergeable pull request ready for review with green CI, no checks or a **Sign-off hold**, or completes its Self-merge. When a Sign-off hold blocks a requested Self-merge, the Ticket run succeeds with the pull request ready for review. Causes of failure include the session exiting non-zero, no pull request or one with the wrong base, running out of Repairs, CI red only on **Inherited failures** (`CI red on <check>[, <check>…], which also fails on <base> at <short sha>; fix <base> first`), a CI-fix Repair that finds nothing on the branch to fix (a **declined CI fix**: the head is unchanged after it, and its one Check re-run left CI red or could not happen), and a Base branch that keeps moving while CI runs, or in a Ticket run that Self-merges, an Issue branch that keeps getting Foreign commits.
 
 A Failed ticket run:
 
@@ -3519,9 +3672,9 @@ The Spec PR opens as a draft as soon as the first Ticket lands, titled from the 
 
 An Unready Ticket's checklist and Command log line also name its open blockers, marking those outside the Spec and those labelled `ready-for-agent`. For example: `#24 unready: labelled ready-for-human; blocked by #99 (outside the Spec; ready-for-agent)`. The Spec run reports outside blockers but never starts them. Its Command record retains the Ticket and open blocker titles read with the graph, visible in `thirdshift show <command> --json`. Titles are best effort: `null` means no title was captured, including in older records; `show` does not fetch missing titles from GitHub.
 
-The Spec review session reviews the whole Spec branch against the Base branch and the Spec. Once it is marked ready, the Spec PR goes through the same step 6 as a Ticket run's pull request, with the Spec as the issue and the Spec branch as the Issue branch: the Base branch is merged in (never rebased), CI watched, and a conflict or red CI handed to a Repair, within the same budgets, with the same Check re-run after a CI-fix Repair that leaves the head unchanged. Inherited failures are told apart the same way everywhere: the Spec PR's against the Base branch, and a Ticket's against the Spec branch, its Base branch, with the cause shown on the Ticket's line of the checklist.
+The **Spec review** session reviews the whole Spec branch against the Base branch and the Spec, captures unified `Before` (`refs/remotes/origin/<base>`) and `After` (`HEAD`) **Visual evidence** via `thirdshift-verify-ui` when the Spec modifies rendered UI files, and attaches them to the Spec PR via `gh pr edit --attach` (child Ticket runs run interactive UI verification locally in their **Worktree** without calling `gh` or uploading attachments for child Ticket PRs). Once it is marked ready, the Spec PR goes through the same step 6 as a Ticket run's pull request, with the Spec as the issue and the Spec branch as the Issue branch: the Base branch is merged in (never rebased), CI watched, and a conflict or red CI handed to a Repair, within the same budgets, with the same Check re-run after a CI-fix Repair that leaves the head unchanged. Inherited failures are told apart the same way everywhere: the Spec PR's against the Base branch, and a Ticket's against the Spec branch, its Base branch, with the cause shown on the Ticket's line of the checklist.
 
-Tickets always merge into the Spec branch, whatever the command or the User config says. `merge` (or `--merge`, or `merge.always = true` without `no-merge`) applies to the Spec PR alone: the Spec run ends with the Self-merge of the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. Without it, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
+Tickets always merge into the Spec branch, whatever the command or the User config says. A merge request applies to the Spec PR alone, whether it comes from `merge`, `--merge`, `merge.always = true` or the Spec issue's authorized `merge` label. On Self-merge, the Spec run merges the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. The Spec run ends with the Spec PR ready for review when there is no merge request, with `no-merge`, or when a Sign-off hold applies. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
 
 A Spec run takes every Ticket it can reach. A Ticket runs once it is open, has every blocker closed, and is not an **Unready Ticket**: an open Ticket labelled `ready-for-human`, `needs-info`, `wontfix` or `needs-triage`. An open Ticket with no triage label is taken. A Ticket with sub-issues of its own is never run either, and is reported as unready. A blocker outside the Spec counts once it is closed. The graph is read again from GitHub whenever a Ticket run ends, so removing a label, adding a Ticket or closing one by hand takes effect in the same Spec run.
 
@@ -3558,7 +3711,12 @@ Running the Spec again picks up where the last Spec run stopped. The Spec branch
 ## Fix runs
 
 Use a **Fix run** when a delivered pull request needs its Base branch merged in,
-a merge conflict resolved or CI repaired. On Ready for review rows with CI red
+a merge conflict resolved or CI repaired. Whenever a Fix run or **Delivery** **Repair**
+(conflict, CI-fix, or review repair) commits changes to rendered UI files on an
+open pull request (outside child Ticket runs), it runs interactive UI verification
+and publishes missing **Visual evidence** or refreshes stale captures via
+`gh pr edit --attach`, leaving existing **Visual evidence** untouched when commits
+only alter non-UI backend or test files. On Ready for review rows with CI red
 or Merge conflict, the Console offers **Start Fix run** with confirmation of the
 pull request, repository and owning machine. It requires current `run` permission
 and a known Launch directory on that machine, and uses its User config and CLI
@@ -3576,6 +3734,8 @@ thirdshift fix 42 merge
 thirdshift fix 42 --no-merge base-fix harness codex model gpt-6.1-sol effort high
 thirdshift fix
 thirdshift fix base main --author colleague
+thirdshift fix base main behind 25
+thirdshift fix base master no-merge merge-base-fix
 ```
 
 A Fix run accepts an open pull request by a Trusted account, ready or draft,
@@ -3585,12 +3745,12 @@ branch does not choose the Base branch: the pull request does.
 
 With no pull request target, `thirdshift fix` is a **Pass**. It searches open,
 non-draft, same-repository pull requests targeting the Launch directory's
-checked-out branch, or `base <branch>` / `--base <branch>`, in ascending number
-order. Only Trusted accounts are eligible; `--author <login>` / `author <login>`
+checked-out branch, or `base <branch>` / `--base <branch>`. Only Trusted
+accounts are eligible; `--author <login>` / `author <login>`
 restricts selection to that account, which must itself be trusted. It skips
 `release-*` pull requests targeting `main`, leaving those version bumps to
 `thirdshift release`; an explicit `thirdshift fix <pr-url>` still repairs them.
-Neither `base` nor `author` can be combined with a targeted PR.
+`base`, `author` and `behind` apply only to a Fix Pass.
 
 Without `--author`, the Pass first checks the selected Base branch's tip on
 `origin`. A failed first push-workflow attempt with failed jobs gets one
@@ -3613,6 +3773,27 @@ to change on the Base branch at that commit. A local Git ref in the Launch
 repository remembers that Base branch and full commit, so later Passes there
 skip another CI-fix session for it while leaving PR selection available. It
 requests no further Check re-run.
+
+Add `merge-base-fix` (or `--merge-base-fix`) to let only a newly authored Base
+branch CI repair Self-merge once green, through the usual Delivery and Self-merge
+gates. It overrides `no-merge` for that repair alone. Selected pull requests keep
+following `merge` / `no-merge` and `merge.always`; for example,
+`thirdshift fix base master no-merge merge-base-fix` merges a new Base branch
+repair but leaves selected PRs ready for review, even with `merge.always = true`.
+Without `merge-base-fix`, the existing merge policy applies to both paths.
+The word applies only to a Fix Pass: targeted Fix runs and other commands reject
+it. An existing `fix-<base>-<sha>` PR selected later gets no merge permission
+from its branch name or this word; use a targeted `thirdshift fix <PR> merge`
+to request its Self-merge explicitly. `--author` still skips Base branch CI
+maintenance. A Ticket run's own `base-fix` still always merges, as
+[ADR 0008](adr/0008-inherited-failures-fail-the-run.md) requires.
+
+For a crontab line that repairs the Base branch unattended while leaving feature
+PRs for review, whatever the User config's merge default:
+
+```cron
+*/10 * * * * cd ~/repos/widgets && thirdshift fix base master no-merge merge-base-fix
+```
 When the opening
 session fails after leaving work, preservation publishes it as a draft repair
 PR and offers its Fix Recovery command. Overlapping hosts
@@ -3621,9 +3802,23 @@ A Pass that starts a Base branch CI repair ends with that Run's outcome.
 A successful Self-merge closes open
 `CI red on <base>` reports and Base fix issues naming that Base branch.
 
-The Pass selects the first PR with a Merge conflict or CI red on its current
-head. It skips `in-progress` PRs, pending CI without a Merge conflict, and
-mergeable PRs with green or absent CI. It reserves and rechecks each candidate;
+The Pass takes PRs with a Merge conflict or CI red on their current head first,
+in ascending PR number. Add `behind <n>` or `--behind <n>` to a cron line to
+also take PRs that are at least that many commits behind their Base branch,
+furthest behind first. The word overrides `fix.behind` from the
+[User config](#user-config) for that Pass. `behind 0` switches off this extra
+eligibility, and without a word or a configured threshold, only a Merge conflict
+or CI red qualifies. Delivery merges and pushes the Base branch, then watches CI.
+A PR selected for being behind needs a Repair session only if a conflict or red
+CI occurs.
+
+A Fix Pass skips a PR held only by a Sign-off hold, even when it meets the
+behind threshold, and continues to the next candidate. A Merge conflict or
+other settled CI red keeps the PR eligible, with the held check left out of
+the Repair's failure list. An explicit Fix run on a PR held only by a Sign-off
+hold succeeds ready for review and names the check and label it is waiting on.
+
+The Pass skips `in-progress` PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the
 PR if any carries an `in-progress` Claim, including a Spec or standalone Ticket run
@@ -3640,7 +3835,7 @@ fails when its head branch is occupied and names the occupying worktree.
 At the repository's Command limit, or with no eligible PR it can reserve,
 it exits `0`, prints a skip reason on stderr, records an Activity log skip
 when the reason changes, and sends no Run notification. A failed Fix run
-leaves a draft, so later Passes skip it until the Day shift makes it ready.
+that leaves a draft stays out of later Passes until the Day shift makes it ready.
 
 The Built-in process `fix-run` is `delivery` followed by `self-merge`.
 `thirdshift processes` lists it; `thirdshift process show fix-run` prints it.
@@ -3653,9 +3848,14 @@ Delivery checks out the head branch in a Worktree, marks a draft ready, merges
 the Base branch, pushes and watches CI. Conflict, CI-fix and Foreign-commit review
 Repairs receive `.thirdshift-review-input.md`: the PR title and body, linked
 closing issues and only Trusted account comments. The file is refreshed before
-each session, including a Resume. A title or body edit to one of those closing
-issues by an account that is not a Trusted account, made since a few minutes
-before the Fix run started, fails the run instead of starting that session.
+each session, including a Resume. A title or body edit to any closing
+issue (retaining previously linked ones during the run) by an account that is
+not a Trusted account, made since a few minutes before the Fix run started,
+fails the run before continuing with that session, pushing or merging.
+It also stops before using a linked closing issue, including when the Fix run
+was started as a Pass, unless that issue's author is a Trusted account and no
+account that is not one has edited its title or body. That stop does not take
+the next candidate.
 Repairs share the usual five-session cap,
 Check re-run and optional Base fix. A Fix run starts no implementation or initial
 Standards/Spec review session.
@@ -3672,7 +3872,8 @@ review** (exit `0`), with a logged explanation of the review hold. A targeted
 Fix run whose merge goal comes only from `merge.always = true` does the same.
 An explicit `thirdshift fix <PR URL or number> merge` still exits non-zero with
 the Self-merge hold, because that command asked to merge that specific PR.
-Once the repaired PR is mergeable and green, a later Fix Pass skips it. Run
+Once the repaired PR is mergeable and green, a later Fix Pass can take it again
+if it falls behind the configured threshold. Run
 `thirdshift review <PR URL>` before retrying the Fix run with `merge`; a Fix run
 never adds an opening review session for an existing PR. A newly authored Base
 branch CI fix has its own CI-fix session instead of adopting another PR's head.
@@ -3684,9 +3885,10 @@ This preserves [ADR 0004](adr/0004-self-merge-by-thirdshift-not-github-auto-merg
 Activity log lines and Run notifications identify a **Fix run**.
 
 Success prints `PR <url> is ready for review` or `PR <url> is merged`.
-Failure or interruption preserves uncommitted work as
-`thirdshift: failed fix run (<reason>)`, pushes unpublished work and drafts the
-PR. A Self-merge refused with a mergeable, green PR leaves it ready.
+A closing-issue trust stop keeps unpublished Repair work local and leaves the
+PR in its current state. Other failures and interruptions preserve uncommitted
+work as `thirdshift: failed fix run (<reason>)`, push unpublished work and draft
+the PR. A Self-merge refused with a mergeable, green PR leaves it ready.
 Recovery offers `thirdshift fix <PR URL>` with the original flags. An unchanged
 Repair creates no empty failure commit. A PR closed or merged during the run
 stops further publication; a PR made draft during Repair stays draft.
@@ -3743,6 +3945,12 @@ ends, the next Pass can take the PR. The owning host automatically releases a
 reservation on proof that its process died. Reservations no host can test still
 need the Day shift; no timer expires another Command's reservation.
 Failed hold observations stop admission.
+For a PR targeting an Issue branch (`issue-<n>` or `issue-<n>-branch-<k>` for
+k ≥ 2), the Pass also checks the base Spec's issue for either hold and names
+the Spec in its skip line. GitHub supplies no closing-issue links for PRs into
+non-default bases. When the linked list is empty, the Pass checks local issue
+references after closing keywords in the PR body, such as `Closes #7`,
+`Fixes #7` or `Resolves #7`, for the same holds.
 This guard is checked again after reserving the PR, before inspecting its
 worktree. It does not lock out a Delivery started afterwards; captured-head
 checks still protect Review publication. Explicit `review <PR URL>` keeps its
@@ -3784,6 +3992,17 @@ unpushed commits keep it.
 The session gets the pull request body, linked closing issues and comments from
 Trusted accounts only. The linked issues are the Spec; without one, the body is
 the Spec and the posted comment says it used the pull request body alone.
+Before writing `.thirdshift-review-input.md`, before and after each Step, session,
+Repair and Resume, before Delivery pushes fixes or posts its comment, and through
+any Self-merge, thirdshift checks every linked closing issue (including any
+linked earlier in the run): a title or body edit by an account that is not a
+Trusted account, made since a few minutes before the Review run started, stops
+the run without starting the next session, converting the pull request to a
+draft, pushing or merging.
+It also stops before using a linked closing issue, including when the Review run
+was started as a Pass, unless that issue's author is a Trusted account and no
+account that is not one has edited its title or body. That stop does not take
+the next candidate.
 Without `--recommend-only`, the session addresses findings using the same rules
 as a Ticket run: it runs each behavior finding's test or command before deciding,
 fixes reproduced failures and keeps the tests. It commits fixes, and thirdshift
@@ -3878,7 +4097,13 @@ declares this input; `review-and-address` reviews it and addresses findings, and
 an optional `security-review` Step follows the editing Steps before `delivery`
 pushes fixes and posts the comment. Custom pull-request Processes can
 also run skill and command Steps on that checkout. Command Steps receive `THIRDSHIFT_PULL_REQUEST_URL` and
-the filtered input is in `.thirdshift-review-input.md`. This version keeps these
+the filtered input is in `.thirdshift-review-input.md`. All linked closing issues
+(retaining previously linked ones during the run) are checked against untrusted
+title or body edits since a few minutes before the Process started before
+writing that file, around every Step, session, Repair and Resume, and before
+Delivery or Self-merge pushes, comments or merges. It also stops before using
+a linked closing issue unless that issue's author is a Trusted account and no
+account that is not one has edited its title or body. This version keeps these
 Steps sequential and requires `review-and-address` before `delivery`, optionally
 followed directly by `self-merge`. Copied Processes retain the opt-in merge choice.
 
@@ -3945,17 +4170,19 @@ Only a Strong top recommendation becomes a plan. When the review's top recommend
 - **An idea issue.** The review files its top recommendation as one issue labelled `needs-triage`, for the **Day shift** to flesh out, and ends its final message with `Architecture review idea: <Issue URL>`. stdout carries the idea issue's URL, and stderr's last line is `no Strong candidate: the Architecture review filed the idea <url>`.
 - **Already filed.** An open issue already covers that recommendation, so the review files nothing and ends its final message with `Architecture review already filed: <Issue URL>`. stdout carries that issue's URL, and stderr's last line is `no Strong candidate: <url> already covers the Architecture review's top recommendation, so it filed nothing`.
 
-Either way, thirdshift refuses that issue unless it is in the repository at origin, before viewing it or changing its labels. A refusal fails the Architect run as a failed review does: exit `1`, nothing on stdout, and the cause on stderr, `the issue <url> is not in the repository at origin <origin>`. When the issue is in that repository, including an already-filed issue created before the Architect run, thirdshift puts `architect-idea` and `needs-triage` on it, in one request that keeps its other labels, with a progress line saying so: `labelling #<n> an Architect idea: adding needs-triage and architect-idea`. thirdshift adds `architect-idea`, never the agent, and first creates it if the repository has none, as it does `architect-plan`. `needs-triage` goes back on an issue that already covered the idea even if it had been triaged, `ready-for-human` say, since the factory again takes it for the best next move. If thirdshift can't label the issue, the Architect run fails as a failed review does, with the cause on stderr, `could not label the Architect idea #<n>: <why>`, and in its [Run notification](#one-run-notification).
+Either way, thirdshift refuses that issue unless it is in the repository at origin, before viewing it or changing its labels. A refusal fails the Architect run as a failed review does: exit `1`, nothing on stdout, and the cause on stderr, `the issue <url> is not in the repository at origin <origin>`. When the issue is in that repository, including an already-filed issue created before the Architect run, thirdshift puts `architect-idea` and `needs-triage` on it, in one request that keeps its other labels, with a progress line saying so: `labelling #<n> an Architect idea: adding needs-triage and architect-idea`. thirdshift adds `architect-idea`, never the agent, and first creates it if the repository has none, as it does `architect-plan`. `needs-triage` goes back on an issue that already covered the idea even if it had been triaged, `ready-for-human` say, since the factory again takes it for the best next move. Keeping that outcome label leaves it conflicted, as the next section says: the Triage Pass will not take it nor does it hold off later Architect runs until you take one of the two labels off. If thirdshift can't label the issue, the Architect run fails as a failed review does, with the cause on stderr, `could not label the Architect idea #<n>: <why>`, and in its [Run notification](#one-run-notification).
 
 ### An Architect idea waits for triage
 
-An Architect idea means the factory has run out of Strong ideas, so while any Architect idea is open and still labelled `needs-triage`, every later Architect run on the repository is skipped, before any review, instead of filing the next weaker idea or landing on the same issue again. Both labels count in any case, as every label rule does. The check comes after the [Command limit](#the-command-limit) and the [open Architect plan](#one-architect-plan-at-a-time) check, so with both an open plan and a waiting idea, the skip reports the plan:
+An Architect idea means the factory has run out of Strong ideas, so while any Architect idea is open and waiting for triage, every later Architect run on the repository is skipped, before any review, instead of filing the next weaker idea or landing on the same issue again. Waiting is what the Triage Pass can take, by labels: `needs-triage` and none of `ready-for-agent`, `ready-for-human`, `needs-info`, `wontfix`, `in-progress` or `agent-failed`, so the two passes agree and neither waits on the other forever. Both labels count in any case, as every label rule does. The check comes after the [Command limit](#the-command-limit) and the [open Architect plan](#one-architect-plan-at-a-time) check, so with both an open plan and a waiting idea, the skip reports the plan:
 
 - **stdout** carries each waiting Architect idea's URL, one a line, newest first.
 - **stderr** carries one progress line naming each of them as waiting for triage, several joined by `; `: `Architect idea #<n> "<title>" is waiting for triage: <Issue URL>`.
 - **Exit code** `0`: skipped is not a failure. No agent session starts, and nothing else is done.
 
-Any triage decision releases the pause: take `needs-triage` off, whatever replaces it (`ready-for-agent`, `ready-for-human`, `needs-info`, `wontfix` or nothing), or close the issue. The issue keeps `architect-idea`, which only counts alongside `needs-triage`. An idea triaged `ready-for-agent` then goes first under the [Ready issue check](#a-ready-issue-goes-first), even while it is settling, if it meets every other Ready issue condition, so the next Architect run is skipped for it in turn, until a Pickup run, or you, takes it.
+An Architect idea labelled `needs-triage` and one of those six is conflicted, not waiting: the Triage Pass passes over contradictory triage states, so waiting on it would pause Architect runs for good. It holds off no Architect run, and no labels are changed for it. Each Architect run that sees one puts a progress line on stderr for each such idea, `Architect idea #<n> "<title>" is labelled needs-triage and <label>, so it is not waiting for triage: <Issue URL>`, naming every conflicting label it carries, and records the same line in the [Activity log](#logs) once per change per idea, so a run every few minutes does not repeat an unchanged conflict there. With a waiting idea as well, the skip above names only the waiting ones, and the conflicted ones get these lines all the same. To resolve a conflict, take one side off: take the outcome label off to leave it waiting for the Triage Pass, or take `needs-triage` off to let the outcome stand.
+
+Any triage decision releases the pause: take `needs-triage` off, whatever replaces it (`ready-for-agent`, `ready-for-human`, `needs-info`, `wontfix` or nothing), or close the issue. The issue keeps `architect-idea`, which only counts alongside a waiting `needs-triage`. An idea triaged `ready-for-agent` then goes first under the [Ready issue check](#a-ready-issue-goes-first), even while it is settling, if it meets every other Ready issue condition, so the next Architect run is skipped for it in turn, until a Pickup run, or you, takes it.
 
 ### A Ready issue goes first
 
@@ -4100,7 +4327,7 @@ A failed fix keeps its **Claim**, even if it pushed nothing, and stays open for 
 
 If a Security run fails before its audit starts, its Run notification says `Result: pre-audit failed` and `Audit: not started`. A Base branch missing both locally and on `origin` gives `Cause: Base branch not found`. A branch present only locally, a detached HEAD with no Base branch named, or local Base branch commits absent from `origin` gets a fixed Base branch Cause too. A repository with Issues turned off gives `Cause: Issues turned off`. GitHub failures keep their fixed dependency or rate-limit Cause; other failures say `pre-audit checks failed`. Raw diagnostics stay on the machine; the notification says which host and start time to check on stderr.
 
-A Security run chooses its Harness from the command's `harness` word, then `[security] harness` in the User config, then `harness.default`, then Claude Code. When `security.harness` is blank or missing, it uses `harness.default`; when `harness.default` is also missing, it uses Claude Code. Model and Effort come from the chosen Harness's own `[harness.<name>]` section, with command words taking precedence. For example, `harness claude` overrides `[security] harness = "codex"` and uses `[harness.claude]`. With `security.harness` blank and `harness.routes` set, a Security run with no `harness` word takes the routes as any Command does. When a Security run's or Security review's Harness reaches a Plan-usage limit, or `security.harness` cannot start before its first turn, its session walks `security.routes`, else `harness.routes`, else falls back to `harness.default`; see [Routing by Plan usage](#routing-by-plan-usage). A cybersecurity safeguard refusal never moves to another route.
+A Security run chooses its Harness from the command's `harness` word, then `[security] harness` in the User config, then `harness.default`, then Claude Code. When `security.harness` is blank or missing, it uses `harness.default`; when `harness.default` is also missing, it uses Claude Code. Model and Effort come from the chosen Harness's own `[harness.<name>]` section, with command words taking precedence. For example, `harness claude` overrides `[security] harness = "codex"` and uses `[harness.claude]`. With `security.harness` blank and `harness.routes` set, a Security run with no `harness` word takes the routes as any Command does. When a Security run's or Security review's Harness reaches a Plan-usage limit, or `security.harness` cannot start before its first turn, its session walks `security.routes`, else `harness.routes`, else falls back to `harness.default`. A structured Harness error also moves the session to the next available configured route. A cybersecurity safeguard refusal never moves to another route. See [Routing by Plan usage](#routing-by-plan-usage).
 
 Codex security sessions and their Resumes set `agents.max_concurrent_threads_per_session=8` and ask for fresh sub-agents with `fork_turns: "none"`, so the skill's verifiers stay independent.
 
@@ -4120,9 +4347,9 @@ The review runs on `[security] harness` when that is set, with that Harness's ow
 
 Before any session, a command checks its review's Harness with the same PATH, Model, Effort and sign-in checks as its own. If a non-default review Harness can't be used, the review falls back to `harness.default`, or Claude Code when blank, with that Harness's own configured Model and Effort. A single `warning:` line names both Harnesses and the reason. If the review Harness is already the default, or the fallback also fails its check, the command fails at preflight. A Spec run checks before any Ticket starts and hands the settled choice to all Tickets and the Spec PR. With Security review off, no review Harness is checked. A Pass checks it only if it may dispatch a Ticket run: a Security run that only audits, or `architect --plan-only`, does not.
 
-If a non-default review Harness passes preflight but returns a Harness error before any turns or tokens, thirdshift warns in the same way and retries the review once on the default Harness. A failure on the default, a model refusal or a failure after work starts is not retried. Each attempt keeps its own Session trace and `.models.json`; the retry uses `security-review-fallback`, also selected by `logs --session security-review`. Those records, the Command log and the Run notification name the Harness each attempt actually ran on; the `Built with` line still names the Command's. A Continuation reads `security.harness` again and applies these checks again. A review on `security.harness` that reaches a Plan-usage limit, even after work began, moves on too: to the next of `security.routes`, else of `harness.routes`, else to `harness.default`, with its uncommitted changes discarded as for any routed Step. With routes configured, one that cannot start walks the same routes instead of this one retry; see [Routing by Plan usage](#routing-by-plan-usage).
+Without configured routes, if a non-default review Harness passes preflight but fails to start before any turns or tokens, thirdshift warns in the same way and tries the review once on the default Harness. Each attempt keeps its own Session trace and `.models.json`. The first fallback uses `security-review-fallback`, also selected by `logs --session security-review`. Those records, the Command log and the Run notification name the Harness each attempt actually ran on. The `Built with` line still names the Command's. A Continuation reads `security.harness` again and applies these checks again. A review that reaches a Plan-usage limit, even after work began, moves to the next of `security.routes`, else of `harness.routes`, else to `harness.default`. A review with configured routes also moves to the next available route after a Harness error. See [Routing by Plan usage](#routing-by-plan-usage).
 
-The session reads the relevant attack-class guidance and supporting code without delegated auditors or the full audit workflow. It fixes only findings reproduced by a failing proof-of-concept test, keeps that test and commits the fix. Unaddressed introduced findings appear under Security in the PR's Unaddressed findings. A Ticket run or Spec run asked to Self-merge leaves the PR ready for review and fails with the findings named if any remain, or if the review was refused or incomplete. A Ticket run or Spec run not asked to merge records the outcome and continues. An old finding, whose proof-of-concept also fails at the pinned merge base, is reported in a private file under the repository's logs (`security-reviews/`). thirdshift records it as a draft advisory, or a `security-finding`/`needs-triage` issue on a private repository, reusing existing records in the repository by canonical fingerprint (matching case-folded token sets across `.`, `:`, `/`, `-`, `_` and whitespace regardless of order, while storing new records' fingerprints verbatim) and preserving the Day shift's grades. New records include scored reproduction and fix-size metadata so a later Security run can take the fix when allowed. Its details stay out of the PR and it does not hold Self-merge; fixing belongs to a separate Security run. The separate Security audit retains its full audit workflow.
+The session reads the relevant attack-class guidance and supporting code without delegated auditors or the full audit workflow. It fixes only findings reproduced by a failing proof-of-concept test, keeps that test and commits the fix. When a Security review commits changes to rendered UI files on an open pull request (outside child Ticket runs, which keep UI verification local, and Review runs, which never edit the PR), it runs interactive UI verification and refreshes stale **Visual evidence** via `gh pr edit --attach`, leaving non-UI PR **Visual evidence** untouched. Unaddressed introduced findings appear under Security in the PR's Unaddressed findings. A Ticket run or Spec run asked to Self-merge leaves the PR ready for review and fails with the findings named if any remain, or if the review was refused or incomplete. A Ticket run or Spec run not asked to merge records the outcome and continues. An old finding, whose proof-of-concept also fails at the pinned merge base, is reported in a private file under the repository's logs (`security-reviews/`). thirdshift records it as a draft advisory, or a `security-finding`/`needs-triage` issue on a private repository, reusing existing records in the repository by canonical fingerprint (matching case-folded token sets across `.`, `:`, `/`, `-`, `_` and whitespace regardless of order, while storing new records' fingerprints verbatim) and preserving the Day shift's grades. New records include scored reproduction and fix-size metadata so a later Security run can take the fix when allowed. Its details stay out of the PR and it does not hold Self-merge; fixing belongs to a separate Security run. The separate Security audit retains its full audit workflow.
 
 ### Security runs on a schedule, with fixing allowed
 
@@ -4245,7 +4472,7 @@ thirdshift: 03:00:02 #19 labelled in-progress
 thirdshift: 03:00:03 #21 is a Ticket of #20, which is not ready
 thirdshift: 03:00:03 #26 labelled base-fix
 thirdshift: 03:00:04 #30 blocked by #29
-thirdshift: 03:00:05 #31 started: issue-31 is on origin; no ready-for-agent hand-back after the last Claim ended
+thirdshift: 03:00:05 #31 started: issue-31 is on origin and thirdshift never claimed it; run thirdshift https://github.com/acme/widgets/issues/31 to continue it
 thirdshift: 03:00:06 #32 started: PR https://github.com/acme/widgets/pull/37; no ready-for-agent hand-back after the last Claim ended
 thirdshift: 03:00:06 #33 every Ticket is closed
 thirdshift: 03:00:07 #34 not settled: labelled ready-for-agent less than 5 minutes ago
@@ -4255,7 +4482,7 @@ thirdshift: 03:00:09 #38 has no Ticket that can start: #39 labelled needs-info; 
 thirdshift: 03:00:09 no Ready issue on acme/widgets
 ```
 
-A line with `blocked by` names every open blocker. A Ticket's line names its Spec: the Ticket runs when its Spec does. A Ticket whose Spec is a Ready issue gets no line: its Spec is taken, by this pass or a later one. A started issue without a recorded hand-back gets the `started` line. Even with a hand-back, a Spec with every Ticket closed is passed over with `every Ticket is closed` unless its latest Spec branch on `origin` can be continued, with no PR or an open PR. A Spec whose later Ticket read is empty is still passed over. One with open Tickets but no Startable Ticket gets `has no Ticket that can start`, naming each open Ticket and why it can't start: the Unready label it has, the open issues blocking it, `has sub-issues` or `outside the Spec's repository`. When a later issue is a Ready issue, the lines on the earlier ones are printed and it is taken:
+A line with `blocked by` names every open blocker. A Ticket's line names its Spec: the Ticket runs when its Spec does. A Ticket whose Spec is a Ready issue gets no line: its Spec is taken, by this pass or a later one. A started issue without a recorded hand-back gets the `started` line. When thirdshift never Claimed it, the line names the Issue URL command that can continue it; rerunning Pickup still passes it over. If Pickup encounters a local Issue branch conflict before making its first Claim, its preservation advice names that same command to run after publishing the branch and freeing its checkout. Work whose Claim ended without a hand-back keeps the `no ready-for-agent hand-back after the last Claim ended` line. Even with a hand-back, a Spec with every Ticket closed is passed over with `every Ticket is closed` unless its latest Spec branch on `origin` can be continued, with no PR or an open PR. A Spec whose later Ticket read is empty is still passed over. One with open Tickets but no Startable Ticket gets `has no Ticket that can start`, naming each open Ticket and why it can't start: the Unready label it has, the open issues blocking it, `has sub-issues` or `outside the Spec's repository`. When a later issue is a Ready issue, the lines on the earlier ones are printed and it is taken:
 
 ```
 thirdshift: 03:00:01 Pickup run starting, 2026-10-03 -0400
@@ -4310,7 +4537,7 @@ PATH=/home/you/.local/bin:/home/you/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 
 For one Architect run a night instead of every few minutes, put the nightly line from [On a schedule](#on-a-schedule) in place of the frequent Architect run line: a repository needs one or the other, since both lines start Architect runs at different intervals. Adding a repository is adding its lines. Add the lines with `crontab -e` rather than by joining files, and end each with a newline: a line run together with the comment after it, such as `... 2>&1# Edit this file`, is a shell syntax error, so cron fires it but the pass never starts and nothing reaches its log.
 
-The command's flags and the User config decide what a pass does with the issue it takes, as for a hand-typed `thirdshift <Issue URL>`: with `merge.always` it merges the pull request, and without it the pull request is left for review. This is the cautious variant, whatever the User config says:
+Pickup uses the same Self-merge settings as a hand-typed `thirdshift <Issue URL>`. An authorized `merge` label on the issue can request Self-merge even with `merge.always = false`. To leave every pull request from a Pickup line ready for review, pass `no-merge`:
 
 ```
 */30 * * * * cd ~/repos/widgets && thirdshift pickup base main no-merge >> ~/.thirdshift/logs/cron.log 2>&1
@@ -4396,16 +4623,18 @@ When triaging an existing issue labelled `security-finding`, the Run notificatio
 
 The Command record, Activity log, `status` and Run notification name it a **Triage run**. A Report or explicitly named issue always takes a Command slot, even above the Command limit; unattended Triage Passes honour that limit. Its worktree is removed when it ends. The session is instructed to investigate read-only within that worktree; it uses the ordinary trusted Harness launch, without an additional filesystem sandbox.
 
-Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to let the session read outside the worktree, subject to the OS account's normal read permissions. This opt-in requires Bubblewrap (`bwrap` on `PATH`) and working Linux user namespaces. The sandbox mounts the host filesystem read-only and makes only the throwaway worktree writable; scratch files stay there. A private Harness home inside it holds copies of the usual settings and file-based login, so session state and login refreshes leave the originals unchanged. The network stays available for the Harness and read-only GitHub queries. Unix-domain sockets are refused, so a host service cannot write for the session. TCP stays available. The session keeps Git history and GitHub unchanged; thirdshift publishes its proposed issues and comments unless `--recommend-only` was given. If the sandbox cannot start, the Triage run fails with its diagnostic instead of running unsandboxed. Without either, the launch and worktree-only prompt stay as before.
+Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to let the session read outside the worktree, subject to the OS account's normal read permissions. This opt-in requires Bubblewrap (`bwrap` on `PATH`) and working Linux user namespaces. The sandbox mounts the host filesystem read-only and makes the throwaway worktree and a private Command scratch subdirectory writable. Scratch files and a private Harness home stay in that subdirectory. The home holds copies of the usual settings and file-based login, so session state and login refreshes leave the originals unchanged. The network stays available for the Harness and read-only GitHub queries. Unix-domain sockets are refused, so a host service cannot write for the session. TCP stays available. The session keeps Git history and GitHub unchanged; thirdshift publishes its proposed issues and comments unless `--recommend-only` was given. If the sandbox cannot start, the Triage run fails with its diagnostic instead of running unsandboxed. Without either, the launch and worktree-only prompt stay as before.
 
 ## Scoring runs
 
 `thirdshift score` starts a Scoring run from any directory. It searches the
 configured GitHub owners for merged pull requests whose bodies contain the
 `<!-- thirdshift:built-with -->` marker, excluding work whose issue carries
-`security-fix`. Its first window looks back seven days; each later window starts
-at the previous saved window's end and ends at this Command's start. Boundaries
-are inclusive at the start and exclusive at the end, so work is sampled once.
+`security-fix` and pull requests without an originating issue. An Issue branch
+can identify the issue when GitHub supplies no closing link. The first window
+looks back seven days. Each later window starts at the previous saved window's
+end and ends at this Command's start. Boundaries are inclusive at the start and
+exclusive at the end, so work is sampled once.
 
 Configure the owners before the first run. Setup writes these defaults and
 preserves existing values; it does not ask Scoring questions:
@@ -4431,10 +4660,10 @@ issue title and body from its edit history at merge time, the merged diff, the
 pull request title and body, and CI check names and conclusions. Built-with and
 Claude Code's Generated-with lines are removed from this text for every Harness.
 The repository contains the merge commit's files with Git metadata and
-attribution lines removed, so
-neither commit messages nor later history reach the Grader. Unavailable
-historical issue text fails the Command rather than substituting a later
-revision.
+attribution lines removed, so neither commit messages nor later history reach
+the Grader. If Scoring cannot build a packet, including when historical issue
+text is unavailable, it logs the reason and skips that pull request. It grades
+the remaining packets.
 
 A model Grader scores each packet in the Experiment sandbox, with the repository
 read-only. It gives five independent pass/fail Scores with reasons: Correct,
@@ -4570,7 +4799,7 @@ more than 1,000 closures in one second fail visibly without advancing the window
 Your operating system can schedule it weekly, for example:
 
 ```cron
-0 3 * * 1 /usr/local/bin/thirdshift score >> /tmp/thirdshift-cron.log 2>&1
+0 3 * * 1 /usr/local/bin/thirdshift score >> ~/.thirdshift/cron.log 2>&1
 ```
 
 ## Building from source
@@ -4762,6 +4991,48 @@ Embedded Process changes exercise the release workflow alongside skills and Rust
 ### Release publication
 
 The tag starts the release workflow, generated by [`dist`](https://github.com/axodotdev/cargo-dist) from `dist-workspace.toml`, with the event policy applied by `python3 scripts/generate-release.py` (`--check` verifies freshness). It builds the two Linux musl binaries and the installer, smoke-checks that the `x86_64` binary starts on Rocky Linux 9 and in WSL2 with Ubuntu 24.04, checks the `aarch64` binary's static linking and version on Ubuntu, and only then publishes the GitHub Release. It then publishes the same version to crates.io, skipping it if it is already there, and finally replaces the Release's body with the bump pull request's summary, then notes generated from the merged pull requests, then the install instructions. [`scripts/release-notes.sh`](../scripts/release-notes.sh) builds that body; for a tag pushed by hand, with no bump pull request summary, it is the generated notes and the install instructions alone.
+
+## UI verification and Visual evidence
+
+UI-changing implementation, diagnosis and PR sessions use the `thirdshift-verify-ui`
+Factory skill across all seven Harnesses, with shell/CLI browser tools and no MCP
+configuration. It composes inside existing sessions; a Custom process or Experiment
+Arm may also select it as a standalone skill Step without adding a Built-in process Step.
+It discovers project-local `verify-*` skills, then `AGENTS.md` UI verification and
+test/dev-server documentation. Each command uses an ephemeral port and isolated
+temporary state, and stops its app and browser children before returning.
+
+Interactive exploration precedes a clean capture pass. Static layout, typography
+and copy changes get paired Before/After `.png` screenshots; interactive UI gets
+an After H.264 `.mp4` walkthrough recording and a matching Before recording when
+changing an existing flow or fixing a bug. Net-new flows omit Before video. Captures
+use desktop 1440×900 and mobile 390×844 when responsive behavior is affected. The
+`thirdshift-pr` skill validates captures and attaches them directly on GitHub with
+`gh >= 2.103.2` (`gh pr create --attach` and `gh pr edit --attach`), keeping media
+out of git and inheriting repository read permissions
+([ADR 0034](adr/0034-pull-request-visual-evidence-uses-github-attachments.md)).
+
+Run `thirdshift setup` to verify host prerequisites (`gh >= 2.103.2`, `ffmpeg`,
+and Playwright headless Chromium). If the app, browser, `ffmpeg`, or
+attachment-capable `gh` cannot run, never claim interactive verification succeeded:
+the pull request remains Ready for review with the explicit limitation recorded
+under `## Evidence`.
+
+Across multi-ticket [Spec runs](#spec-runs), child **Ticket runs** run interactive
+UI verification locally in their **Worktree** with `thirdshift-verify-ui` without
+calling `gh` or uploading attachments (`--attach`) on child Ticket PRs, while the
+**Spec review** session captures and attaches unified `Before`
+(`refs/remotes/origin/<base>`) and `After` (`HEAD`) **Visual evidence** via
+`gh pr edit --attach` when writing the **Spec PR** body if rendered UI changed
+(leaving Visual evidence out when no rendered UI changed). On open pull requests,
+**Continuations**, **Fix runs**, UI-touching **Security reviews**, and
+**Delivery** **Repairs** (conflict, CI-fix, and review repairs) re-run
+interactive UI verification and publish missing **Visual evidence** or refresh stale
+captures via `gh pr edit --attach` whenever commits modify rendered UI files,
+leaving existing **Visual evidence** untouched when commits only alter non-UI
+backend or test files. Optional host-only faux test credentials come from
+`~/.config/thirdshift/verify-env/<owner>/<repo>.env`; Launch-directory `.env`
+files are never copied into the Worktree.
 
 ## Credits and license
 

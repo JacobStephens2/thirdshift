@@ -87,7 +87,7 @@ impl Outside for Scripted {
                 "Security review: {\"unaddressed_count\":0,\"findings\":[],\"pre_existing_count\":0}",
             ))
         };
-        Ok(SecurityOutcome::of(review, Some(log)))
+        SecurityOutcome::of(review, Some(log))
     }
     fn catch_up(&mut self) -> Result<()> {
         self.calls.push(Call::CatchUp);
@@ -125,7 +125,7 @@ impl Outside for Scripted {
             url: PR_URL.to_string(),
         })
     }
-    fn take_to_goal(&mut self, _: &str, goal: Goal) -> Result<()> {
+    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Resolution> {
         self.calls.push(Call::Goal(goal));
         if self.repairs {
             self.log = Some(PathBuf::from("/logs/repair-1.jsonl"));
@@ -133,7 +133,14 @@ impl Outside for Scripted {
         if self.refused {
             return Err(anyhow!("merge refused").context(PolicyRefusal::NothingToFix));
         }
-        self.check(Fails::Goal)
+        self.check(Fails::Goal)?;
+        Ok(Resolution::PullRequest {
+            url: pr_url.to_owned(),
+            goal,
+        })
+    }
+    fn check_merge_label(&self) -> Result<()> {
+        Ok(())
     }
     fn delete_branch(&mut self) -> Result<()> {
         self.calls.push(Call::Delete);
@@ -180,6 +187,7 @@ fn deliver(outside: &mut Scripted, goal: Goal, spec: bool) -> Result<String, Fai
     let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
     let route = Route {
         security_review: outside.reviews_security,
+        scope: prompt::TicketScope::Standard,
         issue: &issue,
         base: "main",
         branch: "issue-7",

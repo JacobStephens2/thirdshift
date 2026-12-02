@@ -69,6 +69,8 @@ mod local_time;
 #[cfg(target_os = "linux")]
 mod logs;
 #[cfg(target_os = "linux")]
+mod merge_label;
+#[cfg(target_os = "linux")]
 mod notification;
 #[cfg(target_os = "linux")]
 mod otlp_jsonl;
@@ -119,6 +121,8 @@ mod sandbox;
 mod scope;
 #[cfg(target_os = "linux")]
 mod scoring;
+#[cfg(target_os = "linux")]
+mod scratch;
 #[cfg(target_os = "linux")]
 mod security;
 #[cfg(target_os = "linux")]
@@ -189,7 +193,7 @@ usage: thirdshift <Issue URL>                         Run the factory on the iss
        thirdshift secure                              Audit and record findings privately
        thirdshift secure base <branch>                Use <branch> as the Base branch
        thirdshift review <PR URL> | --author <login> [merge | no-merge]  Review and fix one PR; --recommend-only posts findings
-       thirdshift fix [<PR URL or number>]           Repair conflicts and CI; no target selects a PR Pass
+       thirdshift fix [<PR URL or number>]           Repair a PR or run a Fix Pass with optional behind <n> and merge-base-fix
        thirdshift triage [<Issue URL or number>] [base <branch>] [--file <path>]  Triage an issue, Report or backlog Pass; --recommend-only writes nothing
        thirdshift release [<version> | --major | --minor | --patch] [--with-experiment] [--review]  Release or resume green shipped changes; no version runs a Pass
        thirdshift skill <skill> [issue <issue>]        Run one skill and print its final message
@@ -206,7 +210,7 @@ usage: thirdshift <Issue URL>                         Run the factory on the iss
        thirdshift experiment [<candidate> | --candidate-runner <name-or-file.toml>] [--baseline-runner <name-or-file.toml>] [options]  Compare Arms; Custom runners require --suite on process suites; --no-wait skips the host wait; --release uses the last tag
        thirdshift experiments [<id>] [--json]        List Experiments or show one; --name renames, --record-difficulty records A/A Difficulty, --leak decides Session evidence hits, --pair reads a pair blind and records your calls
        thirdshift recheck <id> <trial>|--pending|--batch ...  Review or record Score rechecks; see the manual
-       thirdshift status [--all] [--json] [--machine <name> | --local]  List Fleet or local Commands and named Experiment waits, also shown in the Console
+       thirdshift status [--all] [--group <group>]... [--json] [--machine <name> | --local]  List Fleet or local Commands and named Experiment waits, also shown in the Console
        thirdshift cronjobs [--fleet] [--json] | launch-directories [--json]  List schedules or Launch directories
        thirdshift resources [--json] | plan-usage [[--fleet | --machine <name> | --local] [--json] | --clear [<harness>] [--json] | --push [<destination>]]  Show host limits, or subscription Plan usage across the Fleet; --clear forgets this machine's cooldowns, --push reports them
        thirdshift start <owner/repo> <issue> [options] [--machine <name>]  Start detached work on a known repository
@@ -254,6 +258,7 @@ fn main() -> ExitCode {
     if let Some(result) = setup::sandbox::child(&args) {
         return result;
     }
+    let _scratch = scratch::Guard;
     let RunArgs {
         issue,
         flags,
@@ -487,8 +492,9 @@ fn main() -> ExitCode {
             all,
             machine,
             local,
+            groups,
         }) => {
-            return match logs::status::show(json, all, machine.as_deref(), local) {
+            return match logs::status::show(json, all, machine.as_deref(), local, &groups) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => failure(&error),
             };
@@ -541,7 +547,7 @@ fn main() -> ExitCode {
         None => Begin::Run(&issue),
     };
     let asks_of = |config: &UserConfig| match &given {
-        Some(given) => Asks::of_child_run(given, config),
+        Some(given) => Asks::of_child_run(&issue, given, config),
         None => Asks::of_run(&issue, &flags, config),
     };
     let ask = |config: &UserConfig| asks_of(config).notification;

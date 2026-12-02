@@ -6,6 +6,10 @@ A factory **Command** whose Harness comes from the **User config** walks `[harne
 
 When every allowed route is unavailable, scheduled **Passes** skip without sleeping ([ADR 0009](0009-the-operating-system-schedules-thirdshift.md)), and a live Command ends as a **Paused Command** (`outcome = "paused"`), stopping queued sibling Spec **Tickets** while active ones finish or salvage. An issue's Claim is released without `agent-failed`, putting `ready-for-agent` back when the Claim took it off unless an account that is not a **Trusted account** edited the issue since its last `ready-for-agent` labelling (which leaves `needs-triage`) or the Run is a Security fix (which keeps `agent-failed`). A Paused Command whose Claim put `ready-for-agent` back sits in Done rather than **Needs you** and saves its **Run notification** without emailing when only unmerged runs are emailed, because a later **Pickup run** continues it once a Plan window resets.
 
+## Addendum — Harness errors
+
+A session Step with configured routes also starts again on the next untried available route after a **Harness error**, using the same fresh-session and worktree restart rules. Harness errors create no cooldown. If no route can take over after a Harness error, the Command fails through its usual Recovery path.
+
 ## Considered Options
 
 - **Keep uncommitted edits on mid-Step fallback and prepend a handoff note to the Session prompt.** Rejected without an Experiment: telling an agent that the prior session ran out of subscription allowance risks skewing its behaviour toward rushing or cutting corners.

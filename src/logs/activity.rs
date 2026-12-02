@@ -101,6 +101,30 @@ pub(super) fn last_of_process<'a>(tail: &'a str, name: &str) -> Option<(&'a str,
     })
 }
 
+/// The time and unstamped text of the last listing-disagreement line for
+/// `label` in the tail, so idle repositories do not repeat unchanged lines.
+pub(super) fn last_of_listing_disagreement(
+    tail: &str,
+    label: crate::labels::Label,
+) -> Option<(&str, &str)> {
+    let prefix = format!("GitHub {} listing disagreement: ", label.name());
+    lines(tail)
+        .rev()
+        .find(|(_, text)| text.starts_with(&prefix))
+}
+
+/// The time and unstamped text of the last conflicted-labels line for
+/// Architect idea `issue` in the tail — the only Activity log line that
+/// starts by naming an idea, since a skip for waiting ideas is recorded
+/// under its Architect run — so an unchanged conflict is not repeated on
+/// every Architect run.
+pub(super) fn last_of_conflicted_architect_idea(tail: &str, issue: u64) -> Option<(&str, &str)> {
+    let prefix = format!("Architect idea #{issue} \"");
+    lines(tail)
+        .rev()
+        .find(|(_, text)| text.starts_with(&prefix))
+}
+
 fn lines(tail: &str) -> impl DoubleEndedIterator<Item = (&str, &str)> {
     tail.lines().filter_map(|line| {
         Some((

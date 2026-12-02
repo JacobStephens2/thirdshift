@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::{GitHub, check_read};
 use crate::issue::IssueUrl;
 use crate::labels::{Label, NEEDS_TRIAGE};
+use crate::security::fixing::has_fix_blocking_label;
 use crate::security::reproduction::{FixSize, Outcome, Reproduction, Severity};
 
 mod description;
@@ -186,10 +187,11 @@ impl SecurityRecords {
         Ok(None)
     }
 
-    /// Most severe reproduced finding still awaiting a fix, ties in record order.
+    /// Most severe reproduced finding eligible for a fix, ties in record order.
     /// A recorded Ticket has already been dispatched; its Run owns that fix.
     pub fn next_fix(&self) -> Result<Option<(SecurityRecord, RecordedFinding)>> {
         let (records, description, state) = self.entries();
+        let private_issues = matches!(self.storage, RecordStorage::Issues(_));
         let mut next = None;
         for value in records {
             if !value["state"]
@@ -201,6 +203,10 @@ impl SecurityRecords {
                 || Description(value[description].as_str().unwrap_or_default())
                     .closed_by()
                     .is_some()
+                || private_issues
+                    && value["labels"]
+                        .as_array()
+                        .is_some_and(|labels| has_fix_blocking_label(&super::named(labels)))
             {
                 continue;
             }

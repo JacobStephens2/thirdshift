@@ -53,6 +53,375 @@ const GREEN: &str =
 const RED: &str =
     r#"[{"name": "test", "conclusion": "failure", "url": "https://ci.example/test"}]"#;
 
+const SIGN_OFF_CONFIG: &str = r#"
+[delivery]
+sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }
+"#;
+const SIGN_OFF_LABEL: &str = "gh fake labels 1 '[\"Needs-Sign-Off\"]'\n";
+const SIGN_OFF_RED: &str = r#"[{"name":"Visual sign-off","conclusion":"failure"}]"#;
+
+fn install_sign_off_gh_wrapper(scenario: &Scenario, body: &str) {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    let wrapper = scenario.path("bin/gh");
+    let delegate = scenario.path("bin/delegate");
+    fs::create_dir(&delegate).unwrap();
+    fs::rename(&wrapper, delegate.join("gh")).unwrap();
+    fs::write(
+        &wrapper,
+        format!(
+            "#!/bin/bash\nset -eu\ndelegate=\"$(dirname \"$0\")/delegate/gh\"\n{body}\nexec \"$delegate\" \"$@\"\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn a_held_check_disappearing_during_rerun_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    install_sign_off_gh_wrapper(
+        &scenario,
+        r#"
+if [[ "${1-} ${2-} ${3-}" == "run rerun 900" ]]; then
+    "$delegate" "$@"
+    head="$(git --git-dir="${FAKE_GH_STATE%/*}/origin.git" rev-parse refs/heads/issue-7)"
+    "$delegate" fake statuses "$head" '[]'
+    exit 0
+fi
+"#,
+    );
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}{}\
+         gh fake statuses \"$(git rev-parse HEAD)\" \
+         '[{{\"context\":\"Visual sign-off\",\"state\":\"failure\"}}]'\n",
+        checks_on_head(&format!(
+            "[{}]",
+            actions_failure("test", 900, 1, RERUN_PASSES)
+        )),
+        scoped_runs_on("HEAD", &[900]),
+    ));
+    scenario.agent_does_in_session(2, "true\n");
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+    assert_one_repair(&scenario, &result);
+    assert_eq!(rerun_requests(&scenario), ["900"]);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn removing_the_sign_off_label_before_final_readiness_restores_ci_repair() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    install_sign_off_gh_wrapper(
+        &scenario,
+        r#"
+if [[ "${1-} ${2-}" == "pr view" && "$*" == *",headRefOid,isCrossRepository"* ]]; then
+    marker="${FAKE_GH_STATE}.sign-off-observed"
+    if [[ -f "$marker" && ! -f "$marker.removed" ]]; then
+        "$delegate" fake labels 1 '[]'
+        : > "$marker.removed"
+    elif [[ " $* " == *",headRefOid,isCrossRepository,labels "* ]]; then
+        : > "$marker"
+    fi
+fi
+"#,
+    );
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(SIGN_OFF_RED),
+    ));
+    scenario.agent_does_in_session(2, &format!("{}{}", commits_fix(1), checks_on_head(GREEN)));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    assert!(
+        !result.stderr.contains("waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_disappearing_sign_off_check_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(r#"[{"name":"Visual sign-off","conclusion":"failure"},{"name":"test","conclusion":"failure","url":"https://ci.example/test"}]"#),
+    ));
+    scenario.agent_does_in_session(2, &checks_on_head(GREEN));
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn sign_off_hold_ends_ready_for_review() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(SIGN_OFF_RED),
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert_eq!(state["prs"][0]["state"], "OPEN");
+    assert_eq!(state["prs"][0]["isDraft"], false);
+    assert!(scenario.issue_labels(7).is_empty());
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(rerun_requests(&scenario).is_empty());
+    assert!(!result.stderr.contains("Recovery"), "{}", result.stderr);
+    assert_eq!(scenario.origin_log("issue-7").unwrap().len(), 2);
+
+    let (log, notification) = support::resend::saved_notification(&scenario, "issue");
+    let details = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
+    for text in [
+        result.stderr,
+        std::fs::read_to_string(log).unwrap(),
+        notification,
+    ] {
+        assert!(text.contains(details), "{text}");
+        assert!(text.contains("ready for review"), "{text}");
+    }
+    let inbox = scenario.run(&["status"]);
+    assert_eq!(inbox.code, Some(0), "{}", inbox.stderr);
+    assert!(
+        inbox.stdout.contains("Ready for review"),
+        "{}",
+        inbox.stdout
+    );
+    assert!(inbox.stdout.contains(details), "{}", inbox.stdout);
+}
+
+#[test]
+fn sign_off_hold_requires_the_repository_entry_exact_check_and_pr_label() {
+    for (config, labels, checks) in [
+        (SIGN_OFF_CONFIG, "", SIGN_OFF_RED),
+        (
+            SIGN_OFF_CONFIG,
+            SIGN_OFF_LABEL,
+            r#"[{"name":"visual sign-off","conclusion":"failure"}]"#,
+        ),
+        (
+            SIGN_OFF_CONFIG
+                .replace("Acme/Widgets", "acme/other")
+                .as_str(),
+            SIGN_OFF_LABEL,
+            SIGN_OFF_RED,
+        ),
+    ] {
+        let scenario = Scenario::new();
+        scenario.user_config_is(config);
+        scenario.agent_does(&format!(
+            "{AGENT_OPENS_PR}{labels}{}",
+            checks_on_head(checks)
+        ));
+        scenario.agent_does_in_session(2, &format!("{}{}", commits_fix(1), checks_on_head(GREEN)));
+
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert_one_repair(&scenario, &result);
+        assert!(
+            !result.stderr.contains("waiting for Sign-off hold"),
+            "{}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
+fn sign_off_hold_waits_for_pending_checks_and_holds_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+        checks_on_head(
+            r#"[{"name":"Visual sign-off","conclusion":"failure"},
+            {"name":"test","conclusion":"success","pending_polls":3}]"#
+        ),
+    ));
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("1 still running out of 2 checks"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("holds the Self-merge"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(scenario.issue_labels(7).is_empty());
+}
+
+#[test]
+fn sign_off_hold_is_left_out_of_the_repair_and_check_re_run() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}{}",
+        checks_on_head(&format!(
+            "[{}, {}]",
+            actions_failure("Visual sign-off", 800, 1, RERUN_PASSES),
+            actions_failure("test", 900, 2, RERUN_PASSES),
+        )),
+        scoped_runs_on("HEAD", &[800, 900]),
+    ));
+    scenario.agent_does_in_session(2, "true\n");
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    let calls = scenario.claude_calls();
+    let prompt = calls[1]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Failed checks:\n- test:"), "{prompt}");
+    assert!(!prompt.contains("Visual sign-off"), "{prompt}");
+    assert_eq!(rerun_requests(&scenario), ["900"]);
+    assert!(
+        result.stderr.contains("waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn sign_off_hold_is_not_re_run_as_a_failed_job_in_the_same_workflow() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}{}",
+        checks_on_head(&format!(
+            "[{}, {}]",
+            actions_failure("Visual sign-off", 900, 1, RERUN_PASSES),
+            actions_failure("test", 900, 2, RERUN_PASSES),
+        )),
+        scoped_runs_on("HEAD", &[900]),
+    ));
+    scenario.agent_does_in_session(2, "true\n");
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    assert!(rerun_requests(&scenario).is_empty());
+    assert!(
+        scenario
+            .issue_labels(7)
+            .contains(&"agent-failed".to_owned())
+    );
+}
+
+#[test]
+fn sign_off_hold_is_rechecked_after_a_repair_on_the_same_head() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!("{AGENT_OPENS_PR}{}", checks_on_head(SIGN_OFF_RED)));
+    scenario.agent_does_in_session(2, SIGN_OFF_LABEL);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_one_repair(&scenario, &result);
+    assert!(rerun_requests(&scenario).is_empty());
+    assert!(
+        result.stderr.contains("waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn sign_off_hold_cannot_turn_a_disappearing_failure_into_ready() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!("{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}", checks_on_head(r#"[{"name":"Visual sign-off","conclusion":"failure"},{"name":"test","conclusion":"failure"}]"#)));
+    scenario.agent_does_in_session(2, &checks_on_head(SIGN_OFF_RED));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        !result
+            .stderr
+            .contains("is ready for review waiting for Sign-off hold"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_missing_previous_failure_under_a_sign_off_config_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}",
+        checks_on_head(
+            r#"[{"name":"build","conclusion":"failure"},
+                {"name":"lint","conclusion":"success"}]"#
+        ),
+    ));
+    scenario.agent_does_in_session(
+        2,
+        &checks_on_head(r#"[{"name":"lint","conclusion":"success"}]"#),
+    );
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_same_named_result_from_another_check_cannot_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    let green = r#"{"name":"build","conclusion":"success","url":"https://github.com/acme/widgets/actions/runs/900/job/1"}"#;
+    let red = r#"{"name":"build","conclusion":"failure","url":"https://build.example/red"}"#;
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}{}",
+        checks_on_head(&format!("[{red},{green}]")),
+        scoped_runs_on("HEAD", &[900]),
+    ));
+    scenario.agent_does_in_session(2, &checks_on_head(&format!("[{green}]")));
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+    assert_one_repair(&scenario, &result);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
 fn actions_jobs_on_head(conclusion: &str) -> String {
     format!(
         r#"
@@ -382,9 +751,11 @@ fn red_ci_is_handed_to_a_ci_fix_repair_whose_fix_turns_it_green() {
          - deploy/preview: https://deploy.example/7\n\
          \n\
          Read the failure logs (e.g. `gh run view <run-id> --log-failed`), find the root cause, and fix it. Do not skip, disable, or weaken tests or checks to make them pass.\n\
-         Keep disposable command/test logs inside `.validation-logs/` in this worktree, never in `/tmp`. This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. Remove untracked validation logs before committing and before ending the session. Reproduce with the failing test file or filter before running a full suite. Do not run full test suites with `--debug` or verbose trace flags to isolate a failure. Do not use `sleep`/`tail` polling loops; run commands in the foreground with a sufficient timeout. Inspect large logs with bounded streaming tools rather than reading entire files into memory.\n\
+         Keep disposable command/test logs inside `.validation-logs/` in this worktree. This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. Remove untracked validation logs before committing and before ending the session. Reproduce with the failing test file or filter before running a full suite. Do not run full test suites with `--debug` or verbose trace flags to isolate a failure. Do not use `sleep`/`tail` polling loops; run commands in the foreground with a sufficient timeout. Inspect large logs with bounded streaming tools rather than reading entire files into memory.\n\
          \n\
          Run the affected checks locally. Commit only changed files, and push issue-7 only when needed to publish real changes or required upstream reconciliation.\n\
+         \n\
+         Whenever your commits modify rendered UI files on pull request https://github.com/acme/widgets/pull/1, run interactive UI verification with the `thirdshift-verify-ui` skill and publish missing Visual evidence or refresh stale captures via `gh pr edit --attach` using the `thirdshift-pr` skill; if commits only alter non-UI backend or test files and existing Visual evidence remains accurate, leave existing Visual evidence untouched.\n\
          \n\
          Compare the failing test or check with the branch's diff against main. A failing test or check this branch added or changed is this branch's to fix, even when it is intermittent. Fix the root cause without skipping, disabling, or weakening the test or check.\n\
          Only failures in tests or checks this branch does not touch may go in a \"CI notes\" section of the pull request body, with a one-line explanation and evidence that they are unrelated to this branch (for example, an intermittent failure or a failure that also occurs on main). Do not change code for those unrelated failures.\n\
@@ -397,7 +768,7 @@ fn red_ci_is_handed_to_a_ci_fix_repair_whose_fix_turns_it_green() {
          \n\
          Before additional validation, each push, or any PR edit, check whether this branch's PR remains actionable, using the supplied PR URL when present. If the PR is merged or closed, stop and report its actual state; do not push, recreate its branch, or edit its body. During a Repair, if the PR has become draft, stop and report that gate; do not mark it ready again. If a Repair changes no files, create no commit, including no `--allow-empty` commit, and do not push merely to satisfy this prompt. Push when needed to publish real changes or required upstream reconciliation, after checking the PR again.\n\
          \n\
-         You run headless: nobody is watching, and ending your turn ends the session. Run tests and other long commands in the foreground, raising the command's timeout if needed. If a command is moved to the background, wait for that task by its own task id or output file, never by process names or patterns (`pgrep`, `ps | grep`, and the like): other sessions on this machine run the same commands. Never end your turn while a background task you depend on is still running: ending the turn kills it. Before ending your turn, stop every background task you no longer need, by its task id (with the `TaskStop` tool, if you have it): a task still running when your turn ends is taken as work you were waiting on. thirdshift records this session as a Session trace, with Model evidence and any review reports beside it.\n"
+         You run headless: nobody is watching, and ending your turn ends the session. Use `mktemp` for disposable files and directories; put explicit temporary path templates under `$TMPDIR`. thirdshift owns this Command's scratch directory and removes it after completion; keep deliverables in the repository or recorded artifact paths. Run tests and other long commands in the foreground, raising the command's timeout if needed. If a command is moved to the background, wait for that task by its own task id or output file, never by process names or patterns (`pgrep`, `ps | grep`, and the like): other sessions on this machine run the same commands. Never end your turn while a background task you depend on is still running: ending the turn kills it. Before ending your turn, stop every background task you no longer need, by its task id (with the `TaskStop` tool, if you have it): a task still running when your turn ends is taken as work you were waiting on. thirdshift records this session as a Session trace, with Model evidence and any review reports beside it.\n"
     );
     assert_eq!(calls[1]["cwd"], calls[0]["cwd"]);
     // thirdshift pushes the fix even though the Repair didn't.
@@ -1374,9 +1745,11 @@ fn with_mixed_failures_the_repair_fixes_only_the_branchs_own_and_the_run_then_fa
          - test: https://ci.example/test\n\
          \n\
          Read the failure logs (e.g. `gh run view <run-id> --log-failed`), find the root cause, and fix it. Do not skip, disable, or weaken tests or checks to make them pass.\n\
-         Keep disposable command/test logs inside `.validation-logs/` in this worktree, never in `/tmp`. This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. Remove untracked validation logs before committing and before ending the session. Reproduce with the failing test file or filter before running a full suite. Do not run full test suites with `--debug` or verbose trace flags to isolate a failure. Do not use `sleep`/`tail` polling loops; run commands in the foreground with a sufficient timeout. Inspect large logs with bounded streaming tools rather than reading entire files into memory.\n\
+         Keep disposable command/test logs inside `.validation-logs/` in this worktree. This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. Remove untracked validation logs before committing and before ending the session. Reproduce with the failing test file or filter before running a full suite. Do not run full test suites with `--debug` or verbose trace flags to isolate a failure. Do not use `sleep`/`tail` polling loops; run commands in the foreground with a sufficient timeout. Inspect large logs with bounded streaming tools rather than reading entire files into memory.\n\
          \n\
          Run the affected checks locally. Commit only changed files, and push issue-7 only when needed to publish real changes or required upstream reconciliation.\n\
+         \n\
+         Whenever your commits modify rendered UI files on pull request https://github.com/acme/widgets/pull/1, run interactive UI verification with the `thirdshift-verify-ui` skill and publish missing Visual evidence or refresh stale captures via `gh pr edit --attach` using the `thirdshift-pr` skill; if commits only alter non-UI backend or test files and existing Visual evidence remains accurate, leave existing Visual evidence untouched.\n\
          \n\
          Compare the failing test or check with the branch's diff against main. A failing test or check this branch added or changed is this branch's to fix, even when it is intermittent. Fix the root cause without skipping, disabling, or weakening the test or check.\n\
          Only failures in tests or checks this branch does not touch may go in a \"CI notes\" section of the pull request body, with a one-line explanation and evidence that they are unrelated to this branch (for example, an intermittent failure or a failure that also occurs on main). Do not change code for those unrelated failures.\n\
@@ -1389,7 +1762,7 @@ fn with_mixed_failures_the_repair_fixes_only_the_branchs_own_and_the_run_then_fa
          \n\
          Before additional validation, each push, or any PR edit, check whether this branch's PR remains actionable, using the supplied PR URL when present. If the PR is merged or closed, stop and report its actual state; do not push, recreate its branch, or edit its body. During a Repair, if the PR has become draft, stop and report that gate; do not mark it ready again. If a Repair changes no files, create no commit, including no `--allow-empty` commit, and do not push merely to satisfy this prompt. Push when needed to publish real changes or required upstream reconciliation, after checking the PR again.\n\
          \n\
-         You run headless: nobody is watching, and ending your turn ends the session. Run tests and other long commands in the foreground, raising the command's timeout if needed. If a command is moved to the background, wait for that task by its own task id or output file, never by process names or patterns (`pgrep`, `ps | grep`, and the like): other sessions on this machine run the same commands. Never end your turn while a background task you depend on is still running: ending the turn kills it. Before ending your turn, stop every background task you no longer need, by its task id (with the `TaskStop` tool, if you have it): a task still running when your turn ends is taken as work you were waiting on. thirdshift records this session as a Session trace, with Model evidence and any review reports beside it.\n"
+         You run headless: nobody is watching, and ending your turn ends the session. Use `mktemp` for disposable files and directories; put explicit temporary path templates under `$TMPDIR`. thirdshift owns this Command's scratch directory and removes it after completion; keep deliverables in the repository or recorded artifact paths. Run tests and other long commands in the foreground, raising the command's timeout if needed. If a command is moved to the background, wait for that task by its own task id or output file, never by process names or patterns (`pgrep`, `ps | grep`, and the like): other sessions on this machine run the same commands. Never end your turn while a background task you depend on is still running: ending the turn kills it. Before ending your turn, stop every background task you no longer need, by its task id (with the `TaskStop` tool, if you have it): a task still running when your turn ends is taken as work you were waiting on. thirdshift records this session as a Session trace, with Model evidence and any review reports beside it.\n"
     );
     let base_commit = scenario.origin_git(&["rev-parse", "main"]);
     let cause = inherited_failure("test", &base_commit);

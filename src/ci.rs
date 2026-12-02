@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
+use crate::config::SignOffHold;
 use crate::github::{ActionsJob, Check, Conclusion, GitHub, JobRun};
 use crate::issue::IssueUrl;
 use crate::poll;
@@ -22,6 +23,7 @@ pub enum Ci {
     /// counts as passing.
     Absent,
     Passed,
+    SignOffHold(SignOffHold),
     /// Only cancelled checks were red, and origin now has a different head.
     Superseded,
     /// Red, with the checks that failed.
@@ -67,6 +69,8 @@ impl FailedChecks {
 /// Self-merges keep this one and its full-head re-run allowances.
 pub struct Watch<'a> {
     issue: &'a IssueUrl,
+    sign_off_hold: Option<&'a SignOffHold>,
+    observed_hold: Option<(String, Check)>,
     handed_to_repair: Option<(String, FailedChecks)>,
     consumed: HashSet<String>,
     abandoned_jobs_rerun: HashSet<String>,
@@ -76,10 +80,17 @@ impl<'a> Watch<'a> {
     pub fn new(issue: &'a IssueUrl) -> Self {
         Self {
             issue,
+            sign_off_hold: None,
+            observed_hold: None,
             handed_to_repair: None,
             consumed: HashSet::new(),
             abandoned_jobs_rerun: HashSet::new(),
         }
+    }
+
+    pub fn with_sign_off_hold(mut self, hold: Option<&'a SignOffHold>) -> Self {
+        self.sign_off_hold = hold;
+        self
     }
 
     /// Record the full head and failed checks handed to a CI-fix Repair,
@@ -102,18 +113,23 @@ impl<'a> Watch<'a> {
         &mut self,
         head: &str,
         base_commit: Option<&str>,
-        actionable: &mut dyn FnMut() -> Result<Option<String>>,
+        actionable: &mut dyn FnMut(Option<&str>) -> Result<Option<String>>,
         head_moved: &mut dyn FnMut(&str) -> Result<bool>,
     ) -> Result<Ci> {
-        self.assess_through(
+        let mut observed_hold = self.observed_hold.take().filter(|(sha, _)| sha == head);
+        let result = self.assess_through(
             &mut OnGitHub {
                 issue: self.issue,
+                sign_off_hold: self.sign_off_hold,
+                observed_hold: &mut observed_hold,
                 actionable,
                 head_moved,
             },
             head,
             base_commit,
-        )
+        );
+        self.observed_hold = observed_hold;
+        result
     }
 
     fn assess_through(
@@ -126,14 +142,28 @@ impl<'a> Watch<'a> {
             .handed_to_repair
             .take()
             .filter(|(handed, _)| handed == head);
-        // Another writer may push after this round's reconciliation. Read
-        // current CI before spending an unchanged Repair's re-run allowance.
-        if unchanged.is_some() && outside.head_moved(head)? {
-            match watch_to_end(outside, head, base_commit, None)? {
+        // A push can supersede cancellations, and a label can change after
+        // the Repair started without a new head. Reassess before a re-run.
+        if let Some((_, failed)) = &unchanged
+            && (self.sign_off_hold.is_some() || outside.head_moved(head)?)
+        {
+            // An unchanged head still owes results for the failures the
+            // Repair saw. Refreshing the label cannot excuse a missing check.
+            let mut expected = self.sign_off_hold.map(|_| RerunChecks {
+                require_check_identity: true,
+                ..RerunChecks::observing(failed)
+            });
+            match watch_to_end(outside, head, base_commit, expected.as_mut())? {
                 Ci::Failed(failed) if !failed.own.is_empty() => {
                     unchanged = Some((head.to_string(), failed));
                 }
-                ci @ (Ci::Absent | Ci::Passed | Ci::Superseded | Ci::Failed(_)) => return Ok(ci),
+                ci @ (Ci::Absent
+                | Ci::Passed
+                | Ci::SignOffHold(_)
+                | Ci::Superseded
+                | Ci::Failed(_)) => {
+                    return Ok(ci);
+                }
             }
         }
         let ci = match unchanged {
@@ -192,6 +222,14 @@ trait Outside {
     type Deadline;
     /// The checks and statuses on the commit `sha`.
     fn checks_on(&mut self, sha: &str) -> Result<CheckObservation>;
+    /// Match a uniquely named red check against a fresh label observation.
+    fn sign_off_hold(
+        &mut self,
+        _sha: &str,
+        _checks: &[Check],
+    ) -> Result<Option<(usize, SignOffHold)>> {
+        Ok(None)
+    }
     /// Whether the Issue branch on origin no longer points at `sha`.
     fn head_moved(&mut self, sha: &str) -> Result<bool>;
     /// The GitHub Actions job whose check run is `check_run`, with its
@@ -219,7 +257,11 @@ trait Outside {
 /// interval and grace period.
 struct OnGitHub<'a> {
     issue: &'a IssueUrl,
-    actionable: &'a mut dyn FnMut() -> Result<Option<String>>,
+    sign_off_hold: Option<&'a SignOffHold>,
+    // A held failure still has to remain observable on this head through
+    // reassessment and Check re-runs. It is never a Repair target.
+    observed_hold: &'a mut Option<(String, Check)>,
+    actionable: &'a mut dyn FnMut(Option<&str>) -> Result<Option<String>>,
     head_moved: &'a mut dyn FnMut(&str) -> Result<bool>,
 }
 
@@ -227,11 +269,39 @@ impl Outside for OnGitHub<'_> {
     type Deadline = Instant;
 
     fn checks_on(&mut self, sha: &str) -> Result<CheckObservation> {
-        let head = (self.actionable)()?;
-        Ok(CheckObservation {
-            head,
-            checks: GitHub::new().checks_on(self.issue, sha)?,
-        })
+        let head = (self.actionable)(None)?;
+        let checks = GitHub::new().checks_on(self.issue, sha)?;
+        if let Some((held_head, held)) = &*self.observed_hold
+            && held_head == sha
+        {
+            ensure!(
+                checks
+                    .iter()
+                    .any(|check| check.name == held.name && same_check_origin(check, held)),
+                "CI checks disappeared on {}; cannot verify CI (Sign-off hold check {:?})",
+                short(sha),
+                held.name,
+            );
+        }
+        Ok(CheckObservation { head, checks })
+    }
+
+    fn sign_off_hold(
+        &mut self,
+        sha: &str,
+        checks: &[Check],
+    ) -> Result<Option<(usize, SignOffHold)>> {
+        let Some(hold) = self.sign_off_hold else {
+            return Ok(None);
+        };
+        let Some(index) = sign_off_check(checks, hold) else {
+            return Ok(None);
+        };
+        if (self.actionable)(Some(&hold.label))?.as_deref() != Some(sha) {
+            return Ok(None);
+        }
+        *self.observed_hold = Some((sha.to_owned(), checks[index].clone()));
+        Ok(Some((index, hold.clone())))
     }
 
     fn job_run(&mut self, check_run: u64) -> Result<Result<JobRun>> {
@@ -245,7 +315,7 @@ impl Outside for OnGitHub<'_> {
     }
 
     fn rerun_failed_jobs(&mut self, workflow_run: u64) -> Result<()> {
-        (self.actionable)()?;
+        (self.actionable)(None)?;
         GitHub::new().rerun_failed_jobs(self.issue, workflow_run)
     }
 
@@ -271,13 +341,45 @@ impl Outside for OnGitHub<'_> {
     }
 }
 
+fn read_checks(outside: &mut impl Outside, sha: &str) -> Result<CheckObservation> {
+    retry_check_read(
+        outside,
+        sha,
+        |outside| outside.checks_on(sha),
+        |outside, message, delay| {
+            outside.step(message);
+            outside.retry_pause(delay)
+        },
+    )
+}
+
+/// Read the settled checks for a Fix's existing head, with CI watch's retry
+/// policy and without starting a watch or re-running jobs.
+pub(crate) fn checks_with_retry(issue: &IssueUrl, sha: &str) -> Result<Vec<Check>> {
+    let mut github = GitHub::new();
+    retry_check_read(
+        &mut github,
+        sha,
+        |github| github.checks_on(issue, sha),
+        |_, message, delay| {
+            progress::step(message);
+            poll::sleep(delay)
+        },
+    )
+}
+
 /// A fresh, whole observation on the same full commit each time. Three total
 /// attempts, separated by one then two seconds; only transient failures retry.
 /// Successful observations alone can establish CI facts.
-fn read_checks(outside: &mut impl Outside, sha: &str) -> Result<CheckObservation> {
+fn retry_check_read<C, T>(
+    context: &mut C,
+    sha: &str,
+    mut observe: impl FnMut(&mut C) -> Result<T>,
+    mut pause: impl FnMut(&mut C, String, Duration) -> Result<()>,
+) -> Result<T> {
     let mut failures = Vec::new();
     for attempt in 1..=3 {
-        match outside.checks_on(sha) {
+        match observe(context) {
             Ok(checks) => return Ok(checks),
             Err(error) => {
                 if !crate::github::check_read_is_transient(&error) {
@@ -293,12 +395,12 @@ fn read_checks(outside: &mut impl Outside, sha: &str) -> Result<CheckObservation
                 }
                 let delay = Duration::from_secs(attempt);
                 failures.push(format!("attempt {attempt}: {error:#}"));
-                outside.step(format!(
+                let message = format!(
                     "CI check read on {} failed (attempt {attempt}/3): {error:#}; retrying in {}s",
                     short(sha),
                     delay.as_secs()
-                ));
-                outside.retry_pause(delay)?;
+                );
+                pause(context, message, delay)?;
             }
         }
     }
@@ -414,6 +516,16 @@ fn request_reruns<'a>(
     workflow_runs.sort_unstable();
     workflow_runs.dedup();
     let before = read_checks(outside, sha)?.checks;
+    if let Some((index, hold)) = outside.sign_off_hold(sha, &before)?
+        && let Some(held_workflow) = scoped_workflow_run(&before[index])
+        && workflow_runs.contains(&held_workflow)
+    {
+        // GitHub re-runs every failed job in a requested workflow run.
+        workflow_runs.retain(|run| *run != held_workflow);
+        outside.step(format!(
+            "skipping Check re-run of workflow run {held_workflow} with {hold}"
+        ));
+    }
     let previous_attempt: Vec<u64> = jobs_of(&before)
         .chain(jobs_of(&failed.own))
         .chain(jobs_of(&failed.inherited))
@@ -433,7 +545,6 @@ fn request_reruns<'a>(
     // GitHub re-runs every failed job of a workflow run, so an Inherited
     // failure that shares one with the branch's own gets a new attempt too.
     Ok(RerunChecks {
-        checks: failed.own.iter().chain(&failed.inherited).collect(),
         previous_attempt,
         all_requested: requested.len() == workflow_runs.len()
             && failed
@@ -441,7 +552,7 @@ fn request_reruns<'a>(
                 .iter()
                 .all(|check| scoped_workflow_run(check).is_some()),
         requested,
-        observed: HashSet::new(),
+        ..RerunChecks::observing(failed)
     })
 }
 
@@ -481,6 +592,9 @@ fn watch_new_attempts(
 /// afterwards those attempts must stay listed.
 struct RerunChecks<'a> {
     checks: Vec<&'a Check>,
+    /// A fresh assessment before any request must still see the same
+    /// checks. A same-named result from elsewhere cannot clear a failure.
+    require_check_identity: bool,
     previous_attempt: Vec<u64>,
     requested: Vec<u64>,
     /// Indices into `checks` whose replacements have appeared, including
@@ -490,7 +604,18 @@ struct RerunChecks<'a> {
     all_requested: bool,
 }
 
-impl RerunChecks<'_> {
+impl<'a> RerunChecks<'a> {
+    fn observing(failed: &'a FailedChecks) -> Self {
+        Self {
+            checks: failed.own.iter().chain(&failed.inherited).collect(),
+            require_check_identity: false,
+            previous_attempt: Vec::new(),
+            requested: Vec::new(),
+            observed: HashSet::new(),
+            all_requested: false,
+        }
+    }
+
     fn is_requested(&self, check: &Check) -> bool {
         scoped_workflow_run(check).is_some_and(|run| self.requested.contains(&run))
     }
@@ -569,8 +694,11 @@ impl RerunChecks<'_> {
         }
         checks.iter().any(|check| {
             check.name == expected.name
-                && (!self.is_requested(expected)
-                    || (same_workflow_check(check, expected) && !self.is_previous_attempt(check)))
+                && if self.is_requested(expected) {
+                    same_workflow_check(check, expected) && !self.is_previous_attempt(check)
+                } else {
+                    !self.require_check_identity || same_check_origin(check, expected)
+                }
         })
     }
 }
@@ -667,6 +795,12 @@ fn watch_to_end(
         if failed.is_empty() {
             outside.step(format!("CI on {short} was superseded by a newer push"));
             return Ok(Ci::Superseded);
+        }
+    }
+    if let Some((index, hold)) = outside.sign_off_hold(sha, &failed)? {
+        failed.remove(index);
+        if failed.is_empty() {
+            return Ok(Ci::SignOffHold(hold));
         }
     }
     outside.step(format!("CI failed on {short}: {}", check_names(&failed)));
@@ -798,6 +932,18 @@ fn scoped_workflow_run(check: &Check) -> Option<u64> {
 
 fn same_workflow_check(check: &Check, expected: &Check) -> bool {
     check.name == expected.name && scoped_workflow_run(check) == scoped_workflow_run(expected)
+}
+
+/// The backing workflow, or the result's URL for checks outside Actions.
+fn same_check_origin(check: &Check, expected: &Check) -> bool {
+    match (check.job, expected.job) {
+        (Some(check), Some(expected)) => check.workflow_run == expected.workflow_run,
+        (None, None) => {
+            check.workflow_run == expected.workflow_run
+                && (check.workflow_run.is_some() || check.url == expected.url)
+        }
+        (Some(_), None) | (None, Some(_)) => false,
+    }
 }
 
 /// `checks` as a list, a line each: its name, and its URL if it has one.
@@ -972,6 +1118,26 @@ enum Reading {
 /// A settled red head is eligible for an unattended Fix run.
 pub(crate) fn needs_repair(checks: &[Check]) -> bool {
     !has_pending(checks) && checks.iter().any(|check| reading(check) == Reading::Failed)
+}
+
+/// Whether the configured Sign-off hold accounts for all red CI once it settles.
+/// The caller establishes that the PR carries the label on the checked head.
+pub(crate) fn only_sign_off_is_red(checks: &[Check], hold: &SignOffHold) -> bool {
+    sign_off_check(checks, hold).is_some_and(|held| {
+        checks
+            .iter()
+            .enumerate()
+            .all(|(index, check)| index == held || reading(check) == Reading::Passed)
+    })
+}
+
+fn sign_off_check(checks: &[Check], hold: &SignOffHold) -> Option<usize> {
+    let mut candidates = checks
+        .iter()
+        .enumerate()
+        .filter(|(_, check)| check.name == hold.check && is_failed(check));
+    let (index, _) = candidates.next()?;
+    candidates.next().is_none().then_some(index)
 }
 
 pub(crate) fn has_pending(checks: &[Check]) -> bool {
@@ -1866,6 +2032,7 @@ mod tests {
             Ci::Failed(failed) => failed,
             Ci::Absent => panic!("CI was Absent, not Failed"),
             Ci::Passed => panic!("CI Passed, not Failed"),
+            Ci::SignOffHold(_) => panic!("CI was held for sign-off"),
             Ci::Superseded => panic!("CI was Superseded, not Failed"),
         }
     }
@@ -2339,6 +2506,7 @@ mod tests {
                     Reading::Failed
                 }
                 Ci::Absent => panic!("CI was Absent with {conclusion:?} on the head"),
+                Ci::SignOffHold(_) => panic!("no Sign-off hold was configured"),
                 Ci::Superseded => panic!("the Issue branch has not moved"),
             };
             assert_eq!(read, reading, "{conclusion:?} on the head");

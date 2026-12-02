@@ -20,6 +20,7 @@ use crate::interrupt;
 use crate::issue::IssueUrl;
 use crate::launch::LaunchDirectory;
 use crate::logs::{self, Work};
+use crate::merge_label::MergeLabel;
 use crate::progress;
 #[cfg(test)]
 use crate::prompt;
@@ -65,6 +66,10 @@ pub enum Resolution {
         url: String,
         goal: Goal,
     },
+    SignOffHeld {
+        url: String,
+        hold: Box<crate::config::SignOffHold>,
+    },
     NotReproduced {
         comment_url: String,
     },
@@ -80,10 +85,31 @@ pub enum Resolution {
 }
 
 impl Resolution {
+    pub fn delivered(url: String, goal: Goal, hold: Option<crate::config::SignOffHold>) -> Self {
+        match hold {
+            Some(hold) => Self::SignOffHeld {
+                url,
+                hold: Box::new(hold),
+            },
+            None => Self::PullRequest { url, goal },
+        }
+    }
+
     pub fn goal(&self) -> Option<Goal> {
         match self {
             Self::PullRequest { goal, .. } => Some(*goal),
+            Self::SignOffHeld { .. } => Some(Goal::ReadyForReview),
             Self::NotReproduced { .. }
+            | Self::ArchitectureReview { .. }
+            | Self::BaseCiUnchanged { .. } => None,
+        }
+    }
+
+    pub fn sign_off_hold(&self) -> Option<&crate::config::SignOffHold> {
+        match self {
+            Self::SignOffHeld { hold, .. } => Some(hold),
+            Self::PullRequest { .. }
+            | Self::NotReproduced { .. }
             | Self::ArchitectureReview { .. }
             | Self::BaseCiUnchanged { .. } => None,
         }
@@ -92,7 +118,7 @@ impl Resolution {
     /// The PR, triage comment, review issue or unchanged Base branch commit.
     pub fn url(&self) -> &str {
         match self {
-            Self::PullRequest { url, .. } => url,
+            Self::PullRequest { url, .. } | Self::SignOffHeld { url, .. } => url,
             Self::NotReproduced { comment_url } => comment_url,
             Self::ArchitectureReview { url, .. } => url,
             Self::BaseCiUnchanged { url, .. } => url,
@@ -103,6 +129,8 @@ impl Resolution {
 /// A Ticket run, or a Spec run, that completed without failure.
 pub struct Reached {
     pub resolution: Resolution,
+    /// The issue labelling that authorized a completed Self-merge.
+    pub(crate) merge_label: Option<Box<MergeLabel>>,
     /// The most recent session's log, if a session was started.
     pub log: Option<PathBuf>,
     /// In a Spec run, a line on each Ticket it landed; empty in a Run.
@@ -139,6 +167,8 @@ pub enum StartedBy<'a> {
     Pickup {
         base: &'a str,
         skip_authors: &'a crate::skip_authors::SkipAuthors,
+        /// The Claim count observed when Pickup refreshed its Ready issue.
+        claim_generation: usize,
     },
     /// Another thirdshift, as this child Run, a Ticket's Run in a Spec run or
     /// a Base fix: the Base branch is the one the child Run was given.
@@ -252,6 +282,16 @@ fn run(
     let asks = &*asks;
     let child_asks = ChildAsks::of(asks);
     let mut outside = LaunchAndGitHub {
+        retry: match started_by {
+            StartedBy::Pickup {
+                claim_generation: 0,
+                ..
+            } => crate::worktree::Retry::IssueUrl(issue),
+            StartedBy::Pickup { .. }
+            | StartedBy::Command
+            | StartedBy::Dispatch { .. }
+            | StartedBy::Child(_) => crate::worktree::Retry::OriginalCommand,
+        },
         skip_authors: match started_by {
             StartedBy::Pickup { skip_authors, .. } => skip_authors,
             StartedBy::Command | StartedBy::Dispatch { .. } | StartedBy::Child(_) => {
@@ -261,6 +301,8 @@ fn run(
         directory: &directory,
         issue,
         goal: asks.goal,
+        merge_label_from: &asks.merge_label_from,
+        merge_label: None,
         security_review: child_asks.security_review,
         child_asks: &child_asks,
         base_fix,
@@ -268,6 +310,7 @@ fn run(
         claim: None,
         issue_branch: None,
         child: started_by.child().is_some(),
+        scope: crate::prompt::TicketScope::for_child(started_by.child()),
         diagnose_bugs: !matches!(started_by.child(), Some(Kind::BaseFix { .. })),
         spec_pr: started_by.child().and_then(Kind::spec_pr).cloned(),
         started: Utc::now() - STARTED_MARGIN,
@@ -354,6 +397,7 @@ fn start<O: Outside>(
         outside.make_claim()?;
     }
     let is_spec = !tickets.is_empty();
+    let scope = crate::prompt::TicketScope::for_child(started_by.child());
     let mut outcome = start_in_worktree(
         outside,
         issue,
@@ -361,6 +405,7 @@ fn start<O: Outside>(
         &selection,
         &base,
         asks.tickets_at_once,
+        scope,
     );
     if let Err(failed) = &outcome
         && crate::session::limits::plan_usage_paused(&failed.error).is_some()
@@ -402,6 +447,7 @@ fn claim_ending(outcome: &Result<Reached, FailedRun>) -> claim::Ending {
     match outcome {
         Ok(reached) => match &reached.resolution {
             Resolution::PullRequest { goal, .. } => claim::Ending::Reached(*goal),
+            Resolution::SignOffHeld { .. } => claim::Ending::Reached(Goal::ReadyForReview),
             Resolution::NotReproduced { .. } => claim::Ending::NotReproduced,
             Resolution::ArchitectureReview { .. } | Resolution::BaseCiUnchanged { .. } => {
                 claim::Ending::BeforeDelivery
@@ -423,13 +469,14 @@ fn start_in_worktree<O: Outside>(
     selection: &Selection,
     base: &str,
     parallel: NonZeroUsize,
+    scope: crate::prompt::TicketScope,
 ) -> Result<Reached, FailedRun> {
     let branch = selection.branch();
     let checkout = match selection {
         Selection::Fresh { .. } => Checkout::Fresh,
         Selection::Continuation { .. } => Checkout::Continuation,
     };
-    let opening = crate::implement::opening(issue, base, selection);
+    let opening = crate::implement::opening(issue, base, selection, scope);
     let worktree = outside.worktree(checkout, branch, base)?;
     if !tickets.is_empty() {
         return outside.spec_run(tickets, worktree, base, parallel);
@@ -504,10 +551,13 @@ trait Outside {
 /// Session `logs`, its sessions on the Harness in `child_asks`, which it
 /// hands on to every child Run.
 struct LaunchAndGitHub<'a> {
+    retry: crate::worktree::Retry<'a>,
     skip_authors: &'a crate::skip_authors::SkipAuthors,
     directory: &'a LaunchDirectory,
     issue: &'a IssueUrl,
     goal: Goal,
+    merge_label_from: &'a [String],
+    merge_label: Option<MergeLabel>,
     /// Whether the Run runs its own Security review.
     security_review: bool,
     child_asks: &'a ChildAsks,
@@ -516,6 +566,8 @@ struct LaunchAndGitHub<'a> {
     claim: Option<Claim<'a>>,
     issue_branch: Option<String>,
     child: bool,
+    /// Child Ticket runs in a Spec run keep UI verification local.
+    scope: crate::prompt::TicketScope,
     /// Base fixes have their own reproduction flow.
     diagnose_bugs: bool,
     /// The Spec PR a Ticket's Self-merge into its Spec branch depends on.
@@ -561,10 +613,16 @@ impl LaunchAndGitHub<'_> {
     fn delivery<'d>(&'d mut self, base: &'d str) -> Delivery<'d> {
         Delivery {
             security_review: self.security_review,
+            scope: self.scope,
             child_asks: self.child_asks,
             issue: self.issue,
             base,
-            goal: self.goal,
+            goal: if self.merge_label.is_some() {
+                Goal::Merged
+            } else {
+                self.goal
+            },
+            merge_label: self.merge_label.clone(),
             base_fix: self.base_fix,
             logs: &self.logs,
             started: self.started,
@@ -593,7 +651,8 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn select(&mut self) -> Result<Selection> {
-        let selection = branch::select(self.directory.git(), &GitHub::new(), self.issue)?;
+        let selection =
+            branch::select(self.directory.git(), &GitHub::new(), self.issue, self.retry)?;
         self.issue_branch = Some(selection.branch().into());
         logs::issue_branch(Some(selection.branch()));
         Ok(selection)
@@ -612,6 +671,9 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn make_claim(&mut self) -> Result<()> {
+        let github = GitHub::new();
+        let merge_label = MergeLabel::before_claim(&github, self.issue, self.merge_label_from);
+        interrupt::check()?;
         self.claim = Some(claim::make(
             self.issue,
             self.directory.git(),
@@ -619,7 +681,14 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
                 .as_deref()
                 .expect("branch selected before Claim"),
         )?);
-        logs::issue_title(GitHub::new().issue_title(self.issue).ok());
+        match merge_label {
+            Ok(label) => self.merge_label = label,
+            Err(error) => progress::warn(
+                &error,
+                format_args!("could not check the merge label on #{}", self.issue.number),
+            ),
+        }
+        logs::issue_title(github.issue_title(self.issue).ok());
         Ok(())
     }
 
@@ -788,6 +857,7 @@ mod tests {
                 .into());
             }
             Ok(Reached {
+                merge_label: None,
                 resolution: Resolution::PullRequest {
                     url: PR_URL.to_string(),
                     goal: self.goal,
@@ -966,7 +1036,9 @@ mod tests {
     /// What a Run started by its command is asked, by default.
     fn asks() -> Asks {
         Asks {
+            merge_label_from: Vec::new(),
             delivery_limits: crate::delivery::Limits::default(),
+            sign_off_hold: None,
             security_review_harness: None,
             security_review_default: None,
             security_fix: false,
@@ -1028,7 +1100,7 @@ mod tests {
         Call::Deliver(
             Checkout::Fresh,
             base.to_string(),
-            prompt::fresh(&seven(), base, "issue-7"),
+            prompt::fresh(&seven(), base, "issue-7", prompt::TicketScope::Standard),
         )
     }
 
@@ -1067,7 +1139,40 @@ mod tests {
                 base_branch(Some("issue-3")),
                 Call::Interrupted,
                 worktree(Checkout::Fresh, "issue-3"),
-                deliver_fresh("issue-3"),
+                Call::Deliver(
+                    Checkout::Fresh,
+                    "issue-3".to_string(),
+                    prompt::fresh(
+                        &seven(),
+                        "issue-3",
+                        "issue-7",
+                        prompt::TicketScope::SpecTicket,
+                    ),
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_base_fix_child_run_keeps_the_standard_fresh_prompt() {
+        let kind = Kind::BaseFix {
+            base: "main".to_string(),
+            spec_pr: None,
+        };
+        let mut outside = Scripted::new(Script::default());
+
+        let ended = start_by(&mut outside, &asks(), StartedBy::Child(&kind));
+
+        assert!(ended.is_ok());
+        assert_eq!(
+            outside.calls,
+            [
+                Call::Started { spec_run: false },
+                Call::Select,
+                base_branch(Some("main")),
+                Call::Interrupted,
+                worktree(Checkout::Fresh, "main"),
+                deliver_fresh("main"),
             ]
         );
     }
@@ -1492,7 +1597,13 @@ mod tests {
             });
 
             let pr_url = pr_base.map(|_| PR_URL);
-            let prompt = prompt::continuation(&seven(), "main", "issue-7", pr_url);
+            let prompt = prompt::continuation(
+                &seven(),
+                "main",
+                "issue-7",
+                pr_url,
+                prompt::TicketScope::Standard,
+            );
             assert_in_turn(
                 &calls,
                 &[

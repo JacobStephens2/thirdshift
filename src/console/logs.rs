@@ -90,7 +90,7 @@ pub(super) fn remote(
     command: &str,
     session: &str,
 ) -> Result<Response> {
-    let session = (!session.is_empty()).then(|| std::path::Path::new(session));
+    let session = (!session.is_empty()).then_some(session);
     let route = crate::logs::status::inspect::url("/log", command, session);
     let value = remote.get(&route)?;
     format.render(value, |value| {
@@ -115,22 +115,16 @@ pub(super) fn remote(
             "thirdshift logs '{}'{} --machine '{}' --json",
             command.replace('\'', "'\\''"),
             session
-                .map(|session| format!(
-                    " --session '{}'",
-                    session.display().to_string().replace('\'', "'\\''")
-                ))
+                .map(|session| format!(" --session '{}'", session.replace('\'', "'\\''")))
                 .unwrap_or_default(),
             remote.entry.name.replace('\'', "'\\''")
         );
         Ok(ReaderPage {
-            page: super::PageContext::new(config, &viewer.scopes),
+            page: super::PageContext::new(config, viewer),
             log: ReaderLog {
                 account: None,
                 kind,
-                name: session.map_or_else(
-                    || command.to_owned(),
-                    |session| session.display().to_string(),
-                ),
+                name: session.unwrap_or(command).to_owned(),
                 selector: command.into(),
             },
             target,
@@ -194,7 +188,7 @@ async fn inventory(
         let value = serde_json::json!({"version": 1, "logs": logs});
         format.render(value, |_| {
             Ok(LogsPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 groups: by_repository(logs),
                 owner: owner.unwrap_or_default(),
             }
@@ -287,7 +281,7 @@ async fn render_html_reader(target: OpenTarget, viewer: super::auth::Viewer) -> 
         let html = conversation::render(&String::from_utf8_lossy(&lines.bytes), log.kind);
         Ok(HtmlOutcome::Page(
             ReaderPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 cli: format!("thirdshift logs --file {}", log.id),
                 details_url: crate::logs::status::inspect::url("/peek", &log.selector, None),
                 stream: format!("/logs/{}/stream/{}", log.id, lines.offset),

@@ -4,6 +4,601 @@ use std::path::Path;
 use std::{fs, process::Command};
 
 #[test]
+fn link_only_fleet_entry_has_no_copyable_status_command() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let page = console
+        .get("/?section=working&machine=other.example.test")
+        .text()
+        .unwrap();
+    assert!(!section(&page, "working").contains("data-copy-group-command="));
+}
+
+#[test]
+fn status_api_filters_the_same_inbox_groups_as_the_cli() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    for (number, days) in [(1, 0), (2, 2), (3, 40)] {
+        record(home.path(), number, Some("merged"), days);
+    }
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let path = "/api/v1/status?all=true&group=resolved&group=done&group=done";
+    let actual = super::api::json(console.get(path));
+    assert_eq!(actual["version"], 2);
+    let groups: Vec<_> = actual["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups, ["done", "resolved"], "{actual}");
+    let expected = super::api::cli(
+        home.path(),
+        &[
+            "status", "--local", "--all", "--json", "--group", "resolved", "--group", "done",
+        ],
+    );
+    super::api::assert_status_facts_equal(actual, expected);
+
+    for query in ["group=", "group=done&group=history"] {
+        let invalid = console.get(&format!("/api/v1/status?{query}"));
+        assert_eq!(invalid.status(), 400);
+        assert!(
+            invalid.json::<Value>().unwrap()["error"]
+                .as_str()
+                .unwrap()
+                .contains("unknown Inbox group")
+        );
+    }
+
+    let openapi = super::api::json(console.get("/api/v1/openapi.json"));
+    let group = openapi["paths"]["/api/v1/status"]["get"]["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|parameter| parameter["name"] == "group" && parameter["in"] == "query")
+        .unwrap();
+    assert_eq!(group["schema"]["type"], "array");
+    assert_eq!(
+        group["schema"]["items"]["enum"],
+        serde_json::json!([
+            "needs-you",
+            "ready-for-review",
+            "landing",
+            "working",
+            "done",
+            "resolved"
+        ])
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_keeps_distinct_non_utf8_records_selectable() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let mut command = record(home.path(), 7, Some("merged"), 0);
+    let dir = home
+        .path()
+        .join(".thirdshift/logs/acme/widgets/commands/issue");
+    let original = dir.join("7-fixture.command.json");
+    fs::remove_file(original).unwrap();
+    let records = [
+        ("First retained issue title", b"7-\xff.command.json"),
+        ("Second retained issue title", b"7-\xfe.command.json"),
+    ]
+    .map(|(title, filename)| {
+        command["issue"]["title"] = title.into();
+        let path = dir.join(OsStr::from_bytes(filename));
+        fs::write(&path, command.to_string()).unwrap();
+        (title, path)
+    });
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let page = console.get("/").error_for_status().unwrap().text().unwrap();
+    let done = section(&page, "done");
+    let ids: Vec<_> = done
+        .split(" id=\"command-")
+        .skip(1)
+        .map(|part| part.split_once('"').unwrap().0)
+        .collect();
+    let selectors = records.each_ref().map(|(title, _)| {
+        done.split("<li class=\"command")
+            .skip(1)
+            .find(|row| row.contains(&format!("<span class=\"issue-title\">{title}</span>")))
+            .and_then(|row| row.split_once(" data-command=\""))
+            .and_then(|(_, attribute)| attribute.split_once('"'))
+            .unwrap()
+            .0
+    });
+    assert_eq!(ids.len(), 2);
+    assert!(
+        ids[0] != ids[1] && selectors[0] != selectors[1],
+        "distinct records must have distinct IDs and selectors: ids={ids:?}, selectors={selectors:?}"
+    );
+
+    let sidecars = records.map(|(_, path)| {
+        let saved = serde_json::json!({"rows": [{
+            "selector": path.to_string_lossy(), "kind": "Failed",
+            "who": "fixture", "at": chrono::Local::now().to_rfc3339(),
+        }]});
+        let sidecar = path.with_extension("dismiss.json");
+        fs::write(&sidecar, saved.to_string()).unwrap();
+        sidecar
+    });
+    for (index, selector) in selectors.iter().enumerate() {
+        let undo = super::api::cli(home.path(), &["dismiss", selector, "--undo", "--json"]);
+        assert_eq!(undo["undone"], true);
+        assert!(!sidecars[index].exists(), "the selected Dismissal remains");
+        for remaining in &sidecars[index + 1..] {
+            assert!(
+                remaining.exists(),
+                "Undo removed another Command's Dismissal"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_opens_each_non_utf8_command_log() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let mut command = record(home.path(), 7, Some("merged"), 0);
+    command["issue"] = Value::Null;
+    let logs = home
+        .path()
+        .join(".thirdshift/logs/acme/widgets/commands/issue");
+    fs::remove_file(logs.join("7-fixture.command.json")).unwrap();
+    for (record_name, log_name, text) in [
+        (
+            b"7-\xff.command.json".as_slice(),
+            b"7-\xff.log".as_slice(),
+            "first exact log",
+        ),
+        (
+            b"7-\xfe.command.json".as_slice(),
+            b"7-\xfe.log".as_slice(),
+            "second exact log",
+        ),
+    ] {
+        fs::write(
+            logs.join(OsStr::from_bytes(record_name)),
+            command.to_string(),
+        )
+        .unwrap();
+        fs::write(logs.join(OsStr::from_bytes(log_name)), format!("{text}\n")).unwrap();
+    }
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let inbox = console.get("/").error_for_status().unwrap().text().unwrap();
+    let links: Vec<_> = section(&inbox, "done")
+        .split(" data-log=\"")
+        .skip(1)
+        .map(|part| part.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(links.len(), 2);
+    let log_pages: Vec<_> = links
+        .iter()
+        .map(|link| {
+            console
+                .get(link)
+                .error_for_status()
+                .unwrap()
+                .text()
+                .unwrap()
+        })
+        .collect();
+    for expected in ["first exact log", "second exact log"] {
+        assert_eq!(
+            log_pages
+                .iter()
+                .filter(|page| page.contains(expected))
+                .count(),
+            1
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_renders_a_command_when_its_record_path_cannot_be_serialized() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    record(&home, 7, Some("failed"), 0);
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let response = console.get("/");
+    assert_eq!(response.status(), 200, "{}", response.text().unwrap());
+    let page = response.text().unwrap();
+    assert!(section(&page, "needs you").contains("class=\"subject-issue\">#7</span>"));
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_opens_details_for_command_in_non_utf8_logs_directory() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    record(&home, 7, Some("failed"), 0);
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let page = console.get("/").error_for_status().unwrap().text().unwrap();
+    let (_, detail_attribute) = section(&page, "needs you")
+        .split_once(" data-peek=\"")
+        .unwrap();
+    let (details_path, _) = detail_attribute.split_once('"').unwrap();
+    let details = console.get(details_path);
+    assert_eq!(
+        details.status(),
+        200,
+        "{details_path}: {}",
+        details.text().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_opens_session_in_non_utf8_logs_directory() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    record(&home, 7, Some("failed"), 0);
+    let logs = home.join(".thirdshift/logs/acme/widgets/commands/issue");
+    let stem = "7-20261019T110000-0400";
+    fs::rename(
+        logs.join("7-fixture.command.json"),
+        logs.join(format!("{stem}.command.json")),
+    )
+    .unwrap();
+    fs::write(logs.join(format!("{stem}.log")), "command output\n").unwrap();
+    fs::write(logs.join(format!("{stem}-implement.logs.jsonl")), "{}\n").unwrap();
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let page = console.get("/").error_for_status().unwrap().text().unwrap();
+    let path = section(&page, "needs you")
+        .split("href=\"")
+        .filter_map(|part| part.split_once('"'))
+        .map(|(url, _)| url)
+        .find(|url| url.starts_with("/log?") && url.contains("session="))
+        .expect("the Inbox should list the Session trace")
+        .replace("&amp;", "&")
+        .replace("&#38;", "&")
+        .replace("&#x26;", "&");
+    let response = console.get(&path);
+    assert_eq!(
+        response.status(),
+        200,
+        "{path}: {}",
+        response.text().unwrap()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn inbox_full_log_preserves_the_frozen_title_for_a_non_utf8_command() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join(OsStr::from_bytes(b"faux-\xff"));
+    configure(&home);
+    let mut command = record(&home, 7, Some("merged"), 0);
+    let pull = "https://github.com/acme/widgets/pull/18";
+    command["pull_request"] = pull.into();
+    command["pull_request_title"] = "Recorded pull request title".into();
+    let log_root = home.join(".thirdshift/logs");
+    let records = log_root.join("acme/widgets/commands/issue");
+    let stem = "7-20261019T110000-0400";
+    let record_path = records.join(format!("{stem}.command.json"));
+    fs::remove_file(records.join("7-fixture.command.json")).unwrap();
+    fs::write(&record_path, command.to_string()).unwrap();
+    fs::write(records.join(format!("{stem}.log")), "command output\n").unwrap();
+    let frozen_key = format!("{}::{pull}", record_path.to_string_lossy());
+    fs::write(
+        log_root.join("github-inbox.json"),
+        serde_json::json!({"version": 1, "subjects": {}, "history": {
+            (frozen_key): {"state": "Merged", "title": "Frozen pull request title"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), &home);
+    let inbox = console.get("/").error_for_status().unwrap().text().unwrap();
+    let (_, attribute) = section(&inbox, "done").split_once(" data-log=\"").unwrap();
+    let (path, _) = attribute.split_once('"').unwrap();
+    let log = console
+        .get(path)
+        .error_for_status()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert!(log.contains("Frozen pull request title"), "{log}");
+}
+
+#[test]
+fn repository_filter_narrows_every_inbox_section_and_keeps_navigation() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    for (number, outcome, days) in [
+        (1, "merged", 0),
+        (2, "failed", 0),
+        (3, "ready for review", 0),
+        (4, "merged", 2),
+    ] {
+        record(home.path(), number, Some(outcome), days);
+        let mut other = record(home.path(), number + 10, Some(outcome), days);
+        other["repository"] = "acme/gadgets".into();
+        other["issue"]["url"] =
+            format!("https://github.com/acme/gadgets/issues/{}", number + 10).into();
+        if outcome == "ready for review" {
+            other["pull_request"] = "https://github.com/acme/gadgets/pull/30".into();
+        }
+        super::write_record(home.path(), number + 10, &other);
+    }
+    // Both live sections filter too, while all four Commands still count.
+    for (number, repository, stage) in [
+        (20, "acme/gadgets", "implement"),
+        (21, "acme/widgets", "implement"),
+        (22, "acme/gadgets", "CI watch"),
+        (23, "acme/widgets", "CI watch"),
+    ] {
+        let mut live = super::watching::live_record(home.path(), number, std::process::id());
+        live["kind"] = "Run".into();
+        live["repository"] = repository.into();
+        live["issue"]["url"] = format!("https://github.com/{repository}/issues/{number}").into();
+        live["stages"][0]["name"] = stage.into();
+        super::write_record(home.path(), number, &live);
+    }
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let unfiltered = console.get("/?section=done").text().unwrap();
+    let machine = unfiltered
+        .split("<select name=\"machine\">")
+        .nth(1)
+        .unwrap()
+        .split("<option value=\"")
+        .nth(2)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    let html = console
+        .get(&format!(
+            "/?section=done&machine={machine}&repository=ACME%2Fwidgets"
+        ))
+        .text()
+        .unwrap();
+    assert!(
+        !html.contains("acme/gadgets#"),
+        "repository filter leaked another repository's rows"
+    );
+    for (group, title, count) in [
+        ("needs you", "Needs you", 1),
+        ("ready for review", "Ready for review", 1),
+        ("landing", "Landing", 1),
+        ("working", "Working", 1),
+        ("done", "Done", 1),
+        ("resolved", "Resolved", 1),
+    ] {
+        assert!(
+            section(&html, group).contains(&format!(
+                "<summary><h3>{title} <span class=\"count\">{count}</span>"
+            )),
+            "wrong count for {group}: {}",
+            section(&html, group)
+        );
+        let slug = group.replace(' ', "-");
+        assert!(
+            html.contains(&format!(
+                "href=\"/?section={slug}&#38;machine={machine}&#38;repository=ACME%2Fwidgets\""
+            )),
+            "{group} link lost a filter"
+        );
+        assert!(
+            html.contains(&format!(
+                "<span>{title}</span><span class=\"count\">{count}</span>"
+            )),
+            "wrong folder count for {group}"
+        );
+    }
+    let form = html
+        .split("class=\"machine-filter\"")
+        .nth(1)
+        .unwrap()
+        .split("</form>")
+        .next()
+        .unwrap();
+    assert!(form.contains("name=\"section\" value=\"done\""), "{form}");
+    assert!(
+        form.contains(&format!("value=\"{machine}\" selected")),
+        "{form}"
+    );
+    assert!(
+        form.contains("<option value=\"\">Every repository</option>"),
+        "{form}"
+    );
+    assert!(form.contains("selected>acme/widgets</option>"), "{form}");
+    assert!(form.contains(">acme/gadgets</option>"), "{form}");
+    assert_eq!(form.matches(">acme/widgets</option>").count(), 1);
+    assert!(
+        html.contains("<strong>4 active runs</strong>"),
+        "active count was filtered"
+    );
+    let cleared = console
+        .get(&format!("/?section=done&machine={machine}&repository="))
+        .text()
+        .unwrap();
+    assert!(section(&cleared, "done").contains("acme/gadgets#11"));
+    assert!(section(&unfiltered, "done").contains("acme/gadgets#11"));
+    let empty = console
+        .get("/?repository=unused%2Frepository")
+        .text()
+        .unwrap();
+    for group in [
+        "needs you",
+        "ready for review",
+        "landing",
+        "working",
+        "done",
+        "resolved",
+    ] {
+        assert!(
+            section(&empty, group).contains("Nothing here."),
+            "{group} should be empty"
+        );
+    }
+}
+
+#[test]
+fn repository_choices_and_rows_follow_the_selected_fleet_machine() {
+    use std::time::{Duration, Instant};
+
+    let owner = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    configure(owner.path());
+    configure(caller.path());
+    record(owner.path(), 1, Some("merged"), 0);
+    let mut other = record(owner.path(), 2, Some("merged"), 0);
+    other["repository"] = "acme/gadgets".into();
+    other["issue"]["url"] = "https://github.com/acme/gadgets/issues/2".into();
+    super::write_record(owner.path(), 2, &other);
+    let mut local = record(caller.path(), 3, Some("merged"), 0);
+    local["repository"] = "acme/local-only".into();
+    local["issue"]["url"] = "https://github.com/acme/local-only/issues/3".into();
+    super::write_record(caller.path(), 3, &local);
+    let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
+    let owning = Console::start(binary, owner.path());
+    let token = super::tokens::create(owner.path(), "caller", &["--scopes", "read"]);
+    let local_status = super::api::cli(caller.path(), &["status", "--local", "--json"]);
+    let hostname = local_status["hostname"].as_str().unwrap();
+    let peer = if hostname == "owner" { "peer" } else { "owner" };
+    for machine in [peer, hostname] {
+        assert!(
+            super::fleet::add(caller.path(), machine, &owning.address, &token)
+                .status
+                .success()
+        );
+    }
+    let console = Console::start(binary, caller.path());
+    let _events = console.get("/events");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let same_name_peer = format!(
+        "data-machine=\"{hostname}\" data-console=\"{}\"",
+        owning.address
+    );
+    let peer_row = format!("data-machine=\"{peer}\"");
+    let fleet = loop {
+        let html = console.get("/?section=done").text().unwrap();
+        let done = section(&html, "done");
+        if done.contains(&same_name_peer) && done.contains(&peer_row) {
+            break html;
+        }
+        assert!(Instant::now() < deadline, "Fleet rows never arrived");
+        std::thread::sleep(Duration::from_millis(25));
+    };
+    assert!(fleet.contains(">acme/local-only</option>"));
+    assert!(fleet.contains(">acme/widgets</option>"));
+    assert!(fleet.contains(">acme/gadgets</option>"));
+    let done_url = |machine: &str, repository: Option<&str>| {
+        let mut url = reqwest::Url::parse("http://localhost/?section=done").unwrap();
+        url.query_pairs_mut()
+            .append_pair("machine", machine)
+            .extend_pairs(repository.map(|value| ("repository", value)));
+        format!("/?{}", url.query().unwrap())
+    };
+    for (machine, suffix, included, excluded) in [
+        (
+            peer,
+            format!("--machine {peer}"),
+            "acme/widgets#1",
+            "acme/local-only#3",
+        ),
+        (
+            hostname,
+            "--local".into(),
+            "acme/local-only#3",
+            "acme/widgets#1",
+        ),
+    ] {
+        let html = console.get(&done_url(machine, None)).text().unwrap();
+        let done = section(&html, "done");
+        assert!(
+            done.contains(included) && !done.contains(excluded),
+            "{done}"
+        );
+        let document = scraper::Html::parse_fragment(done);
+        let copy = scraper::Selector::parse("[data-copy-group-command]").unwrap();
+        let command = document
+            .select(&copy)
+            .next()
+            .unwrap()
+            .attr("data-copy-group-command")
+            .unwrap();
+        assert_eq!(command, format!("thirdshift status --group done {suffix}"));
+        let args = shlex::split(command).unwrap();
+        let output = Command::new(binary)
+            .args(&args[1..])
+            .env("HOME", caller.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            stdout.contains(included) && !stdout.contains(excluded),
+            "{stdout}"
+        );
+    }
+    let html = console
+        .get(&done_url(peer, Some("acme/widgets")))
+        .text()
+        .unwrap();
+    let done = section(&html, "done");
+    assert!(done.contains("acme/widgets#1"), "{done}");
+    assert!(!done.contains("acme/gadgets#2"), "{done}");
+    assert!(!done.contains("acme/local-only#3"), "{done}");
+    assert!(done.contains("<span class=\"count\">1</span>"), "{done}");
+    assert!(html.contains(">acme/gadgets</option>"));
+    assert!(!html.contains(">acme/local-only</option>"));
+    assert!(html.contains(&format!("value=\"{peer}\" selected")));
+    assert!(html.contains(&format!(
+        "href=\"/?section=working&#38;machine={peer}&#38;repository=acme%2Fwidgets\""
+    )));
+    let empty = console
+        .get(&done_url(peer, Some("unused/repository")))
+        .text()
+        .unwrap();
+    assert!(section(&empty, "done").contains("Nothing here."));
+    // Repository is a page filter; the owning status API stays unfiltered.
+    let status: Value = owning
+        .get("/api/v1/status?repository=acme%2Fwidgets")
+        .json()
+        .unwrap();
+    assert_eq!(status["commands"].as_array().unwrap().len(), 2);
+}
+
+#[test]
 fn done_headers_identify_command_kinds_locally_and_across_fleet() {
     use serde_json::json;
     use std::time::{Duration, Instant};

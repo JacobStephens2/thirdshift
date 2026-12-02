@@ -41,6 +41,67 @@ fn cron_run_now_preserves_pickup_skip_authors() {
     }
 }
 
+#[test]
+fn cron_run_now_preserves_a_fix_pass_behind_override() {
+    let scenario = fixture();
+    scenario.user_config_is("[console]\nport = 0\n[fix]\nbehind = { \"acme/widgets\" = 1 }\n");
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    scenario.github_has_pr("feature", "main", "OPEN");
+    scenario.origin_has_commit("main", "base.txt", "base update", "Advance base");
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    state["comparisons"][format!(
+        "repos/acme/widgets/compare/{}...{}?per_page=1",
+        head.trim(),
+        base.trim()
+    )] = json!({"ahead_by": 1});
+    scenario.write_gh_state(&state);
+    fs::write(
+        scenario.path("home/crontab"),
+        format!(
+            "@daily cd '{}' && thirdshift fix behind 0 no-merge no-email\n",
+            scenario.launch_dir().display()
+        ),
+    )
+    .unwrap();
+    let token = tokens::create(&scenario.path("home"), "runner", &["--scopes", "run"]);
+    let console = server(&scenario);
+    let document = api::json(console.get("/api/v1/openapi.json"));
+    let schema = &document["paths"]["/api/v1/runs"]["post"]["requestBody"]["content"]["application/json"]
+        ["schema"]["oneOf"];
+    let fix = schema
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|variant| variant["properties"]["command"]["const"] == "fix")
+        .unwrap();
+    assert_eq!(
+        fix["properties"]["behind"],
+        json!({"type":"integer","minimum":0})
+    );
+    assert!(
+        fix["not"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|variant| variant["required"] == json!(["pull_request", "behind"]))
+    );
+    let options = api::json(console.get("/api/v1/start-options"));
+    let request: Value =
+        serde_json::from_str(options["passes"][0]["request"].as_str().unwrap()).unwrap();
+    assert_eq!(request["behind"], 0);
+
+    let response = api::json(post(&console, &token, &request));
+
+    if let Some(name) = response["name"].as_str() {
+        let _ = scenario.run(&["stop", name, "--json"]);
+    }
+    assert_eq!(response["outcome"], "skipped", "{response}");
+    assert_eq!(scenario.origin_git(&["rev-parse", "feature"]), head);
+    assert!(scenario.claude_calls().is_empty());
+}
+
 const RECORDS: &str = "home/.thirdshift/logs/acme/widgets/commands/issue";
 
 #[test]
@@ -162,8 +223,7 @@ pass_to_pass = [["true"]]
             .extend(selection.as_object().unwrap().clone());
         let response = request(options);
         assert_eq!(response.status(), 200, "{}", response.text().unwrap());
-        // The API starts detached work; wait for its retained terminal view before
-        // comparing a repeat CLI invocation, and before dropping the Scenario.
+        // Wait for the detached Experiment to publish its terminal view.
         let deadline = Instant::now() + support::WAIT_BOUND;
         let view = loop {
             let views = api::json(console.get("/api/v1/experiments"));
@@ -188,6 +248,25 @@ pass_to_pass = [["true"]]
         if let Some(native) = native {
             assert_eq!(view[native]["commit"], commit);
         }
+        // Completion is visible before the detached Command releases its lock.
+        // Wait for the lock before repeating the Experiment through the CLI.
+        let id = view["id"].as_str().unwrap();
+        let lock_path = scenario.path(&format!("home/.thirdshift/evals/experiments/{id}/lock"));
+        let lock = fs::File::open(lock_path).unwrap();
+        loop {
+            match lock.try_lock_shared() {
+                Ok(()) => break,
+                Err(fs::TryLockError::WouldBlock) => {}
+                Err(error) => panic!("could not lock Experiment {id}: {error}"),
+            }
+            assert!(
+                Instant::now() < deadline,
+                "Experiment {id} still holds its lock"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        drop(lock);
+
         let mut args = vec!["experiment"];
         args.extend(flags);
         args.extend([
@@ -1504,6 +1583,8 @@ fn api_rejects_paths_and_options_its_cli_twin_cannot_take_before_spawning() {
         json!({"command":"fix","pull_request":"https://github.com/acme/other/pull/1"}),
         json!({"command":"fix","pull_request":"https://github.com/acme/widgets/pull/1","base":"main"}),
         json!({"command":"fix","pull_request":"https://github.com/acme/widgets/pull/1","author":"jacob"}),
+        json!({"command":"fix","pull_request":"https://github.com/acme/widgets/pull/1","behind":0}),
+        json!({"command":"pickup","behind":0}),
         json!({"command":"fix","author":"--merge"}),
         json!({"command":"fix","parallel":2}),
         json!({"command":"fix","security_review":false}),

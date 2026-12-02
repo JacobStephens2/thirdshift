@@ -2,7 +2,7 @@
 //! config's `harness.routes` starts each session Step on its first route
 //! that machine-local Plan usage says can take it, and starts a Step again
 //! as a fresh session on the next route when its session stops on a
-//! structured Plan-usage limit, keeping commits and discarding the rest.
+//! structured Plan-usage limit or Harness error, keeping commits and discarding the rest.
 //! Explicit Harness flags stay pinned.
 
 mod support;
@@ -32,7 +32,6 @@ fn claude_limit() -> String {
     .to_string()
 }
 
-/// Save `harnesses` as the machine's Plan usage snapshot.
 /// Claude Code's agent sessions, without its sign-in checks.
 fn claude_sessions(scenario: &Scenario) -> Vec<Value> {
     scenario
@@ -48,6 +47,31 @@ fn claude_sessions(scenario: &Scenario) -> Vec<Value> {
 
 /// Claude Code first, then Codex.
 const ROUTES: &str = "[harness]\nroutes = [\"claude\", \"codex\"]\n";
+
+#[test]
+fn safeguard_refusal_on_implement_does_not_route() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\nroutes = ['codex', 'grok']\n");
+    scenario.agent_does(&format!(
+        r#"
+if [ -n "${{FAKE_CODEX_ERROR:-}}" ]; then
+    printf '%s\n' 'Cybersecurity safeguard refused: Private refusal evidence' > "$FAKE_CODEX_ERROR"
+    exit 1
+fi
+{OPENS_PR}
+"#
+    ));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .all(|call| !call["prompt"].is_string()),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+}
 
 #[test]
 fn a_step_starts_on_its_first_route_below_its_reserve_ceiling() {
@@ -157,6 +181,61 @@ exit 1
 }
 
 #[test]
+fn a_harness_error_after_work_keeps_commits_and_continues_on_the_next_route() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\nroutes = ['grok', 'codex']\n");
+    scenario.agent_does(&format!(
+        r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}" ]; then
+    echo kept > kept.txt
+    git add kept.txt
+    git commit -q -m 'Keep this'
+    echo changed >> kept.txt
+    echo scratch > scratch.txt
+    printf '%s\n' '{{"type":"result","subtype":"error_during_execution","num_turns":1}}' > "$FAKE_GROK_RESULT"
+else
+    test "$(cat kept.txt)" = kept
+    test ! -e scratch.txt
+    {OPENS_PR}
+fi
+"#
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let calls = scenario.codex_calls();
+    assert_eq!(calls.len(), 1);
+    let prompt = calls[0]["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Push branch issue-7.\n"), "{prompt}");
+    assert_eq!(
+        scenario.origin_log("issue-7"),
+        Some(vec![
+            "Add feature".to_string(),
+            "Keep this".to_string(),
+            "Initial commit".to_string(),
+        ])
+    );
+}
+
+#[test]
+fn internal_error_in_a_successful_result_does_not_route() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\nroutes = ['grok', 'codex']\n");
+    scenario.agent_does(&format!(
+        r#"
+{OPENS_PR}
+printf '%s\n' '{{"type":"result","subtype":"success","is_error":false,"result":"Internal error"}}' > "$FAKE_GROK_RESULT"
+"#
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.codex_calls().is_empty());
+}
+
+#[test]
 fn a_conflict_repair_that_stops_at_a_limit_starts_again_from_the_same_conflicted_merge() {
     let scenario = Scenario::new();
     scenario.user_config_is(ROUTES);
@@ -244,11 +323,11 @@ fn an_explicit_harness_flag_stays_pinned_through_a_limit() {
 #[test]
 fn bare_rate_limits_and_agent_written_limit_text_never_route() {
     for script in [
-        // A transient HTTP 429 the Harness reports as a failed turn.
+        // A transient HTTP 429 without a structured terminal execution error.
         format!(
             "{WORKING}\necho '{}'\nexit 1\n",
-            json!({"type": "result", "subtype": "error_during_execution", "is_error": true,
-                "errors": ["429 Too Many Requests: rate limited"]})
+            json!({"type": "assistant", "is_api_error_message": true,
+                "error": "429 Too Many Requests: rate limited"})
         ),
         // The agent itself writes limit text.
         format!(
@@ -403,12 +482,10 @@ exit 1
 fn a_security_review_on_harness_routes_does_not_route_on_a_startup_error() {
     let scenario = Scenario::new();
     scenario.user_config_is(ROUTES);
-    let error = json!({"type": "result", "subtype": "error_during_execution",
-        "is_error": true, "errors": ["Not signed in."]});
     scenario.agent_does(&format!(
         r#"
 if printf '%s' "$FAKE_CLAUDE_PROMPT" | grep -q 'guidance mode'; then
-    echo '{error}'
+    printf '%s\n' 'Not signed in.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
     exit 1
 fi
 {OPENS_PR}
