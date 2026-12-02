@@ -497,6 +497,14 @@ pub(crate) fn activity_for(repo: &Repo, message: impl Display) {
     record().activity_for(repo, message);
 }
 
+pub(crate) fn named_issue_author(issue: &crate::issue::IssueUrl, login: &str) {
+    record().named_issue_author(issue, login);
+}
+
+pub(crate) fn named_issue_author_lines() -> Vec<String> {
+    record().named_issue_author_lines()
+}
+
 /// Record a GitHub candidate-listing disagreement in `candidates` once per
 /// Pass on stderr and Command output for `repo`, and once per change in the
 /// repository's Activity log.

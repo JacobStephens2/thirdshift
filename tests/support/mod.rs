@@ -55,6 +55,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -124,6 +125,8 @@ const COPY_IN_USE: &str = "copy-in-use";
 
 /// The file in a scenario's root that says the copy has been replaced.
 const COPY_REPLACED: &str = "copy-replaced";
+const BWRAP_WITHOUT_USER_NAMESPACES: &str =
+    "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n";
 
 pub mod check;
 pub mod child_lifetime;
@@ -138,6 +141,7 @@ pub struct Scenario {
     /// The temp root's path with symlinks resolved, as git reports it: on
     /// macOS the temp directory is under `/var`, a symlink to `/private/var`.
     root: PathBuf,
+    triage_tools: OnceLock<PathBuf>,
 }
 
 /// What typing into thirdshift on a terminal does: wait until the terminal
@@ -447,6 +451,7 @@ impl Scenario {
             root_owner,
             _temp_dir: temp_dir,
             root,
+            triage_tools: OnceLock::new(),
         };
         for dir in ["home", "bin", "tmp", "work"] {
             fs::create_dir_all(scenario.path(dir)).unwrap();
@@ -962,13 +967,63 @@ test -f {root}/{COPY_REPLACED}
         self.command_running(Path::new(env!("CARGO_BIN_EXE_thirdshift")), args)
     }
 
+    /// Confinement tests opt in to the real host binary. Ordinary Triage
+    /// scenarios use shell fakes that write their observations outside the worktree.
+    pub fn use_real_triage_sandbox(&self) {
+        let bwrap = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|dir| dir.join("bwrap"))
+            .find(|path| {
+                path.is_file() && path.metadata().unwrap().permissions().mode() & 0o111 != 0
+            })
+            .expect("bwrap must be installed");
+        symlink(bwrap.canonicalize().unwrap(), self.path("bin/bwrap")).unwrap();
+    }
+
+    /// A launcher that runs Triage as a child needs the same fallback as a
+    /// direct Triage Scenario when its fake Harness records outside the worktree.
+    pub fn use_triage_sandbox_fallback(&self) {
+        write_executable(&self.path("bin/bwrap"), BWRAP_WITHOUT_USER_NAMESPACES);
+    }
+
+    /// Exercises the launch protocol without using real namespaces.
+    pub fn use_forwarding_triage_sandbox(&self) {
+        // The sandbox resolves symlinks before launching. The fake dispatches
+        // by executable name, so leave a real file named claude for it.
+        let claude = self.path("bin/claude");
+        let fake = claude.canonicalize().unwrap();
+        fs::remove_file(&claude).unwrap();
+        fs::copy(fake, claude).unwrap();
+        write_executable(
+            &self.path("bin/bwrap"),
+            r#"#!/bin/bash
+set -eu
+while [ "$1" != -- ]; do
+    case "$1" in
+        --setenv) export "$2=$3"; shift 3 ;;
+        *) shift ;;
+    esac
+done
+shift
+exec "$@"
+"#,
+        );
+    }
+
     /// Like [`Scenario::command`], running the thirdshift at `executable`.
     fn command_running(&self, executable: &Path, args: &[&str]) -> Command {
-        let path = format!(
-            "{}:{}",
-            self.path("bin").display(),
-            std::env::var("PATH").unwrap()
-        );
+        let host_path = std::env::var_os("PATH").unwrap();
+        let mut paths = vec![self.path("bin")];
+        if args.first() == Some(&"triage") && !self.path("bin/bwrap").exists() {
+            let tools = self.triage_tools.get_or_init(|| {
+                let tools = self.path("triage-tools");
+                fs::create_dir(&tools).unwrap();
+                write_executable(&tools.join("bwrap"), BWRAP_WITHOUT_USER_NAMESPACES);
+                tools
+            });
+            paths.push(tools.clone());
+        }
+        paths.extend(std::env::split_paths(&host_path));
+        let path = std::env::join_paths(paths).unwrap();
         let mut command = Command::new(executable);
         command
             .args(args)

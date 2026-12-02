@@ -1615,6 +1615,7 @@ fn api_rejects_paths_and_options_its_cli_twin_cannot_take_before_spawning() {
 #[test]
 fn api_triage_delivers_report_text_verbatim_to_the_harness() {
     let scenario = fixture();
+    scenario.use_triage_sandbox_fallback();
     scenario.agent_does(&format!(
         "touch '{}'\nexit 1\n",
         scenario.path("completed").display()

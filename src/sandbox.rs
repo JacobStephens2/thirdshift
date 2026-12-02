@@ -1,6 +1,6 @@
 //! Trial and Grader sandboxes: bwrap, their own processes and network, a fresh
 //! home and logins.
-//! Triage's opt-in read-only host mount is implemented separately in [`triage`].
+//! Triage's filesystem sandbox is implemented separately in [`triage`].
 //!
 //! A Trial's session runs in bwrap with process and network namespaces of its
 //! own, so it sees neither an unbound path nor the host's processes, and
@@ -237,6 +237,7 @@ impl Prepared {
             prefix: self.prefix.clone(),
             stderr: Some(self.stderr.clone()),
             seccomp: None,
+            credential_masks: None,
         }
     }
 
@@ -269,6 +270,7 @@ pub(crate) struct Launch {
     /// BPF program bwrap loads with `--seccomp` before exec. Triage refuses
     /// Unix-domain sockets here. Trial and Grader launches leave it unset.
     seccomp: Option<Vec<u8>>,
+    credential_masks: Option<triage::CredentialMasks>,
 }
 
 impl Launch {
@@ -357,8 +359,7 @@ impl Launch {
 
     fn configure_command(&self, command: &mut Command, args: &[String]) -> Result<()> {
         let marker = crate::process::session::mark(command);
-        command.args(&self.argv);
-        self.pass_seccomp(command);
+        self.sandbox_arguments(command)?;
         command.args(["--setenv", crate::process::session::MARKER, &marker]);
         command.arg("--");
         command.args(&self.prefix);
@@ -368,6 +369,15 @@ impl Launch {
         if let Some(stderr) = &self.stderr {
             command.stderr(fs::File::create(stderr)?);
         }
+        Ok(())
+    }
+
+    fn sandbox_arguments(&self, command: &mut Command) -> Result<()> {
+        command.args(&self.argv);
+        if let Some(masks) = &self.credential_masks {
+            command.args(masks.arguments()?);
+        }
+        self.pass_seccomp(command);
         Ok(())
     }
 
@@ -725,24 +735,29 @@ impl Environment {
         }
     }
 
-    /// The session environment: the fresh home, a `PATH` of the Harness's
-    /// directories and the base system, the sandbox's `/tmp`, and the login
-    /// variables. `prepare` publishes these with `--setenv` after `--clearenv`.
-    fn finish(mut self, adapter_env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-        for directory in [
+    fn path(&self) -> OsString {
+        let system = [
             "/usr/local/bin",
             "/usr/bin",
             "/bin",
             "/usr/local/sbin",
             "/usr/sbin",
             "/sbin",
-        ] {
-            self.path_dirs.push(directory.into());
-        }
-        let path = std::env::join_paths(&self.path_dirs)
-            .unwrap_or_else(|_| OsString::from("/usr/bin:/bin"));
+        ];
+        let directories = self
+            .path_dirs
+            .iter()
+            .map(PathBuf::as_path)
+            .chain(system.into_iter().map(Path::new));
+        std::env::join_paths(directories).unwrap_or_else(|_| OsString::from("/usr/bin:/bin"))
+    }
+
+    /// The session environment: the fresh home, a `PATH` of the Harness's
+    /// directories and the base system, the sandbox's `/tmp`, and the login
+    /// variables. `prepare` publishes these with `--setenv` after `--clearenv`.
+    fn finish(self, adapter_env: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         let mut finished = vec![
-            (OsString::from("PATH"), path),
+            (OsString::from("PATH"), self.path()),
             (OsString::from("TMPDIR"), OsString::from("/tmp")),
         ];
         finished.extend(self.pairs);
@@ -776,6 +791,13 @@ fn base_argv() -> Vec<OsString> {
     .into_iter()
     .map(OsString::from)
     .collect::<Vec<_>>();
+    let mut binds = Binds::default();
+    system_binds(&mut binds);
+    binds.argv(&mut argv);
+    argv
+}
+
+fn system_binds(binds: &mut Binds) {
     for base in [
         "/usr",
         "/bin",
@@ -786,13 +808,9 @@ fn base_argv() -> Vec<OsString> {
         "/usr/local",
         "/opt",
     ] {
-        if Path::new(base).exists() {
-            argv.push("--ro-bind".into());
-            argv.push(base.into());
-            argv.push(base.into());
-        }
+        let path = Path::new(base);
+        binds.read_only(path, path);
     }
-    argv
 }
 
 /// The toolchain roots a session may need, read-only: each is bound only
@@ -1443,6 +1461,16 @@ fn provider_config(provider: &str) -> String {
 /// The Harness binaries' directory inside the sandbox, outside every home.
 const HARNESS_DEST_DIR: &str = "/sandbox/harness";
 
+fn codex_release(binary: &Path) -> Option<&Path> {
+    binary
+        .parent()
+        .filter(|release| release.join("codex-code-mode-host").exists())
+}
+
+fn has_package_manifest(directory: &Path) -> bool {
+    directory.join("package.json").is_file()
+}
+
 /// Bind the Harness's binary, returning its in-sandbox path. Each binary is
 /// bound under its Harness's name, so the session finds the name it launched:
 /// a link on `PATH` resolves to its real file, whose own name may differ.
@@ -1460,10 +1488,7 @@ fn harness_into(
     let dest_dir = Path::new(HARNESS_DEST_DIR).join(request.harness.name());
     environment.prepend_path(&dest_dir);
     match request.harness {
-        Harness::Codex => match binary
-            .parent()
-            .filter(|release| release.join("codex-code-mode-host").exists())
-        {
+        Harness::Codex => match codex_release(binary) {
             Some(release) => {
                 binds.read_only(release, &dest_dir);
                 dest_dir.join(binary.file_name().unwrap_or_default())
@@ -1484,7 +1509,7 @@ fn harness_into(
             .parent()
             .filter(|dist| dist.ends_with("dist"))
             .and_then(Path::parent)
-            .filter(|package| package.join("package.json").is_file())
+            .filter(|package| has_package_manifest(package))
         {
             Some(package) => {
                 binds.read_only(package, &dest_dir);

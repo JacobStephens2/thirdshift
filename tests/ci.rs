@@ -1159,7 +1159,7 @@ fn a_check_re_run_cannot_deliver_or_merge_without_readable_nonempty_checks() {
             let repair = if empty {
                 checks_on_head("[]")
             } else {
-                "gh fake fails 'api'\n".to_string()
+                "gh fake fails 'api --paginate --jq .check_runs[]'\n".to_string()
             };
             scenario.agent_does_in_session(2, &repair);
             let issue = scenario.issue_url(7);

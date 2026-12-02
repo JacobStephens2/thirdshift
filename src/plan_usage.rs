@@ -128,7 +128,7 @@ pub(crate) fn credits_allowed(choice: &Choice) -> bool {
 }
 
 /// The route sessions that can't move between routes keep to, as a Triage
-/// run's machine-reading sandbox binds one Harness's files: the first of
+/// run's sandbox binds one Harness's files: the first of
 /// the User config's routes that could take a session now by this
 /// machine's Plan usage, else `harness`. A choice the routes did not make
 /// stays as it is.

@@ -328,6 +328,7 @@ pub fn run(
     };
     let mut outside = LaunchAndGitHub {
         skip_authors: &Default::default(),
+        authors: &config.implementation_authors(&repo, &[]),
         launch: directory.git(),
         base: &base,
         repo: &repo,

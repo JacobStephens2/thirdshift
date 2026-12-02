@@ -2233,7 +2233,7 @@ fn pickup_local_branch_advice_names_the_issue_url_for_every_occupied_checkout() 
         let error = local_branch_advice(
             &launch,
             advice::branch_conflict(BRANCH, false),
-            Retry::IssueUrl(&issue),
+            Retry::IssueUrl(&issue, &[]),
         )
         .to_string();
 

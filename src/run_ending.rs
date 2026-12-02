@@ -379,8 +379,10 @@ pub struct Cause {
     safeguard_refusal: Option<crate::harness::interpretation::SafeguardRefusal>,
     /// Completed Triage writes, retained separately from verbose failure diagnostics.
     triage_publication: Vec<crate::issue::IssueUrl>,
-    /// Only title and link may leave the machine for a private Triage failure.
+    /// The issue overview for a private Triage failure.
     private_triage_notification: Option<String>,
+    /// A named-author exception that Triage relied on before failing.
+    trusted_triage_author: Option<String>,
     /// The host running out of disk space caused it, by its error's own
     /// layers, not by words its agent can write.
     out_of_disk: bool,
@@ -391,8 +393,23 @@ pub struct Cause {
 impl Cause {
     /// The cause of a failure that failed with `error`.
     pub fn of(error: &anyhow::Error) -> Self {
+        let trusted_triage_author = error
+            .downcast_ref::<crate::triage::TrustedTriageAuthor>()
+            .map(ToString::to_string);
+        // The audit wraps the original failure so it travels with it.
+        // Read the cause beneath it for the Activity log and diagnostics.
+        let full = if trusted_triage_author.is_some() {
+            error
+                .chain()
+                .skip(1)
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(": ")
+        } else {
+            format!("{error:#}")
+        };
         Self {
-            full: format!("{error:#}"),
+            full,
             category: crate::failed_run::category(error),
             safeguard_refusal: error.downcast_ref().copied(),
             triage_publication: error
@@ -402,6 +419,7 @@ impl Cause {
             private_triage_notification: error
                 .downcast_ref::<crate::triage::PrivateFindingTriage>()
                 .map(|triage| triage.notification.clone()),
+            trusted_triage_author,
             out_of_disk: crate::failed_run::out_of_disk(error),
             plan_usage_paused: crate::session::limits::plan_usage_paused(error).is_some(),
         }
@@ -426,6 +444,10 @@ impl Cause {
 
     pub fn private_triage_notification(&self) -> Option<&str> {
         self.private_triage_notification.as_deref()
+    }
+
+    pub fn trusted_triage_author(&self) -> Option<&str> {
+        self.trusted_triage_author.as_deref()
     }
 
     /// Its first line, all of it that a short account gives.

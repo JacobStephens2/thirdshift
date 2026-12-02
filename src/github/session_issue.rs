@@ -24,17 +24,28 @@ impl GitHub {
     /// work from, each comment whose author is not a Trusted account
     /// replaced by [`UNTRUSTED_COMMENT`].
     pub fn issue_for_session(&self, issue: &IssueUrl) -> Result<String> {
-        Ok(self.session_issue(issue)?.markdown)
+        Ok(self.session_issue(issue, None)?.markdown)
     }
 
-    pub(crate) fn session_issue(&self, issue: &IssueUrl) -> Result<SessionIssue> {
+    pub(crate) fn session_issue(
+        &self,
+        issue: &IssueUrl,
+        named_author: Option<&str>,
+    ) -> Result<SessionIssue> {
         let (json, comments) =
             self.paged_nodes(issue, COMMENTS_QUERY, "comments", "issue comments")?;
         issue_markdown(
             issue,
             &json["data"]["repository"]["issue"],
             &comments,
-            |association, login| self.trusted_commenter(association, login),
+            |association, login| {
+                if login.is_some_and(|login| {
+                    named_author.is_some_and(|author| author.eq_ignore_ascii_case(login))
+                }) {
+                    return Ok(true);
+                }
+                self.trusted_commenter(association, login)
+            },
         )
     }
 }

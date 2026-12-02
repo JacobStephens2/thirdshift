@@ -103,9 +103,10 @@ pub fn first(
     wait: TimeDelta,
     order: PickupOrder,
     past: Option<u64>,
+    authors: &[String],
 ) -> Result<Option<ReadyIssue>> {
     Ok(
-        match search(launch, repo, wait, Settling::Wait, order, past)? {
+        match search(launch, repo, wait, Settling::Wait, order, past, authors)? {
             Some(PriorityIssue::Ready(ready)) => Some(ready),
             _ => None,
         },
@@ -118,6 +119,7 @@ pub fn before_architect(
     launch: &Git,
     repo: &Repo,
     wait: TimeDelta,
+    authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
     search(
         launch,
@@ -126,6 +128,7 @@ pub fn before_architect(
         Settling::Include,
         PickupOrder::LowestFirst,
         None,
+        authors,
     )
 }
 
@@ -136,10 +139,12 @@ fn search(
     settling: Settling,
     order: PickupOrder,
     past: Option<u64>,
+    authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
     let reads = GitHubAndOrigin {
         launch,
         github: GitHub::new(),
+        authors,
     };
     let listed = reads
         .github
@@ -163,10 +168,16 @@ fn search(
 /// An intervening Claim invalidates selection even if failure restored Ready;
 /// the complete timeline's generation works with settling disabled and without
 /// relying on clocks or timestamp precision.
-pub fn refresh(launch: &Git, selected: ReadyIssue, wait: TimeDelta) -> Result<Option<ReadyIssue>> {
+pub fn refresh(
+    launch: &Git,
+    selected: ReadyIssue,
+    wait: TimeDelta,
+    authors: &[String],
+) -> Result<Option<ReadyIssue>> {
     let reads = GitHubAndOrigin {
         launch,
         github: GitHub::new(),
+        authors,
     };
     let issue = selected.listed.issue;
     let current = reads.github.issue(&issue)?;
@@ -211,11 +222,15 @@ trait Reads {
 struct GitHubAndOrigin<'a> {
     launch: &'a Git,
     github: GitHub,
+    authors: &'a [String],
 }
 
 impl Reads for GitHubAndOrigin<'_> {
     fn issue_trust(&self, issue: &IssueUrl) -> Result<Option<UntrustedIssue>> {
-        trust::issue_trust(&self.github, issue)
+        match trust::IssueAuthor::authorize(&self.github, issue, self.authors)? {
+            Some(author) => author.ready_trust(&self.github, false),
+            None => Ok(Some(UntrustedIssue::Author)),
+        }
     }
 
     fn candidate(&self, issue: &IssueUrl) -> Result<Candidate> {

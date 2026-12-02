@@ -14,14 +14,18 @@ use super::acquisition::{Registration, registrations};
 #[derive(Clone, Copy)]
 pub(crate) enum Retry<'a> {
     OriginalCommand,
-    IssueUrl(&'a IssueUrl),
+    IssueUrl(&'a IssueUrl, &'a [String]),
 }
 
 impl fmt::Display for Retry<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::OriginalCommand => write!(f, "rerun the original thirdshift command"),
-            Self::IssueUrl(issue) => write!(f, "run thirdshift {}", issue.url),
+            Self::IssueUrl(issue, authors) => {
+                let mut words = vec!["thirdshift".into(), issue.url.clone()];
+                crate::args::trust_author_words(authors, &mut words);
+                write!(f, "run {}", shell_command(words))
+            }
         }
     }
 }
@@ -195,7 +199,7 @@ fn checkout_advice(
     );
     if launch.dir().canonicalize().ok().as_ref() == Some(&entry.path) {
         advice.push_str("\nThis is the Launch directory. After inspecting and preserving its work, leave the Issue branch here before retrying from the Base branch. The acquisition path must also be free for normal Continuation; if this checkout occupies that path, use a Launch directory under a different parent directory. Do not remove the Launch directory.");
-        if matches!(retry, Retry::IssueUrl(_)) {
+        if matches!(retry, Retry::IssueUrl(..)) {
             advice.push_str(&format!(" Once the Issue branch is published and the acquisition path is free, {retry} from the Launch directory on the Base branch for normal Continuation."));
         }
     } else if main_checkout {

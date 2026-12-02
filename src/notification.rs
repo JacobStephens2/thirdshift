@@ -283,6 +283,9 @@ impl RunNotification {
                 "warning: could not read Command quota waits: {error:#}"
             )),
         }
+        for line in logs::named_issue_author_lines() {
+            text += &format!("\n{line}\n");
+        }
         if account.pre_audit_failure.is_some() {
             text += &format!(
                 "Started (UTC): {}\nDiagnostics:  Check this command's stderr on {} at that time (or the scheduler's captured stderr, if scheduled).\n",
@@ -347,7 +350,7 @@ fn subject_line(subject: &Subject, input: Option<&CapturedInput>, outcome: &str)
 /// One notification field. A captured issue or pull request title is chosen
 /// by its author. A line break, another control, or a Unicode line separator
 /// would start another subject line or another field, so each becomes a space.
-fn notification_field(text: &str) -> String {
+pub(crate) fn notification_field(text: &str) -> String {
     text.chars()
         .map(|character| {
             if character.is_control()
@@ -447,10 +450,13 @@ fn body(
             text += &format!("{line}\n");
         }
     }
-    if let Err(cause) = &account.ended
-        && let Some(notification) = cause.private_triage_notification()
-    {
-        text += notification;
+    if let Err(cause) = &account.ended {
+        if let Some(notification) = cause.private_triage_notification() {
+            text += notification;
+        }
+        if let Some(author) = cause.trusted_triage_author() {
+            text += &format!("{author}\n");
+        }
     }
     if let Some(findings) = account.security_findings {
         // A fix's ending is told by the Result and Pull request lines.

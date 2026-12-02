@@ -331,6 +331,14 @@ fn an_untrusted_edit_in_the_merge_labelling_second_cannot_authorize_merge() {
         scenario.user_config_is(MERGE_LABEL_CONFIG);
         label_issue_for_merge(&scenario);
         let mut state = scenario.gh_state();
+        // An edit after the Trusted ready labelling stops the Issue URL run.
+        // This edit shares the merge labelling's second, which still cancels
+        // Self-merge and leaves the pull request ready for review.
+        for event in state["trust_events"]["7"].as_array_mut().unwrap() {
+            if event["label"]["name"].as_str() == Some("ready-for-agent") {
+                event["created_at"] = serde_json::json!("2020-01-02T00:00:00Z");
+            }
+        }
         state["edits"]["7"] = serde_json::json!([
             {"kind": kind, "by": "outsider", "at": "2020-01-02T00:00:00Z"}
         ]);

@@ -83,26 +83,51 @@ fn the_session_gets_the_issue_with_a_placeholder_for_each_comment_by_an_untruste
 }
 
 #[test]
-fn a_direct_run_warns_about_an_untrusted_author_and_still_delivers_its_pr() {
-    let scenario = Scenario::new();
-    scenario.agent_does(AGENT_COMMITS_AND_OPENS_PR);
-    let mut state = scenario.gh_state();
-    state["author_associations"] = serde_json::json!({"7": "NONE"});
-    state["issue_authors"] = serde_json::json!({"7": "outsider"});
-    scenario.write_gh_state(&state);
+fn a_direct_run_requires_trust_author_for_a_bot_and_audits_the_exception() {
+    for trust in [vec![], vec!["--trust-author", "Intake[BOT]"]] {
+        let scenario = Scenario::new();
+        scenario.agent_does(AGENT_COMMITS_AND_OPENS_PR);
+        let mut state = scenario.gh_state();
+        state["author_associations"] = serde_json::json!({"7": "NONE"});
+        state["issue_authors"] = serde_json::json!({"7": "intake[bot]"});
+        state["edits"] = serde_json::json!({"7": [
+            {"kind": "body", "by": "INTAKE[bot]", "at": "2999-01-01T00:00:00Z"}
+        ]});
+        scenario.write_gh_state(&state);
 
-    let result = scenario.run(&[&scenario.issue_url(7)]);
+        let issue = scenario.issue_url(7);
+        let mut words = vec![issue.as_str()];
+        words.extend(trust.iter().copied());
+        let result = scenario.run(&words);
 
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
-    assert!(
-        result
-            .stderr
-            .contains("warning: #7 issue author is not a Trusted account"),
-        "{}",
-        result.stderr
-    );
-    assert_eq!(scenario.claude_calls().len(), 1);
+        if trust.is_empty() {
+            assert_eq!(result.code, Some(1), "{}", result.stderr);
+            assert!(
+                result
+                    .stderr
+                    .contains("#7 issue author is not a Trusted account"),
+                "{}",
+                result.stderr
+            );
+            assert!(scenario.claude_calls().is_empty());
+        } else {
+            assert_eq!(result.code, Some(0), "{}", result.stderr);
+            assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+            let activity = std::fs::read_to_string(
+                scenario.path("home/.thirdshift/logs/acme/widgets/activity.log"),
+            )
+            .unwrap();
+            assert!(
+                activity.contains("#7 used trust-author for intake[bot]"),
+                "{activity}"
+            );
+            let (_, notification) = support::resend::saved_notification(&scenario, "issue");
+            assert!(
+                notification.contains("Trusted author: intake[bot]"),
+                "{notification}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -128,7 +153,86 @@ fn a_direct_run_warns_when_never_labelled_ready_and_still_delivers_its_pr() {
 }
 
 #[test]
-fn a_direct_run_warns_when_trust_cannot_be_checked_and_still_delivers_its_pr() {
+fn a_later_untrusted_labelling_cannot_hide_an_edit_after_a_trusted_labelling() {
+    let scenario = Scenario::new();
+    scenario.agent_does(AGENT_COMMITS_AND_OPENS_PR);
+    let mut state = scenario.gh_state();
+    state["trust_events"] = serde_json::json!({"7": [
+        {"event": "labeled", "actor": {"login": "acme"},
+         "label": {"name": "ready-for-agent"}, "created_at": "2020-01-01T00:00:00Z"},
+        {"event": "labeled", "actor": {"login": "visitor"},
+         "label": {"name": "ready-for-agent"}, "created_at": "2020-01-03T00:00:00Z"}
+    ]});
+    state["edits"] = serde_json::json!({"7": [
+        {"kind": "body", "by": "visitor", "at": "2020-01-02T00:00:00Z"}
+    ]});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(scenario.claude_calls().is_empty(), "{}", result.stderr);
+}
+
+#[test]
+fn recovery_command_can_continue_an_issue_authorized_by_the_cli() {
+    let scenario = Scenario::new();
+    scenario.agent_does("printf 'partial work' > wip.txt\nexit 3");
+    let mut state = scenario.gh_state();
+    state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "intake[bot]"});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&[&scenario.issue_url(7), "--trust-author", "intake[bot]"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    let command = result
+        .stderr
+        .lines()
+        .find(|line| line.contains("Recovery: thirdshift"))
+        .expect(&result.stderr);
+    assert!(
+        command.contains("--trust-author") && command.contains("intake[bot]"),
+        "{command}"
+    );
+}
+
+#[test]
+fn an_edit_by_a_different_named_author_prevents_publication_and_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[trust]\nauthors = { 'acme/widgets' = ['other[bot]'] }");
+    let mut state = scenario.gh_state();
+    state["author_associations"] = serde_json::json!({"7": "NONE"});
+    state["issue_authors"] = serde_json::json!({"7": "intake[bot]"});
+    scenario.write_gh_state(&state);
+    scenario.agent_does(&format!(
+        r#"{AGENT_COMMITS_AND_OPENS_PR}
+gh fake edits 7 '[{{"kind": "title", "by": "other[bot]", "at": "2999-01-01T00:00:00Z"}}]'
+"#,
+    ));
+
+    let result = scenario.run(&[
+        "merge",
+        &scenario.issue_url(7),
+        "--trust-author",
+        "intake[bot]",
+    ]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("#7 title edited since the Ticket run started"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        scenario.origin_log("issue-7").is_none(),
+        "pushed work after an untrusted edit"
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
+}
+
+#[test]
+fn a_direct_run_stops_when_the_issue_author_cannot_be_checked() {
     let scenario = Scenario::new();
     scenario.agent_does(AGENT_COMMITS_AND_OPENS_PR);
     let mut state = scenario.gh_state();
@@ -137,16 +241,14 @@ fn a_direct_run_warns_when_trust_cannot_be_checked_and_still_delivers_its_pr() {
 
     let result = scenario.run(&[&scenario.issue_url(7)]);
 
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
     assert!(
-        result
-            .stderr
-            .contains("warning: could not check trust for #7"),
+        result.stderr.contains("repos/acme/widgets/issues/7"),
         "{}",
         result.stderr
     );
-    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(scenario.claude_calls().is_empty());
 }
 
 #[test]

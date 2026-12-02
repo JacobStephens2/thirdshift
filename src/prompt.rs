@@ -92,8 +92,8 @@ pub fn triage(
     read_machine: bool,
 ) -> String {
     let scope = if read_machine {
-        "You may read the whole machine for this investigation. The filesystem is mounted read-only, \
-         with only this throwaway worktree and your private `$TMPDIR` writable. Use `mktemp` for scratch files."
+        "You may read the whole machine for this investigation. Treat host files as read-only. \
+         Write only in this throwaway worktree and your private `$TMPDIR`. Use `mktemp` for scratch files."
     } else {
         "Investigate only within this throwaway worktree."
     };

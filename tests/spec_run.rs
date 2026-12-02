@@ -48,6 +48,78 @@ fn linear_spec() -> Scenario {
 }
 
 #[test]
+fn a_named_authors_spec_runs_its_named_authors_tickets_with_the_same_trust() {
+    let scenario = linear_spec();
+    scenario.user_config_is("[trust]\nauthors = { 'acme/widgets' = ['spec[bot]'] }");
+    scenario.agent_does_for(
+        21,
+        &format!(
+            "grep -F 'Ticket author detail' .thirdshift-issue.md || exit 42\n\
+             if grep -F 'Other named author detail' .thirdshift-issue.md; then exit 43; fi\n{}\n\
+             gh fake edits 21 '[{{\"kind\": \"body\", \"by\": \"TICKET[bot]\", \"at\": \"2999-01-01T00:00:00Z\"}}]'",
+            agent_lands(21, "first.txt"),
+        ),
+    );
+    let mut state = scenario.gh_state();
+    state["issue_authors"] =
+        serde_json::json!({"20": "spec[bot]", "21": "ticket[bot]", "22": "ticket[bot]"});
+    state["author_associations"] = serde_json::json!({"20": "NONE", "21": "NONE", "22": "NONE"});
+    state["comments"] = serde_json::json!({"21": [
+        {"by": "TICKET[bot]", "association": "NONE", "body": "Ticket author detail"},
+        {"by": "SPEC[bot]", "association": "NONE", "body": "Other named author detail"}
+    ]});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&[&spec_url(&scenario), "--trust-author", "ticket[bot]"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(spec_pr(&scenario)["state"], "OPEN");
+    assert_eq!(pr_from(&scenario, "issue-21").unwrap()["state"], "MERGED");
+    assert_eq!(pr_from(&scenario, "issue-22").unwrap()["state"], "MERGED");
+    let (_, notification) = support::resend::saved_notification(&scenario, "issue");
+    for (login, number) in [("spec[bot]", 20), ("ticket[bot]", 21), ("ticket[bot]", 22)] {
+        let line = format!("Trusted author: {login} (trust-author for #{number})");
+        assert!(notification.contains(&line), "{notification}");
+    }
+}
+
+#[test]
+fn a_failed_spec_recovery_keeps_the_issue_urls_trust_author() {
+    let scenario = linear_spec();
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = serde_json::json!({"20": "spec[bot]"});
+    state["author_associations"] = serde_json::json!({"20": "NONE"});
+    scenario.write_gh_state(&state);
+    scenario.agent_does_for(SPEC, "exit 1\n");
+    let failed = scenario.run(&[&spec_url(&scenario), "--trust-author", "spec[bot]"]);
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    let command = failed
+        .stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("thirdshift: Recovery: "))
+        .expect(&failed.stderr);
+    let parsed = std::process::Command::new("sh")
+        .args([
+            "-c",
+            "thirdshift() { printf '%s\\0' \"$@\"; }; eval \"$RECOVERY_COMMAND\"",
+        ])
+        .env("RECOVERY_COMMAND", command)
+        .current_dir(scenario.path("work/widgets"))
+        .output()
+        .unwrap();
+    assert!(parsed.status.success());
+    let argv: Vec<_> = parsed
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|word| !word.is_empty())
+        .map(|word| std::str::from_utf8(word).unwrap())
+        .collect();
+    scenario.agent_does_for(SPEC, "exit 0\n");
+    let continued = scenario.run(&argv);
+    assert_eq!(continued.code, Some(0), "{}\n{command}", continued.stderr);
+}
+
+#[test]
 fn an_unusable_security_harness_falls_back_for_every_ticket_and_the_spec_pr() {
     let scenario = linear_spec();
     scenario.user_config_is(
@@ -2589,10 +2661,16 @@ fn a_waiting_spec_edited_by_an_untrusted_account_is_labelled_needs_triage() {
         {"created_at": "2020-01-06T00:00:00Z", "event": "labeled",
          "label": {"name": "ready-for-agent"}, "actor": {"login": "outsider"}}
     ]});
-    state["edits"] = serde_json::json!({"20": [
-        {"kind": "title", "by": "outsider", "at": "2020-01-05T00:00:00Z"}
-    ]});
     scenario.write_gh_state(&state);
+    scenario.agent_does_for(
+        22,
+        &format!(
+            r#"{}
+gh fake edits 20 '[{{"kind": "title", "by": "outsider", "at": "2020-01-05T00:00:00Z"}}]'
+"#,
+            agent_lands(22, "second.txt"),
+        ),
+    );
 
     let result = scenario.run(&[&spec_url(&scenario)]);
 

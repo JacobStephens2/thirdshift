@@ -41,7 +41,7 @@ impl SelfMerge<'_> {
             security_review: false,
             scope: crate::prompt::TicketScope::Standard,
             child_asks: &child_asks,
-            issue: &pr.issue,
+            issue: crate::trust::IssueAuthor::repository(&pr.issue),
             base: &snapshot.base,
             goal: Goal::Merged,
             merge_label: None,

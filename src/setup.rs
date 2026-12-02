@@ -1525,6 +1525,11 @@ order = \"highest-first\"
 [triage]
 allow_ready_for_agent = true
 read_machine = [\"acme/widgets\"]
+read_token_file = {}   # App-minted read-only GitHub token file, as a path or an \"owner/repo\" map; default none
+
+[trust]
+authors = { \"acme/widgets\" = [\"intake[bot]\"] }
+author_triage_roles = { \"acme/widgets\" = [\"ready-for-human\", \"needs-info\"] }
 
 [security]
 harness = \"codex\"

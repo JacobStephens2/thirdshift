@@ -248,6 +248,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             "[harness.opencode]",
             "[harness.kimi]",
             "[triage]",
+            "[trust]",
             "[security]",
             "[scoring]",
             "[trial]"
@@ -263,6 +264,13 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             .is_empty()
     );
     assert_eq!(config["launch"]["pull"].as_bool(), Some(false));
+    assert!(config["trust"]["authors"].as_table().unwrap().is_empty());
+    assert!(
+        config["trust"]["author_triage_roles"]
+            .as_table()
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         config["review"]["commands_by_repo"]
             .as_table()
@@ -472,6 +480,7 @@ effort = 'high' # my Effort
             "[harness.opencode]",
             "[harness.kimi]",
             "[triage]",
+            "[trust]",
             "[security]",
             "[scoring]",
             "[trial]",

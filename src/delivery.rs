@@ -63,7 +63,7 @@ use crate::run_ending::Cause;
 use crate::security::review::{Hold as SecurityHold, Outcome as SecurityOutcome, step};
 use crate::session::{Kind, Logs, Sessions};
 use crate::skills;
-use crate::trust::{self, IssueText};
+use crate::trust::{self, IssueAuthor, IssueText};
 use crate::worktree::{ForeignCommits, Merge, PendingMerge, Preserved, Worktree};
 
 use repair_loop::{Repair, Upstream};
@@ -78,7 +78,7 @@ pub struct Delivery<'a> {
     /// What the Run hands on to every child Run, a Base fix or a Ticket's
     /// Run, whose Harness, Model and Effort its own sessions run on too.
     pub child_asks: &'a ChildAsks,
-    pub issue: &'a IssueUrl,
+    pub issue: IssueAuthor<'a>,
     pub base: &'a str,
     pub goal: Goal,
     pub merge_label: Option<crate::merge_label::MergeLabel>,
@@ -96,6 +96,19 @@ pub struct Delivery<'a> {
     /// Globs checked against the change before a Self-merge. A match holds
     /// the merge. Empty for a Ticket run.
     pub protected_paths: &'a [String],
+}
+
+impl<'a> Delivery<'a> {
+    pub(crate) fn check_issue(&self) -> Result<()> {
+        self.issue_guard().check(&GitHub::new())
+    }
+
+    fn issue_guard(&self) -> IssueGuard<'a> {
+        IssueGuard {
+            author: self.issue,
+            started: self.started,
+        }
+    }
 }
 
 /// The session a Delivery opens with, given its prompt.
@@ -314,7 +327,6 @@ impl Delivery<'_> {
         run_checked(
             CheckedRun {
                 logs: self.logs,
-                started: self.started,
                 harness: &self.child_asks.harness,
                 security_review: None,
                 security_review_default: None,
@@ -342,7 +354,7 @@ impl Delivery<'_> {
             |tracker, worktree, pull_request, sessions| {
                 let mut outside = InWorktree {
                     tracker,
-                    issue: self.issue,
+                    issue: self.issue.issue(),
                     worktree,
                     base: self.base,
                     base_fix: self.base_fix,
@@ -418,8 +430,7 @@ impl Delivery<'_> {
     ) -> Result<Reached, FailedRun> {
         let tracker = Tracker::new(opening.session.stage(), CommandLog);
         let logs = self.logs;
-        let issue = self.issue;
-        let started = self.started;
+        let issue = self.issue.issue();
         let base = self.base;
         let goal = self.goal;
         let security_review = self.security_review;
@@ -427,13 +438,12 @@ impl Delivery<'_> {
         let repair_cap = self.repair_cap;
         let protected_paths = self.protected_paths;
         let child_asks = self.child_asks;
+        let context = RepairContext::Issue(self.issue_guard());
         let base_fix = self.base_fix;
-        let context = RepairContext::Issue(issue);
         pull_request.use_merge_label(self.merge_label);
         let mut reached = run_checked(
             CheckedRun {
                 logs,
-                started,
                 harness: &child_asks.harness,
                 security_review: child_asks.security_review_harness.as_ref(),
                 security_review_default: child_asks.security_review_default.as_ref(),
@@ -507,20 +517,18 @@ impl Delivery<'_> {
     ) -> Result<Resolution, FailedRun> {
         let tracker = Tracker::new(Stage::Push, CommandLog);
         let logs = self.logs;
-        let issue = self.issue;
-        let started = self.started;
+        let issue = self.issue.issue();
         let base = self.base;
         let goal = self.goal;
         let scope = self.scope;
         let repair_cap = self.repair_cap;
         let protected_paths = self.protected_paths;
         let child_asks = self.child_asks;
+        let context = RepairContext::Issue(self.issue_guard());
         let base_fix = self.base_fix;
-        let context = RepairContext::Issue(issue);
         run_checked(
             CheckedRun {
                 logs,
-                started,
                 harness: &child_asks.harness,
                 security_review: child_asks.security_review_harness.as_ref(),
                 security_review_default: child_asks.security_review_default.as_ref(),
@@ -563,7 +571,7 @@ impl Delivery<'_> {
 /// One context choice follows Delivery through session refresh and Repairs.
 #[derive(Clone, Copy)]
 enum RepairContext<'a> {
-    Issue(&'a IssueUrl),
+    Issue(IssueGuard<'a>),
     PullRequest {
         pr: &'a crate::review::PullRequestUrl,
         closing_issues: &'a ClosingIssues,
@@ -574,7 +582,7 @@ enum RepairContext<'a> {
 impl<'a> RepairContext<'a> {
     fn subject(self) -> prompt::RepairSubject<'a> {
         match self {
-            Self::Issue(issue) => prompt::RepairSubject::Issue(issue),
+            Self::Issue(guard) => prompt::RepairSubject::Issue(guard.author.issue()),
             Self::PullRequest { pr, .. } => prompt::RepairSubject::PullRequest(&pr.url),
             Self::BaseBranch(base) => prompt::RepairSubject::BaseBranch(base),
         }
@@ -586,6 +594,27 @@ impl<'a> RepairContext<'a> {
             Self::Issue(_) | Self::BaseBranch(_) => None,
         }
     }
+
+    fn check_before_publish(self, github: &GitHub) -> Result<()> {
+        match self {
+            Self::Issue(guard) => guard.check(github),
+            Self::PullRequest { closing_issues, .. } => closing_issues.check(github),
+            Self::BaseBranch(_) => Ok(()),
+        }
+    }
+}
+
+/// The same issue trust check for session input, a push, or a Self-merge.
+#[derive(Clone, Copy)]
+struct IssueGuard<'a> {
+    author: IssueAuthor<'a>,
+    started: DateTime<Utc>,
+}
+
+impl IssueGuard<'_> {
+    fn check(self, github: &GitHub) -> Result<()> {
+        check_issue_edits(github, self.author, self.started, "Ticket run")
+    }
 }
 
 /// What the shared Delivery envelope checks before each session and names
@@ -594,7 +623,6 @@ impl<'a> RepairContext<'a> {
 struct CheckedRun<'a> {
     context: RepairContext<'a>,
     logs: &'a Logs,
-    started: DateTime<Utc>,
     harness: &'a Choice,
     security_review: Option<&'a Choice>,
     security_review_default: Option<&'a Choice>,
@@ -615,7 +643,6 @@ fn run_checked<T, S>(
 ) -> Result<S, FailedRun> {
     let CheckedRun {
         logs,
-        started,
         harness,
         security_review,
         security_review_default,
@@ -634,9 +661,9 @@ fn run_checked<T, S>(
             RepairContext::PullRequest {
                 pr, closing_issues, ..
             } => hand_over_pull_request(pr, closing_issues, base, &branch, &path, true),
-            RepairContext::Issue(issue) => {
-                no_untrusted_edit_since(issue, started, "Ticket run")?;
-                hand_over_issue(issue, &path)
+            RepairContext::Issue(guard) => {
+                guard.check(&GitHub::new())?;
+                hand_over_issue(guard.author, &path)
             }
             RepairContext::BaseBranch(_) => Ok(()),
         }
@@ -690,6 +717,7 @@ fn run_checked<T, S>(
                         base,
                         worktree,
                         pull_request,
+                        context,
                     };
                     Err(fail(&mut outside, stopped_at, path, log, error))
                 }
@@ -827,10 +855,7 @@ fn publish_steps(
     checklist: Option<&str>,
 ) -> Result<Resolution> {
     outside.tracker.enter(Stage::Push);
-    outside.pull_request.ensure_actionable(false)?;
-    outside
-        .worktree
-        .push_if_actionable(&mut || outside.pull_request.ensure_actionable(false))?;
+    outside.push()?;
     let title = GitHub::new().issue_title(outside.issue)?;
     let body = format!("Closes #{}", outside.issue.number);
     outside.pull_request.open_if_absent(&title, &body)?;
@@ -1277,7 +1302,7 @@ impl ClosingIssues {
             }
         }
         for issue in seen.iter() {
-            no_untrusted_edit_since(issue, self.started, self.run_name)?;
+            no_untrusted_edit_since(IssueAuthor::repository(issue), self.started, self.run_name)?;
         }
         for issue in seen.iter() {
             refuse_unusable_closing_issue(issue)?;
@@ -1300,13 +1325,22 @@ impl ClosingIssues {
 /// account: a session started now would work from text no Trusted account
 /// wrote.
 pub(crate) fn no_untrusted_edit_since(
-    issue: &IssueUrl,
+    author: IssueAuthor<'_>,
     started: DateTime<Utc>,
     run_name: &'static str,
 ) -> Result<()> {
-    match trust::untrusted_edit(&GitHub::new(), issue, Some(started))? {
+    check_issue_edits(&GitHub::new(), author, started, run_name)
+}
+
+fn check_issue_edits(
+    github: &GitHub,
+    author: IssueAuthor<'_>,
+    started: DateTime<Utc>,
+    run_name: &'static str,
+) -> Result<()> {
+    match author.untrusted_edit(github, Some(started))? {
         Some(text) => Err(UntrustedEdit {
-            number: issue.number,
+            number: author.issue().number,
             text,
             run_name,
         }
@@ -1329,9 +1363,11 @@ fn refuse_unusable_closing_issue(issue: &IssueUrl) -> Result<()> {
 /// for the session about to start to work from: its title, its body and only
 /// the comments of Trusted accounts, as [`GitHub::issue_for_session`] gives
 /// them. Written again before each session, so each has the latest.
-pub(crate) fn hand_over_issue(issue: &IssueUrl, worktree: &Path) -> Result<()> {
+pub(crate) fn hand_over_issue(author: IssueAuthor<'_>, worktree: &Path) -> Result<()> {
     skills::exclude(&Git::new(worktree), &format!("/{}", prompt::ISSUE_FILE))?;
-    let text = GitHub::new().issue_for_session(issue)?;
+    let text = GitHub::new()
+        .session_issue(author.issue(), author.named())?
+        .markdown;
     let path = worktree.join(prompt::ISSUE_FILE);
     fs::write(&path, text).with_context(|| format!("could not write {}", path.display()))
 }
@@ -1500,9 +1536,7 @@ impl Outside for InWorktree<'_> {
         }
         self.pull_request.ensure_actionable(false)?;
         self.worktree.push_if_actionable(&mut || {
-            if let Some(closing_issues) = self.context.closing_issues() {
-                closing_issues.check(&GitHub::new())?;
-            }
+            self.context.check_before_publish(&GitHub::new())?;
             self.pull_request.ensure_actionable(false)
         })
     }
@@ -1632,6 +1666,7 @@ struct OnFailure<'a> {
     base: &'a str,
     worktree: Worktree,
     pull_request: &'a mut PullRequest,
+    context: RepairContext<'a>,
 }
 
 impl FailedOutside for OnFailure<'_> {
@@ -1642,6 +1677,9 @@ impl FailedOutside for OnFailure<'_> {
         }
         self.worktree
             .preserve_failed_run(self.base, reason, &mut || {
+                if let RepairContext::Issue(guard) = self.context {
+                    guard.check(&GitHub::new().completion())?;
+                }
                 self.pull_request.ensure_preservable()
             })
     }
@@ -1738,7 +1776,7 @@ impl repair_loop::Outside for RunOutside<'_> {
         self.check_closing_issues()?;
         self.pull_request.ensure_actionable(true)?;
         self.worktree.push_if_actionable(&mut || {
-            self.check_closing_issues()?;
+            self.context.check_before_publish(&GitHub::new())?;
             self.pull_request.ensure_actionable(true)
         })
     }
@@ -1856,6 +1894,9 @@ impl repair_loop::Outside for RunOutside<'_> {
                 watched.ci == WatchedCi::Absent,
             )?;
             let github = GitHub::new();
+            if let RepairContext::Issue(guard) = self.context {
+                guard.check(&github)?;
+            }
             let missing_ci = || crate::failed_run::MergeHold {
                 reason: format!(
                     "CI has not passed on {} after merging in {}; the PR stays ready for review",
