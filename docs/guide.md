@@ -3078,6 +3078,11 @@ effort = ""   # the Model's variant, passed as #effort; default blank, for OpenC
 model = ""    # the Model alias in Kimi Code's config its sessions run on; default blank, for Kimi Code's default_model
 effort = ""   # leave blank: Kimi Code takes its thinking from its own config; default blank
 
+[triage]
+allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issues; default false
+read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
+read_token_file = {}   # App-minted read-only GitHub token file, as a path or an "owner/repo" map; default none
+
 [trust]
 authors = {}                     # named issue authors keyed by "owner/repo"
 author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default ["ready-for-human"]
@@ -4597,7 +4602,30 @@ The Command record, Activity log, `status` and Run notification name it a **Tria
 
 Every Triage session runs in Bubblewrap when `bwrap` and Linux user namespaces are available. The throwaway worktree and a private Command scratch directory are writable. By default the session sees those directories, its Harness files and the system paths it needs. The private home holds copies of the Harness login and settings. The session drops GitHub and GitHub Enterprise token variables and the SSH agent socket, and GitHub CLI starts with an empty config directory. The network stays available for the Harness, and Unix-domain sockets are refused. thirdshift publishes the proposed issues and comments unless `--recommend-only` was given.
 
-Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores and thirdshift Credentials file. If `bwrap` or Linux user namespaces are unavailable, Triage passes over an issue whose trust depends on the named-author exception. Reports and issues trusted by repository membership can proceed with a warning and without filesystem isolation. The fallback environment still drops the token variables and SSH agent socket.
+Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores, fleet App directory, configured token files and thirdshift Credentials file. If `bwrap` or Linux user namespaces are unavailable, Triage passes over an issue whose trust depends on the named-author exception. Reports and issues trusted by repository membership can proceed with a warning and without filesystem isolation. The fallback environment still drops the token variables and SSH agent socket.
+
+To read GitHub issues and code during Triage, set `read_token_file` under `[triage]` in the [User config](#user-config). Give an absolute path or use `~/` for the operator's home.
+
+```toml
+[triage]
+read_token_file = "~/.config/thirdshift-app/thirdshift-fleet/read-token"
+```
+
+On a host that serves two owners, give a map instead. Repository keys match without regard to case. If your config already has a `read_token_file = {}` line, remove it before adding the table.
+
+```toml
+[triage.read_token_file]
+"acme/widgets" = "~/.config/thirdshift-app/acme-fleet/read-token"
+"example/tools" = "~/.config/thirdshift-app/example-fleet/read-token"
+```
+
+The fleet's GitHub App installation token expires after one hour. On a host provisioned with the fleet's minting script, this crontab line refreshes it at minutes 7 and 37.
+
+```cron
+7,37 * * * * "$HOME/bin/thirdshift-app-token.sh"
+```
+
+The script atomically writes the token as a mode-600 file and maintains an adjacent `read-token.info`. thirdshift expects JSON metadata with `expires_at` and `permissions`, as in the App installation token response. The fleet App grants read access to contents, issues, pull requests and metadata. thirdshift rereads the file before each Triage session, including correction turns and Resumes, and passes the token as `GH_TOKEN` for GitHub CLI. If it cannot read or verify the file, or the token has expired or has write permission, it warns and starts the session without GitHub credentials. An unset setting or a repository absent from the map also leaves the session without GitHub credentials. [GitHub App installation token response](https://docs.github.com/en/rest/apps/apps#create-an-installation-access-token-for-an-app)
 
 ## Scoring runs
 

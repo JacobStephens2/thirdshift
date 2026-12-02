@@ -237,6 +237,7 @@ impl Prepared {
             prefix: self.prefix.clone(),
             stderr: Some(self.stderr.clone()),
             seccomp: None,
+            credential_masks: None,
         }
     }
 
@@ -269,6 +270,7 @@ pub(crate) struct Launch {
     /// BPF program bwrap loads with `--seccomp` before exec. Triage refuses
     /// Unix-domain sockets here. Trial and Grader launches leave it unset.
     seccomp: Option<Vec<u8>>,
+    credential_masks: Option<triage::CredentialMasks>,
 }
 
 impl Launch {
@@ -357,8 +359,7 @@ impl Launch {
 
     fn configure_command(&self, command: &mut Command, args: &[String]) -> Result<()> {
         let marker = crate::process::session::mark(command);
-        command.args(&self.argv);
-        self.pass_seccomp(command);
+        self.sandbox_arguments(command)?;
         command.args(["--setenv", crate::process::session::MARKER, &marker]);
         command.arg("--");
         command.args(&self.prefix);
@@ -368,6 +369,15 @@ impl Launch {
         if let Some(stderr) = &self.stderr {
             command.stderr(fs::File::create(stderr)?);
         }
+        Ok(())
+    }
+
+    fn sandbox_arguments(&self, command: &mut Command) -> Result<()> {
+        command.args(&self.argv);
+        if let Some(masks) = &self.credential_masks {
+            command.args(masks.arguments()?);
+        }
+        self.pass_seccomp(command);
         Ok(())
     }
 

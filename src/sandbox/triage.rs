@@ -15,6 +15,7 @@ use super::{
     Binds, Environment, Launch, codex_release, find_bwrap, has_package_manifest, node_into,
     resolve_binary, system_binds,
 };
+use crate::config::triage::ReadTokenFiles;
 use crate::git::Git;
 use crate::harness::Harness;
 
@@ -68,14 +69,18 @@ pub(crate) fn prepare(
     harness: Harness,
     bwrap: &Path,
     read_machine: bool,
+    read_token_files: &ReadTokenFiles,
 ) -> Result<Launch> {
     let program = resolve_binary(harness.name())?;
     let user_home = crate::config::home()
         .context("Triage sandbox failed to prepare its writable Harness home")?;
-    let credential_stores = if read_machine {
-        configured_git_stores(launch, &user_home)?
+    let host_credentials = if read_machine {
+        Some(HostCredentials {
+            stores: configured_git_stores(launch, &user_home)?,
+            token_files: read_token_files.paths().collect(),
+        })
     } else {
-        Vec::new()
+        None
     };
     prepare_around(
         worktree,
@@ -83,8 +88,7 @@ pub(crate) fn prepare(
         bwrap,
         program,
         &user_home,
-        read_machine,
-        credential_stores,
+        host_credentials,
     )
 }
 
@@ -96,10 +100,10 @@ fn prepare_around(
     bwrap: &Path,
     program: PathBuf,
     user_home: &Path,
-    read_machine: bool,
-    credential_stores: Vec<PathBuf>,
+    host_credentials: Option<HostCredentials>,
 ) -> Result<Launch> {
     let worktree = worktree.canonicalize()?;
+    let read_machine = host_credentials.is_some();
     let mut binds = Binds::default();
     let mut environment = Environment::default();
     if read_machine {
@@ -146,10 +150,6 @@ fn prepare_around(
         ]
         .map(OsString::from),
     );
-    // Apply masks after all other mounts so a wider bind cannot uncover them.
-    if read_machine {
-        mask_host_credentials(&mut argv, user_home, &tmp, credential_stores)?;
-    }
     let github_config = tmp.join("github-config");
     fs::create_dir(&github_config)?;
     read_only_tmpfs(&mut argv, &github_config);
@@ -160,6 +160,9 @@ fn prepare_around(
         prefix: Vec::new(),
         stderr: None,
         seccomp: Some(host_socket_filter()?),
+        credential_masks: host_credentials
+            .map(|credentials| CredentialMasks::new(credentials, user_home, &tmp))
+            .transpose()?,
     };
     launch.set_env("TMPDIR", &tmp);
     launch.set_env("GH_CONFIG_DIR", &github_config);
@@ -177,8 +180,7 @@ fn prepare_around(
     .context("Triage sandbox failed to prepare its writable Harness home")?;
     let mut probe_command = Command::new(bwrap);
     probe_command.current_dir(&worktree);
-    probe_command.args(&launch.argv);
-    launch.pass_seccomp(&mut probe_command);
+    launch.sandbox_arguments(&mut probe_command)?;
     let probe = probe(probe_command)?;
     ensure!(
         probe.status.success(),
@@ -319,44 +321,74 @@ fn configured_git_stores(git: &Git, home: &Path) -> Result<Vec<PathBuf>> {
         .collect())
 }
 
-fn mask_host_credentials(
-    argv: &mut Vec<OsString>,
-    home: &Path,
-    tmp: &Path,
-    mut paths: Vec<PathBuf>,
-) -> Result<()> {
-    let default_config = home.join(".config");
-    let xdg_config = from_environment("XDG_CONFIG_HOME", default_config.clone());
-    paths.extend([
-        home.join(".ssh"),
-        home.join(".git-credentials"),
-        crate::resend_key::path_in(home),
-        from_environment("GH_CONFIG_DIR", xdg_config.join("gh")),
-    ]);
-    for config in [default_config, xdg_config] {
-        paths.extend([config.join("gh"), config.join("git/credentials")]);
+#[derive(Clone, Default)]
+struct HostCredentials {
+    stores: Vec<PathBuf>,
+    token_files: Vec<PathBuf>,
+}
+
+#[derive(Clone)]
+pub(super) struct CredentialMasks {
+    paths: HostCredentials,
+    blank: PathBuf,
+}
+
+impl CredentialMasks {
+    fn new(mut paths: HostCredentials, home: &Path, tmp: &Path) -> Result<Self> {
+        let default_config = home.join(".config");
+        let xdg_config = from_environment("XDG_CONFIG_HOME", default_config.clone());
+        paths.stores.extend([
+            home.join(".ssh"),
+            home.join(".git-credentials"),
+            crate::resend_key::path_in(home),
+            from_environment("GH_CONFIG_DIR", xdg_config.join("gh")),
+        ]);
+        for config in [default_config, xdg_config] {
+            paths.stores.extend([
+                config.join("gh"),
+                config.join("git/credentials"),
+                config.join("thirdshift-app"),
+            ]);
+        }
+        let blank = tmp.join("empty-credential");
+        fs::write(&blank, "")?;
+        Ok(Self { paths, blank })
     }
 
-    let blank = tmp.join("empty-credential");
-    fs::write(&blank, "")?;
-    let mut masked = std::collections::HashSet::new();
-    for path in paths {
-        let path = match path.canonicalize() {
-            Ok(path) => path,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("could not mask {}", path.display()));
-            }
-        };
-        if masked.insert(path.clone()) {
-            if path.is_dir() {
-                read_only_tmpfs(argv, &path);
-            } else {
-                argv.extend(["--ro-bind".into(), blank.as_path().into(), path.into()]);
+    /// Resolve paths for every launch, after the other mounts. A mint may
+    /// create a file after the sandbox and its private home were prepared.
+    pub(super) fn arguments(&self) -> Result<Vec<OsString>> {
+        let files = self.paths.token_files.iter().filter(|path| path.is_file());
+        let mut masked = std::collections::BTreeSet::new();
+        for path in self.paths.stores.iter().chain(files) {
+            match path.canonicalize() {
+                Ok(path) => {
+                    masked.insert(path);
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("could not mask {}", path.display()));
+                }
             }
         }
+        let mut argv = Vec::new();
+        for path in &masked {
+            if path
+                .ancestors()
+                .skip(1)
+                .any(|parent| masked.contains(parent))
+            {
+                continue;
+            }
+            if path.is_dir() {
+                read_only_tmpfs(&mut argv, path);
+            } else {
+                argv.extend(["--ro-bind".into(), self.blank.as_path().into(), path.into()]);
+            }
+        }
+        Ok(argv)
     }
-    Ok(())
 }
 
 /// Harnesses write sessions and refresh logins. Give them private copies of
@@ -675,8 +707,7 @@ exit 0
             &bwrap,
             "/bin/sh".into(),
             &user_home,
-            true,
-            Vec::new(),
+            Some(super::HostCredentials::default()),
         )
         .unwrap();
     }
@@ -743,8 +774,7 @@ exit 0
             &bwrap,
             "/bin/sh".into(),
             &user_home,
-            true,
-            Vec::new(),
+            Some(super::HostCredentials::default()),
         )
         .unwrap();
         let script = r#"set -e
@@ -803,8 +833,7 @@ echo cached > "$HOME/.cargo/registry/cache"
             &bwrap,
             "/bin/sh".into(),
             &user_home,
-            true,
-            Vec::new(),
+            Some(super::HostCredentials::default()),
         )
         .unwrap();
         let script = format!(

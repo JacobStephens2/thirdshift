@@ -717,6 +717,7 @@ fn triage(args: args::TriageArgs) -> ExitCode {
             || repo
                 .as_ref()
                 .is_some_and(|repo| config.triage_reads_machine(repo)),
+        read_token_files: &config.triage_read_token_files,
         authors: repo
             .as_ref()
             .map(|repo| config.triage_authors(repo, &args.trust_authors))

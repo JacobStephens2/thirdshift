@@ -23,6 +23,7 @@ pub mod console;
 pub mod review;
 pub mod scoring;
 pub mod settings;
+pub(crate) mod triage;
 mod trust;
 pub use console::{ConsoleAccess, ConsoleSettings};
 
@@ -99,6 +100,8 @@ pub struct UserConfig {
     /// `triage.read_machine`: repositories, as lowercase `owner/repo`, whose
     /// Triage runs read the whole machine as `--read-machine` lets them.
     pub triage_read_machine: BTreeSet<String>,
+    /// `triage.read_token_file`: paths to fleet GitHub App installation tokens.
+    pub triage_read_token_files: triage::ReadTokenFiles,
     /// The `[trust]` section, for existing-issue Triage exceptions.
     trust: trust::Settings,
     /// The `[trial]` memory caps for each Trial and Grader scope.
@@ -217,6 +220,7 @@ impl UserConfig {
             security_review: false,
             triage_allow_ready_for_agent: false,
             triage_read_machine: BTreeSet::new(),
+            triage_read_token_files: triage::ReadTokenFiles::default(),
             trust: trust::Settings::default(),
             trial_caps: crate::scope::Caps::default(),
             warnings: Vec::new(),
@@ -336,6 +340,10 @@ impl UserConfig {
                     ("triage", "read_machine", value) => {
                         config.triage_read_machine =
                             repository_list(value, "triage.read_machine", &file)?
+                    }
+                    ("triage", "read_token_file", value) => {
+                        config.triage_read_token_files = triage::ReadTokenFiles::parse(value, home)
+                            .with_context(|| format!("invalid triage.read_token_file in {file}"))?;
                     }
                     ("trust", "authors", value) => {
                         config.trust.authors = trust::authors(value, &file)?;
@@ -1278,6 +1286,7 @@ effort = ""   # leave blank: Kimi Code takes its thinking from its own config; d
 [triage]
 allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issues; default false
 read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
+read_token_file = {}   # App-minted read-only GitHub token file, as a path or an "owner/repo" map; default none
 
 [trust]
 authors = {}                     # named issue authors keyed by "owner/repo"; default empty
@@ -1605,6 +1614,7 @@ mod tests {
                 "harness.kimi.effort",
                 "triage.allow_ready_for_agent",
                 "triage.read_machine",
+                "triage.read_token_file",
                 "trust.authors",
                 "trust.author_triage_roles",
                 "security.fix",
