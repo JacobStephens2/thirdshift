@@ -496,9 +496,12 @@ impl Reader {
             (None, Some(_)) => bail!("only a child Run is given {SPEC_PR}"),
             (kind, None) => kind,
         };
+        anyhow::ensure!(
+            self.named_author.is_none() || matches!(kind, Some(Kind::Ticket { .. })),
+            "only a child Ticket run is given {NAMED_TICKET_AUTHOR}"
+        );
         let Some(kind) = kind else {
             if self.process.is_some()
-                || self.named_author.is_some()
                 || self.command.is_some()
                 || self.delivery_limits.is_some()
                 || self.stamp.is_some()
@@ -518,15 +521,11 @@ impl Reader {
                      {SECURITY_REVIEW_HARNESS}, {SECURITY_REVIEW_MODEL}, \
                      {SECURITY_REVIEW_EFFORT}, {SECURITY_REVIEW_DEFAULT}, \
                      {SECURITY_REVIEW_DEFAULT_MODEL}, {SECURITY_REVIEW_DEFAULT_EFFORT}, {LOGS_COMMAND} or \
-                     {SUPPRESS_OTLP}, or {NAMED_TICKET_AUTHOR}"
+                     {SUPPRESS_OTLP}"
                 );
             }
             return Ok(None);
         };
-        anyhow::ensure!(
-            self.named_author.is_none() || matches!(kind, Kind::Ticket { .. }),
-            "only a child Ticket run is given {NAMED_TICKET_AUTHOR}"
-        );
         let security_review_harness = self.review.finish(REVIEW_FLAGS, ChosenBy::SecurityConfig)?;
         let security_review_default = self
             .review_default
