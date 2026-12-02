@@ -208,7 +208,17 @@ pub fn transported_prompt(argv: &[String]) -> Option<String> {
 }
 
 pub fn main(argv: Vec<String>) {
-    if argv == ["-p", "/usage", "--output-format", "json"] {
+    if argv
+        == [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ]
+    {
         if let Ok(usage) = std::env::var("FAKE_CLAUDE_PLAN_USAGE") {
             println!("{usage}");
         }

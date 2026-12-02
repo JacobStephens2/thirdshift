@@ -232,7 +232,7 @@ fn plan_usage_reads_agy_windows_by_model_group_and_reports_grok_as_passive() {
     scripted(
         &scenario,
         "agy",
-        r#"[ "$*" = '-p /usage --output-format json' ] || exit 2
+        r#"[ "$*" = '-p /usage --output-format json --sandbox --settings {"useG1Credits":false}' ] || exit 2
 cat <<'JSON'
 {"status":"SUCCESS","num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"groups":[
   {"name":"Gemini Models","buckets":[{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.25,"reset_time":"2096-10-02T07:06:40Z"},{"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2096-10-02T03:06:40Z"}]},
@@ -355,11 +355,15 @@ fn malformed_and_billed_plan_usage_reads_keep_windows_and_billed_reads_stay_disa
         scenario.user_config_is(&format!("[harness]\ndefault = '{harness}'\n"));
         let attempts = scenario.path(&format!("reads.{harness}"));
         let answer = scenario.path("usage-answer.json");
+        let usage = match harness {
+            "claude" => "-p /usage --output-format json --tools  --strict-mcp-config",
+            _ => "-p /usage --output-format json --sandbox --settings {\"useG1Credits\":false}",
+        };
         scripted(
             &scenario,
             harness,
             &format!(
-                "[ \"$*\" = '-p /usage --output-format json' ] || exit 2\necho read >> '{}'\ncat '{}'\n",
+                "[ \"$*\" = '{usage}' ] || exit 2\necho read >> '{}'\ncat '{}'\n",
                 attempts.display(),
                 answer.display(),
             ),
@@ -491,7 +495,7 @@ fn claude_auth_refresh_survives_disabled_usage_read() {
             r#"
 case "$*" in
   'auth status --json') /bin/cat '{}' ;;
-  '-p /usage --output-format json')
+  '-p /usage --output-format json --tools  --strict-mcp-config')
     echo read >> '{}'
     echo '{{"type":"result","subtype":"success","num_turns":1}}' ;;
   *) exit 2 ;;
@@ -523,6 +527,56 @@ esac
     let second = plan_usage(&scenario, &[]);
     assert_eq!(reads(&scenario, "claude"), 1);
     assert_eq!(row(&second, "claude")["account"]["signed_in"], true);
+}
+
+#[test]
+fn slash_usage_reads_grant_no_tools_mcp_or_credits() {
+    // A /usage read is a status check, never an agent turn. If a CLI
+    // version treats "/usage" as an ordinary prompt, the invocation
+    // itself must deny the model tools, MCP servers and paid credits:
+    // the zero-turn check runs only after the CLI has answered, so it
+    // cannot undo a turn the flags allowed.
+    for (harness, answer) in [
+        (
+            "claude",
+            json!({"type":"result","subtype":"success","num_turns":0,"result":"Current session: 22% used"}),
+        ),
+        (
+            "agy",
+            json!({"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.5,"reset_time":"2096-10-02T07:06:40Z"}]}]}}}),
+        ),
+    ] {
+        let required: &[&str] = match harness {
+            "claude" => &["--tools", "--strict-mcp-config"],
+            _ => &["--sandbox", "useG1Credits"],
+        };
+        let scenario = Scenario::new();
+        scenario.user_config_is(&format!("[harness]\ndefault = '{harness}'\n"));
+        let record = scenario.path(&format!("argv.{harness}"));
+        scripted(
+            &scenario,
+            harness,
+            &format!(
+                "printf '%s\\n' \"$*\" >> '{}'\nif [ \"$1\" = auth ]; then printf '%s\\n' '{{\"loggedIn\":true}}'; exit; fi\nprintf '%s\\n' '{}'\n",
+                record.display(),
+                answer
+            ),
+        );
+        plan_usage(&scenario, &[]);
+        let recorded = std::fs::read_to_string(&record).unwrap_or_default();
+        for line in recorded.lines().filter(|line| line.contains("/usage")) {
+            for flag in required {
+                assert!(
+                    line.contains(flag),
+                    "{harness} /usage read must pass {flag}: {line}"
+                );
+            }
+            assert!(
+                !line.contains("--dangerously-skip-permissions"),
+                "{harness} /usage read must not skip permissions: {line}"
+            );
+        }
+    }
 }
 
 #[test]

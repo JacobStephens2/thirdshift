@@ -16,7 +16,17 @@ fn emit(event: Json) {
 }
 
 pub fn main(argv: Vec<String>) {
-    if argv == ["-p", "/usage", "--output-format", "json"] {
+    if argv
+        == [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--sandbox",
+            "--settings",
+            r#"{"useG1Credits":false}"#,
+        ]
+    {
         if let Ok(usage) = std::env::var("FAKE_AGY_PLAN_USAGE") {
             println!("{usage}");
         }

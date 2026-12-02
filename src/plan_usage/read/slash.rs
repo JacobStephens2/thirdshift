@@ -32,7 +32,7 @@ fn probe(harness: Harness) -> Result<Reading> {
         Command::new(program)
             .envs(harness.adapter().environment().iter().copied())
             .current_dir(directory.path())
-            .args(["-p", "/usage", "--output-format", "json"]),
+            .args(usage_args(harness)),
     )?;
     let answer: Value =
         serde_json::from_slice(&output.stdout).context("/usage did not return JSON")?;
@@ -65,6 +65,27 @@ fn probe(harness: Harness) -> Result<Reading> {
         }
     }?;
     Ok(Reading::Windows(windows, now))
+}
+
+/// The read must grant no agency if a CLI version treats `/usage` as an
+/// ordinary prompt: no tools or MCP servers for Claude, and Antigravity
+/// sandboxed with paid credits off, as in a release summary. The
+/// zero-turn check runs after the CLI answers, so only these flags bound
+/// what that first answer may do.
+fn usage_args(harness: Harness) -> Vec<&'static str> {
+    let mut args = vec!["-p", "/usage", "--output-format", "json"];
+    match harness {
+        Harness::Claude => args.extend(["--tools", "", "--strict-mcp-config"]),
+        Harness::Agy => args.extend([
+            "--sandbox",
+            "--settings",
+            crate::harness::agy::NO_CREDITS,
+        ]),
+        Harness::Codex | Harness::Grok | Harness::Muse | Harness::OpenCode | Harness::Kimi => {
+            unreachable!("only Claude and Antigravity read with /usage")
+        }
+    }
+    args
 }
 
 fn has_model_activity(usage: &Value) -> bool {
