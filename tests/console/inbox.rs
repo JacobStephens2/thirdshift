@@ -2246,6 +2246,128 @@ fn a_pause_pickup_retakes_sits_in_done_beside_the_plan_usage_banner() {
 }
 
 #[test]
+fn architect_done_headers_link_the_review_issue_locally_and_across_the_fleet() {
+    use std::time::{Duration, Instant};
+
+    use scraper::{Html, Selector};
+    use serde_json::json;
+
+    let owner = tempfile::tempdir().unwrap();
+    let caller = tempfile::tempdir().unwrap();
+    configure(owner.path());
+    configure(caller.path());
+    let folder = owner
+        .path()
+        .join(".thirdshift/logs/acme/widgets/commands/architect");
+    fs::create_dir_all(&folder).unwrap();
+    let now = chrono::Local::now().to_rfc3339();
+    let command = |kind: &str, name: &str, outcome: &str| {
+        json!({
+            "version": 2, "kind": kind, "name": name, "repository": "acme/widgets",
+            "hostname": "fixture", "process_id": 0, "process_start": "gone", "harness": "codex",
+            "started_at": now, "ended_at": now, "stages": [], "outcome": outcome
+        })
+    };
+    let plan = json!({"number": 41, "url": "https://github.com/acme/widgets/issues/41", "title": "Deepen the session module"});
+    let mut plan_only = command("Architect run", "architect-plan-only", "plan published");
+    plan_only["architecture_review_issue"] = plan;
+
+    let mut legacy_ticket = command("Architect run", "architect-legacy-ticket", "merged");
+    let mut ticket = command("Run", "acme/widgets#42", "merged");
+    ticket["issue"] = json!({"number": 42, "url": "https://github.com/acme/widgets/issues/42", "title": "Move the logs"});
+    ticket["pull_request"] = json!("https://github.com/acme/widgets/pull/52");
+    legacy_ticket["dispatched"] = json!([ticket]);
+
+    let mut legacy_spec = command("Architect run", "architect-legacy-spec", "merged");
+    let mut spec = command("Spec run", "acme/widgets#43", "merged");
+    spec["issue"] = json!({"number": 43, "url": "https://github.com/acme/widgets/issues/43", "title": "Consolidate search"});
+    legacy_spec["dispatched"] = json!([spec]);
+
+    let mut invalid = command("Architect run", "architect-invalid", "merged");
+    let mut other_repo = command("Run", "acme/widgets#44", "merged");
+    other_repo["issue"] = json!({"number": 44, "url": "https://github.com/acme/gadgets/issues/44"});
+    invalid["dispatched"] = json!([other_repo]);
+
+    let fixtures = [
+        (plan_only, Some("https://github.com/acme/widgets/issues/41")),
+        (
+            legacy_ticket,
+            Some("https://github.com/acme/widgets/issues/42"),
+        ),
+        (
+            legacy_spec,
+            Some("https://github.com/acme/widgets/issues/43"),
+        ),
+        (invalid, None),
+        (
+            command("Architect run", "architect-unlinked", "plan published"),
+            None,
+        ),
+    ];
+    for (record, _) in &fixtures {
+        let name = record["name"].as_str().unwrap();
+        fs::write(
+            folder.join(format!("{name}.command.json")),
+            record.to_string(),
+        )
+        .unwrap();
+    }
+
+    let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
+    let local = Console::start(binary, owner.path());
+    let token = super::tokens::create(owner.path(), "caller", &["--scopes", "read"]);
+    assert!(
+        super::fleet::add(caller.path(), "owner", &local.address, &token)
+            .status
+            .success()
+    );
+    let fleet = Console::start(binary, caller.path());
+
+    for (console, source) in [(&local, "local"), (&fleet, "Fleet")] {
+        let _events = console.get("/events");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        for page in ["/", "/?section=done"] {
+            let body = loop {
+                let html = console.get(page).text().unwrap();
+                if html.contains("architect-plan-only.command.json") {
+                    break html;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{source} Done rows never arrived on {page}"
+                );
+                std::thread::sleep(Duration::from_millis(25));
+            };
+            let html = Html::parse_document(&body);
+            let link = Selector::parse(".subject > a").unwrap();
+            for (record, expected) in &fixtures {
+                let name = record["name"].as_str().unwrap();
+                let selector = Selector::parse(&format!(
+                    "#inbox > [data-group=done] > .commands > li[data-command$='::{name}'] > .row-head"
+                )).unwrap();
+                let header = html
+                    .select(&selector)
+                    .next()
+                    .unwrap_or_else(|| panic!("missing {name} on {source} {page}"));
+                assert_eq!(
+                    header.select(&link).next().and_then(|a| a.attr("href")),
+                    *expected,
+                    "{name} on {source} {page}"
+                );
+                let text = header.text().collect::<String>();
+                assert!(text.contains("Architect run"), "{text}");
+                if expected.is_none() {
+                    assert!(
+                        text.contains("acme/widgets") && text.contains(name),
+                        "{text}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn release_run_done_and_needs_you_rows_link_bump_pr_and_github_release() {
     use std::time::{Duration, Instant};
 

@@ -331,6 +331,8 @@ pub enum SecurityClose<'a> {
 /// How an Architect run's Architecture review ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Review<'a> {
+    /// The validated issue the review ended on, if it reached one.
+    pub issue: Option<&'a crate::issue::IssueUrl>,
     /// The title of the issue the review ended on, if known.
     pub title: Option<&'a str>,
     /// The recommendation's strength; absent when the review failed.
@@ -457,6 +459,7 @@ impl<'a> Account<'a> {
                 triage: None,
                 review: match &reached.resolution {
                     crate::run::Resolution::ArchitectureReview { reason, .. } => Some(Review {
+                        issue: None,
                         title: None,
                         strength: None,
                         line: reason.clone(),
@@ -551,11 +554,13 @@ impl<'a> Account<'a> {
             },
             (Err(failed), None) => Account::of_failure(failed, "review failed"),
         };
-        let dispatched = dispatched.and(review.as_ref().ok()).map(Reviewed::url);
+        let reviewed = review.as_ref().ok();
+        let dispatched = dispatched.and(reviewed).map(Reviewed::url);
         Account {
             review: Some(Review {
-                title: review.as_ref().ok().and_then(Reviewed::title),
-                strength: review.as_ref().ok().map(Reviewed::strength),
+                issue: reviewed.map(Reviewed::issue),
+                title: reviewed.and_then(Reviewed::title),
+                strength: reviewed.map(Reviewed::strength),
                 line,
                 dispatched,
             }),
@@ -1066,6 +1071,7 @@ mod tests {
 
     #[test]
     fn an_architect_run_that_dispatched_its_plan_reads_as_that_run_after_its_review() {
+        let issue = IssueUrl::parse(PLAN).unwrap();
         let ending = Ending::Architect {
             review: Ok(plan()),
             dispatched: Some(reached(Goal::ReadyForReview)),
@@ -1074,6 +1080,7 @@ mod tests {
             read_account(&ending),
             Account {
                 review: Some(Review {
+                    issue: Some(&issue),
                     title: None,
                     strength: Some("Strong"),
                     line: format!("plan published: {PLAN}"),
@@ -1090,6 +1097,7 @@ mod tests {
             read_account(&ending),
             Account {
                 review: Some(Review {
+                    issue: Some(&issue),
                     title: None,
                     strength: Some("Strong"),
                     line: format!("plan published: {PLAN}"),
@@ -1102,7 +1110,7 @@ mod tests {
 
     #[test]
     fn an_architect_run_that_dispatched_nothing_reads_as_its_review() {
-        let issue = || IssueUrl::parse(PLAN).unwrap();
+        let issue = IssueUrl::parse(PLAN).unwrap();
         for (reviewed, outcome, line) in [
             (
                 plan(),
@@ -1110,12 +1118,12 @@ mod tests {
                 format!("plan {PLAN} is ready for an agent"),
             ),
             (
-                Reviewed::IdeaFiled(issue(), None, None),
+                Reviewed::IdeaFiled(issue.clone(), None, None),
                 "idea filed",
                 format!("no Strong candidate: the Architecture review filed the idea {PLAN}"),
             ),
             (
-                Reviewed::AlreadyFiled(issue(), None, None),
+                Reviewed::AlreadyFiled(issue.clone(), None, None),
                 "idea already filed",
                 format!(
                     "no Strong candidate: {PLAN} already covers the Architecture review's \
@@ -1142,6 +1150,7 @@ mod tests {
                     ticket_lines: &[],
                     triage: None,
                     review: Some(Review {
+                        issue: Some(&issue),
                         title: None,
                         strength: Some(if outcome == "plan published" {
                             "Strong"
@@ -1176,6 +1185,7 @@ mod tests {
             Account {
                 outcome: "review failed",
                 review: Some(Review {
+                    issue: None,
                     title: None,
                     strength: None,
                     line: "failed".to_string(),
@@ -1194,6 +1204,7 @@ mod tests {
                 outcome: "interrupted",
                 interrupted: true,
                 review: Some(Review {
+                    issue: None,
                     title: None,
                     strength: None,
                     line: "interrupted".to_string(),
@@ -1334,8 +1345,10 @@ mod tests {
 
     #[test]
     fn an_architect_run_sums_up_the_plan_it_dispatched_before_how_that_run_ended() {
+        let issue = IssueUrl::parse(PLAN).unwrap();
         let review = |dispatched| {
             Some(Review {
+                issue: Some(&issue),
                 title: None,
                 strength: Some("Strong"),
                 line: format!("plan published: {PLAN}"),

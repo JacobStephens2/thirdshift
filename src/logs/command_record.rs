@@ -89,6 +89,9 @@ pub(super) struct CommandRecord {
     #[serde(default)]
     pub name: String,
     pub issue: Option<Issue>,
+    /// The validated issue the Architecture review ended on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture_review_issue: Option<Issue>,
     pub hostname: String,
     pub process_id: u32,
     /// The `thirdshift` release that started this Command. Older records
@@ -517,6 +520,12 @@ impl CommandRecord {
         if let Some(release_url) = account.release_url {
             self.release_url = Some(release_url.into());
         }
+        self.architecture_review_issue = account.review.as_ref().and_then(|review| {
+            Some(Issue {
+                title: review.title.map(str::to_owned),
+                ..Issue::from(review.issue?)
+            })
+        });
         self.security_findings_waiting = account.security_findings_waiting;
         self.security_findings = account.security_findings.unwrap_or_default().to_vec();
         if matches!(
@@ -595,6 +604,7 @@ impl CommandRecord {
             repository: work.repo().slug(),
             name,
             issue,
+            architecture_review_issue: None,
             hostname: String::new(),
             process_id: std::process::id(),
             thirdshift_version: Some(env!("CARGO_PKG_VERSION").into()),

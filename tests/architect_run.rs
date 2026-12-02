@@ -250,6 +250,16 @@ fn plan_only_marks_the_published_ticket_ready_and_prints_its_url() {
         scenario.issue_labels(8),
         ["ready-for-agent", ARCHITECT_PLAN]
     );
+    let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/architect");
+    assert!(record["issue"].is_null());
+    assert_eq!(
+        record["architecture_review_issue"],
+        serde_json::json!({
+            "number": 8,
+            "url": PLAN_URL,
+            "title": "Deepen the session module"
+        })
+    );
     assert_nothing_left_behind(&scenario);
 }
 

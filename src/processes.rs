@@ -891,6 +891,7 @@ fn notify(
             .architecture_end
             .as_ref()
             .map(|line| crate::run_ending::Review {
+                issue: None,
                 title: None,
                 strength: None,
                 line: line.clone(),

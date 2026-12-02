@@ -109,7 +109,11 @@ fn valid_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
         && issue.repo_slug().eq_ignore_ascii_case(repository)
 }
 
-fn validated_issue_url(url: &str, repository: &str, expected_number: u64) -> Option<IssueUrl> {
+pub(super) fn validated_issue_url(
+    url: &str,
+    repository: &str,
+    expected_number: u64,
+) -> Option<IssueUrl> {
     is_safe_github_url(url)
         .then(|| IssueUrl::parse(url).ok())
         .flatten()

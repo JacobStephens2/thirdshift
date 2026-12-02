@@ -235,10 +235,15 @@ impl Reviewed {
 
     /// The URL of the issue the Architecture review ended on.
     pub fn url(&self) -> &str {
+        &self.issue().url
+    }
+
+    /// The validated issue the Architecture review ended on.
+    pub(crate) fn issue(&self) -> &IssueUrl {
         match self {
             Self::PlanReady(issue, _)
             | Self::IdeaFiled(issue, _, _)
-            | Self::AlreadyFiled(issue, _, _) => &issue.url,
+            | Self::AlreadyFiled(issue, _, _) => issue,
         }
     }
 

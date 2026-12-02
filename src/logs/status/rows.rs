@@ -588,6 +588,7 @@ pub(super) struct ConsoleFields {
     pub summary: CommandSummary,
     #[serde(default)]
     pub name: String,
+    pub architecture_review_issue: Option<Issue>,
     pub state: String,
     pub cause: Option<String>,
     pub pull_request: Option<String>,
