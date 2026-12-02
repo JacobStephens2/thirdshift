@@ -352,9 +352,9 @@ impl<'a> Review<'a> {
         match self {
             Self::Completed {
                 recommendation,
-                dispatched: true,
-            } => Some(recommendation.url()),
-            _ => None,
+                dispatched,
+            } => dispatched.then_some(recommendation.url()),
+            Self::OutcomeLine(_) => None,
         }
     }
 }
