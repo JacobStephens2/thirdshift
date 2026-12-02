@@ -55,6 +55,7 @@ pub(crate) fn run(
             };
             let github = GitHub::new();
             let base = launch.base.name();
+            let sign_off_hold = config.sign_off_hold(&launch.repo);
             if author.is_none() {
                 match base_ci::run(&launch, command, config, harness, started)? {
                     base_ci::Outcome::Clear => {}
@@ -76,6 +77,7 @@ pub(crate) fn run(
                 &github,
                 author.as_deref(),
                 behind,
+                sign_off_hold,
                 &mut passed_over,
             )? {
                 let selected = FixArgs {
@@ -217,7 +219,8 @@ fn targeted_at(
         };
         let snapshot = github.fix_pull_request(&pr)?;
         started_command.pull_request(&pr, &snapshot.title);
-        if !pass && occupy_slot {
+        let explicit = !pass && occupy_slot;
+        if explicit {
             crate::command_limit::hold_slot(&repo);
         }
         harness.check()?;
@@ -282,7 +285,7 @@ fn targeted_at(
             repair_cap: asks.delivery_limits.repair_cap,
             protected_paths: &asks.delivery_limits.protected_paths,
         }
-        .fix_run(worktree, &mut target, &pr, steps);
+        .fix_run(worktree, &mut target, &pr, steps, explicit);
         base_fix = Some(repair_base);
         result.map_err(|mut failed| {
             if let Some(recovery) = &mut failed.recovery {

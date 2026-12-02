@@ -56,6 +56,10 @@ From a clone of the issue's repository, `thirdshift <Issue URL>`:
 
 CI watch quota exhaustion follows the [Command's Quota wait policy](#delivery-and-pull-request-identity): reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.
 
+A **Sign-off hold** leaves a mergeable PR ready for review after a Ticket, Spec or Fix run when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
+
+With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.
+
 ### Worktree ownership and cleanup
 
 A factory-owned checkout, on an **Issue branch** for a **Ticket run** or detached for an **Architecture review**.
@@ -2885,6 +2889,8 @@ Repositories with a missing or empty list ignore the label.
 label_from = { "owner/repo" = ["maintainer-login"] }
 ```
 
+Configure one **Sign-off hold** per repository with `delivery.sign_off_hold`. Repository keys and label names match without regard to case. Check names match exactly. Config validation rejects blank checks or labels, repository keys that differ only in case, and the factory's `in-progress` reservation label. Add the entry on each machine that runs on the repository.
+
 After saving the User config and any entered Credentials, `thirdshift setup`
 checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
 `ffmpeg` on `PATH`, and an installed Playwright Chromium executable. It checks
@@ -2916,6 +2922,7 @@ thirdshift config harness.codex.model gpt-6.1-sol --json
 thirdshift config console.hidden_sections '["done", "resolved"]'
 thirdshift config email.to_by_repo '{ "acme/widgets" = "team@example.com" }'
 thirdshift config fix.behind '{ "acme/widgets" = 25 }'
+thirdshift config delivery.sign_off_hold '{ "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }'
 ```
 
 All three forms accept `--json`, before or after their arguments. The whole
@@ -2974,6 +2981,9 @@ always = true   # every Ticket run Self-merges, without the merge word
 
 [base]
 fix = true      # every Ticket run may start a Base fix, without the base-fix word
+
+[delivery]
+sign_off_hold = { "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }
 
 [launch]
 pull = true     # every Ticket run first fast-forwards your checkout of the Base branch
@@ -3604,7 +3614,7 @@ A Ticket run is not idempotent: re-running builds on whatever is already on the 
 
 <a name="failed-runs" id="failed-runs"></a>
 
-A **Failed ticket run** is one that ends, including by Ctrl-C or a closed terminal, without an open pull request from its Issue branch that targets the Base branch, is mergeable and has passing CI, or, for a Ticket run that Self-merges, without that pull request merged. Causes include the session exiting non-zero, no pull request or one with the wrong base, running out of Repairs, CI red only on **Inherited failures** (`CI red on <check>[, <check>…], which also fails on <base> at <short sha>; fix <base> first`), a CI-fix Repair that finds nothing on the branch to fix (a **declined CI fix**: the head is unchanged after it, and its one Check re-run left CI red or could not happen), and a Base branch that keeps moving while CI runs, or in a Ticket run that Self-merges, an Issue branch that keeps getting Foreign commits.
+A **Failed ticket run** ends without completing Delivery, including by Ctrl-C or a closed terminal. A successful Ticket run delivers a mergeable pull request ready for review with green CI, no checks or a **Sign-off hold**, or completes its Self-merge. When a Sign-off hold blocks a requested Self-merge, the Ticket run succeeds with the pull request ready for review. Causes of failure include the session exiting non-zero, no pull request or one with the wrong base, running out of Repairs, CI red only on **Inherited failures** (`CI red on <check>[, <check>…], which also fails on <base> at <short sha>; fix <base> first`), a CI-fix Repair that finds nothing on the branch to fix (a **declined CI fix**: the head is unchanged after it, and its one Check re-run left CI red or could not happen), and a Base branch that keeps moving while CI runs, or in a Ticket run that Self-merges, an Issue branch that keeps getting Foreign commits.
 
 A Failed ticket run:
 
@@ -3664,7 +3674,7 @@ An Unready Ticket's checklist and Command log line also name its open blockers, 
 
 The **Spec review** session reviews the whole Spec branch against the Base branch and the Spec, captures unified `Before` (`refs/remotes/origin/<base>`) and `After` (`HEAD`) **Visual evidence** via `thirdshift-verify-ui` when the Spec modifies rendered UI files, and attaches them to the Spec PR via `gh pr edit --attach` (child Ticket runs run interactive UI verification locally in their **Worktree** without calling `gh` or uploading attachments for child Ticket PRs). Once it is marked ready, the Spec PR goes through the same step 6 as a Ticket run's pull request, with the Spec as the issue and the Spec branch as the Issue branch: the Base branch is merged in (never rebased), CI watched, and a conflict or red CI handed to a Repair, within the same budgets, with the same Check re-run after a CI-fix Repair that leaves the head unchanged. Inherited failures are told apart the same way everywhere: the Spec PR's against the Base branch, and a Ticket's against the Spec branch, its Base branch, with the cause shown on the Ticket's line of the checklist.
 
-Tickets always merge into the Spec branch, whatever the command or the User config says. A merge request applies to the Spec PR alone, whether it comes from `merge`, `--merge`, `merge.always = true` or the Spec issue's authorized `merge` label. `no-merge` leaves the Spec PR ready for review. On Self-merge, the Spec run merges the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. Without a merge request, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
+Tickets always merge into the Spec branch, whatever the command or the User config says. A merge request applies to the Spec PR alone, whether it comes from `merge`, `--merge`, `merge.always = true` or the Spec issue's authorized `merge` label. On Self-merge, the Spec run merges the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. The Spec run ends with the Spec PR ready for review when there is no merge request, with `no-merge`, or when a Sign-off hold applies. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
 
 A Spec run takes every Ticket it can reach. A Ticket runs once it is open, has every blocker closed, and is not an **Unready Ticket**: an open Ticket labelled `ready-for-human`, `needs-info`, `wontfix` or `needs-triage`. An open Ticket with no triage label is taken. A Ticket with sub-issues of its own is never run either, and is reported as unready. A blocker outside the Spec counts once it is closed. The graph is read again from GitHub whenever a Ticket run ends, so removing a label, adding a Ticket or closing one by hand takes effect in the same Spec run.
 
@@ -3801,6 +3811,12 @@ eligibility, and without a word or a configured threshold, only a Merge conflict
 or CI red qualifies. Delivery merges and pushes the Base branch, then watches CI.
 A PR selected for being behind needs a Repair session only if a conflict or red
 CI occurs.
+
+A Fix Pass skips a PR held only by a Sign-off hold, even when it meets the
+behind threshold, and continues to the next candidate. A Merge conflict or
+other settled CI red keeps the PR eligible, with the held check left out of
+the Repair's failure list. An explicit Fix run on a PR held only by a Sign-off
+hold succeeds ready for review and names the check and label it is waiting on.
 
 The Pass skips `in-progress` PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.

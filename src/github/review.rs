@@ -2,8 +2,11 @@
 
 use anyhow::{Context, Result, ensure};
 
-use super::GitHub;
+use super::{GitHub, Mergeable, PrSnapshot, PrState};
+use crate::ci;
+use crate::config::SignOffHold;
 use crate::issue::IssueUrl;
+use crate::pull_request::settled_sign_off_snapshot;
 use crate::review::PullRequestUrl;
 
 #[derive(Clone)]
@@ -86,6 +89,7 @@ impl GitHub {
         base: &str,
         author: Option<&str>,
         reserved: bool,
+        sign_off_hold: Option<&SignOffHold>,
     ) -> Result<Option<FixCandidate>> {
         let node = self.gh_json(&[
             "api",
@@ -94,19 +98,41 @@ impl GitHub {
         if !fix_candidate(self, pr, &node, base, author, reserved)? {
             return Ok(None);
         }
-        let Some(snapshot) = self.pr_snapshot(&pr.issue, &pr.issue.number.to_string())? else {
+        let selector = pr.issue.number.to_string();
+        let head = node["head"]["sha"].as_str();
+        let observe = |label| -> Result<Option<PrSnapshot>> {
+            Ok(self
+                .pr_snapshot_requiring_label(&pr.issue, &selector, label)?
+                .filter(|snapshot| {
+                    snapshot.pr.state == PrState::Open
+                        && !snapshot.pr.is_draft
+                        && !snapshot.from_fork
+                        && snapshot.pr.base == base
+                        && Some(snapshot.head_commit.as_str()) == head
+                }))
+        };
+        let Some(snapshot) = observe(None)? else {
             return Ok(None);
         };
-        if snapshot.pr.state != super::PrState::Open
-            || snapshot.pr.is_draft
-            || snapshot.from_fork
-            || snapshot.pr.base != base
-            || node["head"]["sha"].as_str() != Some(&snapshot.head_commit)
-        {
-            return Ok(None);
-        }
-        let needs_repair = snapshot.mergeable == super::Mergeable::No
-            || crate::ci::needs_repair(&self.checks_on(&pr.issue, &snapshot.head_commit)?);
+        let needs_repair = if snapshot.mergeable == Mergeable::No {
+            true
+        } else {
+            let checks = self.checks_on(&pr.issue, &snapshot.head_commit)?;
+            if let Some(hold) = sign_off_hold.filter(|hold| ci::only_sign_off_is_red(&checks, hold))
+            {
+                // Confirm the label after reading CI, on the same head. A
+                // conflict still needs Repair, so let GitHub settle Unknown.
+                let current = settled_sign_off_snapshot(&snapshot.head_commit, || {
+                    observe(Some(hold.label.as_str()))
+                })?;
+                if current.is_none_or(|current| {
+                    current.has_required_label && current.mergeable != Mergeable::No
+                }) {
+                    return Ok(None);
+                }
+            }
+            ci::needs_repair(&checks)
+        };
         Ok(Some(FixCandidate {
             branch: snapshot.pr.head,
             needs_repair,

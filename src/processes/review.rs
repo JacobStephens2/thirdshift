@@ -702,6 +702,7 @@ impl ReviewProcess {
             review: None,
             triage: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             security_findings: None,
             security_findings_waiting: false,

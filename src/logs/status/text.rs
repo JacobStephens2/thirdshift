@@ -98,6 +98,11 @@ impl Row {
         );
         if meta.group == Group::ReadyForReview {
             println!("{indent}  {}", meta.github_checks.ci().label());
+            if let Cli::Record(record) = self.command().facts
+                && let Some(cause) = &record.facts.cause
+            {
+                println!("{indent}  {}", crate::cronjobs::report_line(cause));
+            }
             if meta.github_checks.has_merge_conflict() {
                 println!("{indent}  Merge conflict");
             }

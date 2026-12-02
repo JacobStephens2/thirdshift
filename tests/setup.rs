@@ -225,6 +225,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
         [
             "[merge]",
             "[base]",
+            "[delivery]",
             "[launch]",
             "[email]",
             "[review]",
@@ -255,6 +256,12 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
     );
     assert_eq!(config["merge"]["always"].as_bool(), Some(false));
     assert_eq!(config["base"]["fix"].as_bool(), Some(false));
+    assert!(
+        config["delivery"]["sign_off_hold"]
+            .as_table()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(config["launch"]["pull"].as_bool(), Some(false));
     assert!(
         config["review"]["commands_by_repo"]
@@ -451,6 +458,7 @@ effort = 'high' # my Effort
             "[harness]",
             "[harness.claude]",
             "[harness.codex]",
+            "[delivery]",
             "[review]",
             "[fix]",
             "[otlp]",
@@ -477,6 +485,12 @@ effort = 'high' # my Effort
     assert!(text.contains("effort = 'high' # my Effort\n"), "{text}");
     let config: toml::Table = text.parse().unwrap();
     assert_eq!(config["harness"]["default"].as_str(), Some("codex"));
+    assert!(
+        config["delivery"]["sign_off_hold"]
+            .as_table()
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         config["review"]["commands_by_repo"]
             .as_table()

@@ -403,6 +403,9 @@ fn body(
     took: Duration,
 ) -> String {
     let mut text = format!("Result:       {}\n", account.outcome);
+    if let Some(hold) = account.sign_off_hold {
+        text += &format!("Waiting for:  {hold}\n");
+    }
     if let Subject::Issue {
         issue,
         title,
@@ -776,6 +779,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: vec![PR],
@@ -803,6 +807,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: Vec::new(),

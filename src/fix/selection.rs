@@ -4,6 +4,7 @@ use std::{cmp::Reverse, num::NonZeroU64};
 
 use anyhow::Result;
 
+use crate::config::SignOffHold;
 use crate::github::GitHub;
 use crate::github::review::FixCandidate;
 use crate::launch::Launch;
@@ -15,19 +16,23 @@ pub(super) fn take(
     github: &GitHub,
     author: Option<&str>,
     behind: Option<NonZeroU64>,
+    sign_off_hold: Option<&SignOffHold>,
     passed_over: &mut Vec<String>,
 ) -> Result<Option<(PullRequestUrl, Reservation)>> {
     let mut pass = Pass {
         launch,
         github,
         author,
+        sign_off_hold,
         passed_over,
     };
 
     let mut without_repairs = Vec::new();
     let base = launch.base.name();
     for pr in github.fix_candidates(&launch.repo, base, author)? {
-        let Some(candidate) = github.observe_fix_candidate(&pr, base, author, false)? else {
+        let Some(candidate) =
+            github.observe_fix_candidate(&pr, base, author, false, sign_off_hold)?
+        else {
             continue;
         };
         if candidate.needs_repair {
@@ -66,6 +71,7 @@ struct Pass<'a> {
     launch: &'a Launch,
     github: &'a GitHub,
     author: Option<&'a str>,
+    sign_off_hold: Option<&'a SignOffHold>,
     passed_over: &'a mut Vec<String>,
 }
 
@@ -106,9 +112,9 @@ impl Pass<'_> {
             return Ok(Recheck::Unavailable);
         };
         let base = self.launch.base.name();
-        let Some(current) = self
-            .github
-            .observe_fix_candidate(pr, base, self.author, true)?
+        let Some(current) =
+            self.github
+                .observe_fix_candidate(pr, base, self.author, true, self.sign_off_hold)?
         else {
             return Ok(Recheck::Unavailable);
         };

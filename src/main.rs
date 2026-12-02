@@ -547,7 +547,7 @@ fn main() -> ExitCode {
         None => Begin::Run(&issue),
     };
     let asks_of = |config: &UserConfig| match &given {
-        Some(given) => Asks::of_child_run(given, config),
+        Some(given) => Asks::of_child_run(&issue, given, config),
         None => Asks::of_run(&issue, &flags, config),
     };
     let ask = |config: &UserConfig| asks_of(config).notification;

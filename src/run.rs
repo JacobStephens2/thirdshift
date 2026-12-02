@@ -66,6 +66,10 @@ pub enum Resolution {
         url: String,
         goal: Goal,
     },
+    SignOffHeld {
+        url: String,
+        hold: Box<crate::config::SignOffHold>,
+    },
     NotReproduced {
         comment_url: String,
     },
@@ -81,10 +85,31 @@ pub enum Resolution {
 }
 
 impl Resolution {
+    pub fn delivered(url: String, goal: Goal, hold: Option<crate::config::SignOffHold>) -> Self {
+        match hold {
+            Some(hold) => Self::SignOffHeld {
+                url,
+                hold: Box::new(hold),
+            },
+            None => Self::PullRequest { url, goal },
+        }
+    }
+
     pub fn goal(&self) -> Option<Goal> {
         match self {
             Self::PullRequest { goal, .. } => Some(*goal),
+            Self::SignOffHeld { .. } => Some(Goal::ReadyForReview),
             Self::NotReproduced { .. }
+            | Self::ArchitectureReview { .. }
+            | Self::BaseCiUnchanged { .. } => None,
+        }
+    }
+
+    pub fn sign_off_hold(&self) -> Option<&crate::config::SignOffHold> {
+        match self {
+            Self::SignOffHeld { hold, .. } => Some(hold),
+            Self::PullRequest { .. }
+            | Self::NotReproduced { .. }
             | Self::ArchitectureReview { .. }
             | Self::BaseCiUnchanged { .. } => None,
         }
@@ -93,7 +118,7 @@ impl Resolution {
     /// The PR, triage comment, review issue or unchanged Base branch commit.
     pub fn url(&self) -> &str {
         match self {
-            Self::PullRequest { url, .. } => url,
+            Self::PullRequest { url, .. } | Self::SignOffHeld { url, .. } => url,
             Self::NotReproduced { comment_url } => comment_url,
             Self::ArchitectureReview { url, .. } => url,
             Self::BaseCiUnchanged { url, .. } => url,
@@ -422,6 +447,7 @@ fn claim_ending(outcome: &Result<Reached, FailedRun>) -> claim::Ending {
     match outcome {
         Ok(reached) => match &reached.resolution {
             Resolution::PullRequest { goal, .. } => claim::Ending::Reached(*goal),
+            Resolution::SignOffHeld { .. } => claim::Ending::Reached(Goal::ReadyForReview),
             Resolution::NotReproduced { .. } => claim::Ending::NotReproduced,
             Resolution::ArchitectureReview { .. } | Resolution::BaseCiUnchanged { .. } => {
                 claim::Ending::BeforeDelivery
@@ -1012,6 +1038,7 @@ mod tests {
         Asks {
             merge_label_from: Vec::new(),
             delivery_limits: crate::delivery::Limits::default(),
+            sign_off_hold: None,
             security_review_harness: None,
             security_review_default: None,
             security_fix: false,

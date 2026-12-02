@@ -47,9 +47,10 @@ use crate::pull_request::{AlreadyMerged, Identified, MergeAttempt, PullRequest};
 use crate::base_fix::{self, BaseFix};
 use crate::child_run::ChildAsks;
 use crate::ci::{self, Ci, FailedChecks};
+use crate::config::SignOffHold;
 use crate::failed_run::{FailedRun, interrupted_or, is_hold};
 use crate::git::Git;
-use crate::github::GitHub;
+use crate::github::{GitHub, Mergeable};
 use crate::harness::Choice;
 use crate::interrupt;
 use crate::issue::IssueUrl;
@@ -193,11 +194,11 @@ impl Delivery<'_> {
                 outside.write_built_with(&outside.child_asks.harness.clone())?;
                 outside.stage(Stage::PullRequestReadiness);
                 outside.mark_pr_ready(None)?;
-                let goal = outside.take_to_goal(&pr.url, goal)?;
-                if goal == Goal::Merged {
+                let resolution = outside.take_to_goal(&pr.url, goal)?;
+                if resolution.goal() == Some(Goal::Merged) {
                     delete_branch_after_merge(outside, worktree.branch());
                 }
-                Ok(Resolution::PullRequest { url: pr.url, goal })
+                Ok(resolution)
             },
         );
         // The opening session can fail before normal publication. Preservation
@@ -229,9 +230,17 @@ impl Delivery<'_> {
         pull_request: &mut PullRequest,
         pr: &crate::review::PullRequestUrl,
         steps: Vec<Step>,
+        check_existing_hold: bool,
     ) -> Result<Reached, FailedRun> {
         let closing_issues = ClosingIssues::new(pr.clone(), self.started, "Fix run");
-        self.fix_pr(worktree, pull_request, pr, &closing_issues, steps)
+        self.fix_pr(
+            worktree,
+            pull_request,
+            pr,
+            &closing_issues,
+            steps,
+            check_existing_hold,
+        )
     }
 
     /// Continue an already-delivered Review PR through shared Self-merge,
@@ -245,7 +254,7 @@ impl Delivery<'_> {
         closing_issues: &ClosingIssues,
         steps: Vec<Step>,
     ) -> Result<Reached, FailedRun> {
-        self.fix_pr(worktree, pull_request, pr, closing_issues, steps)
+        self.fix_pr(worktree, pull_request, pr, closing_issues, steps, false)
     }
 
     fn fix_pr(
@@ -255,6 +264,7 @@ impl Delivery<'_> {
         pr: &crate::review::PullRequestUrl,
         closing_issues: &ClosingIssues,
         steps: Vec<Step>,
+        check_existing_hold: bool,
     ) -> Result<Reached, FailedRun> {
         if !matches!(steps.as_slice(), [Step::Delivery, Step::SelfMerge]) {
             return Err(anyhow::anyhow!("fix-run must deliver then self-merge").into());
@@ -278,11 +288,14 @@ impl Delivery<'_> {
                 outside.push()?;
                 outside.stage(Stage::PullRequestReadiness);
                 let pr = outside.mark_pr_ready(None)?;
-                let goal = outside.take_to_goal(&pr.url, goal)?;
-                if goal == Goal::Merged {
+                if check_existing_hold && let Some(hold) = outside.existing_sign_off_hold()? {
+                    return Ok(Resolution::delivered(pr.url, goal, Some(hold)));
+                }
+                let resolution = outside.take_to_goal(&pr.url, goal)?;
+                if resolution.goal() == Some(Goal::Merged) {
                     delete_branch_after_merge(outside, worktree.branch());
                 }
-                Ok(Resolution::PullRequest { url: pr.url, goal })
+                Ok(resolution)
             },
         )
     }
@@ -491,7 +504,7 @@ impl Delivery<'_> {
         pull_request: &mut PullRequest,
         reviews: &[SecurityOutcome],
         checklist: Option<&str>,
-    ) -> Result<(String, Goal), FailedRun> {
+    ) -> Result<Resolution, FailedRun> {
         let tracker = Tracker::new(Stage::Push, CommandLog);
         let logs = self.logs;
         let issue = self.issue;
@@ -517,8 +530,11 @@ impl Delivery<'_> {
             worktree,
             pull_request,
             &tracker,
-            |url, _log| url,
-            |merged, _log| (merged.pr.url.clone(), goal),
+            |resolution, _log| resolution,
+            |merged, _log| Resolution::PullRequest {
+                url: merged.pr.url.clone(),
+                goal,
+            },
             |tracker, worktree, pull_request, sessions| {
                 publish_steps(
                     &mut InWorktree {
@@ -809,7 +825,7 @@ fn publish_steps(
     goal: Goal,
     reviews: &[SecurityOutcome],
     checklist: Option<&str>,
-) -> Result<(String, Goal)> {
+) -> Result<Resolution> {
     outside.tracker.enter(Stage::Push);
     outside.pull_request.ensure_actionable(false)?;
     outside
@@ -829,8 +845,8 @@ fn publish_steps(
     }
     outside.tracker.enter(Stage::PullRequestReadiness);
     let pr = outside.pull_request.mark_ready(checklist)?;
-    let goal = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
-    if goal == Goal::Merged {
+    let resolution = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
+    if resolution.goal() == Some(Goal::Merged) {
         let branch = outside.worktree.branch().to_string();
         Route {
             security_review: false,
@@ -843,7 +859,7 @@ fn publish_steps(
         }
         .after_merge(outside, &pr);
     }
-    Ok((pr.url, goal))
+    Ok(resolution)
 }
 
 /// The steps of a Delivery of the pull request for `issue`, from `branch`
@@ -945,11 +961,11 @@ impl Route<'_> {
         goal: Goal,
         reviews: &[SecurityOutcome],
     ) -> Result<Resolution> {
-        let goal = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
-        if goal == Goal::Merged {
+        let resolution = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
+        if resolution.goal() == Some(Goal::Merged) {
             self.after_merge(outside, &pr);
         }
-        Ok(Resolution::PullRequest { url: pr.url, goal })
+        Ok(resolution)
     }
 
     /// Write the line that says the pull request was built with the Harness
@@ -1103,7 +1119,7 @@ fn take_reviewed_to_goal(
     pr_url: &str,
     goal: Goal,
     reviews: &[SecurityOutcome],
-) -> Result<Goal> {
+) -> Result<Resolution> {
     let entry = reviews
         .iter()
         .map(SecurityOutcome::entry)
@@ -1129,21 +1145,21 @@ fn take_reviewed_to_goal(
     if let Some(hold) = hold {
         outside.step(hold.to_string());
         if goal == Goal::Merged {
-            if let Err(error) = outside.check_merge_label() {
-                return ready_after_label_withdrawal(error);
+            match outside.check_merge_label() {
+                Ok(()) => return Err(hold.into()),
+                Err(error) => log_label_withdrawal(error)?,
             }
-            return Err(hold.into());
         }
     }
     Ok(reached)
 }
 
-fn ready_after_label_withdrawal(error: anyhow::Error) -> Result<Goal> {
+fn log_label_withdrawal(error: anyhow::Error) -> Result<()> {
     let Some(withdrawn) = error.downcast_ref::<crate::merge_label::Withdrawn>() else {
         return Err(error);
     };
     progress::step(withdrawn);
-    Ok(Goal::ReadyForReview)
+    Ok(())
 }
 
 /// What a Delivery's steps do or read outside the Delivery, within its
@@ -1182,7 +1198,7 @@ trait Outside {
     fn mark_pr_ready(&mut self, checklist: Option<&str>) -> Result<Identified>;
     /// Take the ready pull request at `pr_url` to `goal` through the Repair
     /// loop.
-    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Goal>;
+    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Resolution>;
     /// Recheck a label-derived merge request before reporting a merge hold.
     fn check_merge_label(&self) -> Result<()>;
     /// Delete the Issue branch on origin.
@@ -1405,6 +1421,28 @@ struct InWorktree<'a> {
     scope: prompt::TicketScope,
 }
 
+impl InWorktree<'_> {
+    /// A targeted Fix can hand off an already mergeable, held head before
+    /// merging in a newer Base branch commit that would replace its checks.
+    fn existing_sign_off_hold(&mut self) -> Result<Option<SignOffHold>> {
+        let Some(hold) = &self.child_asks.sign_off_hold else {
+            return Ok(None);
+        };
+        let head = self.worktree.head()?;
+        let checks = ci::checks_with_retry(self.issue, &head)?;
+        if !ci::only_sign_off_is_red(&checks, hold) {
+            return Ok(None);
+        }
+        if let Some(closing_issues) = self.context.closing_issues() {
+            closing_issues.check(&GitHub::new())?;
+        }
+        let mergeability = self
+            .pull_request
+            .sign_off_mergeability(&head, &hold.label)?;
+        Ok((mergeability == Some(Mergeable::Yes)).then(|| hold.clone()))
+    }
+}
+
 impl Outside for InWorktree<'_> {
     fn stage(&mut self, stage: Stage) {
         self.tracker.enter(stage);
@@ -1470,7 +1508,7 @@ impl Outside for InWorktree<'_> {
     }
 
     fn open_missing_pr(&mut self) -> Result<()> {
-        if self.pull_request.actionable_head(false)?.is_some() {
+        if self.pull_request.actionable_head(false, None)?.is_some() {
             return Ok(());
         }
         anyhow::ensure!(
@@ -1495,7 +1533,7 @@ impl Outside for InWorktree<'_> {
         self.pull_request.mark_ready(checklist)
     }
 
-    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Goal> {
+    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Resolution> {
         let mut outside = RunOutside {
             tracker: self.tracker,
             issue: self.issue,
@@ -1506,25 +1544,31 @@ impl Outside for InWorktree<'_> {
             child_asks: self.child_asks,
             sessions: self.sessions,
             pull_request: self.pull_request,
-            ci_watch: ci::Watch::new(self.issue),
+            ci_watch: ci::Watch::new(self.issue)
+                .with_sign_off_hold(self.child_asks.sign_off_hold.as_ref()),
             protected_paths: self.protected_paths,
             scope: self.scope,
             context: self.context,
         };
-        let goal = match repair_loop::take_to_goal(&mut outside, self.base, goal, self.repair_cap) {
-            Ok(()) => goal,
-            Err(hold) if hold.is::<crate::failed_run::MergeHold>() => {
-                match self.check_merge_label() {
-                    Ok(()) => return Err(hold),
-                    Err(error) => ready_after_label_withdrawal(error)?,
+        let (goal, sign_off_hold) =
+            match repair_loop::take_to_goal(&mut outside, self.base, goal, self.repair_cap) {
+                Ok(sign_off_hold) => (goal, sign_off_hold),
+                Err(hold) if hold.is::<crate::failed_run::MergeHold>() => {
+                    match self.check_merge_label() {
+                        Ok(()) => return Err(hold),
+                        Err(error) => log_label_withdrawal(error)?,
+                    }
+                    (Goal::ReadyForReview, None)
                 }
-            }
-            Err(error) => ready_after_label_withdrawal(error)?,
-        };
+                Err(error) => {
+                    log_label_withdrawal(error)?;
+                    (Goal::ReadyForReview, None)
+                }
+            };
         // Ticket/Spec and Base CI Deliveries began with agent-authored or
         // reviewed work. Preserve exact-head evidence for a later Fix run.
         // An adopted PR cannot acquire that authority merely by passing CI.
-        if goal == Goal::ReadyForReview
+        if (goal == Goal::ReadyForReview || sign_off_hold.is_some())
             && !matches!(self.context, RepairContext::PullRequest { .. })
             && let Err(error) = self.record_delivered_head(pr_url)
         {
@@ -1533,7 +1577,11 @@ impl Outside for InWorktree<'_> {
                 format_args!("could not record the delivered agent head"),
             );
         }
-        Ok(goal)
+        Ok(Resolution::delivered(
+            pr_url.to_owned(),
+            goal,
+            sign_off_hold,
+        ))
     }
 
     fn check_merge_label(&self) -> Result<()> {
@@ -1719,11 +1767,11 @@ impl repair_loop::Outside for RunOutside<'_> {
         self.ci_watch.assess(
             head,
             base_commit,
-            &mut || {
+            &mut |label| {
                 if let Some(closing_issues) = closing_issues {
                     closing_issues.check(&GitHub::new())?;
                 }
-                self.pull_request.actionable_head(true)
+                self.pull_request.actionable_head(true, label)
             },
             &mut |watched| Ok(self.worktree.new_commits_on_origin()?.origin_head() != watched),
         )
@@ -1783,6 +1831,18 @@ impl repair_loop::Outside for RunOutside<'_> {
     fn ensure_pr_ready_and_mergeable(&mut self) -> Result<()> {
         self.check_closing_issues()?;
         self.pull_request.ensure_ready_and_mergeable()
+    }
+
+    fn sign_off_is_ready(&mut self, head: &str, label: &str) -> Result<bool> {
+        self.check_closing_issues()?;
+        match self.pull_request.sign_off_mergeability(head, label)? {
+            Some(Mergeable::Yes) => Ok(true),
+            None | Some(Mergeable::No) => Ok(false),
+            Some(Mergeable::Unknown) => anyhow::bail!(
+                "GitHub has not worked out whether PR {} is mergeable",
+                self.pr_url
+            ),
+        }
     }
 
     fn merge(&mut self, watched: &repair_loop::WatchedHead) -> Result<MergeAttempt> {

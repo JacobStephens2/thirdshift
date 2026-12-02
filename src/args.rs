@@ -2088,6 +2088,7 @@ mod tests {
                     let asks = Asks {
                         merge_label_from: Vec::new(),
                         delivery_limits: crate::delivery::Limits::default(),
+                        sign_off_hold: None,
                         security_review_harness: None,
                         security_review_default: None,
                         goal,

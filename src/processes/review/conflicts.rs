@@ -80,6 +80,7 @@ pub(super) fn eligible(
     temporary.persist(&path)?;
     progress::step(format_args!("{}: {:#}", pr.url, conflict.error));
     notification.finish(&Account {
+        sign_off_hold: None,
         recovery: None,
         outcome: "failed",
         ended: Err(Cause::of(&conflict.error)),

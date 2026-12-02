@@ -7,7 +7,7 @@ use std::num::NonZeroUsize;
 
 use crate::args;
 use crate::base_fix::BaseFixAsk;
-use crate::child_run::Given;
+use crate::child_run::{self, Given};
 use crate::config::{EmailSettings, UserConfig};
 use crate::harness::{self, Choice};
 use crate::issue::IssueUrl;
@@ -40,6 +40,7 @@ pub struct Flags {
 #[derive(Debug, PartialEq, Eq)]
 pub struct Asks {
     pub delivery_limits: crate::delivery::Limits,
+    pub sign_off_hold: Option<crate::config::SignOffHold>,
     /// Whether it is a Merge run.
     pub goal: Goal,
     /// The logins that may supply a merge request when none was given.
@@ -101,6 +102,7 @@ impl Asks {
             goal,
             merge_label_from,
             delivery_limits: crate::delivery::Limits::default(),
+            sign_off_hold: config.sign_off_hold(&issue.repo()).cloned(),
             notification: flags.notification(config),
             tickets_at_once: flags.parallel.unwrap_or(config.spec_parallel),
             parallel_asked: flags.parallel.is_some(),
@@ -122,13 +124,18 @@ impl Asks {
     /// Run notification, leaves the Launch directory alone, and asks about a
     /// Base fix what it was given, running its sessions on the Harness,
     /// Model and Effort it was given. Neither its flags nor `config` decide
-    /// any of that: those are for what started it. As it runs no Tickets,
-    /// `config` says only how many it would run at once.
-    pub fn of_child_run(given: &Given, config: &UserConfig) -> Asks {
+    /// any of that: those are for what started it. A Sign-off hold can apply
+    /// to a Base fix. A Ticket lands into the Spec branch, whose changes
+    /// reach sign-off on the Spec PR.
+    pub fn of_child_run(issue: &IssueUrl, given: &Given, config: &UserConfig) -> Asks {
         Asks {
             goal: Goal::Merged,
             merge_label_from: Vec::new(),
             delivery_limits: given.asks.delivery_limits.clone(),
+            sign_off_hold: match &given.kind {
+                child_run::Kind::Ticket { .. } => None,
+                child_run::Kind::BaseFix { .. } => config.sign_off_hold(&issue.repo()).cloned(),
+            },
             notification: NotificationAsk::Skip,
             tickets_at_once: config.spec_parallel,
             parallel_asked: false,
@@ -339,6 +346,7 @@ mod tests {
             merge_always: false,
             merge_label_from: Default::default(),
             base_fix: false,
+            sign_off_holds: Default::default(),
             launch_pull: false,
             logs_dir: PathBuf::from("/home/me/.thirdshift/logs"),
             otlp_endpoint: None,
@@ -488,6 +496,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -513,6 +522,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -547,6 +557,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -579,6 +590,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -632,7 +644,7 @@ mod tests {
             for config in [no_settings(), every_setting()] {
                 let given = given(child.clone(), BaseFixAsk::Forbid);
 
-                let asks = Asks::of_child_run(&given, &config);
+                let asks = Asks::of_child_run(&issue(), &given, &config);
 
                 assert_eq!(asks.goal, Goal::Merged, "{child:?}");
                 assert_eq!(asks.notification, NotificationAsk::Skip, "{child:?}");
@@ -646,7 +658,7 @@ mod tests {
     #[test]
     fn a_child_run_runs_its_sessions_on_what_it_was_given_whatever_the_user_config_says() {
         for config in [no_settings(), every_setting()] {
-            let asks = Asks::of_child_run(&given(ticket(), BaseFixAsk::Forbid), &config);
+            let asks = Asks::of_child_run(&issue(), &given(ticket(), BaseFixAsk::Forbid), &config);
 
             assert_eq!(asks.harness, sonnet(None));
         }
@@ -659,7 +671,7 @@ mod tests {
         };
         for asked in [BaseFixAsk::Allow, offer] {
             for config in [no_settings(), every_setting()] {
-                let asks = Asks::of_child_run(&given(ticket(), asked.clone()), &config);
+                let asks = Asks::of_child_run(&issue(), &given(ticket(), asked.clone()), &config);
 
                 assert_eq!(asks.base_fix, asked);
             }
@@ -757,6 +769,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -780,6 +793,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -805,6 +819,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -828,6 +843,7 @@ mod tests {
             Asks {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
+                sign_off_hold: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,

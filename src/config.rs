@@ -41,6 +41,8 @@ pub struct UserConfig {
     pub merge_label_from: BTreeMap<String, Vec<String>>,
     /// `base.fix`: every Run may start a Base fix unless told `no-base-fix`.
     pub base_fix: bool,
+    /// `delivery.sign_off_hold` keyed by lowercase owner/repo.
+    pub sign_off_holds: BTreeMap<String, SignOffHold>,
     /// `launch.pull`: every Run fast-forwards the Launch directory's
     /// checkout of the Base branch to `origin`.
     pub launch_pull: bool,
@@ -141,7 +143,28 @@ impl EmailSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignOffHold {
+    pub check: String,
+    pub label: String,
+}
+
+impl std::fmt::Display for SignOffHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Sign-off hold for {:?} (label {:?})",
+            self.check, self.label
+        )
+    }
+}
+
 impl UserConfig {
+    pub fn sign_off_hold(&self, repo: &Repo) -> Option<&SignOffHold> {
+        self.sign_off_holds.get(&repo.slug().to_ascii_lowercase())
+    }
+
     pub(crate) fn fix_behind(&self, repo: &Repo) -> Option<u64> {
         self.fix_behind
             .get(&repo.slug().to_ascii_lowercase())
@@ -203,6 +226,7 @@ impl UserConfig {
             merge_always: false,
             merge_label_from: BTreeMap::new(),
             base_fix: false,
+            sign_off_holds: BTreeMap::new(),
             launch_pull: false,
             logs_dir: home.join(".thirdshift/logs"),
             otlp_endpoint: None,
@@ -306,6 +330,7 @@ impl UserConfig {
                 section.as_str(),
                 "merge"
                     | "base"
+                    | "delivery"
                     | "launch"
                     | "logs"
                     | "otlp"
@@ -334,6 +359,10 @@ impl UserConfig {
             for (key, value) in settings {
                 match (section.as_str(), key.as_str(), value) {
                     ("merge", "always", Value::Boolean(always)) => config.merge_always = *always,
+                    ("delivery", "sign_off_hold", value) => {
+                        config.sign_off_holds = sign_off_holds(value)
+                            .with_context(|| format!("invalid delivery.sign_off_hold in {file}"))?;
+                    }
                     ("merge", "label_from", value) => {
                         config.merge_label_from = merge_label_logins(value, &file)?;
                     }
@@ -558,6 +587,24 @@ fn repository_recipients(value: &Value, file: &str) -> Result<BTreeMap<String, S
         recipients.insert(repo, to.to_string());
     }
     Ok(recipients)
+}
+
+fn sign_off_holds(value: &Value) -> Result<BTreeMap<String, SignOffHold>> {
+    const SETTING: &str = "delivery.sign_off_hold";
+    let holds: BTreeMap<String, SignOffHold> = value.clone().try_into()?;
+    let holds = repository_keys(holds, SETTING)?;
+    for (repo, hold) in &holds {
+        anyhow::ensure!(
+            !hold.check.trim().is_empty() && !hold.label.trim().is_empty(),
+            "{SETTING}[{repo:?}] requires a nonblank check and label"
+        );
+        anyhow::ensure!(
+            !crate::claim::IN_PROGRESS.is_named(&hold.label),
+            "{SETTING}[{repo:?}] cannot use the factory reservation label {label:?}",
+            label = crate::claim::IN_PROGRESS.name(),
+        );
+    }
+    Ok(holds)
 }
 
 fn merge_label_logins(value: &Value, file: &str) -> Result<BTreeMap<String, Vec<String>>> {
@@ -1235,6 +1282,9 @@ label_from = {}  # GitHub logins allowed to request Self-merge with an issue lab
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false
 
+[delivery]
+sign_off_hold = {}   # one check and hold label per owner/repo; default empty
+
 [launch]
 pull = false     # every Ticket run first fast-forwards your checkout of the Base branch; default false
 
@@ -1453,6 +1503,49 @@ mod tests {
     }
 
     #[test]
+    fn sign_off_hold_config_matches_repository_keys_without_regard_to_case() {
+        let config = parse(r#"
+            [delivery]
+            sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "Needs-Sign-Off" }, "acme/other" = { check = "QA", label = "hold" } }
+        "#).unwrap();
+        let repo = Repo {
+            owner: "ACME".into(),
+            name: "widgets".into(),
+        };
+        assert_eq!(config.sign_off_holds.len(), 2);
+        assert_eq!(
+            config.sign_off_hold(&repo),
+            Some(&SignOffHold {
+                check: "Visual sign-off".into(),
+                label: "Needs-Sign-Off".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn sign_off_hold_config_refuses_blank_checks_and_labels() {
+        for (check, label) in [(" ", "needs-sign-off"), ("Visual sign-off", "")] {
+            let error = parse(&format!(
+                "[delivery]\nsign_off_hold = {{ \"acme/widgets\" = {{ check = {check:?}, label = {label:?} }} }}"
+            )).unwrap_err();
+            assert!(format!("{error:#}").contains("requires a nonblank check and label"));
+        }
+    }
+
+    #[test]
+    fn sign_off_hold_config_refuses_duplicate_repositories() {
+        let error = parse(
+            r#"
+            [delivery.sign_off_hold]
+            "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" }
+            "Acme/Widgets" = { check = "QA", label = "hold" }
+        "#,
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("duplicate repository"));
+    }
+
+    #[test]
     fn triage_read_machine_opts_in_named_repositories_whatever_their_case() {
         let repo = |owner: &str, name: &str| Repo {
             owner: owner.into(),
@@ -1603,6 +1696,7 @@ mod tests {
                 "merge.always",
                 "merge.label_from",
                 "base.fix",
+                "delivery.sign_off_hold",
                 "launch.pull",
                 "email.always",
                 "email.unless_merged",

@@ -47,6 +47,7 @@ _Avoid_: lock (a lock is per machine and ends with its process), assignment
 
 **Failure limit**:
 The number of open issues the factory failed on, labelled `agent-failed`, at which a **Pickup run** or a **Triage run** started as a **Pass** takes no more, set in the **User config**. thirdshift puts the label on in place of the **Claim** when a **Failed ticket run**, a **Failed spec run** or a failed **Custom process** on an issue leaves work on `origin`, or when a Triage run on an existing issue fails, whatever started it. A failed Triage run also leaves `ready-for-human`, which still waits for the Day shift. A held **Self-merge** that leaves its pull request ready gets none, and neither does a **Stop**, a **Paused Command**, a Spec run that is only waiting, or a Run that failed because the host ran out of disk space. The label comes off when the **Day shift** acts on the failure: by putting `ready-for-agent` back, by taking `agent-failed` off to take the issue over, or by closing it, which the **Sweep** clears; removing `ready-for-human` alone is not acknowledgement. The next Claim also takes it off. It keeps a broken **Base branch** or **Harness** from failing every **Ready issue** or `needs-triage` issue in turn. A pull request that is ready for review or merged never counts, so the factory keeps working while reviews wait.
+A **Sign-off hold** ends ready for review and adds nothing to the Failure limit.
 _Avoid_: Claim limit (former name), WIP limit, concurrency (it counts issues waiting on the **Day shift**, not Commands in flight)
 
 **Command limit**:
@@ -147,6 +148,8 @@ _Avoid_: PR review (GitHub's feature), code review run
 An unscoped Fix **Pass** checks **Base branch** CI before selecting a pull request: it can re-run the first failed push attempt or author a repair pull request, taking every red check as its own through **Delivery** to ready for review or **Self-merge**, with the usual **Run notification** policy.
 When an adopted head lacks recorded agent authorship or review, a Fix Pass, or a targeted Fix run whose Self-merge was asked only by **User config**, repairs the pull request and ends successfully ready for review, with a logged Self-merge hold. An explicit targeted request for Self-merge instead fails with that hold and leaves the repaired pull request ready for review.
 One **Command** on an open pull request by a **Trusted account**, ready or draft, that takes its head branch through **Delivery** and the **Repair loop** against its **Base branch**, without repeating implementation or the initial code review. Started with no pull request, it is a **Pass** taking an eligible open, non-draft, same-repository pull request targeting its selected Base branch, optionally scoped to a Trusted account with `--author`. Pull requests with a **Merge conflict** or **CI red** come first, lowest number first. A positive `behind <n>` word or the repository’s `fix.behind` threshold in **User config** also admits pull requests at least that many commits behind, furthest behind first. The word overrides the setting for one Pass, `behind 0` disables this extra eligibility, and there is no built-in threshold. The Pass skips release bump pull requests, `in-progress` pull requests and head branches checked out locally. It reserves the pull request until it ends, and leaves it ready for review or completes a **Self-merge** when asked; a failure preserves its work and offers **Recovery** on that pull request. A title or body edit to a linked closing issue by an account that is not a **Trusted account**, made since a few minutes before the Fix run started, fails the run before continuing with Repair, Resume, pushing or merging. It also stops before using a linked closing issue, including when started as a Pass, unless that issue's author is a Trusted account and no account that is not one has edited its title or body.
+
+A Fix Pass skips a pull request held only by a **Sign-off hold**, even when it meets the behind threshold, and continues to the next candidate. A **Merge conflict** or other settled **CI red** keeps it eligible. The held check stays out of the Repair's failure list. An explicit Fix run on a pull request held only by a Sign-off hold succeeds ready for review and names the check and label it is waiting on.
 
 A Fix Pass also skips a pull request whose linked closing issue carries a **Claim**, checking before and after reserving the PR and naming the claimed issue in its skip. Once the Claim ends, a later Pass may take it. Explicit PR targets keep their existing behavior. An untrusted author of a linked closing issue, or any title or body edit by an account that is not a Trusted account, is not one of those skips: once the Pass has selected the pull request, the Fix run stops before using the issue and does not take the next candidate.
 
@@ -260,6 +263,8 @@ The step at the end of a **Ticket run** asked to merge in which thirdshift itsel
 **Repair loop**:
 The rounds a **Delivery** goes through until the pull request's head is mergeable with the **Base branch** and its CI is green or absent. Each round merges the Base branch in (and, in a **Ticket run** asked to merge, any **Foreign commits**), pushes, watches CI, and starts a **Repair** for a conflict or for the branch's own red checks. When the Base branch moved while green or absent CI ran, a Ticket run asked to merge goes round again to merge it in. A Delivery that leaves the pull request ready for review stops on that head if GitHub reports the pull request mergeable, and the move is not counted; otherwise it goes round again. Repairs and upstream moves have fixed budgets. A **Custom process** may set a lower Repair cap. It cannot set a higher one.
 
+A **Sign-off hold** can end the loop ready for review once the pull request is mergeable.
+
 **Repair**:
 A follow-up agent session a **Ticket run** starts after the pull request exists, or a **Spec run** starts on its **Spec PR** after the **Spec review**: to resolve a merge conflict with the **Base branch** or the **Issue branch** on `origin`, to fix failing CI checks, or, in a **Ticket run** asked to merge, to review and fix **Foreign commits**.
 
@@ -272,8 +277,16 @@ A **Self-merge** blocked by a required review, or a merge it tried that failed w
 **Declined CI fix**:
 A CI-fix **Repair** that found nothing on the branch to fix, for example because the failure is not the branch's but was not recognised as an **Inherited failure**, since the **Base branch** commit had no finished result for that check: once the Repair ends and the **Base branch** is merged in again, the head of the **Issue branch** is still the commit whose CI just failed. That head gets its one **Check re-run** for the **Delivery**; if its own checks are red again, or they cannot be re-run, the **Ticket run** is a **Failed ticket run** with the cause `CI red on <short sha> and the Repair found nothing to fix on the branch`, rather than spending its remaining Repairs. Own checks found red on that head in any later round, including after a refused **Self-merge**, fail with the same cause without another CI-fix Repair or Check re-run. Inherited-only failures keep their usual handling, and a different head may receive its own CI-fix Repair and Check re-run.
 
+A head whose only red check is a **Sign-off hold** ends ready for review, including when the hold label appeared during the Repair.
+
 **CI watch**:
 Observing CI on a full **Issue branch** head against its selected **Base branch** commit, including eligible **Abandoned job** re-runs and **Check re-runs**, with allowances remembered across one **Delivery**. CI watch reports CI outcomes or a **Declined CI fix** and starts neither **Repairs** nor **Base fixes**.
+
+**CI red**:
+Settled CI with a failing check. **CI watch** identifies which failures belong to the branch and which are **Inherited failures**. A **Sign-off hold** alongside other failures still leaves CI red, and its check is left out of the CI-fix **Repair** and **Check re-run**.
+
+**Sign-off hold**:
+A named check and hold label for a repository in the **User config**. When **CI watch** sees that check red, the open pull request carries the label on the watched head, and every other check has settled green, a **Ticket run**, **Spec run** or **Fix run** ends ready for review. The run releases its **Claim** or pull request reservation, and a requested **Self-merge** waits for the **Day shift**. The check and label appear in the **Inbox**, **Run notification** and **Command log**. Each machine that runs on the repository needs its own entry.
 
 **Check re-run**:
 The [one re-run](docs/guide.md#check-re-run-allowance) of a branch's own failed checks allowed per head commit within a **Delivery**, after a CI-fix **Repair** leaves that head unchanged and before a **Declined CI fix**. It gives a transient CI failure one chance to pass without another Repair. It is separate from the re-run of **Abandoned jobs**, which comes before any Repair.
@@ -292,7 +305,7 @@ A **Ticket run** asked to merge into a **Ticket run**'s **Base branch** that thi
 _Avoid_: hotfix, base repair (a **Repair** works on the Issue branch)
 
 **Failed ticket run**:
-A **Ticket run** that ends, including by interruption, without an open pull request from its **Issue branch** that targets the **Base branch**, is mergeable, and has passing CI, or a confirmed completed merge as described under **Delivery**. For a **Ticket run** asked to merge, it is also a Ticket run that ends without its pull request merged. Even after Command interruption, any unfinished merge is aborted and its work is still pushed so nothing is lost (or, if the push fails, its worktree and local **Issue branch** are kept), and its open pull request, if any, is converted back to a draft through the same finishing path, unless the pull request is ready, mergeable and green and only the **Self-merge** could not happen. It ends with its **Recovery**.
+A **Ticket run** that fails to deliver its pull request, including by interruption. A successful Delivery leaves the pull request open, ready for review and mergeable, with passing CI, no checks or a **Sign-off hold**, or confirms the completed **Self-merge**. A requested Self-merge can fail while leaving the pull request ready for review. Even after Command interruption, any unfinished merge is aborted and its work is still pushed so nothing is lost (or, if the push fails, its worktree and local **Issue branch** are kept), and its open pull request, if any, is converted back to a draft through the same finishing path, unless the pull request is ready, mergeable and green and only the Self-merge could not happen. It ends with its **Recovery**.
 _Avoid_: Failed run (former name)
 
 **Recovery**:
@@ -382,6 +395,7 @@ Inbox, without adding to its count of active Commands.
 Ready for review shows one row per validated pull request across the visible
 **Commands**, including across the **Fleet**. A grouped pull request keeps its
 contributing Commands available individually.
+An ending at a **Sign-off hold** appears in Ready for review with its check and label.
 _Avoid_: dashboard, feed, queue
 
 **Needs you**:
