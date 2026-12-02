@@ -2267,21 +2267,17 @@ mod tests {
         for outcome in ["own", "non-actions", "missing", "inherited"] {
             let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
             let mut watch = Watch::new(&issue);
-            let old = if outcome == "non-actions" {
-                red("test")
-            } else {
-                job(red("test"), 1, 900)
-            };
+            let mut old = vec![job(red("test"), 1, 900)];
+            if outcome == "non-actions" {
+                old.push(red("lint"));
+            }
             let new = if outcome == "missing" {
                 old.clone()
             } else {
-                job(red("test"), 2, 900)
+                vec![job(red("test"), 2, 900)]
             };
             let mut github = InMemory::new()
-                .listing(
-                    HEAD,
-                    vec![vec![old.clone()], vec![old.clone()], vec![old], vec![new]],
-                )
+                .listing(HEAD, vec![old.clone(), old.clone(), old, new])
                 .listing(
                     BASE,
                     vec![
@@ -2309,6 +2305,11 @@ mod tests {
                 );
             }
             assert_eq!(github.reruns.len(), usize::from(outcome != "non-actions"));
+            if outcome == "non-actions" {
+                assert!(github.steps.iter().any(|line| {
+                    line == "the failed checks on abcdef0 can't be re-run: not GitHub Actions jobs: lint"
+                }));
+            }
         }
     }
 
@@ -2930,27 +2931,6 @@ mod tests {
         assert!(failed.inherited.is_empty());
         assert!(failed.on_base.is_empty());
         assert_eq!(github.reads_of(BASE), 0);
-    }
-
-    #[test]
-    fn a_check_rerun_with_a_failed_check_that_is_no_actions_job_asks_for_nothing() {
-        let mut github = InMemory::new();
-        let failed = FailedChecks {
-            own: vec![job(red("test"), 11, 1), red("lint")],
-            inherited: Vec::new(),
-            on_base: Vec::new(),
-        };
-
-        let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
-            .unwrap();
-
-        assert!(ci.is_none());
-        assert!(github.reruns.is_empty());
-        assert_eq!(
-            github.steps,
-            ["the failed checks on abcdef0 can't be re-run: not GitHub Actions jobs: lint"]
-        );
     }
 
     #[test]
