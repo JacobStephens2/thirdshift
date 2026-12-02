@@ -61,6 +61,14 @@ pub struct Credits {
     pub balance: Option<String>,
 }
 
+/// Identity of the installed CLI that answered `/usage` with a model turn.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct ExecutableStamp {
+    pub device: u64,
+    pub inode: u64,
+    pub modified_at: DateTime<Utc>,
+}
+
 /// Everything saved about one Harness's Plan usage.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -86,6 +94,9 @@ pub struct State {
     /// When thirdshift last ran the Harness's non-billed reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<DateTime<Utc>>,
+    /// Suppress usage probes for this installed copy of the CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) blocked_read_executable: Option<ExecutableStamp>,
     /// Why the latest non-billed usage read failed; saved observations stay.
     /// A control character or Unicode line separator is stored as a visible
     /// symbol, so the message cannot start another Plan usage line.
@@ -134,7 +145,7 @@ impl State {
     pub fn observe(&mut self, observation: &Observation, source: &str, now: DateTime<Utc>) {
         self.observed_at = Some(now);
         self.source = Some(source.to_owned());
-        self.merge_windows(&observation.windows);
+        self.merge_windows(observation);
         match &observation.exhausted {
             Some(exhausted) => self.exhaust(exhausted, now),
             None => self.cooldown = None,
@@ -142,13 +153,13 @@ impl State {
     }
 
     /// Replace each reported window's facts, keeping the others'.
-    pub fn merge_windows(&mut self, windows: &[Window]) {
-        for window in windows {
-            match self
-                .windows
-                .iter_mut()
-                .find(|kept| kept.name == window.name)
-            {
+    fn merge_windows(&mut self, observation: &Observation) {
+        for window in &observation.windows {
+            match self.windows.iter_mut().find(|kept| {
+                kept.name == window.name
+                    && (observation.harness == Harness::Claude
+                        || kept.model_group == window.model_group)
+            }) {
                 Some(kept) => {
                     kept.used_percent = window.used_percent.or(kept.used_percent);
                     kept.status = window.status.clone().or(kept.status.take());
@@ -213,6 +224,14 @@ impl Store {
         Ok(Self::new(
             crate::config::home()?.join(".thirdshift/plan-usage.json"),
         ))
+    }
+
+    /// Only one refresh can check and probe stale CLIs at a time. Session
+    /// observations use the separate snapshot lock while a read is in flight.
+    pub(super) fn lock_reads(&self) -> Result<fs::File> {
+        let dir = self.path.parent().expect("the snapshot has a parent");
+        fs::create_dir_all(dir)?;
+        crate::github::quota::lock_exclusive(&self.path.with_extension("read.lock"))
     }
 
     /// Each subscription Harness's saved state, by name.

@@ -208,6 +208,22 @@ pub fn transported_prompt(argv: &[String]) -> Option<String> {
 }
 
 pub fn main(argv: Vec<String>) {
+    if argv
+        == [
+            "-p",
+            "/usage",
+            "--output-format",
+            "json",
+            "--tools",
+            "",
+            "--strict-mcp-config",
+        ]
+    {
+        if let Ok(usage) = std::env::var("FAKE_CLAUDE_PLAN_USAGE") {
+            println!("{usage}");
+        }
+        return;
+    }
     // `claude auth status`, with or without `--json`, prints JSON either way.
     if argv == ["auth", "status"] || argv == ["auth", "status", "--json"] {
         if std::env::var_os("FAKE_CLAUDE_SIGNED_OUT").is_some() {

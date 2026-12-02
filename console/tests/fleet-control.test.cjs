@@ -122,6 +122,36 @@ test('Ready for review groups Fleet Commands and routes Dismiss and Undo to the 
   assert.equal(await local.getByRole('button', { name: /Dismiss/ }).count(), 1);
 });
 
+test('CI green first uses the CI of the Command that supplies a Fleet pull request heading', async t => {
+  const owner = await startFixture();
+  t.after(() => owner.close());
+  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  t.after(() => caller.close());
+  const token = owner.cli(['console', 'token', 'create', 'watcher', '--scopes', 'read']).trim();
+  caller.cli(['console', 'fleet', 'add', 'relay', owner.origin], `${token}\n`);
+  const now = Date.now();
+  const minutesAgo = minutes => new Date(now - minutes * 60_000).toISOString();
+  for (const [fixture, number, end, ci] of [
+    [caller, 610, 1, 'pending'], [owner, 610, 4, 'green'],
+    [caller, 611, 2, 'green'], [owner, 611, 5, 'pending'],
+    [caller, 612, 3, 'green'],
+  ]) {
+    await fixture.readyPullRequest(number, { started_at: minutesAgo(end + 10), ended_at: minutesAgo(end) }, { ci });
+  }
+
+  const page = await caller.page();
+  t.after(() => page.context().close());
+  await page.goto(`${caller.origin}/?section=ready-for-review&ready_sort=ci-green-first`);
+  const ready = page.getByRole('group', { name: 'Ready for review', exact: true });
+  const pullRequests = ready.getByRole('link', { name: /^acme\/widgets\s*#\d+$/ });
+  for (const number of [610, 611]) {
+    const row = ready.locator('.review-group').filter({ has: page.getByRole('heading', { name: `acme/widgets#${number}` }) });
+    await row.getByText('2 contributing Commands', { exact: true }).waitFor({ timeout: 15_000 });
+  }
+  assert.deepEqual((await pullRequests.allTextContents()).map(text => text.trim()),
+    ['acme/widgets#611', 'acme/widgets#612', 'acme/widgets#610']);
+});
+
 test('Oldest first uses a Fleet Command’s start when its completion is unknown', async t => {
   const owner = await startFixture();
   t.after(() => owner.close());

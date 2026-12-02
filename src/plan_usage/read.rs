@@ -1,11 +1,13 @@
 //! Official non-billed reads of a Harness's Plan usage and account, run on
 //! demand: `codex app-server`'s `account/rateLimits/read`, `muse serve`'s
-//! `usage/refresh` and `account/read`, and `claude auth status --json`. None
-//! starts a model turn, scrapes a web endpoint or reads a private token.
+//! `usage/refresh` and `account/read`, and the local `/usage` commands in
+//! Claude Code and Antigravity. Claude also reports its account status.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -14,38 +16,64 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use super::observation::{Exhausted, Window, from_percent, milliseconds, seconds, token};
-use super::store::{Credits, State};
+use super::store::{Credits, ExecutableStamp, State};
 use crate::harness::Harness;
+
+mod slash;
 
 /// How long one read may take before thirdshift gives up on it.
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The Harnesses with a non-billed read.
-pub const READABLE: [Harness; 3] = [Harness::Claude, Harness::Codex, Harness::Muse];
+pub const READABLE: [Harness; 4] = [Harness::Claude, Harness::Codex, Harness::Muse, Harness::Agy];
 
 /// The Harnesses whose read says how much of their Plan windows is used,
-/// which routing refreshes before choosing a route. Claude Code's says only
-/// who is signed in.
-pub const WINDOWED: [Harness; 2] = [Harness::Codex, Harness::Muse];
+/// which routing refreshes before choosing a route.
+pub const WINDOWED: [Harness; 4] = READABLE;
 
 /// What one Harness's read answered, before it is taken into the saved
 /// state under the snapshot's lock.
 pub enum Reading {
     Codex(Result<Value>, Option<bool>),
     Muse(Result<BTreeMap<i64, Value>>),
-    Claude(Option<Value>),
+    Claude(Option<Value>, Option<slash::Reading>),
+    Agy(slash::Reading),
 }
 
-/// Run `harness`'s read, if it has one.
-pub fn read(harness: Harness) -> Option<Reading> {
-    match harness {
-        Harness::Codex => Some(match codex() {
-            Ok(result) => Reading::Codex(Ok(result), None),
-            Err(error) => Reading::Codex(Err(error), codex_signed_in()),
-        }),
-        Harness::Muse => Some(Reading::Muse(muse())),
-        Harness::Claude => Some(Reading::Claude(claude().ok())),
-        Harness::Agy | Harness::Grok | Harness::OpenCode | Harness::Kimi => None,
+/// One scheduled read. Claude's account status can still be read when
+/// its `/usage` command has been disabled.
+#[derive(Clone, Copy)]
+pub(super) struct Probe {
+    pub harness: Harness,
+    usage: bool,
+}
+
+impl Probe {
+    pub(super) fn available(harness: Harness, state: Option<&State>) -> Option<Self> {
+        if !READABLE.contains(&harness) {
+            return None;
+        }
+        let usage = can_read_usage(harness, state);
+        (usage || harness == Harness::Claude).then_some(Self { harness, usage })
+    }
+
+    pub(super) fn read(self) -> (Harness, Reading) {
+        let harness = self.harness;
+        let reading = match harness {
+            Harness::Codex => match codex() {
+                Ok(result) => Reading::Codex(Ok(result), None),
+                Err(error) => Reading::Codex(Err(error), codex_signed_in()),
+            },
+            Harness::Muse => Reading::Muse(muse()),
+            Harness::Claude => {
+                Reading::Claude(claude().ok(), self.usage.then(|| slash::read(harness)))
+            }
+            Harness::Agy => Reading::Agy(slash::read(harness)),
+            Harness::Grok | Harness::OpenCode | Harness::Kimi => {
+                unreachable!("only readable Harnesses are scheduled")
+            }
+        };
+        (harness, reading)
     }
 }
 
@@ -63,10 +91,38 @@ impl Reading {
                     .err()
                     .map(|error| super::store::one_line_read_error(&error.to_string()));
             }
-            Self::Claude(Some(status)) => take_claude(state, &status),
-            Self::Claude(None) => {}
+            Self::Claude(status, windows) => {
+                if let Some(status) = status {
+                    take_claude(state, &status);
+                }
+                if let Some(windows) = windows {
+                    windows.apply(state, "claude /usage");
+                }
+            }
+            Self::Agy(windows) => windows.apply(state, "agy /usage"),
         }
     }
+}
+
+/// A CLI that ran a model turn may be probed again once it is replaced.
+fn can_read_usage(harness: Harness, state: Option<&State>) -> bool {
+    let Some(blocked) = state.and_then(|state| state.blocked_read_executable) else {
+        return true;
+    };
+    executable(harness).is_ok_and(|(_, stamp)| stamp != blocked)
+}
+
+fn executable(harness: Harness) -> Result<(PathBuf, ExecutableStamp)> {
+    let path = crate::process::find_executable(harness.name())
+        .with_context(|| format!("{} is not on PATH", harness.name()))?;
+    let path = std::path::absolute(path)?;
+    let metadata = path.metadata()?;
+    let stamp = ExecutableStamp {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        modified_at: metadata.modified()?.into(),
+    };
+    Ok((path, stamp))
 }
 
 fn signed_in(state: &mut State, signed_in: Option<bool>) {
@@ -344,8 +400,11 @@ fn muse_state_signed_in(state: &Value) -> Option<bool> {
 }
 
 fn claude() -> Result<Value> {
-    let output = output_within("claude", &["auth", "status", "--json"])?;
-    Ok(serde_json::from_slice(&output)?)
+    let output = output_within(
+        "claude",
+        Command::new("claude").args(["auth", "status", "--json"]),
+    )?;
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 
 fn take_claude(state: &mut State, status: &Value) {
@@ -366,11 +425,9 @@ fn client() -> Value {
     json!({"name": "thirdshift", "title": "thirdshift", "version": env!("CARGO_PKG_VERSION")})
 }
 
-/// Run `cli` with `args` and keep its stdout, whatever its exit status, if
-/// it ends within the timeout.
-fn output_within(cli: &str, args: &[&str]) -> Result<Vec<u8>> {
-    let mut child = Command::new(cli)
-        .args(args)
+/// Keep stdout and the exit status if `cli` ends within the timeout.
+fn output_within(cli: &str, command: &mut Command) -> Result<Output> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -380,13 +437,31 @@ fn output_within(cli: &str, args: &[&str]) -> Result<Vec<u8>> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
-        let _ = sender.send(bytes);
+        let _ = sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
-    let bytes = receiver.recv_timeout(TIMEOUT);
-    let _ = child.kill();
-    let _ = child.wait();
-    bytes.with_context(|| format!("{cli} did not answer in time"))
+    let deadline = Instant::now() + TIMEOUT;
+    let output = (|| -> Result<Output> {
+        let stdout = receiver.recv_timeout(TIMEOUT)??;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr: Vec::new(),
+                });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                bail!("{cli} did not exit in time");
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+    })();
+    if output.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    output.with_context(|| format!("{cli} did not produce a completed response"))
 }
 
 /// Send JSON-RPC `requests`, one per line with the caller's envelope, to

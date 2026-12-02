@@ -103,6 +103,7 @@ impl Machine {
 pub struct Login {
     #[serde(serialize_with = "super::route::harness_name")]
     pub harness: Harness,
+    pub usage_read_available: bool,
     /// The account identity the Harness reports, which machines share;
     /// missing for a Harness that names none, shown per machine.
     pub identity: Option<String>,
@@ -178,6 +179,7 @@ pub(crate) fn group(sources: &[(String, View)]) -> Vec<Login> {
                 None => {
                     let login = Login {
                         harness: row.harness,
+                        usage_read_available: super::usage_read_available(row.harness),
                         identity,
                         machines: Vec::new(),
                         observed_on: machine.clone(),
@@ -692,7 +694,14 @@ impl fmt::Display for Fleet {
                 .read_error_on
                 .as_deref()
                 .filter(|_| login.machines.len() > 1);
-            view::write_state(f, &login.state, login.installed, self.now, read_error_on)?;
+            view::write_state(
+                f,
+                &login.state,
+                login.usage_read_available,
+                login.installed,
+                self.now,
+                read_error_on,
+            )?;
         }
         Ok(())
     }

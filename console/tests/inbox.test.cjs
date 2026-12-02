@@ -2491,10 +2491,54 @@ test('Ready for review filters and stably sorts through live updates', async t =
       page.waitForURL(url => url.searchParams.get(name) === value),
       apply.click(),
     ]);
+    const folder = page.getByRole('navigation', { name: 'Inbox sections' }).locator('[data-group="ready for review"]');
+    const filters = page.locator('.machine-filter');
+    const machine = filters.getByRole('combobox', { name: 'Machine' });
+    const localMachine = await machine.locator('option').nth(1).getAttribute('value');
+    const scopes = [
+      ['machine', 'Machine', localMachine], ['repository', 'Repository', 'acme/widgets'],
+    ];
+    const selectScope = async (name, label, value) => {
+      await filters.getByRole('combobox', { name: label }).selectOption(value);
+      await Promise.all([
+        page.waitForURL(url => url.searchParams.get(name) === value),
+        filters.getByRole('button', { name: 'Filter', exact: true }).click(),
+      ]);
+    };
     assert.deepEqual(await order(), [610, 611, 612, 613, 615, 614, 617, 616]);
     assert.equal(await show.locator('option:checked').textContent(), 'All pull requests');
     assert.equal(await sort.locator('option:checked').textContent(), 'Most recent first');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
+    await sort.selectOption({ label: 'CI green first' });
+    await submit('ready_sort', 'ci-green-first');
+    const greenFirst = [610, 613, 611, 612, 615, 614, 617, 616];
+    assert.deepEqual(await order(), greenFirst);
+    await folder.click();
+    await page.waitForURL(url => url.searchParams.get('section') === 'ready-for-review');
+    assert.equal(new URL(page.url()).searchParams.get('ready_sort'), 'ci-green-first');
+    await page.reload();
+    assert.equal(await sort.inputValue(), 'ci-green-first');
+    assert.deepEqual(await order(), greenFirst);
+    for (const [name, label, value] of scopes) {
+      await selectScope(name, label, value);
+      assert.equal(await sort.inputValue(), 'ci-green-first');
+      assert.deepEqual(await order(), greenFirst);
+    }
+
+    subjects[pull(614)].ci = 'green';
+    await publish('PR #614 has green CI');
+    await rows.nth(2).filter({ hasText: '#614' }).waitFor();
+    assert.deepEqual(await order(), [610, 613, 614, 611, 612, 615, 617, 616]);
+    assert.equal(await sort.inputValue(), 'ci-green-first');
+    await show.selectOption({ label: 'Hide CI red or Merge conflict' });
+    await submit('ready_filter', 'hide-problems');
+    assert.deepEqual(await order(), [610, 614, 612, 616]);
+
+    subjects[pull(614)].ci = 'no_checks';
+    await publish('Restore the initial CI observations');
+    await page.goto(origin);
+    assert.deepEqual(await order(), [610, 611, 612, 613, 615, 614, 617, 616]);
     await sort.selectOption({ label: 'CI red or Merge conflict first' });
     await submit('ready_sort', 'problems-first');
     assert.deepEqual(await order(), [611, 613, 615, 617, 610, 612, 614, 616]);
@@ -2540,7 +2584,6 @@ test('Ready for review filters and stably sorts through live updates', async t =
     assert.deepEqual(await group.locator('.review-members .row-head time').evaluateAll(
       times => times.map(time => time.dateTime)), [minutesAgo(1), minutesAgo(10)]);
 
-    const folder = page.getByRole('navigation', { name: 'Inbox sections' }).locator('[data-group="ready for review"]');
     await folder.click();
     await page.waitForURL(url => url.searchParams.get('section') === 'ready-for-review');
     assert.equal(new URL(page.url()).searchParams.get('ready_sort'), 'oldest-first');
@@ -2548,17 +2591,8 @@ test('Ready for review filters and stably sorts through live updates', async t =
     assert.deepEqual(await order(), oldestFirst);
     assert.equal(await sort.inputValue(), 'oldest-first');
 
-    const filters = page.locator('.machine-filter');
-    const machine = filters.getByRole('combobox', { name: 'Machine' });
-    const localMachine = await machine.locator('option').nth(1).getAttribute('value');
-    for (const [name, label, value] of [
-      ['machine', 'Machine', localMachine], ['repository', 'Repository', 'acme/widgets'],
-    ]) {
-      await filters.getByRole('combobox', { name: label }).selectOption(value);
-      await Promise.all([
-        page.waitForURL(url => url.searchParams.get(name) === value),
-        filters.getByRole('button', { name: 'Filter', exact: true }).click(),
-      ]);
+    for (const [name, label, value] of scopes) {
+      await selectScope(name, label, value);
       assert.equal(new URL(page.url()).searchParams.get('ready_sort'), 'oldest-first');
       assert.deepEqual(await order(), oldestFirst);
     }
