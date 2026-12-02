@@ -131,6 +131,25 @@ fn quietly_skipped_pass_records_why_named_author_needed_bwrap() {
 }
 
 #[test]
+fn user_namespace_denial_is_not_reported_as_bwrap_missing() {
+    let scenario = Scenario::new();
+    named_bot_candidate(&scenario);
+    support::write_executable(
+        &scenario.path("bin/bwrap"),
+        "#!/bin/sh\necho 'bwrap: No permissions to create new namespace' >&2\nexit 1\n",
+    );
+    let result = scenario.run(&["triage", "trust-author", "intake[bot]"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        !result.stderr.contains("(bwrap missing)"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(7), ["needs-triage"]);
+    assert!(scenario.claude_calls().is_empty());
+}
+
+#[test]
 fn failed_triage_pass_retains_the_issue_it_selected_in_status() {
     let scenario = Scenario::new();
     scenario.issue_labelled(7, &["ready-for-human"]);

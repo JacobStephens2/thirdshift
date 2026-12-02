@@ -151,9 +151,9 @@ pub fn run(
     );
     // Selection probes isolation only for a candidate relying on the exception.
     // Keep that reason when quiet skips suppress the candidate's progress line.
-    if isolation.is_unavailable() {
+    if let Some(detail) = isolation.unavailable_reason() {
         reason.push_str(". An ");
-        reason.push_str(existing::NEEDS_ISOLATION);
+        reason.push_str(&existing::isolation_block(detail));
     }
     Ok(skipped(&repo, reason))
 }

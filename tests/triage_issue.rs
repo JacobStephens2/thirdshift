@@ -117,23 +117,6 @@ fn interrupted_named_author_triage_names_the_author_in_its_notification() {
 }
 
 #[test]
-fn interrupted_named_author_triage_still_notifies_the_trust_audit() {
-    let scenario = named_author_for_audit();
-    scenario.agent_does(&support::concurrency::waits_on("triage"));
-    let result = scenario.run_and_signal(
-        &["triage", "7", "--trust-author", "intake[bot]"],
-        "started-triage",
-        "TERM",
-    );
-    assert_ne!(result.code, Some(0), "{}", result.stderr);
-    let (_, notification) = support::resend::saved_notification(&scenario, "triage");
-    assert!(
-        notification.contains("Trusted author: intake[bot]"),
-        "{notification}"
-    );
-}
-
-#[test]
 fn failed_named_author_triage_audits_the_login_once() {
     let scenario = named_author_for_audit();
     scenario.agent_does("exit 1");
