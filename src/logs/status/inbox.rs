@@ -514,10 +514,15 @@ pub(crate) fn subject_link_matches(subject: &str, url: Option<&str>) -> bool {
     let Ok(number) = number.parse::<u64>() else {
         return false;
     };
-    super::target::validated_issue_url(url, repository, number).is_some()
-        || crate::review::PullRequestUrl::parse(url).is_ok_and(|pull| {
-            pull.issue.repo_slug().eq_ignore_ascii_case(repository) && pull.issue.number == number
-        })
+    // An issue-shaped URL is judged only as an issue: falling through to
+    // the pull-request parse would let a `pull` owner or repository segment
+    // rebind the link to a shifted repository.
+    if crate::issue::IssueUrl::parse(url).is_ok() {
+        return super::target::validated_issue_url(url, repository, number).is_some();
+    }
+    crate::review::PullRequestUrl::parse(url).is_ok_and(|pull| {
+        pull.issue.repo_slug().eq_ignore_ascii_case(repository) && pull.issue.number == number
+    })
 }
 
 /// Rows matching the archive filters and the available filter choices.
@@ -1085,6 +1090,29 @@ mod tests {
             ready[0].subject_url.as_deref(),
             Some("https://github.com/acme/widgets/pull/7")
         );
+    }
+
+    #[test]
+    fn subject_link_cannot_be_rebound_through_pull_segment_in_an_issue_url() {
+        // The visible repository must be the destination repository. An
+        // issue URL whose owner or repository segment is `pull` must not be
+        // reinterpreted as a pull-request URL for a shifted repository.
+        assert!(!super::subject_link_matches(
+            "issues/widgets#42",
+            Some("https://github.com/pull/widgets/issues/42"),
+        ));
+        assert!(!super::subject_link_matches(
+            "acme/issues#42",
+            Some("https://github.com/acme/pull/issues/42"),
+        ));
+        assert!(super::subject_link_matches(
+            "acme/widgets#42",
+            Some("https://github.com/acme/widgets/issues/42"),
+        ));
+        assert!(super::subject_link_matches(
+            "acme/widgets#42",
+            Some("https://github.com/acme/widgets/pull/42"),
+        ));
     }
 
     #[test]
