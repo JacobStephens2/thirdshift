@@ -282,7 +282,7 @@ fn targeted_at(
             security_review: false,
             scope: crate::prompt::TicketScope::Standard,
             child_asks: &child_asks,
-            issue: &pr.issue,
+            issue: crate::trust::IssueAuthor::repository(&pr.issue),
             base: &snapshot.base,
             goal: asks.goal,
             base_fix: &mut repair_base,

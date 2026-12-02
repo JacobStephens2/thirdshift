@@ -36,7 +36,7 @@ use crate::run::Goal;
 use crate::security::review::{
     PrivateReportMaterial, private_report_material, private_report_material_if_configured,
 };
-use crate::trust::{self, IssueText};
+use crate::trust::{IssueAuthor, IssueText};
 
 /// The label of a Claimed issue.
 pub const IN_PROGRESS: Label =
@@ -142,6 +142,7 @@ pub struct Claim<'a> {
     launch: &'a Git,
     claimed: Claimed<'a>,
     branch: String,
+    author: IssueAuthor<'a>,
     /// Captured before the run's sessions: one can read a private Security
     /// report and delete it, and its failure can be posted in a comment.
     private_reports: Vec<PrivateReportMaterial>,
@@ -160,12 +161,14 @@ const WITHHELD: &str = "thirdshift's Run on this issue ended, but how it ended i
 /// `in-progress` and not `ready-for-agent`, only has `agent-failed` taken
 /// off, if it has that, a failure to do so a warning; with neither, no
 /// request is made. A failure names the Claim as what could not be made.
-pub fn make<'a>(issue: &'a IssueUrl, launch: &'a Git, branch: &str) -> Result<Claim<'a>> {
+pub fn make<'a>(author: IssueAuthor<'a>, launch: &'a Git, branch: &str) -> Result<Claim<'a>> {
+    let issue = author.issue();
     let claimed = Claimed::make(
         &mut OnGitHub {
             launch,
             github: GitHub::new(),
             branch,
+            author,
         },
         issue,
     )?;
@@ -173,6 +176,7 @@ pub fn make<'a>(issue: &'a IssueUrl, launch: &'a Git, branch: &str) -> Result<Cl
         launch,
         claimed,
         branch: branch.into(),
+        author,
         private_reports: vec![private_report_material_if_configured(&issue.repo())],
     })
 }
@@ -232,6 +236,7 @@ impl Claim<'_> {
             launch: &launch,
             github: GitHub::new().completion(),
             branch: &self.branch,
+            author: self.author,
         };
         if self.claimed.end(outside, ending)
             && let Some(comment) = comment
@@ -265,6 +270,7 @@ impl Claim<'_> {
             launch: &launch,
             github: GitHub::new().completion(),
             branch: &self.branch,
+            author: self.author,
         });
     }
 }
@@ -285,7 +291,7 @@ trait Outside {
     /// The first part of the issue's text an account that is not a Trusted
     /// account edited since its last `ready-for-agent` labelling by a Trusted
     /// account, if one did.
-    fn untrusted_edit(&mut self, issue: &IssueUrl) -> Result<Option<IssueText>>;
+    fn untrusted_edit(&mut self) -> Result<Option<IssueText>>;
     /// Make `edit`.
     fn apply(&mut self, edit: &Edit) -> Result<()>;
     /// Post `body` as a comment on `issue`.
@@ -315,6 +321,7 @@ struct OnGitHub<'a> {
     launch: &'a Git,
     github: GitHub,
     branch: &'a str,
+    author: IssueAuthor<'a>,
 }
 
 impl Outside for OnGitHub<'_> {
@@ -345,8 +352,8 @@ impl Outside for OnGitHub<'_> {
             .any(|pr| pr.head == self.branch && pr.state == crate::github::PrState::Open))
     }
 
-    fn untrusted_edit(&mut self, issue: &IssueUrl) -> Result<Option<IssueText>> {
-        trust::untrusted_edit_since_ready(&self.github, issue)
+    fn untrusted_edit(&mut self) -> Result<Option<IssueText>> {
+        self.author.untrusted_edit_since_ready(&self.github)
     }
 
     fn apply(&mut self, edit: &Edit) -> Result<()> {
@@ -613,7 +620,7 @@ impl<'a> Claimed<'a> {
         }
         let issue = self.issue;
         if let Err(error) = retry_if_interrupted(outside, |outside| {
-            if let Some(text) = outside.untrusted_edit(issue)? {
+            if let Some(text) = outside.untrusted_edit()? {
                 let said = format!(
                     "labelling #{} {}, in place of {IN_PROGRESS}: its Spec run is only waiting",
                     issue.number,
@@ -793,7 +800,7 @@ impl<'a> Claimed<'a> {
             if !self.removed_ready_for_agent {
                 return self.put_labels_back(outside, &why).map(|()| false);
             }
-            if let Some(text) = outside.untrusted_edit(issue)? {
+            if let Some(text) = outside.untrusted_edit()? {
                 let said = format!(
                     "releasing the Claim on #{} as {}{why}",
                     issue.number,
@@ -1092,7 +1099,7 @@ mod in_memory {
             self.started(issue)
         }
 
-        fn untrusted_edit(&mut self, _: &IssueUrl) -> Result<Option<IssueText>> {
+        fn untrusted_edit(&mut self) -> Result<Option<IssueText>> {
             self.calls.push(Call::Trust);
             self.fail_if(Fails::Trust)?;
             Ok(self.untrusted)

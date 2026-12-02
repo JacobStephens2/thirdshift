@@ -194,6 +194,7 @@ pub fn run(
     run_through(
         &mut LaunchAndGitHub {
             skip_authors: &Default::default(),
+            authors: &config.implementation_authors(&repo, &[]),
             launch: directory.git(),
             base: &base,
             repo: &repo,

@@ -32,7 +32,7 @@ fn interpret(
         Some(&message),
         &Captured {
             categories: &CATEGORIES,
-            input,
+            subject: input.subject(),
             allow_ready_for_agent,
         },
     )
@@ -302,7 +302,7 @@ fn incomplete_recommendations_and_unreadable_lines_are_diagnosed() {
     }
     let context = Captured {
         categories: &CATEGORIES,
-        input: &input,
+        subject: input.subject(),
         allow_ready_for_agent: true,
     };
     let missing = Recommendation::interpret(Some("No recommendation."), &context)

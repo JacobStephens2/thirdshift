@@ -111,8 +111,8 @@ The **Claim** is the mark that the factory has taken an issue, so the issue list
 - **Released**, except for a failed Security fix, when it fails with nothing on `origin` to take over: no Issue branch for the issue there and no pull request from one, open, merged or closed, or for a Spec run, no Spec branch and no Spec PR. That is a session that fails before it changes anything, as on a usage limit or an expired login, a Ctrl-C before any work, or a worktree that can't be created, on an issue that was never started before. A retry that fails that way on an issue an earlier Ticket run left an Issue branch or a pull request for is labelled `agent-failed` instead, as below. The issue's labels go back as they were before the Claim: `in-progress` comes off, and `ready-for-agent` goes back if the issue had it, and only then. So an outage costs a retry and doesn't strand the issue. stderr says `releasing the Claim on #<n>: labelling it ready-for-agent, in place of in-progress`, or `releasing the Claim on #<n>: removing in-progress`. A Failed ticket run whose push failed is released too, since nothing of it reached `origin`: its work is only in the worktree it kept, which stops the next Ticket run on that machine at the pre-flight checks until you push or delete the local Issue branch.
 - **Swapped for `agent-failed`** when a [Failed ticket run](#failed-ticket-runs) or Failed spec run pushed its Issue branch or left a pull request, and whenever a Security fix fails, even with nothing on `origin`. One request takes `in-progress` off and puts `agent-failed` on, keeping the issue's other labels, after `labelling #<n> agent-failed, in place of in-progress, so it waits for the Day shift` on stderr; an issue already labelled `agent-failed` only loses `in-progress`. The failure waits for you, and the [Failure limit](#the-failure-limit) counts it. A Run interrupted without a [Stop](#stopping-a-command) ends this way too. Making a Claim takes `agent-failed` off. It then posts its [Recovery comment](#the-recovery-comment) on the issue, except for a failed Security fix.
 - **Released even with work on `origin`** when the host ran out of disk space, except for a failed Security fix, which is swapped for `agent-failed` as above. thirdshift recognises it from the failure's cause: the OS's error for no space left, or `No space left on device` in a failed `git` command's output, whether creating the worktree, writing a Session trace or pushing. Nothing about the issue failed, so it gets no `agent-failed`, no Recovery comment, and doesn't count toward the [Failure limit](#the-failure-limit). One request takes `in-progress` off and puts `ready-for-agent` back if the Claim took it off, after `releasing the Claim on #<n>: labelling it ready-for-agent, in place of in-progress, without agent-failed: the host ran out of disk space; free disk space on it, then retry the Command` on stderr. Whatever was pushed stays on `origin` for the next run to continue, and the Recovery lines say where the rest was preserved, as for any Failed ticket run, with `Before retrying: the host ran out of disk space; …`. Any Command that fails this way follows its cause on stderr with that advice. A failed Harness session's own diagnostic, which the agent can write, and a Spec run's Tickets not done never count as running out of disk ([ADR 0030](adr/0030-a-full-disk-is-the-hosts-failure-not-the-issues.md)). The putting back is a shaping of the issue, so a [Pickup run](#pickup-runs) waits for it to settle before taking it again, and the [disk limit](#host-resources) then holds its session until disk space is free.
-- **Released even with work on `origin`** when the Run ended as a **Paused Command** because no route it may take had Plan usage left (see [When no route has Plan usage](#when-no-route-has-plan-usage)), except for a Security fix, which is swapped for `agent-failed` as above. Only structured Harness wire frames and the machine's saved Plan usage decide it, never text an agent wrote, so no agent can forge it ([ADR 0031](adr/0031-plan-usage-routes-steps-and-pauses-without-failing-the-issue.md)). Running out of a subscription says nothing about the issue, so it gets no `agent-failed` and doesn't count toward the [Failure limit](#the-failure-limit). One request takes `in-progress` off and puts `ready-for-agent` back if the Claim took it off, with `without agent-failed: no allowed route has available Plan usage` on stderr, unless an account that is not a Trusted account edited the issue since its last Trusted `ready-for-agent` labelling, which leaves `needs-triage` instead. Whatever was pushed stays on `origin`, and a Pickup run that takes the issue again once a Plan window resets continues it. A paused Triage run puts `needs-triage` back.
-- **Handed back** when a [Spec run](#spec-runs), or a [Custom process](#custom-processes) whose `land-tickets` Step failed, ends only waiting, unless it is a Security fix, which is swapped for `agent-failed` as above, with no comment: no Ticket failed or was interrupted, and every Ticket not done waits on you or on other work. One request takes `in-progress` off and puts `ready-for-agent` back, with no `agent-failed`, after `labelling #<n> ready-for-agent, in place of in-progress: its Spec run is only waiting` on stderr, so a [Pickup run](#pickup-runs) continues the Spec once one of its Tickets can start. Before putting it back, thirdshift checks the Spec's title and body: if an account that is not a Trusted account edited either since the Spec's last `ready-for-agent` labelling by a Trusted account, the Spec is labelled `needs-triage` instead, and stderr names the edited part. A Spec that had no `ready-for-agent` when its Claim was made, as one you started by hand without labelling it, gets none: only `in-progress` comes off. Either way, it then posts a comment on the Spec, opening `This comment was generated by AI.`, with a line on each Ticket not done and what it waits on, such as `- #24 (labelled needs-triage)` or `- #22 (blocked by #21)`.
+- **Released even with work on `origin`** when the Run ended as a **Paused Command** because no route it may take had Plan usage left (see [When no route has Plan usage](#when-no-route-has-plan-usage)), except for a Security fix, which is swapped for `agent-failed` as above. Only structured Harness wire frames and the machine's saved Plan usage decide it, never text an agent wrote, so no agent can forge it ([ADR 0031](adr/0031-plan-usage-routes-steps-and-pauses-without-failing-the-issue.md)). Running out of a subscription says nothing about the issue, so it gets no `agent-failed` and doesn't count toward the [Failure limit](#the-failure-limit). One request takes `in-progress` off and puts `ready-for-agent` back if the Claim took it off, with `without agent-failed: no allowed route has available Plan usage` on stderr, unless someone other than a Trusted account or the issue's authorized author edited it since its last Trusted `ready-for-agent` labelling, which leaves `needs-triage` instead. Whatever was pushed stays on `origin`, and a Pickup run that takes the issue again once a Plan window resets continues it. A paused Triage run puts `needs-triage` back.
+- **Handed back** when a [Spec run](#spec-runs), or a [Custom process](#custom-processes) whose `land-tickets` Step failed, ends only waiting, unless it is a Security fix, which is swapped for `agent-failed` as above, with no comment: no Ticket failed or was interrupted, and every Ticket not done waits on you or on other work. One request takes `in-progress` off and puts `ready-for-agent` back, with no `agent-failed`, after `labelling #<n> ready-for-agent, in place of in-progress: its Spec run is only waiting` on stderr, so a [Pickup run](#pickup-runs) continues the Spec once one of its Tickets can start. Before putting it back, thirdshift checks the Spec's title and body: if someone other than a Trusted account or the Spec's authorized author edited either since the Spec's last `ready-for-agent` labelling by a Trusted account, the Spec is labelled `needs-triage` instead, and stderr names the edited part. A Spec that had no `ready-for-agent` when its Claim was made, as one you started by hand without labelling it, gets none: only `in-progress` comes off. Either way, it then posts a comment on the Spec, opening `This comment was generated by AI.`, with a line on each Ticket not done and what it waits on, such as `- #24 (labelled needs-triage)` or `- #22 (blocked by #21)`.
 - **Removed**, with nothing put back, when the pull request is ready for review, or a policy, security or merge hold kept a Self-merge from merging and left its pull request ready: `in-progress` comes off, after `removing in-progress from issue #<n>` on stderr. The open pull request stands for the work, and the issue has no `ready-for-agent`, so no [Pickup run](#pickup-runs) takes it again. In a Ticket run that Self-merges, `in-progress` comes off once the Self-merge has left the issue closed, whether thirdshift closed it or GitHub did. An issue still open after its merge, because closing it failed, keeps `in-progress` until it is closed, so the finish it still owes stays visible.
 
 A release undoes only what the Claim changed, in one request that keeps the issue's other labels, any added during the Ticket run included. An issue that was already `in-progress` when the Ticket run started stays `in-progress`, with `ready-for-agent` back if the Claim took it off (`releasing the Claim on #<n>: labelling it ready-for-agent again`), and one whose `in-progress` someone took off during the Ticket run is left as it is. A Claim that can't be released, removed or swapped for `agent-failed` doesn't change how the Ticket run ends: stderr gets a `warning:` line naming the command to run by hand, and each of these label edits is tried once more if it failed after Ctrl-C.
@@ -303,7 +303,7 @@ it; work already pushed stays on its branch, and it exits `75`. A Spec run
 whose Ticket pauses starts no queued Ticket while running ones finish, then
 pauses, and a Run whose Base fix pauses pauses with it. Its Claim comes off without
 `agent-failed`, putting `ready-for-agent` back if the Claim took it off, unless
-an account that is not a Trusted account edited the issue since its last
+someone other than a Trusted account or the issue's authorized author edited it since its last
 Trusted `ready-for-agent` labelling, which leaves `needs-triage`; a Security
 fix still gets `agent-failed`, and a paused Triage run puts `needs-triage`
 back. When the Claim put `ready-for-agent` back, the record has
@@ -1216,6 +1216,15 @@ Zero, overflow and malformed numbers are rejected. A missing or non-GitHub
 `origin`, or starting outside a clone, stops shorthand resolution before any
 session or tracker change. All Ticket run options work with either form.
 
+An Issue URL run requires an author who is a **Trusted account** or listed
+in [`trust.authors`](#named-triage-authors) for that repository. Add
+`--trust-author <login>` for one run. Match the full login, including
+`[bot]`, without regard to case. You can repeat the option. An explicit
+Issue URL run can proceed without a Trusted `ready-for-agent` labelling.
+An edit by another untrusted account after the Trusted labelling stops the
+run. For a named author with no Trusted labelling, all title and body edits
+are checked.
+
 A Ticket run takes minutes to tens of minutes.
 
 To have the Ticket run merge its pull request instead of leaving it for your review, ask the Ticket run to **Self-merge**:
@@ -1225,6 +1234,11 @@ thirdshift merge https://github.com/acme/widgets/issues/7
 ```
 
 `thirdshift --merge <Issue URL>` does the same, and either goes before or after the URL. The agent gets the same implement prompt either way; the differences are the Self-merge at the end and the review of [Foreign commits](#foreign-commits-in-a-ticket-run-that-self-merges). To have every Ticket run on a machine Self-merge, set `merge.always` in the [User config](#user-config); `no-merge` (or `--no-merge`), before or after the URL, then makes one Ticket run end ready for review instead. Giving a flag twice, or `merge` together with `no-merge`, is an argument error.
+
+**Intake and Self-merge.** Combining the `ready-for-agent` Triage role with
+Self-merge can let intake text reach the **Base branch** without a person
+reading it. Implement sessions run with the operator's full permissions
+until [#1486](https://github.com/JacobStephens2/thirdshift/issues/1486).
 
 A Ticket run that Self-merges ends in one of four ways:
 
@@ -3001,9 +3015,6 @@ to_by_repo = {}                 # Run notification recipients keyed by "owner/re
 merge = false          # Review runs Self-merge only with this opt-in or a merge command word; default false
 commands_by_repo = {}   # extra validation commands for each "owner/repo" in every Review run; default empty
 
-[triage]
-read_token_file = {}   # App-minted read-only GitHub token file, as a path or an "owner/repo" map; default none
-
 [logs]
 dir = "~/.thirdshift/logs"   # the root of the logs, each repository's in <owner>/<repo>/; default ~/.thirdshift/logs
 waiting_line_minutes = 5   # repeat unchanged CI watch, Self-merge and Trial waiting lines; default 5 minutes
@@ -3066,6 +3077,15 @@ effort = ""   # the Model's variant, passed as #effort; default blank, for OpenC
 [harness.kimi]
 model = ""    # the Model alias in Kimi Code's config its sessions run on; default blank, for Kimi Code's default_model
 effort = ""   # leave blank: Kimi Code takes its thinking from its own config; default blank
+
+[triage]
+allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issues; default false
+read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
+read_token_file = {}   # App-minted read-only GitHub token file, as a path or an "owner/repo" map; default none
+
+[trust]
+authors = {}                     # named issue authors keyed by "owner/repo"
+author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default ["ready-for-human"]
 
 [security]
 fix = false   # Security runs may fix reproduced findings; default false
@@ -3254,6 +3274,24 @@ no Resend API key. Either:
 ```
 
 Setup validates the Credentials before asking questions on a terminal. For email, `email-test`, the Console and a Run or a Pass that asks for a notification read them only when `RESEND_API_KEY` is unset or empty. A missing file just means no key from it. The file accepts quoted `resend.key`, `claude.setup_token` and `opencode.api_key` values, an `[opencode.keys]` table of quoted keys by OpenCode provider name, and a `[providers]` table of quoted Trials-only direct-SDK keys for Custom runners (`anthropic`, `openai`, `xai`, `meta`, `google`, `fireworks-ai`, `baseten`, `kimi`). Invalid TOML, unknown sections or keys (such as `kye`), and values of other types stop the command with exit `1`, naming the file and the offending key, and nothing is sent. An OpenCode Trial's provider key goes there by hand until `setup` asks for it: one per provider under `[opencode.keys]`, such as `fireworks-ai = "…"` and `baseten = "…"`, or a single `api_key` under `[opencode]` for any provider without its own. Each OpenCode session takes the key for the provider its Model names, so two OpenCode sessions on different providers, such as two Graders in a Grader panel, each get their own; without one, an OpenCode Trial fails before its session starts. A Grok Trial signs its own Trials home in once, with `GROK_HOME=~/.thirdshift/trials/grok grok login`; without that login, a Grok Trial fails before its session starts. One that others can read is still used, with a `warning:` line on stderr saying to `chmod 600` it. Nothing is sent to check the key itself. When Resend accepts the email, it prints `accepted by Resend; check your inbox` and exits `0`; that is all it can verify, so check that the email arrives. When Resend refuses it, for example for a bad key or a sender it won't send from, it prints Resend's error text word for word, with where the key came from, and exits `1`. It gives up after 30 seconds without an answer.
+
+#### Named Triage authors
+
+Use `[trust]` to approve named issue authors for existing-issue Triage,
+Pickup, Spec runs and direct Issue URL runs in specific repositories.
+
+```toml
+[trust]
+authors = { "acme/widgets" = ["tourbot-help-intake[bot]"] }
+author_triage_roles = { "acme/widgets" = ["ready-for-human", "needs-info"] }
+```
+
+Both maps use quoted `owner/repo` keys, matched without regard to case. Logins match in full without regard to case, including the `[bot]` suffix. Blank entries, unknown roles and duplicate repository keys differing only in case fail when thirdshift loads the config. The available roles are `ready-for-human`, `needs-info`, `wontfix` and `ready-for-agent`. A repository without a role list defaults to `["ready-for-human"]`. Keeping `ready-for-agent` also requires `triage.allow_ready_for_agent = true`.
+
+The exception covers the named author's own edits and comments on their
+issue. Only a **Trusted account** can apply a Ready labelling that counts.
+When a run needs the exception, the **Activity log** and **Run notification**
+name the issue and login. The role list controls Triage publication.
 
 #### Run notifications
 
@@ -3616,6 +3654,12 @@ The **Spec review** session reviews the whole Spec branch against the Base branc
 Tickets always merge into the Spec branch, whatever the command or the User config says. `merge` (or `--merge`, or `merge.always = true` without `no-merge`) applies to the Spec PR alone: the Spec run ends with the Self-merge of the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. Without it, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
 
 A Spec run takes every Ticket it can reach. A Ticket runs once it is open, has every blocker closed, and is not an **Unready Ticket**: an open Ticket labelled `ready-for-human`, `needs-info`, `wontfix` or `needs-triage`. An open Ticket with no triage label is taken. A Ticket with sub-issues of its own is never run either, and is reported as unready. A blocker outside the Spec counts once it is closed. The graph is read again from GitHub whenever a Ticket run ends, so removing a label, adding a Ticket or closing one by hand takes effect in the same Spec run.
+
+The Spec and its Tickets use the same named-author list from the User config
+and command. A Ticket's edit cutoff is the later of its own and its Spec's
+last `ready-for-agent` labelling by a Trusted account. Each issue's named
+author can edit and comment on their own issue. The same exception applies
+when the run rechecks edits before a session, Resume, push or Self-merge.
 
 A Ticket whose Ticket run fails is not tried again in that Spec run, and stops only the Tickets it blocks; every other Ticket it can reach still runs. Nor do Unready Tickets, Tickets blocked by an open issue outside the Spec, or Tickets in a cycle of "blocked by" links run, nor any Ticket downstream of them.
 
@@ -4300,6 +4344,7 @@ thirdshift pickup merge parallel 2     # merge its pull request; two Tickets at 
 thirdshift pickup base main no-merge   # run it on main, whatever branch the clone is on, and leave its pull request for review
 thirdshift pickup highest-first        # take the highest-numbered Ready issue instead, for that one pass
 thirdshift pickup skip-author alice --skip-author bob  # leave these authors' issues alone
+thirdshift pickup trust-author 'intake[bot]'  # approve this author for one Pass
 ```
 
 Pickup has no Built-in process file. It selects and reserves the Ready issue,
@@ -4309,16 +4354,20 @@ Which end of the issue numbers the pass takes is its order: `lowest-first` by de
 
 Add `skip-author <login>` (or `--skip-author <login>`) on each cron line to pass over issues written by that account, even a **Trusted account**. Repeat it for several accounts; logins match case-insensitively. The Pass logs `#947 passed over: written by alice, whom this Pass skips` and searches for the next Ready issue. A skipped Spec author excludes the whole Spec. A Spec run dispatched by this Pass also stops before a Ticket written by a skipped account, with the same failure handling as an untrusted Ticket author. These choices belong to this Pass, with no User config setting; explicitly running `thirdshift <Issue URL>` still runs the named issue under the usual trust checks. The word never makes an untrusted author eligible.
 
+Pickup uses [`trust.authors`](#named-triage-authors) for its repository. Add
+repeatable `trust-author <login>` or `--trust-author <login>` to extend that
+list for one Pass, including a Spec run and its Tickets.
+
 A Ready issue is an open issue that:
 
 - is labelled `ready-for-agent`: an issue without the label is never taken;
-- was written by a **Trusted account**, with its latest `ready-for-agent` labelling made by one and no later title or body edit by another account; this Pass may additionally exclude its author with `skip-author <login>`;
+- was written by a **Trusted account** or a named author, with its latest `ready-for-agent` labelling made by a Trusted account and no later title or body edit by anyone except a Trusted account or that issue's authorized named author. This Pass may additionally exclude its author with `skip-author <login>`;
 - has none of the labels that make an **Unready Ticket**, `ready-for-human`, `needs-info`, `wontfix` and `needs-triage`, so a contradictory label errs on the side of not running;
 - carries no [Claim](#the-claim): it is not labelled `in-progress`;
 - is not a sub-issue. A sub-issue is a **Ticket** of a **Spec**, and is never run on its own, whatever the Spec's labels: it is reached through its Spec, when the Spec is itself a Ready issue, so its work always goes through the **Spec branch**. Labelling one Ticket never promotes its Spec, either;
 - is not labelled `base-fix` or `security-fix`: the Ticket run that opened a [Base fix](#base-fix)'s issue, or the Security run that dispatched a fix, owns it. A failed Security fix is still passed over if GitHub prevented its Claim from being made;
 - has no open blocker, by GitHub's "blocked by" links, never the text of its body. Once every blocker is closed, it can be taken;
-- either was never started (no **Issue branch** on `origin` and no pull request from one, open, merged or closed), or you handed it back by applying `ready-for-agent` at or after its last [Claim](#the-claim) ended. A Spec whose Spec run ended only waiting is handed back by thirdshift the same way, unless its title or body was edited by an account that is not a Trusted account. For started work, the full label history must show an earlier `in-progress` application and its removal, with `ready-for-agent` applied at that removal's timestamp or later. A swap made in one edit counts in either listed order; a new Claim applied at the same timestamp leaves the issue Claimed. Work never Claimed, or without that hand-back, stays with you. An eligible branch with no PR or an open PR follows the existing [Continuation](#continuation) rule; merged or closed PRs follow ADR 0002 and start a fresh numbered branch. This is deliberate hand-back, not automatic retries;
+- either was never started (no **Issue branch** on `origin` and no pull request from one, open, merged or closed), or you handed it back by applying `ready-for-agent` at or after its last [Claim](#the-claim) ended. A Spec whose Spec run ended only waiting is handed back by thirdshift the same way, unless someone other than a Trusted account or the Spec's authorized author edited its title or body after its last Trusted Ready labelling. For started work, the full label history must show an earlier `in-progress` application and its removal, with `ready-for-agent` applied at that removal's timestamp or later. A swap made in one edit counts in either listed order; a new Claim applied at the same timestamp leaves the issue Claimed. Work never Claimed, or without that hand-back, stays with you. An eligible branch with no PR or an open PR follows the existing [Continuation](#continuation) rule; merged or closed PRs follow ADR 0002 and start a fresh numbered branch. This is deliberate hand-back, not automatic retries;
 - if it is a **Spec** whose **Tickets** are all closed, its Spec run can continue its Spec branch on `origin` under [ADR-0002](adr/0002-existing-issue-branch-means-continue.md): the latest numbered branch is present, with no PR or an open PR. The dispatched Spec run goes straight to the Spec review and the Spec PR's Delivery and Repair loop, without running a Ticket again. A PR without its branch, or a retained branch whose latest PR is closed or merged, does not qualify. Without a resumable branch, waiting never makes it a Ready issue: close it, or take its `ready-for-agent` off;
 - is settled: by default, five minutes have passed since the latest of `ready-for-agent` being applied to it, a sub-issue being added to it or removed, and a "blocked by" link being added to it or removed. So a Spec is not taken while its Tickets are still being attached. These are read from the issue's timeline, since adding a sub-issue does not change the issue's update time, and `pickup.wait_minutes` in the [User config](#user-config) sets the window in whole minutes from 0 up, within the supported duration range; 0 disables waiting. An Architect run also waits for an issue that meets every other Ready issue condition while it is settling. A later pass takes the issue once it has settled;
 - if it is a **Spec** with open Tickets, has a **Startable Ticket**: an open Ticket in the Spec's repository, with no sub-issues, no open blocker and none of the labels that make an Unready Ticket. That is the rule a [Spec run](#spec-runs) picks its next Ticket by, as if nothing were running yet, so a Spec whose open Tickets all wait on you, such as one whose last open Ticket is `needs-info`, is passed over rather than Claimed for a Spec run that could start nothing and would fail. This applies to a Spec handed back with `ready-for-agent` too. A Spec with one Startable Ticket is taken, and the Spec run handles its other Tickets as usual. Once a Ticket becomes startable, because its Unready label comes off or its blocker closes, a later pass takes the Spec. Its Tickets are read only for a Spec that meets every other condition.
@@ -4488,6 +4537,8 @@ A Triage Pass checks the [Command limit](#the-command-limit), runs the [Sweep](#
 
 The same repeatable `skip-author <login>` / `--skip-author <login>` word excludes named authors case-insensitively from this Triage Pass, logging why and continuing to the next eligible issue without changing the skipped issue. Use it on both Pickup and Triage cron lines to leave that account's backlog alone. It only narrows the Trusted-account rule. The word requires a login and is refused on other commands, on targeted Triage runs and on Triage Reports, including non-empty piped input.
 
+Add repeatable `trust-author <login>` words to a Triage Pass to approve intake authors for that invocation. For example, run `thirdshift triage base main trust-author 'tourbot-help-intake[bot]'`. Authors added for the invocation default to `ready-for-human`. `skip-author` still excludes the named login.
+
 A skipped Triage Pass exits `0`, prints nothing on stdout and sends no Run notification. Its reason is recorded in the Activity log only when it changes; `activity.quiet_skips` also suppresses terminal output. A Pass that takes an issue keeps its Command log and Session trace, records the Triage run in the Activity log and sends the configured Run notification.
 
 To investigate an existing open issue in place, name its Issue URL or number, optionally followed by `base <branch>`:
@@ -4496,9 +4547,12 @@ To investigate an existing open issue in place, name its Issue URL or number, op
 thirdshift triage 123
 thirdshift triage https://github.com/acme/widgets/issues/123 base release
 thirdshift triage 123 --recommend-only
+thirdshift triage 123 --trust-author 'tourbot-help-intake[bot]'
 ```
 
 The Base branch defaults to the Launch directory's checked-out branch. The issue must belong to that repository, have a Trusted-account author and have no title or body edits by other accounts. Any current triage state is accepted. The session receives `.thirdshift-issue.md` with the title, body and only Trusted-account comments. Combining an issue with `--file` is refused.
+
+For an existing issue, [named Triage authors](#named-triage-authors) and repeatable `--trust-author <login>` flags grant trust to the named author, its own title and body edits, and its comments on that issue. Other untrusted edits still make the issue ineligible, and other untrusted comments are omitted. When a trust check relies on the exception, the Activity log records the issue and matched login once, and the Run notification names the author. Publication applies `ready-for-human` for disallowed roles, keeps the investigation and names the recommended role in the comment.
 
 The session also receives the repository's available category labels, excluding triage states and factory labels. It must recommend one of those categories even when publication will preserve an existing category. A Security finding's `security-finding` label is kept, and a recommendation supplies a repository category when the issue has none.
 
@@ -4542,13 +4596,13 @@ Standard output is one JSON object with `category`, `state`, `issues` (titles, b
 
 If publication fails partway, links to issues already filed or commented on still appear after the failure diagnostics and in the Run notification. Proposed writes that failed get no link in that list.
 
-When triaging an existing issue labelled `security-finding`, the Run notification carries only its recorded title and link. Investigation text, questionnaires and failure diagnostics stay on the private issue or in local output and logs, including when triage fails; they are not emailed through Resend.
+When triaging an existing issue labelled `security-finding`, the Run notification carries its recorded title and link and any author trust audit. Investigation text, questionnaires and failure diagnostics stay on the private issue or in local output and logs, including when triage fails.
 
 The Command record, Activity log, `status` and Run notification name it a **Triage run**. A Report or explicitly named issue always takes a Command slot, even above the Command limit; unattended Triage Passes honour that limit. Its worktree is removed when it ends.
 
 Every Triage session runs in Bubblewrap when `bwrap` and Linux user namespaces are available. The throwaway worktree and a private Command scratch directory are writable. By default the session sees those directories, its Harness files and the system paths it needs. The private home holds copies of the Harness login and settings. The session drops GitHub and GitHub Enterprise token variables and the SSH agent socket, and GitHub CLI starts with an empty config directory. The network stays available for the Harness, and Unix-domain sockets are refused. thirdshift publishes the proposed issues and comments unless `--recommend-only` was given.
 
-Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores, fleet App directory, configured token files and thirdshift Credentials file. If `bwrap` is missing or Linux user namespaces are unavailable, thirdshift names the missing capability in a one-line warning and proceeds without filesystem isolation. It still resets GitHub CLI's environment in that fallback.
+Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores, fleet App directory, configured token files and thirdshift Credentials file. If `bwrap` or Linux user namespaces are unavailable, Triage passes over an issue whose trust depends on the named-author exception. Reports and issues trusted by repository membership can proceed with a warning and without filesystem isolation. The fallback environment still drops the token variables and SSH agent socket.
 
 To read GitHub issues and code during Triage, set `read_token_file` under `[triage]` in the [User config](#user-config). Give an absolute path or use `~/` for the operator's home.
 

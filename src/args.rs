@@ -349,6 +349,7 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
     let flags = Flags {
         goal: Some(asks.goal),
+        trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
         // A Command routed by `harness.routes` continues routed, not pinned
@@ -398,6 +399,7 @@ pub fn retry_with_security_fix(base: Option<&str>, flags: &Flags) -> String {
 
 /// Serialize public asks, never computed retry text or hidden child Run facts.
 pub(crate) fn public_flag_words(flags: &Flags, words: &mut Vec<String>) {
+    trust_author_words(&flags.trust_authors, words);
     match flags.goal {
         Some(Goal::Merged) => words.push("merge".into()),
         Some(Goal::ReadyForReview) => words.push("--no-merge".into()),
@@ -451,6 +453,12 @@ pub(crate) fn public_flag_words(flags: &Flags, words: &mut Vec<String>) {
         Some(BaseFixAsk::Allow) => words.push(BASE_FIX.into()),
         Some(BaseFixAsk::Forbid) => words.push("no-base-fix".into()),
         Some(BaseFixAsk::Undecided { .. }) | None => {}
+    }
+}
+
+pub(crate) fn trust_author_words(authors: &[String], words: &mut Vec<String>) {
+    for login in authors {
+        words.extend(["--trust-author".into(), login.clone()]);
     }
 }
 
@@ -1038,7 +1046,10 @@ pub fn parse(args: &[String]) -> Result<Command> {
     let mut hidden = child_run::Reader::default();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
-        if take_flag(&mut flags, arg, &mut args)? || hidden.take(arg, &mut args)? {
+        if take_flag(&mut flags, arg, &mut args)?
+            || take_trust_author(&mut flags.trust_authors, arg, &mut args)?
+            || hidden.take(arg, &mut args)?
+        {
             continue;
         }
         if issue.is_some() {
@@ -1047,6 +1058,10 @@ pub fn parse(args: &[String]) -> Result<Command> {
         issue = Some(IssueInput::parse(arg)?);
     }
     let given = hidden.finish()?;
+    ensure!(
+        given.is_none() || flags.trust_authors.is_empty(),
+        "a child Run inherits its author's trust"
+    );
     let Some(issue) = issue else {
         bail!("missing Issue URL");
     };
@@ -1704,6 +1719,7 @@ fn parse_release(args: &[String]) -> Result<ReleaseArgs> {
 /// A Report or issue to investigate, or an unattended Triage Pass.
 pub struct TriageArgs {
     pub skip_authors: crate::skip_authors::SkipAuthors,
+    pub trust_authors: Vec<String>,
     pub issue: Option<IssueInput>,
     pub base: Option<String>,
     pub file: Option<String>,
@@ -1717,6 +1733,7 @@ pub struct TriageArgs {
 fn parse_triage(args: &[String]) -> Result<TriageArgs> {
     let mut parsed = TriageArgs {
         skip_authors: Default::default(),
+        trust_authors: Vec::new(),
         issue: None,
         base: None,
         file: None,
@@ -1736,6 +1753,7 @@ fn parse_triage(args: &[String]) -> Result<TriageArgs> {
             }
             "--file" => ask_word(&mut parsed.file, arg, rest.next(), "a Report path")?,
             "base" => ask_word(&mut parsed.base, arg, rest.next(), "a Base branch")?,
+            _ if take_trust_author(&mut parsed.trust_authors, arg, &mut rest)? => {}
             _ if take_skip_author(&mut parsed.skip_authors, arg, &mut rest)? => {}
             _ if take_email_flag(&mut parsed.email, arg, &mut rest)? => {}
             _ if take_harness_flag(&mut parsed.harness, arg, &mut rest)? => {}
@@ -1768,7 +1786,10 @@ fn parse_pass(args: &[String], command: &str) -> Result<PassArgs> {
     let mut skip_authors = crate::skip_authors::SkipAuthors::default();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
-        if command == "pickup" && take_skip_author(&mut skip_authors, arg, &mut args)? {
+        if command == "pickup"
+            && (take_skip_author(&mut skip_authors, arg, &mut args)?
+                || take_trust_author(&mut flags.trust_authors, arg, &mut args)?)
+        {
             continue;
         }
         if command == "pickup" && take_pickup_order(&mut order, arg)? {
@@ -1784,6 +1805,22 @@ fn parse_pass(args: &[String], command: &str) -> Result<PassArgs> {
         order,
         skip_authors,
     })
+}
+
+fn take_trust_author<'a>(
+    authors: &mut Vec<String>,
+    arg: &str,
+    rest: &mut impl Iterator<Item = &'a String>,
+) -> Result<bool> {
+    if !matches!(arg, "trust-author" | "--trust-author") {
+        return Ok(false);
+    }
+    let login = rest
+        .next()
+        .filter(|login| !login.trim().is_empty() && !login.starts_with('-'))
+        .with_context(|| format!("{arg} requires a login"))?;
+    authors.push(login.clone());
+    Ok(true)
 }
 
 fn take_skip_author<'a>(
@@ -2068,6 +2105,7 @@ mod tests {
                     },
                 ] {
                     let asks = Asks {
+                        trust_authors: vec![],
                         delivery_limits: crate::delivery::Limits::default(),
                         security_review_harness: None,
                         security_review_default: None,
@@ -2155,6 +2193,7 @@ mod tests {
         vec![
             Flags::default(),
             Flags {
+                trust_authors: vec![],
                 goal: Some(Goal::Merged),
                 email: Some(NotificationAsk::Send(Some("day@example.com".into()))),
                 parallel: NonZeroUsize::new(2),
@@ -2836,6 +2875,7 @@ mod tests {
             skip_authors: Default::default(),
             base: Some("develop".to_string()),
             flags: Flags {
+                trust_authors: vec![],
                 security_fix: None,
                 security_close: None,
                 security_review: None,
@@ -2895,6 +2935,7 @@ mod tests {
             skip_authors: Default::default(),
             base: None,
             flags: Flags {
+                trust_authors: vec![],
                 security_fix: None,
                 security_close: None,
                 security_review: None,

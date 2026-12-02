@@ -1519,6 +1519,10 @@ order = \"highest-first\"
 allow_ready_for_agent = true
 read_machine = [\"acme/widgets\"]
 
+[trust]
+authors = { \"acme/widgets\" = [\"intake[bot]\"] }
+author_triage_roles = { \"acme/widgets\" = [\"ready-for-human\", \"needs-info\"] }
+
 [security]
 harness = \"codex\"
 routes = []

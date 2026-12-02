@@ -304,11 +304,11 @@ fn a_paused_run_on_an_issue_edited_by_an_untrusted_account_is_left_for_triage() 
         {"created_at": "2020-01-04T00:00:00Z", "event": "labeled",
          "label": {"name": "ready-for-agent"}, "actor": {"login": "acme"}}
     ]});
-    state["edits"] = json!({"7": [
-        {"kind": "body", "by": "outsider", "at": "2020-01-05T00:00:00Z"}
-    ]});
     scenario.write_gh_state(&state);
-    scenario.agent_does(&stops_at_the_limit());
+    scenario.agent_does(&format!(
+        "gh fake edits 7 '[{{\"kind\": \"body\", \"by\": \"outsider\", \"at\": \"2999-01-01T00:00:00Z\"}}]'\n{}",
+        stops_at_the_limit()
+    ));
 
     let result = scenario.run(&[&scenario.issue_url(7)]);
 

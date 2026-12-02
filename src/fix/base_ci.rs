@@ -107,7 +107,7 @@ pub(super) fn run(
         security_review: false,
         scope: crate::prompt::TicketScope::Standard,
         child_asks: &child_asks,
-        issue: &repository,
+        issue: crate::trust::IssueAuthor::repository(&repository),
         base,
         goal: asks.goal,
         base_fix: &mut repair_base,

@@ -3,30 +3,11 @@ mod support;
 use std::fs;
 use support::Scenario;
 
-// This stand-in exercises the exact environment handed to bwrap. It is not
-// a filesystem-confinement test, and does not require working namespaces.
-fn environment_forwarding_bwrap(scenario: &Scenario) {
-    support::write_executable(
-        &scenario.path("bin/bwrap"),
-        r#"#!/bin/bash
-set -eu
-while [ "$1" != -- ]; do
-    case "$1" in
-        --setenv) export "$2=$3"; shift 3 ;;
-        *) shift ;;
-    esac
-done
-shift
-exec "$@"
-"#,
-    );
-}
-
 fn retained_home_case(harness: &str, program: &str) {
     for read_machine in [false, true] {
         let scenario = Scenario::new();
         scenario.user_config_is("");
-        environment_forwarding_bwrap(&scenario);
+        scenario.use_forwarding_triage_sandbox();
         let binary = scenario.path(&format!("bin/{harness}"));
         fs::remove_file(&binary).unwrap();
         support::write_executable(&binary, program);

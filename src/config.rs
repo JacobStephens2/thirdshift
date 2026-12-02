@@ -24,6 +24,7 @@ pub mod review;
 pub mod scoring;
 pub mod settings;
 pub(crate) mod triage;
+mod trust;
 pub use console::{ConsoleAccess, ConsoleSettings};
 
 /// The settings a User config can hold. Each is what a Run does when its
@@ -101,6 +102,8 @@ pub struct UserConfig {
     pub triage_read_machine: BTreeSet<String>,
     /// `triage.read_token_file`: paths to fleet GitHub App installation tokens.
     pub triage_read_token_files: triage::ReadTokenFiles,
+    /// The `[trust]` section, for existing-issue Triage exceptions.
+    trust: trust::Settings,
     /// The `[trial]` memory caps for each Trial and Grader scope.
     pub trial_caps: crate::scope::Caps,
     /// What every Command warns of about the file: a setting it accepts
@@ -140,6 +143,24 @@ impl EmailSettings {
 }
 
 impl UserConfig {
+    pub fn implementation_authors(&self, repo: &Repo, additional: &[String]) -> Vec<String> {
+        self.trust
+            .configured_authors(repo)
+            .iter()
+            .chain(additional)
+            .map(|login| login.to_ascii_lowercase())
+            .collect()
+    }
+
+    pub fn triage_authors(
+        &self,
+        repo: &Repo,
+        additional: &[String],
+    ) -> crate::trust::TriageAuthors {
+        self.trust
+            .for_triage(repo, additional, self.triage_allow_ready_for_agent)
+    }
+
     /// Whether `triage.read_machine` opts this repository's Triage runs into
     /// reading the whole machine. GitHub repository identity is case-insensitive.
     pub fn triage_reads_machine(&self, repo: &Repo) -> bool {
@@ -200,6 +221,7 @@ impl UserConfig {
             triage_allow_ready_for_agent: false,
             triage_read_machine: BTreeSet::new(),
             triage_read_token_files: triage::ReadTokenFiles::default(),
+            trust: trust::Settings::default(),
             trial_caps: crate::scope::Caps::default(),
             warnings: Vec::new(),
         }
@@ -293,6 +315,7 @@ impl UserConfig {
                     | "harness"
                     | "security"
                     | "triage"
+                    | "trust"
                     | "trial"
             );
             #[expect(
@@ -321,6 +344,13 @@ impl UserConfig {
                     ("triage", "read_token_file", value) => {
                         config.triage_read_token_files = triage::ReadTokenFiles::parse(value, home)
                             .with_context(|| format!("invalid triage.read_token_file in {file}"))?;
+                    }
+                    ("trust", "authors", value) => {
+                        config.trust.authors = trust::authors(value, &file)?;
+                    }
+                    ("trust", "author_triage_roles", value) => {
+                        config.trust.author_triage_roles =
+                            trust::author_triage_roles(value, &file)?;
                     }
                     ("merge", "always", _) => bail!("merge.always must be true or false in {file}"),
                     ("base", "fix", Value::Boolean(fix)) => config.base_fix = *fix,
@@ -1258,6 +1288,10 @@ allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issu
 read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
 read_token_file = {}   # App-minted read-only GitHub token file, as a path or an "owner/repo" map; default none
 
+[trust]
+authors = {}                     # named issue authors keyed by "owner/repo"; default empty
+author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default ["ready-for-human"]
+
 [security]
 fix = false   # Security runs may fix reproduced findings; default false
 close = true   # Security runs may close a finding their fix merged, when fixing is allowed; default true
@@ -1581,6 +1615,8 @@ mod tests {
                 "triage.allow_ready_for_agent",
                 "triage.read_machine",
                 "triage.read_token_file",
+                "trust.authors",
+                "trust.author_triage_roles",
                 "security.fix",
                 "security.close",
                 "security.review",

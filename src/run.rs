@@ -131,28 +131,35 @@ pub struct Ended {
 pub enum StartedBy<'a> {
     /// `thirdshift <Issue URL>`: the Base branch is the branch checked out
     /// in the Launch directory.
-    Command,
+    Command(&'a [String]),
     /// A Pass, dispatching an issue: the Base branch is that Pass's, whatever the
     /// Launch directory has checked out.
-    Dispatch { base: &'a str },
+    Dispatch {
+        base: &'a str,
+        authors: &'a [String],
+    },
     /// A Pickup Pass carries its author exclusions into a dispatched Spec run.
     Pickup {
         base: &'a str,
         skip_authors: &'a crate::skip_authors::SkipAuthors,
+        authors: &'a [String],
         /// The Claim count observed when Pickup refreshed its Ready issue.
         claim_generation: usize,
     },
     /// Another thirdshift, as this child Run, a Ticket's Run in a Spec run or
     /// a Base fix: the Base branch is the one the child Run was given.
-    Child(&'a Kind),
+    Child {
+        kind: &'a Kind,
+        named_author: Option<&'a str>,
+    },
 }
 
 impl<'a> StartedBy<'a> {
     /// The child Run this is, if another thirdshift started it.
     fn child(self) -> Option<&'a Kind> {
         match self {
-            StartedBy::Child(kind) => Some(kind),
-            StartedBy::Command | StartedBy::Dispatch { .. } | StartedBy::Pickup { .. } => None,
+            StartedBy::Child { kind, .. } => Some(kind),
+            StartedBy::Command(_) | StartedBy::Dispatch { .. } | StartedBy::Pickup { .. } => None,
         }
     }
 
@@ -166,9 +173,18 @@ impl<'a> StartedBy<'a> {
     /// The Base branch the Run was given, if what started it gave one.
     fn given_base(self) -> Option<&'a str> {
         match self {
-            StartedBy::Command => None,
-            StartedBy::Dispatch { base } | StartedBy::Pickup { base, .. } => Some(base),
-            StartedBy::Child(kind) => Some(kind.base()),
+            StartedBy::Command(_) => None,
+            StartedBy::Dispatch { base, .. } | StartedBy::Pickup { base, .. } => Some(base),
+            StartedBy::Child { kind, .. } => Some(kind.base()),
+        }
+    }
+
+    fn authors(self) -> &'a [String] {
+        match self {
+            Self::Command(authors)
+            | Self::Dispatch { authors, .. }
+            | Self::Pickup { authors, .. } => authors,
+            Self::Child { .. } => &[],
         }
     }
 }
@@ -235,17 +251,40 @@ fn run(
     process: &str,
 ) -> Result<Reached, FailedRun> {
     let directory = LaunchDirectory::open_for_run(issue)?;
-    if let StartedBy::Command = started_by {
-        // A slot only makes Passes count this Command: it is never refused one.
+    let started = Utc::now() - STARTED_MARGIN;
+    let direct = matches!(started_by, StartedBy::Command(_));
+    if direct {
+        // An explicit command counts toward Pass admission and is never refused a slot.
         command_limit::hold_slot(&issue.repo());
-        match trust::issue_trust(&GitHub::new(), issue) {
-            Ok(Some(check)) => progress::step(format!("warning: #{} {check}", issue.number)),
-            Ok(None) => {}
-            Err(error) => progress::step(format!(
-                "warning: could not check trust for #{}: {error:#}",
-                issue.number
-            )),
+    }
+    let github = GitHub::new();
+    let author = match started_by {
+        StartedBy::Command(authors) | StartedBy::Pickup { authors, .. } => {
+            let author =
+                trust::IssueAuthor::authorize(&github, issue, authors)?.ok_or_else(|| {
+                    anyhow::anyhow!("#{} {}", issue.number, trust::UntrustedIssue::Author)
+                })?;
+            match author.ready_trust(&github, direct) {
+                Ok(None) => {}
+                Ok(Some(check)) if direct && !matches!(check, trust::UntrustedIssue::Edited(_)) => {
+                    progress::step(format!("warning: #{} {check}", issue.number));
+                }
+                Ok(Some(check)) => return Err(anyhow::anyhow!("#{} {check}", issue.number).into()),
+                Err(error) if direct && author.named().is_none() => progress::step(format!(
+                    "warning: could not check trust for #{}: {error:#}",
+                    issue.number
+                )),
+                Err(error) => return Err(error.into()),
+            }
+            if let Some(login) = author.named() {
+                logs::named_issue_author(issue, login);
+            }
+            author
         }
+        StartedBy::Child { named_author, .. } => trust::IssueAuthor::from_run(issue, named_author),
+        StartedBy::Dispatch { .. } => trust::IssueAuthor::repository(issue),
+    };
+    if direct {
         asks.harness.check_with_security_review(
             &mut asks.security_review_harness,
             asks.security_review_default.as_mut(),
@@ -258,20 +297,21 @@ fn run(
             StartedBy::Pickup {
                 claim_generation: 0,
                 ..
-            } => crate::worktree::Retry::IssueUrl(issue),
+            } => crate::worktree::Retry::IssueUrl(issue, &asks.trust_authors),
             StartedBy::Pickup { .. }
-            | StartedBy::Command
+            | StartedBy::Command(_)
             | StartedBy::Dispatch { .. }
-            | StartedBy::Child(_) => crate::worktree::Retry::OriginalCommand,
+            | StartedBy::Child { .. } => crate::worktree::Retry::OriginalCommand,
         },
         skip_authors: match started_by {
             StartedBy::Pickup { skip_authors, .. } => skip_authors,
-            StartedBy::Command | StartedBy::Dispatch { .. } | StartedBy::Child(_) => {
+            StartedBy::Command(_) | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => {
                 &Default::default()
             }
         },
+        authors: started_by.authors(),
+        author,
         directory: &directory,
-        issue,
         goal: asks.goal,
         security_review: child_asks.security_review,
         child_asks: &child_asks,
@@ -283,7 +323,7 @@ fn run(
         scope: crate::prompt::TicketScope::for_child(started_by.child()),
         diagnose_bugs: !matches!(started_by.child(), Some(Kind::BaseFix { .. })),
         spec_pr: started_by.child().and_then(Kind::spec_pr).cloned(),
-        started: Utc::now() - STARTED_MARGIN,
+        started,
         process,
     };
     let outcome = start(
@@ -522,8 +562,9 @@ trait Outside {
 struct LaunchAndGitHub<'a> {
     retry: crate::worktree::Retry<'a>,
     skip_authors: &'a crate::skip_authors::SkipAuthors,
+    authors: &'a [String],
+    author: trust::IssueAuthor<'a>,
     directory: &'a LaunchDirectory,
-    issue: &'a IssueUrl,
     goal: Goal,
     /// Whether the Run runs its own Security review.
     security_review: bool,
@@ -582,7 +623,7 @@ impl LaunchAndGitHub<'_> {
             security_review: self.security_review,
             scope: self.scope,
             child_asks: self.child_asks,
-            issue: self.issue,
+            issue: self.author,
             base,
             goal: self.goal,
             base_fix: self.base_fix,
@@ -602,19 +643,23 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn tickets(&mut self) -> Result<Vec<Ticket>> {
-        GitHub::new().tickets(self.issue)
+        GitHub::new().tickets(self.author.issue())
     }
 
     fn started(&mut self, work: Work) {
         logs::started(work, &self.child_asks.harness);
         if self.child {
-            logs::issue_title(GitHub::new().issue_title(self.issue).ok());
+            logs::issue_title(GitHub::new().issue_title(self.author.issue()).ok());
         }
     }
 
     fn select(&mut self) -> Result<Selection> {
-        let selection =
-            branch::select(self.directory.git(), &GitHub::new(), self.issue, self.retry)?;
+        let selection = branch::select(
+            self.directory.git(),
+            &GitHub::new(),
+            self.author.issue(),
+            self.retry,
+        )?;
         self.issue_branch = Some(selection.branch().into());
         logs::issue_branch(Some(selection.branch()));
         Ok(selection)
@@ -634,13 +679,13 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
 
     fn make_claim(&mut self) -> Result<()> {
         self.claim = Some(claim::make(
-            self.issue,
+            self.author,
             self.directory.git(),
             self.issue_branch
                 .as_deref()
                 .expect("branch selected before Claim"),
         )?);
-        logs::issue_title(GitHub::new().issue_title(self.issue).ok());
+        logs::issue_title(GitHub::new().issue_title(self.author.issue()).ok());
         Ok(())
     }
 
@@ -651,7 +696,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn worktree(&mut self, checkout: Checkout, branch: &str, base: &str) -> Result<Worktree> {
-        let (launch, repo) = (self.directory.git(), &self.issue.repo);
+        let (launch, repo) = (self.directory.git(), &self.author.issue().repo);
         match checkout {
             Checkout::Fresh => Worktree::create_fresh(launch, repo, branch, base),
             Checkout::Continuation => Worktree::continue_existing(launch, repo, branch, base),
@@ -666,12 +711,14 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
         parallel: NonZeroUsize,
     ) -> Result<Reached, FailedRun> {
         let skip_authors = self.skip_authors;
+        let authors = self.authors;
         spec_run::run(
             tickets,
             worktree,
             self.delivery(base),
             parallel,
             skip_authors,
+            authors,
         )
     }
 
@@ -693,18 +740,14 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
                 spec_pr,
             );
         }
+        let issue = self.author.issue();
         let labels = self
             .diagnose_bugs
-            .then(|| GitHub::new().issue_labels(self.issue))
+            .then(|| GitHub::new().issue_labels(issue))
             .transpose()?;
-        let opening =
-            crate::implement::prepare(self.issue, base, &worktree, opening, labels.as_ref())?;
-        let mut pull_request = crate::pull_request::PullRequest::new(
-            self.issue,
-            worktree.branch(),
-            base,
-            GitHub::new(),
-        );
+        let opening = crate::implement::prepare(issue, base, &worktree, opening, labels.as_ref())?;
+        let mut pull_request =
+            crate::pull_request::PullRequest::new(issue, worktree.branch(), base, GitHub::new());
         if let Some(spec_pr) = self.spec_pr.clone() {
             pull_request.gate_self_merge_on(spec_pr);
         }
@@ -987,6 +1030,7 @@ mod tests {
     /// What a Run started by its command is asked, by default.
     fn asks() -> Asks {
         Asks {
+            trust_authors: vec![],
             delivery_limits: crate::delivery::Limits::default(),
             security_review_harness: None,
             security_review_default: None,
@@ -1021,7 +1065,7 @@ mod tests {
     /// [`run_on`], asked `asks`.
     fn run_asked(script: Script, asks: &Asks) -> (Vec<Call>, Result<Reached, FailedRun>) {
         let mut outside = Scripted::new(script);
-        let ended = start_by(&mut outside, asks, StartedBy::Command);
+        let ended = start_by(&mut outside, asks, StartedBy::Command(&[]));
         (outside.calls, ended)
     }
 
@@ -1077,7 +1121,14 @@ mod tests {
         };
         let mut outside = Scripted::new(Script::default());
 
-        let ended = start_by(&mut outside, &asks(), StartedBy::Child(&kind));
+        let ended = start_by(
+            &mut outside,
+            &asks(),
+            StartedBy::Child {
+                kind: &kind,
+                named_author: None,
+            },
+        );
 
         assert!(ended.is_ok());
         assert_eq!(
@@ -1110,7 +1161,14 @@ mod tests {
         };
         let mut outside = Scripted::new(Script::default());
 
-        let ended = start_by(&mut outside, &asks(), StartedBy::Child(&kind));
+        let ended = start_by(
+            &mut outside,
+            &asks(),
+            StartedBy::Child {
+                kind: &kind,
+                named_author: None,
+            },
+        );
 
         assert!(ended.is_ok());
         assert_eq!(
@@ -1159,7 +1217,10 @@ mod tests {
         let ended = start_by(
             &mut outside,
             &asks(),
-            StartedBy::Dispatch { base: "develop" },
+            StartedBy::Dispatch {
+                base: "develop",
+                authors: &[],
+            },
         );
 
         assert!(ended.is_ok());
@@ -1272,7 +1333,10 @@ mod tests {
         let ended = start_by(
             &mut outside,
             &asks(),
-            StartedBy::Dispatch { base: "develop" },
+            StartedBy::Dispatch {
+                base: "develop",
+                authors: &[],
+            },
         );
 
         assert!(ended.is_ok());
@@ -1323,7 +1387,10 @@ mod tests {
         let ended = start_by(
             &mut outside,
             &asks(),
-            StartedBy::Dispatch { base: "develop" },
+            StartedBy::Dispatch {
+                base: "develop",
+                authors: &[],
+            },
         );
 
         assert!(ended.is_ok());
@@ -1366,7 +1433,14 @@ mod tests {
         };
         let mut outside = Scripted::new(Script::default());
 
-        let ended = start_by(&mut outside, &asks, StartedBy::Dispatch { base: "develop" });
+        let ended = start_by(
+            &mut outside,
+            &asks,
+            StartedBy::Dispatch {
+                base: "develop",
+                authors: &[],
+            },
+        );
 
         assert!(ended.is_ok());
         assert_in_turn(
@@ -1394,7 +1468,14 @@ mod tests {
             ..Script::default()
         });
 
-        let ended = start_by(&mut outside, &asks, StartedBy::Dispatch { base: "develop" });
+        let ended = start_by(
+            &mut outside,
+            &asks,
+            StartedBy::Dispatch {
+                base: "develop",
+                authors: &[],
+            },
+        );
 
         assert!(ended.is_ok());
         assert_in_turn(
@@ -1453,7 +1534,7 @@ mod tests {
         let mut outside = Scripted::new(Script::default());
         outside.goal = Goal::Merged;
 
-        let ended = start_by(&mut outside, &asks(), StartedBy::Command);
+        let ended = start_by(&mut outside, &asks(), StartedBy::Command(&[]));
 
         assert!(ended.is_ok());
         assert_eq!(

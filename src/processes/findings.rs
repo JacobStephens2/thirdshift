@@ -37,6 +37,7 @@ pub(super) fn fix(run: &StepRun<'_>, process: &str) -> Result<String> {
     let mut choice = run.choice.clone();
     let mut outside = LaunchAndGitHub {
         skip_authors: &Default::default(),
+        authors: &config.implementation_authors(&repo, &[]),
         launch: &launch,
         base: &base,
         repo: &repo,
@@ -90,7 +91,10 @@ pub(super) fn fix(run: &StepRun<'_>, process: &str) -> Result<String> {
                 let ended = crate::run::run_process_to_end(
                     issue,
                     &mut asks,
-                    crate::run::StartedBy::Dispatch { base: run.base },
+                    crate::run::StartedBy::Dispatch {
+                        base: run.base,
+                        authors: outside.authors,
+                    },
                     process,
                 );
                 logs::dispatch_ended(&ended);
@@ -140,6 +144,7 @@ pub(super) fn close(run: &StepRun<'_>) -> Result<String> {
     let mut choice = run.choice.clone();
     let mut outside = LaunchAndGitHub {
         skip_authors: &Default::default(),
+        authors: &config.implementation_authors(&repo, &[]),
         launch: &launch,
         base: &base,
         repo: &repo,

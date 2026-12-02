@@ -25,19 +25,33 @@ impl GitHub {
     /// work from, each comment whose author is not a Trusted account
     /// replaced by [`UNTRUSTED_COMMENT`].
     pub fn issue_for_session(&self, issue: &IssueUrl) -> Result<String> {
-        Ok(self.session_issue(issue)?.markdown)
+        Ok(self.session_issue(issue, None)?.markdown)
     }
 
-    pub(crate) fn session_issue(&self, issue: &IssueUrl) -> Result<SessionIssue> {
+    pub(crate) fn session_issue(
+        &self,
+        issue: &IssueUrl,
+        named_author: Option<&str>,
+    ) -> Result<SessionIssue> {
         let (json, comments) =
             self.paged_nodes(issue, COMMENTS_QUERY, "comments", "issue comments")?;
-        issue_markdown(issue, &json["data"]["repository"]["issue"], &comments)
+        issue_markdown(
+            issue,
+            &json["data"]["repository"]["issue"],
+            &comments,
+            named_author,
+        )
     }
 }
 
 /// The Markdown [`GitHub::issue_for_session`] gives: `node`'s title and body,
 /// then each of `comments`, oldest first.
-fn issue_markdown(issue: &IssueUrl, node: &Value, comments: &[Value]) -> Result<SessionIssue> {
+fn issue_markdown(
+    issue: &IssueUrl,
+    node: &Value,
+    comments: &[Value],
+    named_author: Option<&str>,
+) -> Result<SessionIssue> {
     let mut trusted_bodies = vec![text(node, "body")?.to_string()];
     let mut markdown = format!(
         "# {title}\n\n{url}\n\n{body}\n",
@@ -50,7 +64,10 @@ fn issue_markdown(issue: &IssueUrl, node: &Value, comments: &[Value]) -> Result<
         let association = text(comment, "authorAssociation")?;
         // A deleted account has no author; its association is not trusted.
         match comment["author"]["login"].as_str() {
-            Some(login) if trusted_association(association) => {
+            Some(login)
+                if trusted_association(association)
+                    || named_author.is_some_and(|author| author.eq_ignore_ascii_case(login)) =>
+            {
                 trusted_bodies.push(text(comment, "body")?.to_string());
                 markdown.push_str(&format!(
                     "Comment by @{login}, {at}:\n\n{body}\n",
@@ -122,7 +139,7 @@ mod tests {
             comment(None, "OWNER", "From a deleted account."),
         ];
 
-        let input = issue_markdown(&seven(), &node, &comments).unwrap();
+        let input = issue_markdown(&seven(), &node, &comments, None).unwrap();
         assert_eq!(
             input.trusted_bodies,
             ["Make widgets.\n", "Use blue.", "And green.", "Not red.",]
@@ -150,7 +167,7 @@ mod tests {
     fn an_issue_with_no_comments_is_its_title_and_body() {
         let node = json!({"title": "Add widgets", "body": ""});
 
-        let text = issue_markdown(&seven(), &node, &[]).unwrap().markdown;
+        let text = issue_markdown(&seven(), &node, &[], None).unwrap().markdown;
 
         assert_eq!(
             text,
@@ -163,6 +180,6 @@ mod tests {
         let node = json!({"title": "Add widgets", "body": ""});
         let comments = [json!({"author": {"login": "owner"}, "body": "Hi."})];
 
-        assert!(issue_markdown(&seven(), &node, &comments).is_err());
+        assert!(issue_markdown(&seven(), &node, &comments, None).is_err());
     }
 }

@@ -21,18 +21,20 @@ use crate::harness::Harness;
 
 /// A missing capability permits the documented fallback. Once the capability
 /// probe succeeds, errors constructing or starting the real sandbox fail closed.
-pub(crate) fn available() -> Result<Option<PathBuf>> {
+pub(crate) enum Availability {
+    Available(PathBuf),
+    Unavailable(String),
+}
+
+pub(crate) fn availability() -> Result<Availability> {
     let Some(bwrap) = find_bwrap() else {
-        crate::progress::step(
-            "warning: Triage sandbox unavailable: bwrap is not on PATH; running without filesystem isolation",
-        );
-        return Ok(None);
+        return Ok(Availability::Unavailable("bwrap is not on PATH".into()));
     };
     let mut command = Command::new(&bwrap);
     command.args(["--unshare-user", "--ro-bind", "/", "/"]);
     let probe = probe(command)?;
     if probe.status.success() {
-        return Ok(Some(bwrap));
+        return Ok(Availability::Available(bwrap));
     }
     let diagnostic = String::from_utf8_lossy(&probe.stderr)
         .split_whitespace()
@@ -53,11 +55,10 @@ pub(crate) fn available() -> Result<Option<PathBuf>> {
         "Triage sandbox failed to start ({}): {diagnostic}",
         probe.status,
     );
-    crate::progress::step(format_args!(
-        "warning: Triage sandbox unavailable: Bubblewrap could not start with Linux user namespaces ({} {diagnostic}); running without filesystem isolation",
+    Ok(Availability::Unavailable(format!(
+        "Bubblewrap could not start with Linux user namespaces ({} {diagnostic})",
         probe.status
-    ));
-    Ok(None)
+    )))
 }
 
 /// Copy the ordinary login and keep the network, but enforce the filesystem scope on
