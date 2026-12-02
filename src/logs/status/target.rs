@@ -115,9 +115,11 @@ pub(super) fn recorded_issue_url_matches(issue: &Issue, repository: &str) -> boo
     IssueUrl::parse(&issue.url).is_ok_and(|parsed| {
         parsed.number == issue.number
             && same_repo_issue(&parsed, repository)
-            // Normalized dot segments or escaped path characters can change the destination.
-            && reqwest::Url::parse(&issue.url)
-                .is_ok_and(|url| url.as_str() == issue.url && !url.path().contains('%'))
+            && reqwest::Url::parse(&issue.url).is_ok_and(|url| {
+                // Match the browser's issue path without query, fragment or path normalization.
+                issue.url.strip_prefix("https://github.com") == Some(url.path())
+                    && !url.path().contains('%')
+            })
     })
 }
 
@@ -454,6 +456,28 @@ mod tests {
             });
         }
         assert!(GitHubTarget::from_details(&nested).is_none());
+    }
+
+    #[test]
+    fn recorded_issue_url_requires_the_issue_to_be_in_the_path() {
+        let issue = Issue {
+            number: 42,
+            url: "https://github.com/acme/.github/issues/42".into(),
+            title: None,
+        };
+        assert!(recorded_issue_url_matches(&issue, "acme/.github"));
+
+        for repository in ["acme/.github?tab=readme", "acme/.github#readme"] {
+            let issue = Issue {
+                number: 42,
+                url: format!("https://github.com/{repository}/issues/42"),
+                title: None,
+            };
+            assert!(
+                !recorded_issue_url_matches(&issue, repository),
+                "{repository}"
+            );
+        }
     }
 
     #[test]
