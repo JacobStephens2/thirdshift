@@ -2256,10 +2256,6 @@ fn architect_done_headers_link_the_review_issue_locally_and_across_the_fleet() {
     let caller = tempfile::tempdir().unwrap();
     configure(owner.path());
     configure(caller.path());
-    let folder = owner
-        .path()
-        .join(".thirdshift/logs/acme/widgets/commands/architect");
-    fs::create_dir_all(&folder).unwrap();
     let now = chrono::Local::now().to_rfc3339();
     let command = |kind: &str, name: &str, outcome: &str| {
         json!({
@@ -2283,6 +2279,13 @@ fn architect_done_headers_link_the_review_issue_locally_and_across_the_fleet() {
     spec["issue"] = json!({"number": 43, "url": "https://github.com/acme/widgets/issues/43", "title": "Consolidate search"});
     legacy_spec["dispatched"] = json!([spec]);
 
+    let mut legacy_dotted_repo = command("Architect run", "architect-legacy-dotted-repo", "merged");
+    legacy_dotted_repo["repository"] = json!("acme/.github");
+    let mut ticket = command("Run", "acme/.github#42", "merged");
+    ticket["repository"] = json!("acme/.github");
+    ticket["issue"] = json!({"number": 42, "url": "https://github.com/acme/.github/issues/42", "title": "Update templates"});
+    legacy_dotted_repo["dispatched"] = json!([ticket]);
+
     let mut invalid = command("Architect run", "architect-invalid", "merged");
     let mut other_repo = command("Run", "acme/widgets#44", "merged");
     other_repo["issue"] = json!({"number": 44, "url": "https://github.com/acme/gadgets/issues/44"});
@@ -2298,6 +2301,10 @@ fn architect_done_headers_link_the_review_issue_locally_and_across_the_fleet() {
             legacy_spec,
             Some("https://github.com/acme/widgets/issues/43"),
         ),
+        (
+            legacy_dotted_repo,
+            Some("https://github.com/acme/.github/issues/42"),
+        ),
         (invalid, None),
         (
             command("Architect run", "architect-unlinked", "plan published"),
@@ -2306,6 +2313,11 @@ fn architect_done_headers_link_the_review_issue_locally_and_across_the_fleet() {
     ];
     for (record, _) in &fixtures {
         let name = record["name"].as_str().unwrap();
+        let repository = record["repository"].as_str().unwrap();
+        let folder = owner
+            .path()
+            .join(format!(".thirdshift/logs/{repository}/commands/architect"));
+        fs::create_dir_all(&folder).unwrap();
         fs::write(
             folder.join(format!("{name}.command.json")),
             record.to_string(),

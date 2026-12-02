@@ -520,12 +520,14 @@ impl CommandRecord {
         if let Some(release_url) = account.release_url {
             self.release_url = Some(release_url.into());
         }
-        self.architecture_review_issue = account.review.as_ref().and_then(|review| {
-            Some(Issue {
-                title: review.title.map(str::to_owned),
-                ..Issue::from(review.issue?)
-            })
-        });
+        self.architecture_review_issue = account
+            .review
+            .as_ref()
+            .and_then(|review| review.recommendation)
+            .map(|reviewed| Issue {
+                title: reviewed.title().map(str::to_owned),
+                ..Issue::from(reviewed.issue())
+            });
         self.security_findings_waiting = account.security_findings_waiting;
         self.security_findings = account.security_findings.unwrap_or_default().to_vec();
         if matches!(

@@ -526,11 +526,11 @@ fn body(
     }
     if let Some(review) = &account.review {
         text += &format!("Review:       {}\n", review.line);
-        if let Some(title) = review.title {
-            text += &format!("Description:  {title}\n");
-        }
-        if let Some(strength) = review.strength {
-            text += &format!("Strength:     {strength}\n");
+        if let Some(recommendation) = review.recommendation {
+            if let Some(title) = recommendation.title() {
+                text += &format!("Description:  {title}\n");
+            }
+            text += &format!("Strength:     {}\n", recommendation.strength());
         }
         if review.dispatched.is_some() {
             text += &format!("Dispatched:   {}\n", account.outcome);
@@ -904,10 +904,10 @@ mod tests {
 
     #[test]
     fn an_architect_runs_notification_with_its_plan_dispatched_tells_how_both_ended() {
+        let plan = crate::architect::Reviewed::PlanReady(IssueUrl::parse(PLAN).unwrap(), None);
         let account = Account {
             review: Some(Review {
-                title: None,
-                strength: Some("Strong"),
+                recommendation: Some(&plan),
                 line: format!("plan published: {PLAN}"),
                 dispatched: Some(PLAN),
             }),
@@ -936,6 +936,8 @@ mod tests {
 
     #[test]
     fn an_architect_runs_notification_with_nothing_dispatched_tells_how_its_review_ended() {
+        let idea =
+            crate::architect::Reviewed::IdeaFiled(IssueUrl::parse(PLAN).unwrap(), None, None);
         let account = Account {
             outcome: "idea filed",
             ended: Ok(format!(
@@ -944,8 +946,7 @@ mod tests {
             pr_url: None,
             log: None,
             review: Some(Review {
-                title: None,
-                strength: Some("not reported"),
+                recommendation: Some(&idea),
                 line: format!("idea filed: {PLAN}"),
                 dispatched: None,
             }),
@@ -977,8 +978,7 @@ mod tests {
             outcome: "review failed",
             log: Some(Path::new(LOG)),
             review: Some(Review {
-                title: None,
-                strength: None,
+                recommendation: None,
                 line: "failed".to_string(),
                 dispatched: None,
             }),

@@ -331,12 +331,8 @@ pub enum SecurityClose<'a> {
 /// How an Architect run's Architecture review ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Review<'a> {
-    /// The validated issue the review ended on, if it reached one.
-    pub issue: Option<&'a crate::issue::IssueUrl>,
-    /// The title of the issue the review ended on, if known.
-    pub title: Option<&'a str>,
-    /// The recommendation's strength; absent when the review failed.
-    pub strength: Option<&'static str>,
+    /// The validated recommendation when the Architect run's review completed.
+    pub recommendation: Option<&'a Reviewed>,
     /// How it ended, with the issue it ended on, as in `plan published:
     /// <url>`; else `failed` or `interrupted`.
     pub line: String,
@@ -459,9 +455,7 @@ impl<'a> Account<'a> {
                 triage: None,
                 review: match &reached.resolution {
                     crate::run::Resolution::ArchitectureReview { reason, .. } => Some(Review {
-                        issue: None,
-                        title: None,
-                        strength: None,
+                        recommendation: None,
                         line: reason.clone(),
                         dispatched: None,
                     }),
@@ -558,9 +552,7 @@ impl<'a> Account<'a> {
         let dispatched = dispatched.and(reviewed).map(Reviewed::url);
         Account {
             review: Some(Review {
-                issue: reviewed.map(Reviewed::issue),
-                title: reviewed.and_then(Reviewed::title),
-                strength: reviewed.map(Reviewed::strength),
+                recommendation: reviewed,
                 line,
                 dispatched,
             }),
@@ -1071,7 +1063,7 @@ mod tests {
 
     #[test]
     fn an_architect_run_that_dispatched_its_plan_reads_as_that_run_after_its_review() {
-        let issue = IssueUrl::parse(PLAN).unwrap();
+        let expected_plan = plan();
         let ending = Ending::Architect {
             review: Ok(plan()),
             dispatched: Some(reached(Goal::ReadyForReview)),
@@ -1080,9 +1072,7 @@ mod tests {
             read_account(&ending),
             Account {
                 review: Some(Review {
-                    issue: Some(&issue),
-                    title: None,
-                    strength: Some("Strong"),
+                    recommendation: Some(&expected_plan),
                     line: format!("plan published: {PLAN}"),
                     dispatched: Some(PLAN),
                 }),
@@ -1097,9 +1087,7 @@ mod tests {
             read_account(&ending),
             Account {
                 review: Some(Review {
-                    issue: Some(&issue),
-                    title: None,
-                    strength: Some("Strong"),
+                    recommendation: Some(&expected_plan),
                     line: format!("plan published: {PLAN}"),
                     dispatched: Some(PLAN),
                 }),
@@ -1135,6 +1123,13 @@ mod tests {
                 review: Ok(reviewed),
                 dispatched: None,
             };
+            let Ending::Architect {
+                review: Ok(recommendation),
+                ..
+            } = &ending
+            else {
+                unreachable!()
+            };
             assert_eq!(
                 read_account(&ending),
                 Account {
@@ -1150,13 +1145,7 @@ mod tests {
                     ticket_lines: &[],
                     triage: None,
                     review: Some(Review {
-                        issue: Some(&issue),
-                        title: None,
-                        strength: Some(if outcome == "plan published" {
-                            "Strong"
-                        } else {
-                            "not reported"
-                        }),
+                        recommendation: Some(recommendation),
                         line: format!("{outcome}: {PLAN}"),
                         dispatched: None,
                     }),
@@ -1185,9 +1174,7 @@ mod tests {
             Account {
                 outcome: "review failed",
                 review: Some(Review {
-                    issue: None,
-                    title: None,
-                    strength: None,
+                    recommendation: None,
                     line: "failed".to_string(),
                     dispatched: None,
                 }),
@@ -1204,9 +1191,7 @@ mod tests {
                 outcome: "interrupted",
                 interrupted: true,
                 review: Some(Review {
-                    issue: None,
-                    title: None,
-                    strength: None,
+                    recommendation: None,
                     line: "interrupted".to_string(),
                     dispatched: None,
                 }),
@@ -1345,12 +1330,10 @@ mod tests {
 
     #[test]
     fn an_architect_run_sums_up_the_plan_it_dispatched_before_how_that_run_ended() {
-        let issue = IssueUrl::parse(PLAN).unwrap();
+        let plan = plan();
         let review = |dispatched| {
             Some(Review {
-                issue: Some(&issue),
-                title: None,
-                strength: Some("Strong"),
+                recommendation: Some(&plan),
                 line: format!("plan published: {PLAN}"),
                 dispatched,
             })

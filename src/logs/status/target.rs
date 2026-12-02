@@ -102,18 +102,26 @@ pub(super) fn is_safe_github_url(raw: &str) -> bool {
     })
 }
 
-fn valid_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
-    issue.number > 0
-        && crate::github::valid_repo_slug(repository)
-        && crate::github::valid_repo_slug(&issue.repo_slug())
-        && issue.repo_slug().eq_ignore_ascii_case(repository)
+fn same_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
+    issue.number > 0 && issue.repo_slug().eq_ignore_ascii_case(repository)
 }
 
-pub(super) fn validated_issue_url(
-    url: &str,
-    repository: &str,
-    expected_number: u64,
-) -> Option<IssueUrl> {
+fn valid_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
+    same_repo_issue(issue, repository) && crate::github::valid_repo_slug(repository)
+}
+
+/// Match an Inbox issue link to its record, including names such as `.github`.
+pub(super) fn recorded_issue_url_matches(issue: &Issue, repository: &str) -> bool {
+    IssueUrl::parse(&issue.url).is_ok_and(|parsed| {
+        parsed.number == issue.number
+            && same_repo_issue(&parsed, repository)
+            // Normalized dot segments or escaped path characters can change the destination.
+            && reqwest::Url::parse(&issue.url)
+                .is_ok_and(|url| url.as_str() == issue.url && !url.path().contains('%'))
+    })
+}
+
+fn validated_issue_url(url: &str, repository: &str, expected_number: u64) -> Option<IssueUrl> {
     is_safe_github_url(url)
         .then(|| IssueUrl::parse(url).ok())
         .flatten()

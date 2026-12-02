@@ -128,14 +128,7 @@ impl<'a> PreparedRow<'a> {
             .architecture_review_issue
             .into_iter()
             .chain(dispatched_issues)
-            .find(|issue| {
-                super::super::target::validated_issue_url(
-                    &issue.url,
-                    facts.repository,
-                    issue.number,
-                )
-                .is_some()
-            })
+            .find(|issue| super::super::target::recorded_issue_url_matches(issue, facts.repository))
     }
 }
 
