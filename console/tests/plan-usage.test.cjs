@@ -33,7 +33,9 @@ async function machine(name, config, harnesses) {
   }
   await writeFile(join(home, '.thirdshift/config.toml'), `[console]\nport = 0\n${config}`);
   await writeFile(join(home, '.thirdshift/plan-usage.json'), JSON.stringify({ harnesses }));
-  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}` };
+  // These machines report saved observations. Keep host Harnesses out of
+  // PATH so a refresh cannot read a real account or replace the fixture data.
+  const env = { ...process.env, HOME: home, PATH: bin };
   const server = spawn(binary, ['console', '--no-sign-in'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   const exited = once(server, 'exit');
   const lines = createInterface({ input: server.stdout });
