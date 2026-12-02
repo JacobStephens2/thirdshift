@@ -204,10 +204,10 @@ impl<'a> IssueAuthor<'a> {
                 return Ok(Some(failure));
             }
         }
-        if since.is_some() || (direct && self.named().is_some()) {
-            if let Some(edit) = check.untrusted_edit(issue, since)? {
-                return Ok(Some(UntrustedIssue::Edited(edit)));
-            }
+        if (since.is_some() || (direct && self.named().is_some()))
+            && let Some(edit) = check.untrusted_edit(issue, since)?
+        {
+            return Ok(Some(UntrustedIssue::Edited(edit)));
         }
         if since.is_none() || failure == UntrustedIssue::ReadyLabel {
             return Ok(Some(failure));
