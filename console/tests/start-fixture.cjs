@@ -40,10 +40,12 @@ async function startFixture(extraEnv = {}, repository = 'acme/widgets') {
     // No network or real Harness is used. Ticket discovery records a Command,
     // then PR selection fails. The Pass finds no Ready issue and skips.
     await writeFile(join(home, 'bin/gh'), `#!/usr/bin/env python3
-import json, sys
+import json, re, sys
 args = sys.argv[1:]
 if args[:2] == ['issue', 'view']:
     print(json.dumps({'state':'OPEN', 'title':'Fixture issue', 'labels':[], 'createdAt':'2026-01-01T00:00:00Z'}))
+elif len(args) == 2 and args[0] == 'api' and re.fullmatch(r'repos/[^/]+/[^/]+/issues/[0-9]+', args[1]):
+    print(json.dumps({'author_association':'OWNER', 'user':{'login':args[1].split('/')[1]}}))
 elif '--paginate' in args:
     pass # --jq .[] returns no items
 elif args[:2] == ['api', 'graphql']:

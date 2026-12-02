@@ -8,7 +8,7 @@ So `in-progress` now means a live Run, on issues as it already did on pull reque
 
 - **Ready for review**, or a **Self-merge** held with its pull request ready: no label. The open pull request stands for the work, and Pickup still won't take the issue, because a started issue is a **Ready issue** only after a handback.
 - **Failed with work on `origin`**, or a failed Security fix: `agent-failed` in place of `in-progress`, whatever kind of Command failed. The Day shift takes over a failure in one of three ways: by putting `ready-for-agent` back, by taking `agent-failed` off, or by closing the issue.
-- **A Spec run that is only waiting** on gated, blocked or out-of-repository Tickets: `ready-for-agent` back on its Spec and no `agent-failed`, unless an account that is not a **Trusted account** has edited the Spec since its last Trusted labelling, in which case `needs-triage`.
+- **A Spec run that is only waiting** on gated, blocked or out-of-repository Tickets: `ready-for-agent` back on its Spec and no `agent-failed`, unless someone other than a **Trusted account** or the Spec's authorized author has edited it since its last Trusted labelling, in which case `needs-triage`.
 
 Decided in `docs/grill-with-docs/1165-claim-labels.md`: Q1.2, Q1.3, Q1.5, Q2.1, Q2.2 and Q2.4.
 

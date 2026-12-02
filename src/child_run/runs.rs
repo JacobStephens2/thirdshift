@@ -27,9 +27,10 @@ impl Runs {
         base_fix: BaseFixAsk,
         asks: &ChildAsks,
         process: &str,
+        named_author: Option<&str>,
     ) -> Result<()> {
         self.start_using(issue.number, || {
-            super::start_process(issue, kind, base_fix, asks, process)
+            super::start_process(issue, kind, base_fix, asks, process, named_author)
         })
     }
 

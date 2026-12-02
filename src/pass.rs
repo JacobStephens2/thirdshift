@@ -199,6 +199,7 @@ pub trait Outside {
 /// and the User config `config`, which ask the run it dispatches.
 pub struct LaunchAndGitHub<'a> {
     pub skip_authors: &'a crate::skip_authors::SkipAuthors,
+    pub authors: &'a [String],
     pub launch: &'a Git,
     pub base: &'a BaseBranch,
     pub repo: &'a Repo,
@@ -242,9 +243,14 @@ impl Outside for LaunchAndGitHub<'_> {
 
     fn ready_issue(&mut self, order: PickupOrder, past: Option<u64>) -> Result<Option<ReadyIssue>> {
         let mut past = past;
-        while let Some(ready) =
-            ready::first(self.launch, self.repo, self.config.pickup_wait, order, past)?
-        {
+        while let Some(ready) = ready::first(
+            self.launch,
+            self.repo,
+            self.config.pickup_wait,
+            order,
+            past,
+            self.authors,
+        )? {
             if let Some(reason) = self
                 .skip_authors
                 .reason(&GitHub::new(), &ready.listed.issue)?
@@ -262,7 +268,12 @@ impl Outside for LaunchAndGitHub<'_> {
     }
 
     fn before_architect(&mut self) -> Result<Option<PriorityIssue>> {
-        ready::before_architect(self.launch, self.repo, self.config.pickup_wait)
+        ready::before_architect(
+            self.launch,
+            self.repo,
+            self.config.pickup_wait,
+            self.authors,
+        )
     }
 
     fn step(&mut self, line: String) {
@@ -435,10 +446,14 @@ impl Outside for LaunchAndGitHub<'_> {
             StartedBy::Pickup {
                 base,
                 skip_authors: self.skip_authors,
+                authors: self.authors,
                 claim_generation,
             }
         } else {
-            StartedBy::Dispatch { base }
+            StartedBy::Dispatch {
+                base,
+                authors: self.authors,
+            }
         };
         let ended = run::run_to_end(issue, &mut asks, started_by);
         logs::dispatch_ended(&ended);

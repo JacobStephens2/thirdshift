@@ -48,6 +48,7 @@ pub fn run(
     };
     let failed = crate::pickup::failures(&mut LaunchAndGitHub {
         skip_authors: &Default::default(),
+        authors: &[],
         launch: directory.git(),
         base: &base,
         repo: &repo,

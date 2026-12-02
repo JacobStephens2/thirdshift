@@ -36,7 +36,10 @@ pub fn run(name: &str, issue: Option<IssueInput>) -> Result<String> {
         skills::link_into(worktree.path(), adapter)?;
         adapter.link_instruction_fallback(worktree.path())?;
         if let Some(issue) = &issue {
-            delivery::hand_over_issue(issue, worktree.path())?;
+            delivery::hand_over_issue(
+                crate::trust::IssueAuthor::repository(issue),
+                worktree.path(),
+            )?;
         }
         let prompt = prompt::skill(&skill.name, &skill.path, issue.as_ref());
         crate::resources::wait()?;

@@ -179,7 +179,7 @@ use run::StartedBy;
 
 #[cfg(target_os = "linux")]
 const HELP: &str = "\
-usage: thirdshift <Issue URL>                         Run the factory on the issue
+usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the issue
        thirdshift <number>                            Resolve the issue from origin and run
        thirdshift merge <number> or thirdshift merge <Issue URL>  Run, then merge the pull request
        thirdshift --email <Issue URL>                 Run, then email the outcome
@@ -187,7 +187,7 @@ usage: thirdshift <Issue URL>                         Run the factory on the iss
        thirdshift architect [<focus>] --plan-only     Publish a plan and stop
        thirdshift architect base <branch> [<focus>]   Use <branch> as the Base branch
        thirdshift pickup [lowest-first|highest-first] Take the Ready issue at that end of the issue numbers (default lowest-first)
-       thirdshift pickup base <branch> [skip-author <login>]  Use <branch>; repeat skip-author to exclude authors (also on Triage Passes)
+       thirdshift pickup base <branch> [skip-author <login>] [trust-author <login>]  Use <branch>; repeat to exclude or trust authors for the Pass
        thirdshift secure                              Audit and record findings privately
        thirdshift secure base <branch>                Use <branch> as the Base branch
        thirdshift review <PR URL> | --author <login> [merge | no-merge]  Review and fix one PR; --recommend-only posts findings
@@ -554,9 +554,13 @@ fn main() -> ExitCode {
         Err(failure) => return failure,
     };
     let mut asks = asks_of(&config);
+    let authors = config.implementation_authors(&issue.repo(), &flags.trust_authors);
     let started_by = given
         .as_ref()
-        .map_or(StartedBy::Command, |given| StartedBy::Child(&given.kind));
+        .map_or(StartedBy::Command(&authors), |given| StartedBy::Child {
+            kind: &given.kind,
+            named_author: given.named_author.as_deref(),
+        });
     let process = given
         .as_ref()
         .and_then(|given| given.process.as_deref())

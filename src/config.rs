@@ -140,6 +140,15 @@ impl EmailSettings {
 }
 
 impl UserConfig {
+    pub fn implementation_authors(&self, repo: &Repo, additional: &[String]) -> Vec<String> {
+        self.trust
+            .configured_authors(repo)
+            .iter()
+            .chain(additional)
+            .map(|login| login.to_ascii_lowercase())
+            .collect()
+    }
+
     pub fn triage_authors(
         &self,
         repo: &Repo,
@@ -1271,7 +1280,7 @@ allow_ready_for_agent = false   # keep recommended ready-for-agent on filed issu
 read_machine = []   # repositories ("owner/repo") whose Triage runs read the whole machine in the read-only sandbox, as --read-machine does; default none
 
 [trust]
-authors = {}                     # Triage authors keyed by "owner/repo"; default empty
+authors = {}                     # named issue authors keyed by "owner/repo"; default empty
 author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default ["ready-for-human"]
 
 [security]

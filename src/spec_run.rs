@@ -89,9 +89,10 @@ pub fn run(
     delivery: Delivery,
     parallel: NonZeroUsize,
     skip_authors: &crate::skip_authors::SkipAuthors,
+    authors: &[String],
 ) -> Result<Reached, FailedRun> {
     let sequence = crate::processes::spec::sequence()?;
-    let (spec, base) = (delivery.issue, delivery.base);
+    let (spec, base) = (delivery.issue.issue(), delivery.base);
     let branch = worktree.branch().to_string();
     let mut spec_pr = PullRequest::new(spec, &branch, base, GitHub::new());
     spec_pr.resume_spec()?;
@@ -102,6 +103,7 @@ pub fn run(
         &mut spec_pr,
         &sequence.process,
         skip_authors,
+        authors,
     );
     crate::processes::spec::run_through(
         &mut outside,
@@ -129,6 +131,7 @@ pub(crate) fn land(
     spec_pr.resume_spec()?;
     let mut outside = ChildRunsAndGitHub {
         skip_authors: &Default::default(),
+        authors: &[],
         spec,
         children: Runs::default(),
         active: std::collections::BTreeMap::new(),
@@ -271,6 +274,7 @@ pub(crate) trait Outside {
 /// worktree when it starts.
 struct ChildRunsAndGitHub<'a> {
     skip_authors: &'a crate::skip_authors::SkipAuthors,
+    authors: &'a [String],
     spec: &'a IssueUrl,
     /// Fields drop in declaration order: stop and drain child salvage before
     /// Worktree cleanup, including when the Spec run owner unwinds.
@@ -296,10 +300,12 @@ impl<'a> ChildRunsAndGitHub<'a> {
         spec_pr: &'a mut PullRequest,
         process: &'a str,
         skip_authors: &'a crate::skip_authors::SkipAuthors,
+        authors: &'a [String],
     ) -> Self {
         Self {
             skip_authors,
-            spec: delivery.issue,
+            authors,
+            spec: delivery.issue.issue(),
             children: Runs::default(),
             active: std::collections::BTreeMap::new(),
             worktree,
@@ -317,6 +323,26 @@ impl<'a> ChildRunsAndGitHub<'a> {
             .as_ref()
             .expect("the Ticket loop runs before the Delivery")
     }
+
+    fn ticket_author<'ticket>(
+        &self,
+        ticket: &'ticket IssueUrl,
+    ) -> Result<Result<trust::IssueAuthor<'ticket>, String>>
+    where
+        'a: 'ticket,
+    {
+        let github = GitHub::new();
+        let Some(author) = trust::IssueAuthor::authorize(&github, ticket, self.authors)? else {
+            return Ok(Err(trust::UntrustedIssue::Author.to_string()));
+        };
+        if let Some(reason) = author.ticket_trust(&github, self.spec)? {
+            return Ok(Err(reason.to_string()));
+        }
+        if let Some(reason) = self.skip_authors.reason(&github, ticket)? {
+            return Ok(Err(reason));
+        }
+        Ok(Ok(author))
+    }
 }
 
 impl Outside for ChildRunsAndGitHub<'_> {
@@ -324,7 +350,12 @@ impl Outside for ChildRunsAndGitHub<'_> {
         crate::logs::tickets(board.records());
     }
     fn push(&mut self) -> Result<()> {
-        self.worktree().push()
+        match &self.delivery {
+            Some(delivery) => self
+                .worktree()
+                .push_if_actionable(&mut || delivery.check_issue()),
+            None => self.worktree().push(),
+        }
     }
 
     fn start_ticket(&mut self, ticket: &IssueUrl) -> Result<()> {
@@ -335,16 +366,23 @@ impl Outside for ChildRunsAndGitHub<'_> {
             spec_branch: self.worktree().branch().to_string(),
             spec_pr: self.spec_pr.captured_spec_pr(),
         };
-        if let Some(check) = self.ticket_refusal(ticket)? {
-            bail!("Ticket #{}: {check}", ticket.number);
+        if let Some(delivery) = &self.delivery {
+            delivery.check_issue()?;
         }
+        let author = self
+            .ticket_author(ticket)?
+            .map_err(|check| anyhow::anyhow!("Ticket #{}: {check}", ticket.number))?;
         self.children.start(
             ticket,
             kind,
             self.base_fix.clone(),
             self.child_asks,
             self.process,
+            author.named(),
         )?;
+        if let Some(login) = author.named() {
+            crate::logs::named_issue_author(ticket, login);
+        }
         self.active.insert(ticket.number, ticket.clone());
         Ok(())
     }
@@ -415,11 +453,7 @@ impl Outside for ChildRunsAndGitHub<'_> {
     }
 
     fn ticket_refusal(&mut self, ticket: &IssueUrl) -> Result<Option<String>> {
-        let github = GitHub::new();
-        if let Some(reason) = trust::ticket_trust(&github, ticket, self.spec)? {
-            return Ok(Some(reason.to_string()));
-        }
-        self.skip_authors.reason(&github, ticket)
+        Ok(self.ticket_author(ticket)?.err())
     }
 }
 
