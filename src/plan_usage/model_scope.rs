@@ -23,7 +23,7 @@ pub(super) fn applies(
                     .is_some_and(|known| known.eq_ignore_ascii_case(family))
             })
         }
-        _ => true,
+        Harness::Codex | Harness::Grok | Harness::Muse | Harness::OpenCode | Harness::Kimi => true,
     }
 }
 

@@ -60,7 +60,9 @@ fn probe(harness: Harness) -> Result<Reading> {
     let windows = match harness {
         Harness::Claude => claude::windows(&answer, now),
         Harness::Agy => agy_windows(&answer),
-        _ => unreachable!("only Claude and Antigravity read with /usage"),
+        Harness::Codex | Harness::Grok | Harness::Muse | Harness::OpenCode | Harness::Kimi => {
+            unreachable!("only Claude and Antigravity read with /usage")
+        }
     }?;
     Ok(Reading::Windows(windows, now))
 }
@@ -73,7 +75,7 @@ fn has_model_activity(usage: &Value) -> bool {
                 || has_model_activity(value)
         }),
         Value::Array(values) => values.iter().any(has_model_activity),
-        _ => false,
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
     }
 }
 
