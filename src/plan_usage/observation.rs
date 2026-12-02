@@ -14,6 +14,9 @@ use crate::harness::interpretation::limits::operator_token;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Window {
     pub name: String,
+    /// The model group named by the read, when the allowance is scoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_group: Option<String>,
     /// Percentage of the window used, 0 to 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_percent: Option<f64>,
@@ -30,6 +33,7 @@ impl Window {
     pub(crate) fn named(name: &str) -> Option<Self> {
         Some(Self {
             name: operator_token(name)?.to_owned(),
+            model_group: None,
             used_percent: None,
             status: None,
             resets_at: None,
@@ -41,6 +45,13 @@ impl Window {
     /// utilization no longer says anything.
     pub fn reset_by(&self, now: DateTime<Utc>) -> bool {
         self.resets_at.is_some_and(|reset| reset <= now)
+    }
+
+    pub fn label(&self) -> String {
+        match &self.model_group {
+            Some(group) => format!("{group} · {}", self.name),
+            None => self.name.clone(),
+        }
     }
 }
 

@@ -8,7 +8,7 @@ use std::fmt;
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::observation::SUBSCRIPTION;
+use super::observation::{SUBSCRIPTION, Window};
 use super::route::{Route, Routing};
 use super::store::State;
 use crate::config::UserConfig;
@@ -100,6 +100,8 @@ pub struct Row {
         deserialize_with = "subscription_harness"
     )]
     pub harness: Harness,
+    #[serde(default)]
+    pub usage_read_available: bool,
     pub installed: bool,
     pub active: bool,
     pub routes: Vec<ConfiguredRoute>,
@@ -159,6 +161,7 @@ impl State {
     pub(super) fn availability(
         &self,
         route: &Route,
+        model: Option<&str>,
         routing: &Routing,
         installed: bool,
         now: DateTime<Utc>,
@@ -177,23 +180,58 @@ impl State {
                 .as_ref()
                 .and_then(|credits| credits.has_credits)
                 == Some(true);
-        if let Some(cooldown) = &state.cooldown {
+        let cooldown = state.cooldown.as_ref().filter(|cooldown| {
+            cooldown.window.as_deref().is_none_or(|window| {
+                super::model_scope::applies(route.harness, window, None, model)
+            })
+        });
+        if let Some(cooldown) = cooldown {
             if cooldown.until > now {
                 if !credits {
                     return Availability::Cooldown;
                 }
-            } else {
+            } else if !matches!(
+                state.source.as_deref(),
+                Some("claude /usage" | "agy /usage")
+            ) {
                 return Availability::Revalidating;
             }
         }
         let ceiling = f64::from(routing.ceiling(route));
-        let full = state.windows.iter().any(|window| {
-            !window.reset_by(now) && window.used_percent.is_some_and(|used| used >= ceiling)
-        });
+        let full = state
+            .ceiling_window(route.harness, model, ceiling, now)
+            .is_some();
         if full && !(credits && ceiling >= 100.0) {
             return Availability::AtCeiling;
         }
+        if cooldown.is_some_and(|cooldown| cooldown.until <= now) {
+            return Availability::Revalidating;
+        }
         Availability::Available
+    }
+
+    pub(super) fn ceiling_window(
+        &self,
+        harness: Harness,
+        model: Option<&str>,
+        ceiling: f64,
+        now: DateTime<Utc>,
+    ) -> Option<&Window> {
+        self.windows
+            .iter()
+            .filter_map(|window| Some((window, window.used_percent?)))
+            .filter(|(window, used)| {
+                *used >= ceiling
+                    && !window.reset_by(now)
+                    && super::model_scope::applies(
+                        harness,
+                        &window.name,
+                        window.model_group.as_deref(),
+                        model,
+                    )
+            })
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map(|(window, _)| window)
     }
 }
 
@@ -214,6 +252,7 @@ impl View {
                 None => {
                     rows.push(Row {
                         harness: route.harness,
+                        usage_read_available: super::usage_read_available(route.harness),
                         installed: installed(route.harness),
                         active: false,
                         routes: Vec::new(),
@@ -224,16 +263,21 @@ impl View {
             };
             let row = &mut rows[index];
             let set = config.harness.of(route.harness);
+            let model = route.model(&config.harness);
             row.routes.push(ConfiguredRoute {
                 setting,
                 position,
-                model: route.model.clone().or(set.model.clone()),
+                model: model.map(str::to_owned),
                 effort: route.effort.clone().or(set.effort.clone()),
                 max_utilization: config.routing.ceiling(&route),
                 allow_credits: route.allow_credits,
-                availability: row
-                    .state
-                    .availability(&route, &config.routing, row.installed, now),
+                availability: row.state.availability(
+                    &route,
+                    model,
+                    &config.routing,
+                    row.installed,
+                    now,
+                ),
                 active: false,
             });
         }
@@ -285,6 +329,7 @@ impl View {
             {
                 rows.push(Row {
                     harness,
+                    usage_read_available: super::usage_read_available(harness),
                     installed,
                     active: false,
                     routes: Vec::new(),
@@ -339,6 +384,7 @@ impl fmt::Display for ConfiguredRoute {
 pub(super) fn write_state(
     f: &mut fmt::Formatter<'_>,
     state: &State,
+    usage_read_available: bool,
     installed: bool,
     now: DateTime<Utc>,
     read_error_on: Option<&str>,
@@ -358,7 +404,7 @@ pub(super) fn write_state(
         }
     }
     for window in &state.windows {
-        write!(f, "  {}:", window.name)?;
+        write!(f, "  {}:", window.label())?;
         match window.used_percent {
             Some(used) if !window.reset_by(now) => write!(f, " {used:.0}% used")?,
             Some(_) => f.write_str(" reset since observed")?,
@@ -423,6 +469,13 @@ pub(super) fn write_state(
         }
         writeln!(f)?;
     }
+    if !usage_read_available {
+        write!(f, "  no usage read available")?;
+        if state.observed_at.is_none() && installed {
+            return Ok(());
+        }
+        writeln!(f)?;
+    }
     match (state.observed_at, &state.source) {
         (Some(at), Some(source)) => write!(f, "  observed {} by {source}", local(at)),
         (Some(at), None) => write!(f, "  observed {}", local(at)),
@@ -448,7 +501,14 @@ impl fmt::Display for View {
             for route in &row.routes {
                 writeln!(f, "  route: {route}")?;
             }
-            write_state(f, &row.state, row.installed, self.now, None)?;
+            write_state(
+                f,
+                &row.state,
+                row.usage_read_available,
+                row.installed,
+                self.now,
+                None,
+            )?;
         }
         Ok(())
     }

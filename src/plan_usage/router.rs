@@ -191,7 +191,7 @@ impl Router {
                 .collect();
             Store::machine()
                 .and_then(|store| {
-                    super::refresh_for_routing(&store, &harnesses)?;
+                    let _ = super::refresh_for_routing(&store, &harnesses);
                     store.read()
                 })
                 .unwrap_or_default()
@@ -212,7 +212,7 @@ impl Router {
     /// configured route with its own ceiling and credits; else the one
     /// Harness it runs on, or `current`, as a pinned route held only at
     /// confirmed exhaustion.
-    pub fn allowed(&self, security: bool, current: Harness) -> Vec<Route> {
+    pub fn allowed(&self, security: bool, current: &Choice) -> Vec<Route> {
         let candidates = self.candidates(security);
         let configured = |route: &Route| {
             self.routing.routes.contains(route) || self.routing.security_routes.contains(route)
@@ -224,20 +224,26 @@ impl Router {
         {
             return candidates
                 .iter()
-                .map(|candidate| candidate.route.clone())
+                .map(|candidate| Route {
+                    model: candidate.choice.model.clone(),
+                    ..candidate.route.clone()
+                })
                 .collect();
         }
         let pinned = candidates
             .first()
-            .map_or(current, |candidate| candidate.choice.harness);
-        vec![super::exhaustion::pinned(pinned)]
+            .map_or(current, |candidate| &candidate.choice);
+        vec![super::exhaustion::pinned(
+            pinned.harness,
+            pinned.model.clone(),
+        )]
     }
 
     /// Whether every route of this kind is unavailable by this machine's
     /// Plan usage, as a Step finds it before starting: the routes
     /// [`Router::allowed`] gives for `current`. Refresh a lone route's
     /// stale snapshot here, since it did not go through [`Router::pick`].
-    pub fn exhaustion(&self, security: bool, current: Harness) -> Option<super::Exhaustion> {
+    pub fn exhaustion(&self, security: bool, current: &Choice) -> Option<super::Exhaustion> {
         if cfg!(test) {
             return None;
         }
@@ -280,7 +286,13 @@ fn select(
                 .get(harness.name())
                 .cloned()
                 .unwrap_or_default()
-                .availability(&candidate.route, routing, installed, now)
+                .availability(
+                    &candidate.route,
+                    candidate.choice.model.as_deref(),
+                    routing,
+                    installed,
+                    now,
+                )
         } else if installed {
             Availability::Available
         } else {

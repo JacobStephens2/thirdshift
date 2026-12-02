@@ -989,7 +989,7 @@ impl Outside for OnMachine {
     }
 
     fn exhaustion(&mut self, purpose: Purpose) -> Option<crate::plan_usage::Exhaustion> {
-        let current = self.current(purpose).0.harness;
+        let current = self.current(purpose).0;
         self.router.exhaustion(purpose.is_security(), current)
     }
 

@@ -16,6 +16,12 @@ fn emit(event: Json) {
 }
 
 pub fn main(argv: Vec<String>) {
+    if argv == ["-p", "/usage", "--output-format", "json"] {
+        if let Ok(usage) = std::env::var("FAKE_AGY_PLAN_USAGE") {
+            println!("{usage}");
+        }
+        return;
+    }
     let catalog = argv == ["models"];
     let record_path = crate::env_path(if catalog {
         "FAKE_AGY_CHECK_RECORD"

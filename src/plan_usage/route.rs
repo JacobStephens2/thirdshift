@@ -51,10 +51,16 @@ impl Route {
         let set = settings.of(self.harness);
         Choice {
             harness: self.harness,
-            model: self.model.clone().or_else(|| set.model.clone()),
+            model: self.model(settings).map(str::to_owned),
             effort: self.effort.clone().or_else(|| set.effort.clone()),
             chosen_by,
         }
+    }
+
+    pub(super) fn model<'a>(&'a self, settings: &'a Settings) -> Option<&'a str> {
+        self.model
+            .as_deref()
+            .or(settings.of(self.harness).model.as_deref())
     }
 
     /// Whether a session on `choice` runs as this route does, given the
@@ -62,7 +68,7 @@ impl Route {
     fn runs_as(&self, choice: &Choice, settings: &Settings) -> bool {
         let set = settings.of(self.harness);
         self.harness == choice.harness
-            && self.model.as_ref().or(set.model.as_ref()) == choice.model.as_ref()
+            && self.model(settings) == choice.model.as_deref()
             && self.effort.as_ref().or(set.effort.as_ref()) == choice.effort.as_ref()
     }
 }
