@@ -65,6 +65,7 @@ use axum::routing::{get, post};
 use include_dir::{Dir, include_dir};
 
 use crate::config::UserConfig;
+use crate::github::InboxCi;
 use crate::logs::status::{self, Inbox, Row};
 
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/console/assets");
@@ -1358,29 +1359,41 @@ struct ReadyReview {
     empty_after_filter: bool,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ReadyReviewSort {
     #[default]
     MostRecent,
     Oldest,
     ProblemsFirst,
+    CiGreenFirst,
+}
+
+impl ReadyReviewSort {
+    const OPTIONS: [(Self, &'static str, &'static str); 4] = [
+        (Self::MostRecent, "", "Most recent first"),
+        (Self::Oldest, "oldest-first", "Oldest first"),
+        (
+            Self::ProblemsFirst,
+            "problems-first",
+            "CI red or Merge conflict first",
+        ),
+        (Self::CiGreenFirst, "ci-green-first", "CI green first"),
+    ];
 }
 
 impl ReadyReview {
     const FILTER_PARAM: &'static str = "ready_filter";
     const SORT_PARAM: &'static str = "ready_sort";
     const HIDE_PROBLEMS: &'static str = "hide-problems";
-    const OLDEST_FIRST: &'static str = "oldest-first";
-    const PROBLEMS_FIRST: &'static str = "problems-first";
 
     fn from_query(query: &Option<String>) -> Self {
+        let sort_value = query_value(query, Self::SORT_PARAM);
         Self {
             hide_problems: query_value(query, Self::FILTER_PARAM) == Self::HIDE_PROBLEMS,
-            sort: match query_value(query, Self::SORT_PARAM).as_str() {
-                Self::OLDEST_FIRST => ReadyReviewSort::Oldest,
-                Self::PROBLEMS_FIRST => ReadyReviewSort::ProblemsFirst,
-                _ => ReadyReviewSort::MostRecent,
-            },
+            sort: ReadyReviewSort::OPTIONS
+                .into_iter()
+                .find_map(|(sort, value, _)| (value == sort_value).then_some(sort))
+                .unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -1389,11 +1402,11 @@ impl ReadyReview {
         [
             self.hide_problems
                 .then_some((Self::FILTER_PARAM, Self::HIDE_PROBLEMS)),
-            match self.sort {
-                ReadyReviewSort::MostRecent => None,
-                ReadyReviewSort::Oldest => Some((Self::SORT_PARAM, Self::OLDEST_FIRST)),
-                ReadyReviewSort::ProblemsFirst => Some((Self::SORT_PARAM, Self::PROBLEMS_FIRST)),
-            },
+            ReadyReviewSort::OPTIONS
+                .into_iter()
+                .find_map(|(sort, value, _)| {
+                    (sort == self.sort && !value.is_empty()).then_some((Self::SORT_PARAM, value))
+                }),
         ]
         .into_iter()
         .flatten()
@@ -1419,6 +1432,11 @@ impl ReadyReview {
             }
             ReadyReviewSort::ProblemsFirst if !self.hide_problems => {
                 section.rows.sort_by_key(|row| !row.needs_fix());
+            }
+            ReadyReviewSort::CiGreenFirst => {
+                section
+                    .rows
+                    .sort_by_key(|row| row.heading_ci() != InboxCi::Green);
             }
             ReadyReviewSort::MostRecent | ReadyReviewSort::ProblemsFirst => {}
         }
@@ -1546,7 +1564,6 @@ impl InboxPage<'_> {
     }
 
     fn review_warnings(&self, members: &[&Row]) -> Vec<&'static str> {
-        use crate::github::InboxCi;
         let mut warnings = Vec::new();
         for ci in [InboxCi::Red, InboxCi::Unknown] {
             if members

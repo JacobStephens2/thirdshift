@@ -10,6 +10,7 @@ use chrono::{DateTime, FixedOffset, Local};
 use super::rows::{ConsoleDisplay, ConsoleDocument, identity};
 use super::{age, ready};
 use crate::config::UserConfig;
+use crate::github::InboxCi;
 use crate::logs::command_record::Issue;
 use crate::logs::github::PullRequestChecks;
 use crate::logs::pass_starts::PassStart;
@@ -111,6 +112,14 @@ impl<'a> DisplayRow<'a> {
 
     pub fn completion_time(&self) -> Option<DateTime<FixedOffset>> {
         self.heading().timing.ended_or_started
+    }
+
+    pub fn heading_ci(&self) -> InboxCi {
+        self.heading()
+            .pr_checks
+            .as_ref()
+            .map(PullRequestChecks::ci)
+            .unwrap_or_default()
     }
 
     pub fn needs_fix(&self) -> bool {
