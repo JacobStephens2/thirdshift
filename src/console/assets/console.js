@@ -547,12 +547,10 @@ function showCopyConfirmation(status, message) {
 document.addEventListener('click', async event => {
   const copy = event.target.closest('[data-copy-context], [data-copy-group-command]');
   if (!copy) return;
-  const groupCommand = copy.dataset.copyGroupCommand;
-  const owner = copy.closest(groupCommand ? '.group' : '.command');
-  const text = groupCommand ?? inboxContext(owner);
+  const status = copy.parentElement.querySelector('[data-copy-status]');
+  const text = copy.dataset.copyGroupCommand ?? inboxContext(copy.closest('.command'));
   try {
     await navigator.clipboard.writeText(text);
-    const status = document.getElementById(owner.id)?.querySelector('[data-copy-status]');
     showCopyConfirmation(status, 'Copied.');
   } catch {
     // Keep a selectable snapshot outside the live Inbox so updates cannot erase it.
@@ -572,11 +570,12 @@ document.addEventListener('click', async event => {
   const status = line.querySelector('[role="status"]');
   try {
     await navigator.clipboard.writeText(copy.dataset.copyCli);
-    if (line.closest('#inbox')) showCopyConfirmation(status, 'CLI copied.');
+    if (status.closest('#inbox')) showCopyConfirmation(status, 'CLI copied.');
     else status.textContent = 'CLI copied.';
   } catch {
     // An insecure origin or refused permission still leaves the text ready to copy by hand.
-    getSelection().selectAllChildren(line.querySelector('code'));
+    const code = status.closest('.peek-cli')?.querySelector('code');
+    if (code) getSelection().selectAllChildren(code);
     status.textContent = 'Selected; copy it with your keyboard.';
   }
 });

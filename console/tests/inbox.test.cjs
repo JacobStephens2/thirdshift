@@ -72,6 +72,13 @@ async function pageFor(t, options) {
   return page;
 }
 
+async function freezeCopyClock(page) {
+  const now = Date.now();
+  // Leave time for both browser calls on a busy runner before loading the Inbox.
+  await page.clock.install({ time: now - 60_000 });
+  await page.clock.pauseAt(now);
+}
+
 async function readStartupGitHubAnswer(cache) {
   // The startup read can overwrite a kept-answer fixture installed before it finishes.
   const deadline = Date.now() + 15000;
@@ -426,9 +433,7 @@ test('Paused rows and Command details copy the saved resume command', async t =>
   fixture.limit = { harness: 'claude', window: 'seven_day', utilization: 0.86, resets_at: '2026-10-30T22:00:00Z' };
   const page = await pageFor(t);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 1000);
+  await freezeCopyClock(page);
   try {
     await replaceRecord(path, JSON.stringify(fixture));
     await page.goto(`${origin}/?section=needs-you`);
@@ -821,9 +826,7 @@ test('Inbox group copy confirmation survives a live refresh and then clears', as
   const fixture = JSON.parse(original);
   const page = await pageFor(t);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 1000);
+  await freezeCopyClock(page);
   await page.goto(origin);
   const group = page.locator('#inbox > [data-group="needs you"]');
   const copy = group.getByRole('button', { name: 'Copy CLI command for Needs you' });
@@ -3129,6 +3132,52 @@ test('Enter and Space activate focused peek buttons', async t => {
   }
 });
 
+test('a Ready for review Command keeps its copy confirmation when its PR stops being grouped', async t => {
+  const logs = join(home, '.thirdshift/logs');
+  const directory = join(logs, 'acme/widgets/commands/issue');
+  const cache = join(logs, 'github-inbox.json');
+  const previous = await readStartupGitHubAnswer(cache);
+  const fixture = JSON.parse(await readFile(join(directory, '1-fixture.command.json'), 'utf8'));
+  const primary = join(directory, '610-fixture.command.json');
+  const overlap = join(directory, '610-overlap-fixture.command.json');
+  const now = Date.now();
+  const minutesAgo = minutes => new Date(now - minutes * 60_000).toISOString();
+  const pull = 'https://github.com/acme/widgets/pull/610';
+  const ready = { ...fixture, kind: 'Run', issue: null, outcome: 'ready for review',
+    cause: null, tickets: [], pull_request: pull };
+  const other = { ...ready, started_at: minutesAgo(18), ended_at: minutesAgo(10) };
+  try {
+    await replaceRecord(primary, JSON.stringify({ ...ready, started_at: minutesAgo(19), ended_at: minutesAgo(1) }));
+    await replaceRecord(overlap, JSON.stringify(other));
+    await replaceRecord(cache, JSON.stringify({ version: 1, subjects: {
+      [pull]: { state: 'Open', ci: 'green', mergeable: 'mergeable', title: 'Review 610' },
+    } }));
+    await writeFile(join(logs, 'github-inbox.changed'), 'Review grouping fixture');
+    const page = await pageFor(t);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    await freezeCopyClock(page);
+    await page.goto(`${origin}/?section=ready-for-review`);
+    const section = page.locator('#inbox > [data-group="ready for review"]');
+    const row = section.locator('.command[data-command*="610-fixture.command.json"]');
+    const status = row.locator('.copy [role="status"]');
+    await section.getByText('2 contributing Commands', { exact: true }).click();
+    await row.getByRole('button', { name: 'Copy', exact: true }).click();
+    await status.filter({ hasText: /^Copied\.$/ }).waitFor();
+
+    await page.clock.fastForward(1000);
+    await replaceRecord(overlap, JSON.stringify({ ...other, outcome: 'failed', cause: 'Updated Command outcome' }));
+    const remaining = section.locator(':scope > .commands > .command[data-command*="610-fixture.command.json"]');
+    await remaining.getByRole('button', { name: 'Copy', exact: true }).waitFor();
+    assert.equal(await status.textContent(), 'Copied.');
+    await page.clock.fastForward(2500);
+    assert.equal(await status.textContent(), '');
+  } finally {
+    await Promise.all([rm(primary, { force: true }), rm(overlap, { force: true })]);
+    await replaceRecord(cache, previous);
+    await writeFile(join(logs, 'github-inbox.changed'), 'Restored kept GitHub answer');
+  }
+});
+
 test('Ready for review copies rendered context in Overview and its folder without changing Details', async t => {
   const logs = join(home, '.thirdshift/logs');
   const dir = join(logs, 'acme/widgets/commands/issue');
@@ -3296,9 +3345,7 @@ test('Needs you copies problem context and links for an agent by keyboard', asyn
   t.after(async () => { await rm(recordPath, { force: true }); await rm(logPath, { force: true }); });
   const page = await pageFor(t);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
-  const now = Date.now();
-  await page.clock.install({ time: now });
-  await page.clock.pauseAt(now + 1000);
+  await freezeCopyClock(page);
   await page.goto(origin);
   const row = page.locator('[data-group="needs you"] > .commands > .command').filter({
     has: page.locator('.subject', { hasText: /^acme\/widgets#1365$/ })
