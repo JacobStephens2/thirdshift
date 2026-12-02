@@ -1610,12 +1610,11 @@ mod tests {
         let hold = sign_off_hold();
         for (missing_from, listing, requested) in [
             ("pre-request", 3, [].as_slice()),
-            ("new attempt", 4, [900].as_slice()),
-            ("completion", 5, [900].as_slice()),
+            ("new attempt", 4, [800, 900].as_slice()),
+            ("completion", 5, [800, 900].as_slice()),
         ] {
-            let held = job(red(HOLD_CHECK), 1, 800);
-            let before = vec![held.clone(), job(red("test"), 2, 900)];
-            let after = vec![held, job(green("test"), 3, 900)];
+            let before = vec![job(red(HOLD_CHECK), 1, 800), job(red("test"), 2, 900)];
+            let after = vec![job(green(HOLD_CHECK), 3, 800), job(green("test"), 4, 900)];
             let mut listings = vec![before; 4];
             listings.extend([after.clone(), after]);
             listings[listing].remove(0);
