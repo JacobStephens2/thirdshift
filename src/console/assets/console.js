@@ -201,6 +201,15 @@ function startUpdates() {
 const observesCommands = document.getElementById('inbox') || timePage;
 if (observesCommands) startUpdates();
 const updateStarts = initStarts(() => observesCommands ? refresh() : Promise.resolve());
+const startPage = document.querySelector('[data-watch-start]');
+if (startPage) {
+  // Fleet scopes can change without a local notice. Refresh Start work without reading Fleet Inbox records.
+  watchCommands(async () => {
+    const response = await fetch(location.href, { cache: 'no-store' });
+    if (response.redirected || (!response.ok && response.status !== 403)) throw new Error('Start work unavailable');
+    updateStarts(new DOMParser().parseFromString(await response.text(), 'text/html'));
+  }, { fleet: false, interval: Number(startPage.dataset.watchStart) });
+}
 
 function stopPeekUpdates() {
   if (observesCommands) return;
@@ -486,7 +495,7 @@ function items() {
 
 const sectionLetters = { overview: 'u', 'needs you': 'n', 'ready for review': 'r', landing: 'l', working: 'w', done: 'd', resolved: 'v' };
 const targets = new Map();
-for (const link of document.querySelectorAll('nav[aria-label="Pages"] a')) {
+for (const link of document.querySelectorAll('nav[aria-label="Pages"] a[data-jump]')) {
   targets.set(link.dataset.jump, { label: link.textContent.replace(/^\d+ /, ''), go: () => link.click() });
 }
 for (const link of document.querySelectorAll('#inbox .folders a[data-group]')) {
@@ -524,13 +533,14 @@ function inboxContext(row) {
 }
 
 document.addEventListener('click', async event => {
-  const copy = event.target.closest('[data-copy-context]');
+  const copy = event.target.closest('[data-copy-context], [data-copy-group-command]');
   if (!copy) return;
-  const row = copy.closest('.command');
-  const text = inboxContext(row);
+  const groupCommand = copy.dataset.copyGroupCommand;
+  const owner = copy.closest(groupCommand ? '.group' : '.command');
+  const text = groupCommand ?? inboxContext(owner);
   try {
     await navigator.clipboard.writeText(text);
-    document.getElementById(row.id)?.querySelector('[data-copy-status]')?.replaceChildren('Copied.');
+    document.getElementById(owner.id)?.querySelector('[data-copy-status]')?.replaceChildren('Copied.');
   } catch {
     // Keep a selectable snapshot outside the live Inbox so updates cannot erase it.
     const dialog = document.getElementById('copy-context');
@@ -641,7 +651,7 @@ document.addEventListener('click', event => {
     // One-line rows, in the Inbox, History and Security, open their Details.
     if (row.closest('.one-line')) showPeek(row);
   }
-  else if (event.target.closest('main .group > summary')) {
+  else if (!event.target.closest('button') && event.target.closest('main .group > summary')) {
     const summary = event.target.closest('summary');
     if (summary.parentElement.open || !selected?.matches('.command') || !summary.parentElement.contains(selected)) select(summary);
   }

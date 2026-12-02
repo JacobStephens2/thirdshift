@@ -43,6 +43,8 @@ pub struct Asks {
     pub sign_off_hold: Option<crate::config::SignOffHold>,
     /// Whether it is a Merge run.
     pub goal: Goal,
+    /// The logins that may supply a merge request when none was given.
+    pub merge_label_from: Vec<String>,
     /// What it is asked about its Run notification.
     pub notification: NotificationAsk,
     /// How many Tickets a Spec run runs at once.
@@ -87,8 +89,18 @@ impl Asks {
             }
         });
         let harness = flags.harness(config);
+        let merge_label_from = if flags.goal.is_none() && goal == Goal::ReadyForReview {
+            config
+                .merge_label_from
+                .get(&issue.repo_slug().to_ascii_lowercase())
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Asks {
             goal,
+            merge_label_from,
             delivery_limits: crate::delivery::Limits::default(),
             sign_off_hold: config.sign_off_hold(&issue.repo()).cloned(),
             notification: flags.notification(config),
@@ -118,6 +130,7 @@ impl Asks {
     pub fn of_child_run(issue: &IssueUrl, given: &Given, config: &UserConfig) -> Asks {
         Asks {
             goal: Goal::Merged,
+            merge_label_from: Vec::new(),
             delivery_limits: given.asks.delivery_limits.clone(),
             sign_off_hold: match &given.kind {
                 child_run::Kind::Ticket { .. } => None,
@@ -331,6 +344,7 @@ mod tests {
             resources: crate::resources::Limits::default(),
             console: crate::config::ConsoleSettings::default(),
             merge_always: false,
+            merge_label_from: Default::default(),
             base_fix: false,
             sign_off_holds: Default::default(),
             launch_pull: false,
@@ -341,6 +355,7 @@ mod tests {
             inbox_days: 7,
             quiet_skips: false,
             email: EmailSettings::default(),
+            fix_behind: Default::default(),
             spec_parallel: n(3),
             pickup_failure_limit: n(3),
             command_limit: n(1),
@@ -479,6 +494,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,
@@ -504,6 +520,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,
@@ -538,6 +555,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,
@@ -570,6 +588,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,
@@ -748,6 +767,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,
@@ -771,6 +791,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,
@@ -796,6 +817,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,
@@ -819,6 +841,7 @@ mod tests {
         assert_eq!(
             asks,
             Asks {
+                merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
                 security_review_harness: None,

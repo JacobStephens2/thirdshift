@@ -44,11 +44,6 @@ header h1 a:hover, header h1 a:focus-visible { text-decoration: underline; }
 p[role="alert"] { overflow-wrap: anywhere; }
 .page-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 16px 0 8px; }
 .start-controls { margin: 16px 0; padding: 12px; border: 1px solid var(--rule); border-radius: var(--radius); }
-/* Inbox's closed disclosure is one line; Cron jobs keeps its panel spacing. */
-.start-work { padding-block: 0; }
-.start-work > details > summary { min-height: 44px; }
-.start-work > details[open] { padding-bottom: 12px; }
-.start-work > [data-start-result]:empty { margin: 0; }
 .start-form > label, .start-options > label, .start-field { display: grid; gap: 4px; margin: 10px 0; min-width: 0; }
 .start-field select { min-width: 0; max-width: 100%; }
 .start-form input { width: 100%; min-width: 0; box-sizing: border-box; padding: 6px; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--rule); border-radius: var(--radius); }
@@ -284,6 +279,10 @@ body:is(.mailbox, .archive-page).peek-open { max-width: 1600px; grid-template-co
 #inbox > .group[open] > summary { border-bottom: 1px solid var(--rule); }
 #inbox > .group > summary h3 { display: inline; margin: 0; font-size: inherit; }
 #inbox > .group > summary .count { margin-left: 8px; color: var(--dim); }
+#inbox > .group > summary:has(.group-copy) { min-height: 24px; align-content: center; }
+.group-copy { float: inline-end; display: inline-flex; align-items: center; gap: 6px; margin-inline-start: 8px; font-size: 12px; }
+.group-copy button { padding: 2px 6px; }
+.group-copy [data-copy-status]:empty { display: none; }
 #inbox > .group > .empty, #inbox > .group > p { margin: 0; padding: 10px; }
 #inbox > .group > .section-help { color: var(--dim); font-size: 13px; border-bottom: 1px solid var(--rule); }
 .ready-review-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px; border-bottom: 1px solid var(--rule); }

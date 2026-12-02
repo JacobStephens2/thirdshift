@@ -229,6 +229,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             "[launch]",
             "[email]",
             "[review]",
+            "[fix]",
             "[logs]",
             "[otlp]",
             "[inbox]",
@@ -268,6 +269,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             .unwrap()
             .is_empty()
     );
+    assert!(config["fix"]["behind"].as_table().unwrap().is_empty());
     assert_eq!(config["email"]["always"].as_bool(), Some(false));
     assert_eq!(
         config["email"]["from"].as_str(),
@@ -458,6 +460,7 @@ effort = 'high' # my Effort
             "[harness.codex]",
             "[delivery]",
             "[review]",
+            "[fix]",
             "[otlp]",
             "[inbox]",
             "[console]",
@@ -581,6 +584,7 @@ fn completing_an_existing_file_replaces_it_atomically_keeps_permissions_and_then
     let original = "# my machine\n[logs]\ndir = '/var/log/ts' # custom\n\
                     waiting_line_minutes = 2 # waiting\n\
                     [merge]\nalways = true # merge\n\
+                    label_from = { 'Acme/Widgets' = ['maintainer'] } # merge-label approval\n\
                     [pickup]\nwait_minutes = 60 # time to attach Tickets\n";
     let path = scenario.user_config_is(original);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();

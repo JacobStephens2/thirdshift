@@ -742,6 +742,58 @@ const shownGroup = page => page.locator('#inbox > .group:not([hidden])');
 const shownGroups = page => shownGroup(page).evaluateAll(groups => groups.map(group => group.dataset.group));
 const overviewGroups = ['needs you', 'ready for review', 'landing', 'working', 'done', 'resolved'];
 
+test('Copied status command is unavailable for a link-only Machine', async t => {
+  const page = await pageFor(t);
+  await page.goto(`${origin}/?section=working&machine=other.example.test`);
+  const button = page.getByRole('button', { name: 'Copy CLI command for Working' });
+  await button.waitFor();
+  assert.equal(await button.isDisabled(), true);
+  assert.equal(await button.getAttribute('data-copy-group-command'), null);
+});
+
+test('Copy CLI command follows the displayed Inbox group and Machine', async t => {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    const page = await pageFor(t, { viewport });
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    await page.goto(origin);
+    const folders = page.getByRole('navigation', { name: 'Inbox sections' });
+    const machine = page.locator('.machine-filter select[name="machine"]');
+    const local = await machine.locator('option').nth(1).getAttribute('value');
+    await machine.selectOption(local);
+
+    for (const group of overviewGroups) {
+      const section = page.locator(`#inbox > [data-group="${group}"]`);
+      const button = section.getByRole('button', { name: /^Copy CLI command/ });
+      const slug = group.replaceAll(' ', '-');
+      const groupCommand = `thirdshift status --group ${slug}`;
+      const open = await section.getAttribute('open');
+      await button.click({ timeout: 3000 });
+      await section.getByText('Copied.', { exact: true }).waitFor();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), groupCommand);
+      assert.equal(await section.getAttribute('open'), open);
+    }
+
+    await page.getByRole('button', { name: 'Filter', exact: true }).click();
+    await folders.locator('[data-group="done"]').click();
+    const done = page.locator('#inbox > [data-group="done"]');
+    const button = done.getByRole('button', { name: /^Copy CLI command/ });
+    await button.focus();
+    await page.keyboard.press('Space');
+    await done.getByText('Copied.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'thirdshift status --group done --local');
+    assert.equal(await done.getAttribute('open'), '');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await button.click();
+    const dialog = page.getByRole('dialog', { name: 'Inbox information' });
+    await dialog.waitFor();
+    assert.equal(await dialog.locator('textarea').inputValue(), 'thirdshift status --group done --local');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+});
+
 test('Inbox group headings fold independently by pointer and keyboard on desktop and phone', async t => {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     const page = await pageFor(t, { viewport });

@@ -77,7 +77,7 @@ async fn show(format: super::api::Format, id: Option<String>, viewer: Viewer) ->
                 ("Experiments".into(), render::list(&views))
             };
             Ok(ExperimentsPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 title,
                 html,
                 csrf: viewer.csrf,
@@ -104,7 +104,7 @@ pub(super) async fn pair(
         let shown = experiment::pairwise::page(&id, &pair, &viewer.activity_actor())?;
         format.render(&shown, |shown| {
             Ok(PairPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 html: pair::page(
                     shown,
                     &viewer.csrf,
@@ -217,7 +217,7 @@ pub(super) async fn session(
             super::conversation::render_trial_log(&log.contents)
         };
         let html = format!("<h1>{}</h1><p><a href=\"/experiments/{}\">Experiment</a></p><p><code>thirdshift experiments {} --session {}</code></p><section aria-label=\"Session evidence\">{evidence}</section>", if log.trace { "Session trace" } else { "Session log" }, escaped(&id), escaped(&id), escaped(&session));
-        Ok(ExperimentsPage { page: super::PageContext::new(&config, &viewer.scopes), title: "Trial session".into(), html, csrf: String::new(), proposals: Vec::new() }.render()?)
+        Ok(ExperimentsPage { page: super::PageContext::new(&config, &viewer), title: "Trial session".into(), html, csrf: String::new(), proposals: Vec::new() }.render()?)
         })
     }).await;
     if format == super::api::Format::Html && !response.status().is_success() {

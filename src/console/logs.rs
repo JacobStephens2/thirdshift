@@ -120,7 +120,7 @@ pub(super) fn remote(
             remote.entry.name.replace('\'', "'\\''")
         );
         Ok(ReaderPage {
-            page: super::PageContext::new(config, &viewer.scopes),
+            page: super::PageContext::new(config, viewer),
             log: ReaderLog {
                 account: None,
                 kind,
@@ -188,7 +188,7 @@ async fn inventory(
         let value = serde_json::json!({"version": 1, "logs": logs});
         format.render(value, |_| {
             Ok(LogsPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 groups: by_repository(logs),
                 owner: owner.unwrap_or_default(),
             }
@@ -281,7 +281,7 @@ async fn render_html_reader(target: OpenTarget, viewer: super::auth::Viewer) -> 
         let html = conversation::render(&String::from_utf8_lossy(&lines.bytes), log.kind);
         Ok(HtmlOutcome::Page(
             ReaderPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 cli: format!("thirdshift logs --file {}", log.id),
                 details_url: crate::logs::status::inspect::url("/peek", &log.selector, None),
                 stream: format!("/logs/{}/stream/{}", log.id, lines.offset),

@@ -536,6 +536,12 @@ fn body(
             text += &format!("Dispatched:   {}\n", account.outcome);
         }
     }
+    for label in account.merge_labels {
+        text += &format!(
+            "Self-merge:   {}\n",
+            crate::merge_label::requested_by(&notification_field(&label.actor))
+        );
+    }
     if let Some(pr_url) = account.pr_url {
         if input.is_none_or(|input| input.url != pr_url) {
             text += &format!("Pull request: {pr_url}\n");
@@ -764,6 +770,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: Some(Path::new(LOG)),
+            merge_labels: &[],
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -791,6 +798,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: None,
+            merge_labels: &[],
             ticket_lines: &[],
             review: None,
             triage: None,

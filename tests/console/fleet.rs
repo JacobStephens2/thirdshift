@@ -432,6 +432,18 @@ fn status_scopes_remote_rows_and_shows_the_fleet_active_run_breakdown() {
     assert_eq!(selected["commands"][0]["group"], "landing");
     assert_eq!(selected["active_runs"], 1);
     assert_eq!(selected["machines"].as_array().unwrap().len(), 1);
+    for (group, count) in [("landing", 1), ("working", 0)] {
+        let filtered = api::cli(
+            local_home.path(),
+            &["status", "--group", group, "--machine", "remote", "--json"],
+        );
+        assert_eq!(
+            filtered["commands"].as_array().unwrap().len(),
+            count,
+            "{filtered}"
+        );
+        assert_eq!(filtered["active_runs"], 1);
+    }
     let plain = api::cli(local_home.path(), &["status", "--json"]);
     let hostname = plain["hostname"].as_str().unwrap();
     let scoped_self = api::cli(

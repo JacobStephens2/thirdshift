@@ -2,7 +2,7 @@
 use std::convert::Infallible;
 
 use axum::Extension;
-use axum::extract::State;
+use axum::extract::{RawQuery, State};
 use axum::response::{
     IntoResponse, Response, Sse,
     sse::{Event, KeepAlive},
@@ -17,9 +17,11 @@ pub(super) async fn events(
     Extension(notifier): Extension<super::changes::Notifier>,
     Extension(assets): Extension<super::assets::Development>,
     Extension(fleet): Extension<super::fleet_inbox::Fleet>,
+    RawQuery(query): RawQuery,
 ) -> Response {
     // Every reconnect catches up even if its last notice was lost.
-    let lease = fleet.subscribe(viewer.fleet_person());
+    let lease = (super::query_value(&query, "local") != "true")
+        .then(|| fleet.subscribe(viewer.fleet_person()));
     let subscription = Subscription::new(changes, viewer, &notifier);
     let development = assets.directory().is_some();
     let stream = futures_util::stream::unfold(

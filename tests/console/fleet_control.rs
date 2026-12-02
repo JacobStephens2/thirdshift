@@ -41,7 +41,12 @@ fn signed_in_fleet_start_runs_the_owners_harness_and_merges_its_inbox() {
     );
     let session = cookie(&sign_in(&console, EMAIL, PASSWORD));
     let look = api::json(get(&console, "/look", &session));
-    let page = get(&console, "/", &session).text().unwrap();
+    let inbox = get(&console, "/", &session).text().unwrap();
+    assert!(inbox.contains("href=\"/start\""), "{inbox}");
+    assert!(!inbox.contains("acme/widgets · owner"), "{inbox}");
+    let start = get(&console, "/start", &session);
+    assert_eq!(start.status(), 200);
+    let page = start.text().unwrap();
     assert!(page.contains("acme/widgets · owner"), "{page}");
     let response = client()
         .post(format!("{}/fleet/runs?machine=owner", console.address))
@@ -175,8 +180,8 @@ fn fleet_config_uses_owners_admin_scope_and_refusals_survive_forwarding() {
         .send()
         .unwrap();
     assert_eq!(refused.status(), 403);
-    let inbox = get(&console, "/", &session).text().unwrap();
-    assert!(!inbox.contains("acme/widgets · owner"));
+    let page = get(&console, "/start", &session).text().unwrap();
+    assert!(!page.contains("acme/widgets · owner"));
     // An API token cannot use a query to borrow the caller's saved admin token.
     let reader = tokens::create(caller.path(), "reader", &[]);
     let refusal = client()

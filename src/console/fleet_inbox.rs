@@ -56,6 +56,10 @@ fn timing(variable: &str, seconds: u64) -> Duration {
         .unwrap_or(Duration::from_secs(seconds))
 }
 
+pub(super) fn poll_interval() -> Duration {
+    timing("THIRDSHIFT_FLEET_INTERVAL_MS", 15)
+}
+
 fn read(entry: &Entry, token: &str, person: Option<&str>) -> ReadResult {
     let client = reqwest::blocking::Client::builder()
         .timeout(timing("THIRDSHIFT_FLEET_READ_TIMEOUT_MS", 3))
@@ -136,7 +140,7 @@ impl Fleet {
         let fleet = self.clone();
         let mut pages = self.pages.subscribe();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(timing("THIRDSHIFT_FLEET_INTERVAL_MS", 15));
+            let mut tick = tokio::time::interval(poll_interval());
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut jobs = tokio::task::JoinSet::new();
             loop {
@@ -208,9 +212,10 @@ impl Fleet {
         person: Option<&str>,
     ) -> Vec<Machine> {
         let hostname = crate::host::name().unwrap_or_else(|| "unknown".into());
+        let local_selected = selected == hostname;
         let local_count = inbox.active_runs;
         for section in &mut inbox.sections {
-            if !selected.is_empty() && selected != hostname {
+            if !selected.is_empty() && !local_selected {
                 section.rows.clear();
                 section.references.clear();
             } else {
@@ -220,7 +225,7 @@ impl Fleet {
             }
         }
         let mut machines = Vec::new();
-        if selected.is_empty() || selected == hostname {
+        if selected.is_empty() || local_selected {
             machines.push(Machine {
                 name: hostname,
                 address: "/".into(),
@@ -235,7 +240,7 @@ impl Fleet {
             inbox.pass_starts.clear();
         }
         for entry in &config.console.fleet {
-            if !selected.is_empty() && selected != entry.name {
+            if !selected.is_empty() && (local_selected || selected != entry.name) {
                 continue;
             }
             let Some(answer) = self.reads.answer(person, entry) else {

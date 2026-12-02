@@ -27,7 +27,7 @@ pub(super) fn document() -> Value {
                     "description": "The CLI twin's JSON response, filtered by the caller's scopes.",
                     "content": {"application/json": {"schema": schema}}
                 },
-                "400": refusal("Invalid path argument."),
+                "400": refusal("Invalid path or query argument."),
                 "401": refusal("A valid Console sign-in or bearer token is required."),
                 "403": refusal("The caller lacks the required scope."),
                 "422": refusal("The CLI twin refused the arguments or selected record."),
@@ -248,6 +248,15 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
         View::Inbox => {
             if route.path == "/" {
                 query("all", false, json!({"type": "boolean", "default": false}));
+                query(
+                    "group",
+                    false,
+                    json!({
+                        "type": "array",
+                        "items": {"type": "string", "enum": crate::logs::status::GroupFilter::names().collect::<Vec<_>>()},
+                        "description": "Keep only these Inbox groups. Repeat the group parameter to select several."
+                    }),
+                );
             }
             object(json!({
                 "version": {"type": "integer", "const": 2}, "hostname": text, "active_runs": integer,
@@ -408,7 +417,8 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
             object(json!({"suite": text, "task": text, "state": {"const": "approved"}}))
         }
         View::Look | View::Theme | View::Sections => record,
-        View::FleetRun
+        View::StartPage
+        | View::FleetRun
         | View::Changes
         | View::LogStream
         | View::Account
@@ -595,6 +605,7 @@ fn action_body(view: View) -> Value {
         | View::ExperimentPair
         | View::CronJobs
         | View::LaunchDirectories
+        | View::StartPage
         | View::StartOptions
         | View::FleetRun
         | View::Resources
@@ -644,6 +655,7 @@ fn start_schema() -> Value {
         "allow_ready_for_agent": boolean, "merge": boolean, "base_fix": boolean,
         "security_review": boolean, "security_fix": boolean, "security_close": boolean,
         "parallel": {"type":"integer","minimum":1},
+        "behind": {"type":"integer","minimum":0},
         "harness": {"enum":["claude","codex","agy","grok","muse","opencode","kimi"]},
         "model": text, "effort": text,
         "email": {"oneOf":[
@@ -686,7 +698,8 @@ fn start_schema() -> Value {
         } else if command == "fix" {
             variant["not"] = json!({"anyOf":[
                 {"required":["pull_request","base"]},
-                {"required":["pull_request","author"]}
+                {"required":["pull_request","author"]},
+                {"required":["pull_request","behind"]}
             ]});
         }
         variants.push(variant);

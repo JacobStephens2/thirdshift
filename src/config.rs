@@ -37,6 +37,8 @@ pub struct UserConfig {
     pub resources: crate::resources::Limits,
     /// `merge.always`: every Run is a Merge run unless told `no-merge`.
     pub merge_always: bool,
+    /// `merge.label_from`: logins allowed to request Self-merge per repository.
+    pub merge_label_from: BTreeMap<String, Vec<String>>,
     /// `base.fix`: every Run may start a Base fix unless told `no-base-fix`.
     pub base_fix: bool,
     /// `delivery.sign_off_hold` keyed by lowercase owner/repo.
@@ -62,6 +64,9 @@ pub struct UserConfig {
     pub quiet_skips: bool,
     /// The `[email]` section.
     pub email: EmailSettings,
+    /// `fix.behind`: minimum commits behind for each repository, with no
+    /// threshold by default. A Fix Pass can override it on the command line.
+    pub fix_behind: BTreeMap<String, u64>,
     /// `spec.parallel`: how many Tickets a Spec run runs at once, by
     /// default 3.
     pub spec_parallel: NonZeroUsize,
@@ -160,6 +165,12 @@ impl UserConfig {
         self.sign_off_holds.get(&repo.slug().to_ascii_lowercase())
     }
 
+    pub(crate) fn fix_behind(&self, repo: &Repo) -> Option<u64> {
+        self.fix_behind
+            .get(&repo.slug().to_ascii_lowercase())
+            .copied()
+    }
+
     /// Whether `triage.read_machine` opts this repository's Triage runs into
     /// reading the whole machine. GitHub repository identity is case-insensitive.
     pub fn triage_reads_machine(&self, repo: &Repo) -> bool {
@@ -178,14 +189,30 @@ impl UserConfig {
 
     /// The User config under `$HOME`, or the defaults if there is none.
     pub fn load() -> Result<Self> {
+        Self::load_with_theme().map(|(config, _)| config)
+    }
+
+    /// Resolve the effective look from the same Theme document the browser
+    /// uses to detect stylesheet changes.
+    pub(crate) fn load_with_theme() -> Result<(Self, console::themes::Resolved)> {
         let (home, path) = home_and_path()?;
-        match std::fs::read_to_string(&path) {
-            Ok(text) => UserConfig::parse(&text, &path, &home),
+        let mut config = match std::fs::read_to_string(&path) {
+            Ok(text) => UserConfig::parse(&text, &path, &home)?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Ok(UserConfig::defaults(&home))
+                UserConfig::defaults(&home)
             }
-            Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
-        }
+            Err(error) => {
+                return Err(error).with_context(|| format!("can't read {}", path.display()));
+            }
+        };
+        let theme = config.resolve_console_theme(&home);
+        Ok((config, theme))
+    }
+
+    fn resolve_console_theme(&mut self, home: &Path) -> console::themes::Resolved {
+        let theme = self.console.resolve_theme();
+        console::report_theme_warning(home, theme.warning());
+        theme
     }
 
     /// What a Run does with no User config under `home`.
@@ -197,6 +224,7 @@ impl UserConfig {
             resources: crate::resources::Limits::default(),
             console: ConsoleSettings::default(),
             merge_always: false,
+            merge_label_from: BTreeMap::new(),
             base_fix: false,
             sign_off_holds: BTreeMap::new(),
             launch_pull: false,
@@ -207,6 +235,7 @@ impl UserConfig {
             inbox_days: 7,
             quiet_skips: false,
             email: EmailSettings::default(),
+            fix_behind: BTreeMap::new(),
             spec_parallel: NonZeroUsize::new(3).unwrap(),
             pickup_failure_limit: NonZeroUsize::new(3).unwrap(),
             command_limit: NonZeroUsize::MIN,
@@ -308,6 +337,7 @@ impl UserConfig {
                     | "inbox"
                     | "activity"
                     | "email"
+                    | "fix"
                     | "spec"
                     | "pickup"
                     | "pass"
@@ -332,6 +362,9 @@ impl UserConfig {
                     ("delivery", "sign_off_hold", value) => {
                         config.sign_off_holds = sign_off_holds(value)
                             .with_context(|| format!("invalid delivery.sign_off_hold in {file}"))?;
+                    }
+                    ("merge", "label_from", value) => {
+                        config.merge_label_from = merge_label_logins(value, &file)?;
                     }
                     ("triage", "allow_ready_for_agent", Value::Boolean(allow)) => {
                         config.triage_allow_ready_for_agent = *allow
@@ -400,6 +433,9 @@ impl UserConfig {
                     }
                     ("email", "to_by_repo", value) => {
                         config.email.to_by_repo = repository_recipients(value, &file)?;
+                    }
+                    ("fix", "behind", value) => {
+                        config.fix_behind = fix_thresholds(value, &file)?;
                     }
                     ("spec", "parallel", value) => {
                         config.spec_parallel = whole_number_from_1(value, "spec.parallel", &file)?
@@ -569,6 +605,47 @@ fn sign_off_holds(value: &Value) -> Result<BTreeMap<String, SignOffHold>> {
         );
     }
     Ok(holds)
+}
+
+fn merge_label_logins(value: &Value, file: &str) -> Result<BTreeMap<String, Vec<String>>> {
+    let repositories: BTreeMap<String, Vec<String>> =
+        value.clone().try_into().with_context(|| {
+            format!("merge.label_from must map owner/repo keys to lists of logins in {file}")
+        })?;
+    let repositories = repository_keys(repositories, "merge.label_from")
+        .with_context(|| format!("invalid merge.label_from in {file}"))?;
+    for (repo, logins) in &repositories {
+        anyhow::ensure!(
+            logins
+                .iter()
+                .all(|login| !login.is_empty() && !login.contains(char::is_whitespace)),
+            "merge.label_from[{repo:?}] must contain GitHub logins in {file}"
+        );
+    }
+    Ok(repositories)
+}
+
+fn fix_thresholds(value: &Value, file: &str) -> Result<BTreeMap<String, u64>> {
+    let thresholds = value.as_table().with_context(|| {
+        format!("fix.behind must be a table of owner/repo thresholds in {file}")
+    })?;
+    let thresholds = repository_keys(
+        thresholds.iter().map(|(repo, value)| (repo.clone(), value)),
+        "fix.behind",
+    )
+    .with_context(|| format!("invalid fix.behind in {file}"))?;
+    thresholds
+        .into_iter()
+        .map(|(repo, value)| {
+            let commits = value
+                .as_integer()
+                .and_then(|value| u64::try_from(value).ok())
+                .with_context(|| {
+                    format!("fix.behind[{repo:?}] must be a whole number from 0 up in {file}")
+                })?;
+            Ok((repo, commits))
+        })
+        .collect()
 }
 
 /// Repository-keyed settings share name validation, case normalization and
@@ -1200,6 +1277,7 @@ pub const DEFAULTS: &str = r#"launch_directories = []  # additional known Launch
 
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
+label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by "owner/repo"; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false
@@ -1220,6 +1298,9 @@ to_by_repo = {}                 # Run notification recipients keyed by "owner/re
 [review]
 merge = false          # Review runs Self-merge only with this opt-in or a merge command word; default false
 commands_by_repo = {}   # extra validation commands for each "owner/repo" in every Review run; default empty
+
+[fix]
+behind = {}   # minimum commits behind the Base branch for each "owner/repo" in a Fix Pass; default empty
 
 [logs]
 dir = "~/.thirdshift/logs"   # the root of the logs, each repository's in <owner>/<repo>/; default ~/.thirdshift/logs
@@ -1613,6 +1694,7 @@ mod tests {
             [
                 "launch_directories",
                 "merge.always",
+                "merge.label_from",
                 "base.fix",
                 "delivery.sign_off_hold",
                 "launch.pull",
@@ -1623,6 +1705,7 @@ mod tests {
                 "email.to_by_repo",
                 "review.merge",
                 "review.commands_by_repo",
+                "fix.behind",
                 "logs.dir",
                 "logs.waiting_line_minutes",
                 "otlp.endpoint",
@@ -2471,7 +2554,11 @@ mod tests {
         let rendered = document(text).render(Some(changes));
         assert!(
             without_launch_directories_default(&rendered)
-                .starts_with("# top\n[merge]\n# before\nalways = true    # merge\n# after\n"),
+                .starts_with("# top\n[merge]\n# before\nalways = true    # merge\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("\n# after\n\n[harness.codex]\n"),
             "{rendered}"
         );
         assert!(
@@ -2525,6 +2612,10 @@ mod tests {
             assert_eq!(config.email.from.as_deref(), Some("ts@example.com"));
             assert_eq!(config.harness.default, Some(Harness::Codex));
             let table: toml::Table = rendered.parse().unwrap();
+            assert_eq!(
+                table["merge"]["label_from"].as_table(),
+                Some(&toml::Table::new())
+            );
             assert_eq!(table["harness"]["codex"]["model"].as_str(), Some(""));
             assert_eq!(table["harness"]["codex"]["effort"].as_str(), Some(""));
             for harness in Harness::ALL.into_iter().filter(|h| *h != Harness::Codex) {
@@ -2553,7 +2644,10 @@ mod tests {
                 );
             } else if text.contains("harness = {") {
                 assert!(
-                    rendered.contains("merge = { always = true }\n"),
+                    rendered.lines().any(|line| {
+                        line.starts_with("merge = { always = true")
+                            && line.ends_with("label_from = {} }")
+                    }),
                     "{rendered}"
                 );
                 assert!(!rendered.contains("[harness]"), "{rendered}");

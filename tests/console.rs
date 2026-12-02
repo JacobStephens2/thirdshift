@@ -2093,7 +2093,8 @@ fn console_requires_explicit_no_sign_in_and_rejects_invalid_settings() {
         "port = -1",
         "port = 65536",
         "fleet = [{ name = 'unsafe', address = 'javascript:alert(1)' }]",
-        "theme = 'typo'",
+        "theme = 42",
+        "hidden_sections = ['typo']",
         "bind = '0.0.0.0'",
     ] {
         fs::write(

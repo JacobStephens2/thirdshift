@@ -1150,6 +1150,7 @@ pub(super) fn run_delivery(
         } else {
             Goal::ReadyForReview
         },
+        merge_label: None,
         base_fix: issue_run.base_fix,
         logs: issue_run.logs,
         started,

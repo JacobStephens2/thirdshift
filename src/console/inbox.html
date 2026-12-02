@@ -21,7 +21,16 @@
   {% include "console/header.html" %}
   {% include "console/nav.html" %}
   {% if !page.consoles.is_empty() %}{% include "console/machine_controls.html" %}{% endif %}
-  <div id="inbox-start">{% if let Some(start) = start %}{% include "console/start_form.html" %}{% include "console/start_confirm.html" %}{% endif %}</div>
+  {% if title == "Inbox" %}
+  <div data-live-start>
+    {% if let Some(start) = start %}
+    {% if !start.repositories.is_empty() %}
+    <div data-start-area data-csrf="{{ csrf }}"><div data-start-result role="status" aria-live="polite"></div></div>
+    {% include "console/start_confirm.html" %}
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
   <main {% if title == "Inbox" %}id="inbox" class="one-line"{% else if archive.is_some() %}class="one-line"{% endif %}>
     <div class="page-title"><h2>{{ title }}</h2><code>{{ cli }}</code></div>
     {% match archive %}{% when Some with (archive) %}
@@ -41,7 +50,7 @@
     </details>
     {% when None %}
     <form method="get" class="machine-filter" data-inbox-filter>
-      <label>Machine <select name="machine"><option value="">Whole Fleet</option><option value="{{ page.hostname }}"{% if machine == page.hostname %} selected{% endif %}>{{ page.hostname }}</option>{% for item in page.consoles %}<option value="{{ item.name }}"{% if machine == item.name %} selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+      <label>Machine <select name="machine"><option value="">Whole Fleet</option><option value="{{ page.hostname }}"{% if machine == page.hostname %} selected{% endif %}>{{ page.hostname }}</option>{% for item in page.consoles %}{% if item.name != page.hostname %}<option value="{{ item.name }}"{% if machine == item.name %} selected{% endif %}>{{ item.name }}</option>{% endif %}{% endfor %}</select></label>
       <label>Repository <select name="repository"><option value="">Every repository</option>{% for value in repositories %}<option {% if value.eq_ignore_ascii_case(repository) %}selected{% endif %}>{{ value }}</option>{% endfor %}</select></label>
       <input type="hidden" name="section" value="{{ self.slug(self.folder()) }}">
       {% for (name, value) in ready_review.query_pairs() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
@@ -78,7 +87,9 @@
     {% match inbox.plan_usage_banner %}{% when Some with (banner) %}<p class="plan-usage-exhausted" role="status">{{ banner|readable }}</p>{% when None %}{% endmatch %}
     {% for section in sections %}
     <details id="group-{{ loop.index }}" class="group" data-group="{{ section.group }}" aria-label="{{ section.title }}"{% if self.folded_in_overview(section.group) %} data-overview-folded{% endif %}{% if !self.shown(section.group) %} hidden{% endif %}{% if self.opens(section.group) %} open{% endif %}>
-      <summary><h3>{{ section.title }} <span class="count">{{ section.rows.len() }}</span></h3></summary>
+      <summary><h3>{{ section.title }} <span class="count">{{ section.rows.len() }}</span></h3>
+        <span class="group-copy"><button type="button" id="group-{{ loop.index }}-copy" aria-label="Copy CLI command for {{ section.title }}"{% if let Some(command) = self.group_command(section) %} data-copy-group-command="{{ command }}"{% else %} disabled title="Select a local or paired Machine to copy a status command"{% endif %}>Copy CLI command</button><span data-copy-status role="status"></span></span>
+      </summary>
       {% if section.is_ready_for_review() %}
       <form method="get" class="ready-review-filter" data-inbox-filter>
         <label>Show <select id="ready-review-show" name="{{ ReadyReview::FILTER_PARAM }}">

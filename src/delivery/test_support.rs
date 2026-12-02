@@ -125,7 +125,7 @@ impl Outside for Scripted {
             url: PR_URL.to_string(),
         })
     }
-    fn take_to_goal(&mut self, _: &str, goal: Goal) -> Result<Option<crate::config::SignOffHold>> {
+    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Resolution> {
         self.calls.push(Call::Goal(goal));
         if self.repairs {
             self.log = Some(PathBuf::from("/logs/repair-1.jsonl"));
@@ -134,7 +134,13 @@ impl Outside for Scripted {
             return Err(anyhow!("merge refused").context(PolicyRefusal::NothingToFix));
         }
         self.check(Fails::Goal)?;
-        Ok(None)
+        Ok(Resolution::PullRequest {
+            url: pr_url.to_owned(),
+            goal,
+        })
+    }
+    fn check_merge_label(&self) -> Result<()> {
+        Ok(())
     }
     fn delete_branch(&mut self) -> Result<()> {
         self.calls.push(Call::Delete);

@@ -489,6 +489,7 @@ fn a_spec_stops_before_starting_a_ticket_written_by_an_untrusted_account() {
     let scenario = linear_spec();
     let mut state = scenario.gh_state();
     state["author_associations"] = serde_json::json!({"21": "CONTRIBUTOR"});
+    state["issue_authors"] = serde_json::json!({"21": "outsider"});
     scenario.write_gh_state(&state);
 
     let result = scenario.run(&[&spec_url(&scenario)]);
@@ -1034,6 +1035,32 @@ fn merge_on_a_spec_self_merges_the_spec_pr_into_the_base_branch() {
     let result = scenario.run(&["merge", &spec_url(&scenario)]);
 
     assert_spec_pr_merged(&scenario, &result);
+}
+
+#[test]
+fn a_merge_label_on_a_picked_up_spec_authorizes_its_spec_pr() {
+    let scenario = linear_spec();
+    scenario.user_config_is("[merge]\nlabel_from = { \"acme/widgets\" = [\"acme\"] }\n");
+    scenario.issue_labelled(SPEC, &["ready-for-agent", "merge"]);
+    let mut state = scenario.gh_state();
+    state["trust_events"]["20"] = serde_json::json!([
+        {"id": 1, "created_at": "2020-01-01T00:00:00Z", "event": "labeled", "label": {"name": "ready-for-agent"}, "actor": {"login": "acme"}},
+        {"id": 2, "created_at": "2020-01-02T00:00:00Z", "event": "labeled", "label": {"name": "merge"}, "actor": {"login": "acme"}}
+    ]);
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_spec_pr_merged(&scenario, &result);
+    let attribution = "Self-merge requested by the merge label applied by acme";
+    assert_eq!(
+        result.stderr.matches(attribution).count(),
+        1,
+        "{}",
+        result.stderr
+    );
+    let (_, saved) = support::resend::saved_notification(&scenario, "pickup");
+    assert_contains(&saved, attribution);
 }
 
 #[test]

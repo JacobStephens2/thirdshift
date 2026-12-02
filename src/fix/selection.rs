@@ -1,0 +1,138 @@
+//! Fix Pass ordering and adoption under the pull request reservation.
+
+use std::{cmp::Reverse, num::NonZeroU64};
+
+use anyhow::Result;
+
+use crate::config::SignOffHold;
+use crate::github::GitHub;
+use crate::github::review::FixCandidate;
+use crate::launch::Launch;
+use crate::review::{PullRequestUrl, Reservation};
+use crate::worktree::Worktree;
+
+pub(super) fn take(
+    launch: &Launch,
+    github: &GitHub,
+    author: Option<&str>,
+    behind: Option<NonZeroU64>,
+    sign_off_hold: Option<&SignOffHold>,
+    passed_over: &mut Vec<String>,
+) -> Result<Option<(PullRequestUrl, Reservation)>> {
+    let mut pass = Pass {
+        launch,
+        github,
+        author,
+        sign_off_hold,
+        passed_over,
+    };
+
+    let mut without_repairs = Vec::new();
+    let base = launch.base.name();
+    for pr in github.fix_candidates(&launch.repo, base, author)? {
+        let Some(candidate) =
+            github.observe_fix_candidate(&pr, base, author, false, sign_off_hold)?
+        else {
+            continue;
+        };
+        if candidate.needs_repair {
+            match pass.reserve(&pr, &candidate.branch, None)? {
+                Recheck::Held(held) => return Ok(Some((pr, held))),
+                Recheck::Recovered(current) if behind.is_some() => {
+                    without_repairs.push((pr, current));
+                }
+                Recheck::Recovered(_) | Recheck::Unavailable => {}
+            }
+        } else if behind.is_some() && pass.checkout_is_free(&pr, &candidate.branch)? {
+            without_repairs.push((pr, candidate));
+        }
+    }
+
+    let Some(behind) = behind else {
+        return Ok(None);
+    };
+    let mut further_behind = Vec::new();
+    for (pr, candidate) in without_repairs {
+        let distance = github.fix_commits_behind(&pr, &candidate)?;
+        if distance >= behind.get() {
+            further_behind.push((distance, pr, candidate.branch));
+        }
+    }
+    further_behind.sort_by_key(|(distance, pr, _)| (Reverse(*distance), pr.issue.number));
+    for (_, pr, branch) in further_behind {
+        if let Recheck::Held(held) = pass.reserve(&pr, &branch, Some(behind))? {
+            return Ok(Some((pr, held)));
+        }
+    }
+    Ok(None)
+}
+
+struct Pass<'a> {
+    launch: &'a Launch,
+    github: &'a GitHub,
+    author: Option<&'a str>,
+    sign_off_hold: Option<&'a SignOffHold>,
+    passed_over: &'a mut Vec<String>,
+}
+
+enum Recheck {
+    Held(Reservation),
+    Recovered(FixCandidate),
+    Unavailable,
+}
+
+impl Pass<'_> {
+    fn checkout_is_free(&mut self, pr: &PullRequestUrl, branch: &str) -> Result<bool> {
+        let git = self.launch.directory.git();
+        let Some(path) = Worktree::occupying_checkout(git, branch)? else {
+            return Ok(true);
+        };
+        let reason = format!(
+            "passed over {}: head branch {} is checked out at {}",
+            pr.url,
+            branch,
+            path.display()
+        );
+        crate::progress::step(&reason);
+        self.passed_over.push(reason);
+        Ok(false)
+    }
+
+    fn reserve(
+        &mut self,
+        pr: &PullRequestUrl,
+        branch: &str,
+        behind: Option<NonZeroU64>,
+    ) -> Result<Recheck> {
+        if self.github.fix_has_claimed_issue(pr)? || !self.checkout_is_free(pr, branch)? {
+            return Ok(Recheck::Unavailable);
+        }
+        let git = self.launch.directory.git();
+        let Some(held) = Reservation::take(git, self.github, pr)? else {
+            return Ok(Recheck::Unavailable);
+        };
+        let base = self.launch.base.name();
+        let Some(current) =
+            self.github
+                .observe_fix_candidate(pr, base, self.author, true, self.sign_off_hold)?
+        else {
+            return Ok(Recheck::Unavailable);
+        };
+        if current.branch != branch {
+            return Ok(Recheck::Unavailable);
+        }
+        if !current.needs_repair {
+            let Some(behind) = behind else {
+                // Its CI or mergeability changed since we decided which tier to try.
+                return Ok(Recheck::Recovered(current));
+            };
+            if self.github.fix_commits_behind(pr, &current)? < behind.get() {
+                return Ok(Recheck::Unavailable);
+            }
+        }
+        if self.github.fix_has_claimed_issue(pr)? {
+            return Ok(Recheck::Unavailable);
+        }
+        Ok(Recheck::Held(held))
+    }
+}

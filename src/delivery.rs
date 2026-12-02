@@ -81,6 +81,7 @@ pub struct Delivery<'a> {
     pub issue: &'a IssueUrl,
     pub base: &'a str,
     pub goal: Goal,
+    pub merge_label: Option<crate::merge_label::MergeLabel>,
     /// The one Base fix the Delivery may start, or wait on, when its only red
     /// checks are Inherited failures.
     pub base_fix: &'a mut BaseFix,
@@ -193,11 +194,11 @@ impl Delivery<'_> {
                 outside.write_built_with(&outside.child_asks.harness.clone())?;
                 outside.stage(Stage::PullRequestReadiness);
                 outside.mark_pr_ready(None)?;
-                let hold = outside.take_to_goal(&pr.url, goal)?;
-                if goal == Goal::Merged && hold.is_none() {
+                let resolution = outside.take_to_goal(&pr.url, goal)?;
+                if resolution.goal() == Some(Goal::Merged) {
                     delete_branch_after_merge(outside, worktree.branch());
                 }
-                Ok(Resolution::delivered(pr.url, goal, hold))
+                Ok(resolution)
             },
         );
         // The opening session can fail before normal publication. Preservation
@@ -288,13 +289,13 @@ impl Delivery<'_> {
                 outside.stage(Stage::PullRequestReadiness);
                 let pr = outside.mark_pr_ready(None)?;
                 if check_existing_hold && let Some(hold) = outside.existing_sign_off_hold()? {
-                    return Ok(Resolution::delivered(pr.url, goal, Some(hold)));
+                    return Ok(Resolution::SignOffHeld { url: pr.url, hold });
                 }
-                let hold = outside.take_to_goal(&pr.url, goal)?;
-                if goal == Goal::Merged && hold.is_none() {
+                let resolution = outside.take_to_goal(&pr.url, goal)?;
+                if resolution.goal() == Some(Goal::Merged) {
                     delete_branch_after_merge(outside, worktree.branch());
                 }
-                Ok(Resolution::delivered(pr.url, goal, hold))
+                Ok(resolution)
             },
         )
     }
@@ -325,10 +326,12 @@ impl Delivery<'_> {
             &tracker,
             |resolution, log| Reached {
                 resolution,
+                merge_label: None,
                 log,
                 ticket_lines: Vec::new(),
             },
             |merged, log| Reached {
+                merge_label: None,
                 resolution: Resolution::PullRequest {
                     url: merged.pr.url.clone(),
                     goal: Goal::Merged,
@@ -426,7 +429,8 @@ impl Delivery<'_> {
         let child_asks = self.child_asks;
         let base_fix = self.base_fix;
         let context = RepairContext::Issue(issue);
-        run_checked(
+        pull_request.use_merge_label(self.merge_label);
+        let mut reached = run_checked(
             CheckedRun {
                 logs,
                 started,
@@ -441,10 +445,12 @@ impl Delivery<'_> {
             &tracker,
             |resolution, log| Reached {
                 resolution,
+                merge_label: None,
                 log,
                 ticket_lines: Vec::new(),
             },
             |merged, log| Reached {
+                merge_label: None,
                 resolution: Resolution::PullRequest {
                     url: merged.pr.url.clone(),
                     goal: Goal::Merged,
@@ -478,7 +484,9 @@ impl Delivery<'_> {
                 };
                 route.process_steps(&mut outside, &opening, steps, checklist)
             },
-        )
+        )?;
+        reached.merge_label = pull_request.take_merged_label();
+        Ok(reached)
     }
 
     /// Publish the Issue branch already produced by a Custom process. There
@@ -837,8 +845,8 @@ fn publish_steps(
     }
     outside.tracker.enter(Stage::PullRequestReadiness);
     let pr = outside.pull_request.mark_ready(checklist)?;
-    let hold = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
-    if goal == Goal::Merged && hold.is_none() {
+    let resolution = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
+    if resolution.goal() == Some(Goal::Merged) {
         let branch = outside.worktree.branch().to_string();
         Route {
             security_review: false,
@@ -851,7 +859,7 @@ fn publish_steps(
         }
         .after_merge(outside, &pr);
     }
-    Ok(Resolution::delivered(pr.url, goal, hold))
+    Ok(resolution)
 }
 
 /// The steps of a Delivery of the pull request for `issue`, from `branch`
@@ -953,11 +961,11 @@ impl Route<'_> {
         goal: Goal,
         reviews: &[SecurityOutcome],
     ) -> Result<Resolution> {
-        let hold = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
-        if goal == Goal::Merged && hold.is_none() {
+        let resolution = take_reviewed_to_goal(outside, &pr.url, goal, reviews)?;
+        if resolution.goal() == Some(Goal::Merged) {
             self.after_merge(outside, &pr);
         }
-        Ok(Resolution::delivered(pr.url, goal, hold))
+        Ok(resolution)
     }
 
     /// Write the line that says the pull request was built with the Harness
@@ -1111,7 +1119,7 @@ fn take_reviewed_to_goal(
     pr_url: &str,
     goal: Goal,
     reviews: &[SecurityOutcome],
-) -> Result<Option<SignOffHold>> {
+) -> Result<Resolution> {
     let entry = reviews
         .iter()
         .map(SecurityOutcome::entry)
@@ -1126,7 +1134,7 @@ fn take_reviewed_to_goal(
         );
     }
     let hold = reviews.iter().find_map(SecurityOutcome::hold);
-    let sign_off_hold = outside.take_to_goal(
+    let reached = outside.take_to_goal(
         pr_url,
         if hold.is_some() {
             Goal::ReadyForReview
@@ -1137,10 +1145,21 @@ fn take_reviewed_to_goal(
     if let Some(hold) = hold {
         outside.step(hold.to_string());
         if goal == Goal::Merged {
-            return Err(hold.into());
+            match outside.check_merge_label() {
+                Ok(()) => return Err(hold.into()),
+                Err(error) => log_label_withdrawal(error)?,
+            }
         }
     }
-    Ok(sign_off_hold)
+    Ok(reached)
+}
+
+fn log_label_withdrawal(error: anyhow::Error) -> Result<()> {
+    let Some(withdrawn) = error.downcast_ref::<crate::merge_label::Withdrawn>() else {
+        return Err(error);
+    };
+    progress::step(withdrawn);
+    Ok(())
 }
 
 /// What a Delivery's steps do or read outside the Delivery, within its
@@ -1179,7 +1198,9 @@ trait Outside {
     fn mark_pr_ready(&mut self, checklist: Option<&str>) -> Result<Identified>;
     /// Take the ready pull request at `pr_url` to `goal` through the Repair
     /// loop.
-    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Option<SignOffHold>>;
+    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Resolution>;
+    /// Recheck a label-derived merge request before reporting a merge hold.
+    fn check_merge_label(&self) -> Result<()>;
     /// Delete the Issue branch on origin.
     fn delete_branch(&mut self) -> Result<()>;
     /// Whether the issue is open.
@@ -1512,7 +1533,7 @@ impl Outside for InWorktree<'_> {
         self.pull_request.mark_ready(checklist)
     }
 
-    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Option<SignOffHold>> {
+    fn take_to_goal(&mut self, pr_url: &str, goal: Goal) -> Result<Resolution> {
         let mut outside = RunOutside {
             tracker: self.tracker,
             issue: self.issue,
@@ -1529,11 +1550,25 @@ impl Outside for InWorktree<'_> {
             scope: self.scope,
             context: self.context,
         };
-        let hold = repair_loop::take_to_goal(&mut outside, self.base, goal, self.repair_cap)?;
+        let (goal, sign_off_hold) =
+            match repair_loop::take_to_goal(&mut outside, self.base, goal, self.repair_cap) {
+                Ok(sign_off_hold) => (goal, sign_off_hold),
+                Err(hold) if hold.is::<crate::failed_run::MergeHold>() => {
+                    match self.check_merge_label() {
+                        Ok(()) => return Err(hold),
+                        Err(error) => log_label_withdrawal(error)?,
+                    }
+                    (Goal::ReadyForReview, None)
+                }
+                Err(error) => {
+                    log_label_withdrawal(error)?;
+                    (Goal::ReadyForReview, None)
+                }
+            };
         // Ticket/Spec and Base CI Deliveries began with agent-authored or
         // reviewed work. Preserve exact-head evidence for a later Fix run.
         // An adopted PR cannot acquire that authority merely by passing CI.
-        if (goal == Goal::ReadyForReview || hold.is_some())
+        if (goal == Goal::ReadyForReview || sign_off_hold.is_some())
             && !matches!(self.context, RepairContext::PullRequest { .. })
             && let Err(error) = self.record_delivered_head(pr_url)
         {
@@ -1542,7 +1577,15 @@ impl Outside for InWorktree<'_> {
                 format_args!("could not record the delivered agent head"),
             );
         }
-        Ok(hold)
+        Ok(Resolution::delivered(
+            pr_url.to_owned(),
+            goal,
+            sign_off_hold,
+        ))
+    }
+
+    fn check_merge_label(&self) -> Result<()> {
+        self.pull_request.check_merge_label()
     }
 
     fn delete_branch(&mut self) -> Result<()> {

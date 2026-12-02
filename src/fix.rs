@@ -1,5 +1,7 @@
 //! Select or target a pull request, then enter Delivery and its Repair loop.
 
+use std::num::NonZeroU64;
+
 use anyhow::Context;
 use chrono::Utc;
 
@@ -22,6 +24,7 @@ use crate::session::Logs;
 use crate::worktree::Worktree;
 
 mod base_ci;
+mod selection;
 
 pub(crate) enum Target {
     PullRequest(crate::review::PullRequestInput),
@@ -64,42 +67,24 @@ pub(crate) fn run(
                     }
                 }
             }
+            let behind = command
+                .behind
+                .or_else(|| config.fix_behind(&launch.repo))
+                .and_then(NonZeroU64::new);
             let mut passed_over = Vec::new();
-            for pr in github.fix_candidates(&launch.repo, base, author.as_deref())? {
-                let Some(branch) = github.fix_candidate_branch(
-                    &pr,
-                    base,
-                    author.as_deref(),
-                    false,
-                    sign_off_hold,
-                )?
-                else {
-                    continue;
-                };
-                if let Some(path) = Worktree::occupying_checkout(launch.directory.git(), &branch)? {
-                    let reason = format!(
-                        "passed over {}: head branch {} is checked out at {}",
-                        pr.url,
-                        branch,
-                        path.display()
-                    );
-                    crate::progress::step(&reason);
-                    passed_over.push(reason);
-                    continue;
-                }
-                let Some(held) = Reservation::take(launch.directory.git(), &github, &pr)? else {
-                    continue;
-                };
-                if github
-                    .fix_candidate_branch(&pr, base, author.as_deref(), true, sign_off_hold)?
-                    .is_none()
-                {
-                    continue;
-                }
+            if let Some((pr, held)) = selection::take(
+                &launch,
+                &github,
+                author.as_deref(),
+                behind,
+                sign_off_hold,
+                &mut passed_over,
+            )? {
                 let selected = FixArgs {
                     target: Target::PullRequest(crate::review::PullRequestInput::Url(pr)),
                     flags: command.flags.clone(),
                     merge_base_fix: false,
+                    behind: None,
                 };
                 return Ok(crate::command::Ending::Run(targeted(
                     &selected,
@@ -175,6 +160,7 @@ pub(crate) fn for_release(
     let command = FixArgs {
         target: Target::PullRequest(crate::review::PullRequestInput::Url(pr.clone())),
         merge_base_fix: false,
+        behind: None,
         flags: Flags {
             goal: Some(Goal::ReadyForReview),
             base_fix: Some(BaseFixAsk::Forbid),
@@ -292,6 +278,7 @@ fn targeted_at(
             issue: &pr.issue,
             base: &snapshot.base,
             goal: asks.goal,
+            merge_label: None,
             base_fix: &mut repair_base,
             logs: &logs,
             started,
