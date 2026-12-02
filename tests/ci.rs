@@ -1439,6 +1439,11 @@ fn a_check_re_run_watches_a_dependent_job_to_its_new_failure() {
     let (scenario, result) = re_run_with_dependent_job_concluding("failure");
 
     let watched = assert_declined_ci_fix(&scenario, &result, &["900"]);
+    assert_eq!(
+        scenario.gh_state()["checks"][&watched][1]["pending_polls"],
+        0,
+        "verified's replacement must have appeared"
+    );
     assert!(
         result
             .stderr
@@ -1481,7 +1486,12 @@ fn re_run_with_dependent_job_concluding(conclusion: &str) -> (Scenario, RunResul
     ));
     scenario.agent_does_in_session(2, "true\n");
 
-    let result = scenario.run(&[&scenario.issue_url(7)]);
+    // Leave room for the fake GitHub reads that advance verified after
+    // editors passes, even when process startup is slow on a shared runner.
+    let result = scenario.run_with_env(
+        &[&scenario.issue_url(7)],
+        &[("THIRDSHIFT_CI_GRACE_MS", "5000")],
+    );
     (scenario, result)
 }
 
