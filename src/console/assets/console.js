@@ -532,6 +532,18 @@ function inboxContext(row) {
   return `thirdshift · ${section}\nMachine: ${machine}\nCommand: ${row.dataset.command}\n${text}\nthirdshift show '${command}' --json${remote}`;
 }
 
+const copyConfirmationTimeouts = new WeakMap();
+
+function showCopyConfirmation(status, message) {
+  if (!status) return;
+  clearTimeout(copyConfirmationTimeouts.get(status));
+  status.replaceChildren(message);
+  copyConfirmationTimeouts.set(status, setTimeout(() => {
+    if (status.textContent === message) status.replaceChildren();
+    copyConfirmationTimeouts.delete(status);
+  }, 3000));
+}
+
 document.addEventListener('click', async event => {
   const copy = event.target.closest('[data-copy-context], [data-copy-group-command]');
   if (!copy) return;
@@ -540,7 +552,8 @@ document.addEventListener('click', async event => {
   const text = groupCommand ?? inboxContext(owner);
   try {
     await navigator.clipboard.writeText(text);
-    document.getElementById(owner.id)?.querySelector('[data-copy-status]')?.replaceChildren('Copied.');
+    const status = document.getElementById(owner.id)?.querySelector('[data-copy-status]');
+    showCopyConfirmation(status, 'Copied.');
   } catch {
     // Keep a selectable snapshot outside the live Inbox so updates cannot erase it.
     const dialog = document.getElementById('copy-context');
@@ -559,7 +572,8 @@ document.addEventListener('click', async event => {
   const status = line.querySelector('[role="status"]');
   try {
     await navigator.clipboard.writeText(copy.dataset.copyCli);
-    status.textContent = 'CLI copied.';
+    if (line.closest('#inbox')) showCopyConfirmation(status, 'CLI copied.');
+    else status.textContent = 'CLI copied.';
   } catch {
     // An insecure origin or refused permission still leaves the text ready to copy by hand.
     getSelection().selectAllChildren(line.querySelector('code'));
