@@ -15,6 +15,7 @@ use chrono::{TimeDelta, Utc};
 
 pub mod exhaustion;
 pub(crate) mod fleet;
+mod model_scope;
 pub(crate) mod observation;
 mod read;
 pub mod route;
@@ -29,6 +30,10 @@ pub use router::Router;
 use store::Store;
 pub(crate) use view::EMPTY;
 pub use view::View;
+
+pub(crate) fn usage_read_available(harness: Harness) -> bool {
+    read::WINDOWED.contains(&harness)
+}
 
 use crate::config::UserConfig;
 use crate::harness::{Choice, Harness};
@@ -155,14 +160,36 @@ pub fn subscription_named(name: &str) -> Result<Harness> {
 /// Run each installed readable Harness's non-billed read whose last one is
 /// more than a minute old, side by side.
 fn refresh(store: &Store) -> Result<()> {
-    let saved = store.read()?;
-    let now = Utc::now();
-    let stale: Vec<Harness> = read::READABLE
-        .into_iter()
-        .filter(|harness| harness.installed())
-        .filter(|harness| !read_lately(saved.get(harness.name()), now))
-        .collect();
-    read_into(store, &stale)
+    refresh_if(store, &read::READABLE, |_, _| true)
+}
+
+fn refresh_if(
+    store: &Store,
+    harnesses: &[Harness],
+    stale_for_purpose: impl Fn(Option<&store::State>, chrono::DateTime<Utc>) -> bool,
+) -> Result<()> {
+    let stale_probes = || -> Result<Vec<read::Probe>> {
+        let saved = store.read()?;
+        let now = Utc::now();
+        let mut stale: Vec<read::Probe> = Vec::new();
+        for &harness in harnesses {
+            let state = saved.get(harness.name());
+            if !stale.iter().any(|probe| probe.harness == harness)
+                && harness.installed()
+                && !read_lately(state, now)
+                && stale_for_purpose(state, now)
+                && let Some(probe) = read::Probe::available(harness, state)
+            {
+                stale.push(probe);
+            }
+        }
+        Ok(stale)
+    };
+    if stale_probes()?.is_empty() {
+        return Ok(());
+    }
+    let _lock = store.lock_reads()?;
+    read_into(store, &stale_probes()?)
 }
 
 /// Whether `state`'s non-billed read ran within the last minute, so it is
@@ -176,15 +203,15 @@ fn read_lately(state: Option<&store::State>, now: chrono::DateTime<Utc>) -> bool
 
 /// Run each of `stale`'s non-billed reads side by side, and take their
 /// answers into the snapshot.
-fn read_into(store: &Store, stale: &[Harness]) -> Result<()> {
+fn read_into(store: &Store, stale: &[read::Probe]) -> Result<()> {
     let read: Vec<(Harness, read::Reading)> = std::thread::scope(|scope| {
         let reads: Vec<_> = stale
             .iter()
-            .map(|harness| scope.spawn(move || read::read(*harness).map(|read| (*harness, read))))
+            .map(|probe| scope.spawn(move || probe.read()))
             .collect();
         reads
             .into_iter()
-            .filter_map(|read| read.join().ok().flatten())
+            .filter_map(|read| read.join().ok())
             .collect()
     });
     if read.is_empty() {
@@ -255,20 +282,12 @@ pub(crate) fn clear(harness: Option<Harness>) -> Result<Vec<&'static str>> {
 /// installed, when its saved snapshot is stale for routing, side by side.
 /// Only this machine is read.
 fn refresh_for_routing(store: &Store, harnesses: &[Harness]) -> Result<()> {
-    let saved = store.read()?;
-    let now = Utc::now();
-    let mut stale: Vec<Harness> = Vec::new();
-    for harness in harnesses {
-        if read::WINDOWED.contains(harness)
-            && !stale.contains(harness)
-            && harness.installed()
-            && !read_lately(saved.get(harness.name()), now)
-            && router::stale(saved.get(harness.name()), now)
-        {
-            stale.push(*harness);
-        }
-    }
-    read_into(store, &stale)
+    let windowed: Vec<_> = harnesses
+        .iter()
+        .copied()
+        .filter(|h| usage_read_available(*h))
+        .collect();
+    refresh_if(store, &windowed, router::stale)
 }
 
 /// Whether a Pass whose sessions would run on `harness`, a Security run's
@@ -311,7 +330,7 @@ fn allowed_routes(config: &UserConfig, harness: &Choice, security: bool) -> Vec<
             &config.harness,
         )),
     );
-    router.allowed(security, harness.harness)
+    router.allowed(security, harness)
 }
 
 /// Whether every route a factory Command started with no Harness flags
@@ -324,11 +343,18 @@ pub fn machine_exhaustion(config: &UserConfig) -> Option<Exhaustion> {
         return None;
     }
     let routes = if config.routing.routes.is_empty() {
+        let default = config.harness.default.unwrap_or(Harness::Claude);
         vec![exhaustion::pinned(
-            config.harness.default.unwrap_or(Harness::Claude),
+            default,
+            config.harness.of(default).model.clone(),
         )]
     } else {
-        config.routing.routes.clone()
+        config
+            .routing
+            .routes
+            .iter()
+            .map(|route| route.with_model(route.model(&config.harness)))
+            .collect()
     };
     let saved = Store::machine().ok()?.read().ok()?;
     exhaustion::judge(

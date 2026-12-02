@@ -137,12 +137,6 @@ impl Stop {
         availability: Availability,
         now: DateTime<Utc>,
     ) -> Option<Self> {
-        let live = || {
-            state
-                .windows
-                .iter()
-                .filter(move |window| !window.reset_by(now))
-        };
         match availability {
             Availability::Cooldown => {
                 let cooldown = state.cooldown.as_ref()?;
@@ -160,13 +154,7 @@ impl Stop {
             }
             Availability::AtCeiling => {
                 let ceiling = f64::from(routing.ceiling(route));
-                let window = live()
-                    .filter(|window| window.used_percent.is_some_and(|used| used >= ceiling))
-                    .max_by(|a, b| {
-                        a.used_percent
-                            .unwrap_or_default()
-                            .total_cmp(&b.used_percent.unwrap_or_default())
-                    })?;
+                let window = state.ceiling_window(route, ceiling, now)?;
                 Some(Self {
                     harness,
                     availability,
@@ -186,9 +174,10 @@ impl Stop {
 /// A Harness chosen outside the User config's routes, as a route of its
 /// own: it is held only at confirmed exhaustion, never at a reserve
 /// ceiling, so a pinned Command keeps to what it was asked.
-pub(super) fn pinned(harness: Harness) -> Route {
+pub(super) fn pinned(harness: Harness, model: Option<String>) -> Route {
     Route {
         max_utilization: Some(FULL),
+        model,
         ..Route::named(harness)
     }
 }
@@ -302,10 +291,25 @@ mod tests {
         let routing = routing(85);
         let saved = BTreeMap::from([("codex".to_string(), used(92.0, now + TimeDelta::hours(1)))]);
         assert_eq!(
-            judge(&[pinned(Harness::Codex)], &routing, &saved, |_| true, now),
+            judge(
+                &[pinned(Harness::Codex, None)],
+                &routing,
+                &saved,
+                |_| true,
+                now
+            ),
             None
         );
         let full = BTreeMap::from([("codex".to_string(), used(100.0, now + TimeDelta::hours(1)))]);
-        assert!(judge(&[pinned(Harness::Codex)], &routing, &full, |_| true, now).is_some());
+        assert!(
+            judge(
+                &[pinned(Harness::Codex, None)],
+                &routing,
+                &full,
+                |_| true,
+                now
+            )
+            .is_some()
+        );
     }
 }

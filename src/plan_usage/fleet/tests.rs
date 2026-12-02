@@ -7,6 +7,7 @@ use serde_json::json;
 fn row(harness: Harness, account: Option<Account>, observed: Option<DateTime<Utc>>) -> Row {
     Row {
         harness,
+        usage_read_available: crate::plan_usage::usage_read_available(harness),
         installed: true,
         active: false,
         routes: Vec::new(),

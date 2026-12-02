@@ -504,6 +504,7 @@ fn read_machine_correction_keeps_the_same_sandbox_worktree_and_private_home() {
             r#"#!/bin/bash
 set -eu
 if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
 test "$(cat {outside:?})" = 'host evidence'
 if (echo changed > {outside:?}) 2>/dev/null; then exit 31; fi
 if test -f .first-home; then

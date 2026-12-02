@@ -84,6 +84,10 @@ struct SummaryLogin<'a> {
 }
 
 impl<'a> HarnessSummary<'a> {
+    fn usage_read_available(&self) -> bool {
+        crate::plan_usage::usage_read_available(self.harness)
+    }
+
     fn all(logins: &'a [Login]) -> Vec<Self> {
         crate::plan_usage::observation::SUBSCRIPTION
             .into_iter()

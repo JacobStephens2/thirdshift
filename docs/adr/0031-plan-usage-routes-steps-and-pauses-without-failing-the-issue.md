@@ -10,10 +10,16 @@ When every allowed route is unavailable, scheduled **Passes** skip without sleep
 
 A session Step with configured routes also starts again on the next untried available route after a **Harness error**, using the same fresh-session and worktree restart rules. Harness errors create no cooldown. If no route can take over after a Harness error, the Command fails through its usual Recovery path.
 
+## Addendum — On-demand reads
+
+Views and routing can refresh Plan windows with `codex app-server` (`account/rateLimits/read`), `muse serve` (`usage/refresh` and `account/read`), and `claude` and `agy` with `-p "/usage" --output-format json`. `claude auth status --json` still supplies account identity. A Claude family window or Agy model-group window applies only when the resolved Model belongs to that family or group. Unknown groups and Models stay visible in the view without holding a route on scoped windows. Reading uses the same machine-local snapshot and freshness checks for views and routing, with no background timer.
+
+Claude and Agy `/usage` responses must confirm zero model turns. Evidence of model activity disables that read until the CLI changes. A malformed or failed read preserves prior windows and cooldowns. Grok draws Plan usage from running sessions. The CLI and Console show that it has no usage read available. A headless `grok -p "/usage"` runs a billed model turn, so thirdshift leaves Grok's usage to its structured Session evidence.
+
 ## Considered Options
 
 - **Keep uncommitted edits on mid-Step fallback and prepend a handoff note to the Session prompt.** Rejected without an Experiment: telling an agent that the prior session ran out of subscription allowance risks skewing its behaviour toward rushing or cutting corners.
-- **Query Fleet peers' `/api/v1/plan-usage` during Pass and Step routing.** Rejected: `thirdshift plan-usage` and `/plan-usage` aggregate across the **Fleet** and `console report`, while routing stays strictly machine-local so cron Passes make no cross-machine HTTP calls and passive-only Harnesses (`claude`, `agy`, `grok`) learn shared-login exhaustion in ~1s on a `before_first_turn` rejection.
+- **Query Fleet peers' `/api/v1/plan-usage` during Pass and Step routing.** Rejected: `thirdshift plan-usage` and `/plan-usage` aggregate across the **Fleet** and `console report`, while routing stays strictly machine-local so cron Passes make no cross-machine HTTP calls. Grok learns shared-login exhaustion on a `before_first_turn` rejection.
 - **Sleep in-process like GitHub Quota wait, or label exhausted Runs `agent-failed`.** Rejected: **Plan windows** and monthly spend caps span hours to weeks ([ADR 0009](0009-the-operating-system-schedules-thirdshift.md)), and account exhaustion says nothing about the issue, so `agent-failed` would trip the **Failure limit** ([ADR 0030](0030-a-full-disk-is-the-hosts-failure-not-the-issues.md)).
 
 ## Consequences
