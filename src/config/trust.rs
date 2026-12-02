@@ -1,4 +1,4 @@
-//! Repository-scoped exceptions for existing-issue Triage.
+//! Repository-scoped exceptions for named issue authors.
 
 use std::collections::BTreeMap;
 
@@ -24,6 +24,12 @@ pub struct Settings {
 }
 
 impl Settings {
+    pub(super) fn configured_authors(&self, repo: &Repo) -> &[String] {
+        self.authors
+            .get(&repo.slug().to_ascii_lowercase())
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub(crate) fn for_triage(
         &self,
         repo: &Repo,
@@ -41,7 +47,7 @@ impl Settings {
             .filter(|role| *role != labels::READY_FOR_AGENT || allow_ready_for_agent)
             .collect();
         let mut authors = TriageAuthors::default();
-        for login in self.authors.get(&slug).into_iter().flatten() {
+        for login in self.configured_authors(repo) {
             authors.add(login, &roles);
         }
         for login in additional {

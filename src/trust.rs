@@ -137,47 +137,88 @@ pub trait Reads {
     fn is_member(&self, issue: &IssueUrl, login: &str) -> Result<bool>;
 }
 
-/// Check the issue author, the most recent ready-for-agent label actor,
-/// and every edit to its body or title made since that labelling.
-pub fn issue_trust(reads: &impl Reads, issue: &IssueUrl) -> Result<Option<UntrustedIssue>> {
-    let mut check = Check::new(reads);
-    if !check.trusted_author(issue)? {
-        return Ok(Some(UntrustedIssue::Author));
-    }
-    let Some(Action { actor, at }) = reads.ready_labellings(issue)?.pop() else {
-        return Ok(Some(UntrustedIssue::NeverReady));
-    };
-    let Some(actor) = actor else {
-        return Ok(Some(UntrustedIssue::ReadyLabel));
-    };
-    if !check.trusted_actor(issue, &actor)? {
-        return Ok(Some(UntrustedIssue::ReadyLabel));
-    }
-    Ok(check
-        .untrusted_edit(issue, Some(at))?
-        .map(UntrustedIssue::Edited))
-}
+/// The named-author exception, if needed, for one issue. It gives the issue's
+/// own author permission to edit and comment on it.
+#[derive(Default)]
+pub struct IssueAuthor(Option<String>);
 
-/// Check a Ticket before its Run starts: its author, and every edit to
-/// its body or title made since the later of the Ticket's and its
-/// `spec`'s last ready-for-agent labellings by a Trusted account, or
-/// every edit if neither has one. A Ticket needs no label of its own:
-/// its Spec's labelling already passed the full check.
-pub fn ticket_trust(
-    reads: &impl Reads,
-    ticket: &IssueUrl,
-    spec: &IssueUrl,
-) -> Result<Option<UntrustedIssue>> {
-    let mut check = Check::new(reads);
-    if !check.trusted_author(ticket)? {
-        return Ok(Some(UntrustedIssue::Author));
+impl IssueAuthor {
+    pub fn authorize(
+        reads: &impl Reads,
+        issue: &IssueUrl,
+        authors: &[String],
+    ) -> Result<Option<Self>> {
+        let author = reads.author(issue)?;
+        if trusted_association(&author.association) {
+            return Ok(Some(Self::default()));
+        }
+        Ok(author
+            .login
+            .filter(|login| {
+                authors
+                    .iter()
+                    .any(|named| named.eq_ignore_ascii_case(login))
+            })
+            .map(|login| Self(Some(login))))
     }
-    let since = check
-        .trusted_ready_at(ticket)?
-        .max(check.trusted_ready_at(spec)?);
-    Ok(check
-        .untrusted_edit(ticket, since)?
-        .map(UntrustedIssue::Edited))
+
+    pub fn named(&self) -> Option<&str> {
+        self.0.as_deref()
+    }
+
+    /// Check the latest Ready label and all edits since that label. A direct
+    /// command can proceed without a Trusted label, but for a named author
+    /// must still check edits since the last Trusted label, or all edits.
+    pub fn ready_trust(
+        &self,
+        reads: &impl Reads,
+        issue: &IssueUrl,
+        direct: bool,
+    ) -> Result<Option<UntrustedIssue>> {
+        let mut check = Check::new(reads);
+        check.named_author = self.named();
+        let labels = reads.ready_labellings(issue)?;
+        let mut failure = UntrustedIssue::NeverReady;
+        let mut since = None;
+        for Action { actor, at } in labels.into_iter().rev() {
+            if let Some(actor) = actor
+                && check.trusted_actor(issue, &actor)?
+            {
+                since = Some(at);
+                break;
+            }
+            failure = UntrustedIssue::ReadyLabel;
+            if !direct || self.named().is_none() {
+                return Ok(Some(failure));
+            }
+        }
+        if since.is_some() || (direct && self.named().is_some()) {
+            if let Some(edit) = check.untrusted_edit(issue, since)? {
+                return Ok(Some(UntrustedIssue::Edited(edit)));
+            }
+        }
+        if since.is_none() || failure == UntrustedIssue::ReadyLabel {
+            return Ok(Some(failure));
+        }
+        Ok(None)
+    }
+
+    /// A Ticket uses the later Trusted Ready labelling of itself and its Spec.
+    pub fn ticket_trust(
+        &self,
+        reads: &impl Reads,
+        ticket: &IssueUrl,
+        spec: &IssueUrl,
+    ) -> Result<Option<UntrustedIssue>> {
+        let mut check = Check::new(reads);
+        check.named_author = self.named();
+        let since = check
+            .trusted_ready_at(ticket)?
+            .max(check.trusted_ready_at(spec)?);
+        Ok(check
+            .untrusted_edit(ticket, since)?
+            .map(UntrustedIssue::Edited))
+    }
 }
 
 /// Check a linked closing issue: its author must be a Trusted account, and
@@ -204,8 +245,11 @@ pub fn untrusted_edit(
     reads: &impl Reads,
     issue: &IssueUrl,
     since: Option<DateTime<Utc>>,
+    named_author: Option<&str>,
 ) -> Result<Option<IssueText>> {
-    Check::new(reads).untrusted_edit(issue, since)
+    let mut check = Check::new(reads);
+    check.named_author = named_author;
+    check.untrusted_edit(issue, since)
 }
 
 /// The first edit to `issue`'s body or title made since its last
@@ -216,8 +260,10 @@ pub fn untrusted_edit(
 pub fn untrusted_edit_since_ready(
     reads: &impl Reads,
     issue: &IssueUrl,
+    named_author: Option<&str>,
 ) -> Result<Option<IssueText>> {
     let mut check = Check::new(reads);
+    check.named_author = named_author;
     let since = check.trusted_ready_at(issue)?;
     check.untrusted_edit(issue, since)
 }
@@ -309,7 +355,11 @@ impl<'a, R: Reads> Check<'a, R> {
                 let Some(actor) = edit.actor else {
                     return Ok(Some(text));
                 };
-                if !self.trusted_actor(issue, &actor)? {
+                if !self
+                    .named_author
+                    .is_some_and(|login| login.eq_ignore_ascii_case(&actor))
+                    && !self.trusted_actor(issue, &actor)?
+                {
                     return Ok(Some(text));
                 }
             }
@@ -333,11 +383,7 @@ impl<'a, R: Reads> Check<'a, R> {
     /// Labellings and edits have no author association: the repository's
     /// owner is trusted, and anyone else only by actual membership.
     fn trusted_actor(&mut self, issue: &IssueUrl, actor: &str) -> Result<bool> {
-        if actor.eq_ignore_ascii_case(&issue.owner)
-            || self
-                .named_author
-                .is_some_and(|login| login.eq_ignore_ascii_case(actor))
-        {
+        if actor.eq_ignore_ascii_case(&issue.owner) {
             return Ok(true);
         }
         let repo = issue.repo_slug();
@@ -518,12 +564,24 @@ mod tests {
         }
     }
 
+    fn readiness(reads: &InMemory) -> Result<Option<UntrustedIssue>> {
+        let issue = url(ISSUE);
+        match IssueAuthor::authorize(reads, &issue, &[])? {
+            Some(author) => author.ready_trust(reads, &issue, false),
+            None => Ok(Some(UntrustedIssue::Author)),
+        }
+    }
+
     fn issue_trust_of(reads: &InMemory) -> Option<UntrustedIssue> {
-        issue_trust(reads, &url(ISSUE)).unwrap()
+        readiness(reads).unwrap()
     }
 
     fn ticket_trust_of(reads: &InMemory) -> Option<UntrustedIssue> {
-        ticket_trust(reads, &url(ISSUE), &url(SPEC)).unwrap()
+        let ticket = url(ISSUE);
+        match IssueAuthor::authorize(reads, &ticket, &[]).unwrap() {
+            Some(author) => author.ticket_trust(reads, &ticket, &url(SPEC)).unwrap(),
+            None => Some(UntrustedIssue::Author),
+        }
     }
 
     #[test]
@@ -593,7 +651,7 @@ mod tests {
         });
 
         assert_eq!(
-            untrusted_edit_since_ready(&reads, &url(ISSUE)).unwrap(),
+            untrusted_edit_since_ready(&reads, &url(ISSUE), None).unwrap(),
             Some(IssueText::Body)
         );
     }
@@ -607,7 +665,7 @@ mod tests {
         });
 
         assert_eq!(
-            untrusted_edit_since_ready(&reads, &url(ISSUE)).unwrap(),
+            untrusted_edit_since_ready(&reads, &url(ISSUE), None).unwrap(),
             None
         );
     }
@@ -784,7 +842,7 @@ mod tests {
         ] {
             let reads = InMemory::with(issue);
 
-            let error = issue_trust(&reads, &url(ISSUE)).unwrap_err();
+            let error = readiness(&reads).unwrap_err();
 
             assert!(
                 format!("{error:#}").contains("could not check Trusted account membership"),
@@ -801,11 +859,11 @@ mod tests {
         });
 
         assert_eq!(
-            untrusted_edit(&reads, &url(ISSUE), None).unwrap(),
+            untrusted_edit(&reads, &url(ISSUE), None, None).unwrap(),
             Some(IssueText::Title)
         );
         assert_eq!(
-            untrusted_edit(&reads, &url(ISSUE), Some(at(1))).unwrap(),
+            untrusted_edit(&reads, &url(ISSUE), Some(at(1)), None).unwrap(),
             None
         );
     }

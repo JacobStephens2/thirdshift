@@ -288,6 +288,7 @@ fn targeted_at(
             base_fix: &mut repair_base,
             logs: &logs,
             started,
+            named_author: None,
             repair_cap: asks.delivery_limits.repair_cap,
             protected_paths: &asks.delivery_limits.protected_paths,
         }

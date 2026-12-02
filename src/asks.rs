@@ -534,6 +534,7 @@ mod tests {
     /// fix, its sessions on Claude's `sonnet`.
     fn given(kind: Kind, base_fix: BaseFixAsk) -> Given {
         Given {
+            named_author: None,
             process: None,
             command: crate::logs::CommandKind::Issue,
             suppress_otlp: false,

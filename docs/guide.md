@@ -1216,6 +1216,15 @@ Zero, overflow and malformed numbers are rejected. A missing or non-GitHub
 `origin`, or starting outside a clone, stops shorthand resolution before any
 session or tracker change. All Ticket run options work with either form.
 
+An Issue URL run requires an author who is a **Trusted account** or listed
+in [`trust.authors`](#named-triage-authors) for that repository. Add
+`--trust-author <login>` for one run. Match the full login, including
+`[bot]`, without regard to case. You can repeat the option. An explicit
+Issue URL run can proceed without a Trusted `ready-for-agent` labelling.
+An edit by another untrusted account after the Trusted labelling stops the
+run. For a named author with no Trusted labelling, all title and body edits
+are checked.
+
 A Ticket run takes minutes to tens of minutes.
 
 To have the Ticket run merge its pull request instead of leaving it for your review, ask the Ticket run to **Self-merge**:
@@ -1225,6 +1234,11 @@ thirdshift merge https://github.com/acme/widgets/issues/7
 ```
 
 `thirdshift --merge <Issue URL>` does the same, and either goes before or after the URL. The agent gets the same implement prompt either way; the differences are the Self-merge at the end and the review of [Foreign commits](#foreign-commits-in-a-ticket-run-that-self-merges). To have every Ticket run on a machine Self-merge, set `merge.always` in the [User config](#user-config); `no-merge` (or `--no-merge`), before or after the URL, then makes one Ticket run end ready for review instead. Giving a flag twice, or `merge` together with `no-merge`, is an argument error.
+
+**Intake and Self-merge.** Combining the `ready-for-agent` Triage role with
+Self-merge can let intake text reach the **Base branch** without a person
+reading it. Implement sessions run with the operator's full permissions
+until [#1486](https://github.com/JacobStephens2/thirdshift/issues/1486).
 
 A Ticket run that Self-merges ends in one of four ways:
 
@@ -3258,7 +3272,8 @@ Setup validates the Credentials before asking questions on a terminal. For email
 
 #### Named Triage authors
 
-Use `[trust]` to approve intake authors for existing-issue Triage in specific repositories.
+Use `[trust]` to approve named issue authors for existing-issue Triage,
+Pickup, Spec runs and direct Issue URL runs in specific repositories.
 
 ```toml
 [trust]
@@ -3267,6 +3282,11 @@ author_triage_roles = { "acme/widgets" = ["ready-for-human", "needs-info"] }
 ```
 
 Both maps use quoted `owner/repo` keys, matched without regard to case. Logins match in full without regard to case, including the `[bot]` suffix. Blank entries, unknown roles and duplicate repository keys differing only in case fail when thirdshift loads the config. The available roles are `ready-for-human`, `needs-info`, `wontfix` and `ready-for-agent`. A repository without a role list defaults to `["ready-for-human"]`. Keeping `ready-for-agent` also requires `triage.allow_ready_for_agent = true`.
+
+The exception covers the named author's own edits and comments on their
+issue. Only a **Trusted account** can apply a Ready labelling that counts.
+When a run needs the exception, the **Activity log** and **Run notification**
+name the issue and login. The role list controls Triage publication.
 
 #### Run notifications
 
@@ -3629,6 +3649,12 @@ The **Spec review** session reviews the whole Spec branch against the Base branc
 Tickets always merge into the Spec branch, whatever the command or the User config says. `merge` (or `--merge`, or `merge.always = true` without `no-merge`) applies to the Spec PR alone: the Spec run ends with the Self-merge of the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. Without it, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
 
 A Spec run takes every Ticket it can reach. A Ticket runs once it is open, has every blocker closed, and is not an **Unready Ticket**: an open Ticket labelled `ready-for-human`, `needs-info`, `wontfix` or `needs-triage`. An open Ticket with no triage label is taken. A Ticket with sub-issues of its own is never run either, and is reported as unready. A blocker outside the Spec counts once it is closed. The graph is read again from GitHub whenever a Ticket run ends, so removing a label, adding a Ticket or closing one by hand takes effect in the same Spec run.
+
+The Spec and its Tickets use the same named-author list from the User config
+and command. A Ticket's edit cutoff is the later of its own and its Spec's
+last `ready-for-agent` labelling by a Trusted account. Each issue's named
+author can edit and comment on their own issue. The same exception applies
+when the run rechecks edits before a session, Resume, push or Self-merge.
 
 A Ticket whose Ticket run fails is not tried again in that Spec run, and stops only the Tickets it blocks; every other Ticket it can reach still runs. Nor do Unready Tickets, Tickets blocked by an open issue outside the Spec, or Tickets in a cycle of "blocked by" links run, nor any Ticket downstream of them.
 
@@ -4313,6 +4339,7 @@ thirdshift pickup merge parallel 2     # merge its pull request; two Tickets at 
 thirdshift pickup base main no-merge   # run it on main, whatever branch the clone is on, and leave its pull request for review
 thirdshift pickup highest-first        # take the highest-numbered Ready issue instead, for that one pass
 thirdshift pickup skip-author alice --skip-author bob  # leave these authors' issues alone
+thirdshift pickup trust-author 'intake[bot]'  # approve this author for one Pass
 ```
 
 Pickup has no Built-in process file. It selects and reserves the Ready issue,
@@ -4322,10 +4349,14 @@ Which end of the issue numbers the pass takes is its order: `lowest-first` by de
 
 Add `skip-author <login>` (or `--skip-author <login>`) on each cron line to pass over issues written by that account, even a **Trusted account**. Repeat it for several accounts; logins match case-insensitively. The Pass logs `#947 passed over: written by alice, whom this Pass skips` and searches for the next Ready issue. A skipped Spec author excludes the whole Spec. A Spec run dispatched by this Pass also stops before a Ticket written by a skipped account, with the same failure handling as an untrusted Ticket author. These choices belong to this Pass, with no User config setting; explicitly running `thirdshift <Issue URL>` still runs the named issue under the usual trust checks. The word never makes an untrusted author eligible.
 
+Pickup uses [`trust.authors`](#named-triage-authors) for its repository. Add
+repeatable `trust-author <login>` or `--trust-author <login>` to extend that
+list for one Pass, including a Spec run and its Tickets.
+
 A Ready issue is an open issue that:
 
 - is labelled `ready-for-agent`: an issue without the label is never taken;
-- was written by a **Trusted account**, with its latest `ready-for-agent` labelling made by one and no later title or body edit by another account; this Pass may additionally exclude its author with `skip-author <login>`;
+- was written by a **Trusted account** or a named author, with its latest `ready-for-agent` labelling made by a Trusted account and no later title or body edit by anyone except a Trusted account or that issue's authorized named author. This Pass may additionally exclude its author with `skip-author <login>`;
 - has none of the labels that make an **Unready Ticket**, `ready-for-human`, `needs-info`, `wontfix` and `needs-triage`, so a contradictory label errs on the side of not running;
 - carries no [Claim](#the-claim): it is not labelled `in-progress`;
 - is not a sub-issue. A sub-issue is a **Ticket** of a **Spec**, and is never run on its own, whatever the Spec's labels: it is reached through its Spec, when the Spec is itself a Ready issue, so its work always goes through the **Spec branch**. Labelling one Ticket never promotes its Spec, either;

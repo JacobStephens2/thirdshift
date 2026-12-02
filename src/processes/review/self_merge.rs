@@ -47,6 +47,7 @@ impl SelfMerge<'_> {
             base_fix: &mut base_fix,
             logs,
             started,
+            named_author: None,
             repair_cap: limits.repair_cap,
             protected_paths: &limits.protected_paths,
         }

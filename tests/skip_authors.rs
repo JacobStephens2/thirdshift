@@ -5,6 +5,74 @@ use serde_json::json;
 use support::Scenario;
 
 #[test]
+fn pickup_trusts_the_named_author_but_requires_a_trusted_ready_label_and_edits() {
+    for (by, editor, words, expected) in [
+        ("acme", "INTAKE[bot]", vec!["pickup"], None),
+        (
+            "intake[bot]",
+            "intake[bot]",
+            vec!["pickup"],
+            Some("most recent ready-for-agent label actor is not a Trusted account"),
+        ),
+        (
+            "acme",
+            "other[bot]",
+            vec!["pickup", "trust-author", "other[bot]"],
+            Some("body edited after it was marked ready"),
+        ),
+        (
+            "acme",
+            "intake[bot]",
+            vec!["pickup", "trust-author", "OTHER[bot]"],
+            Some("issue author is not a Trusted account"),
+        ),
+        (
+            "acme",
+            "intake[bot]",
+            vec!["pickup", "trust-author", "INTAKE[bot]"],
+            None,
+        ),
+    ] {
+        let scenario = Scenario::new();
+        if words.len() == 1 || editor == "other[bot]" {
+            scenario.user_config_is("[trust]\nauthors = { 'ACME/Widgets' = ['Intake[BOT]'] }");
+        }
+        scenario.issue_labelled(7, &["ready-for-agent"]);
+        let mut state = scenario.gh_state();
+        state["issue_authors"] = json!({"7": "intake[bot]"});
+        state["author_associations"] = json!({"7": "NONE"});
+        state["trust_events"] = json!({"7": [
+            {"event": "labeled", "actor": {"login": by}, "label": {"name": "ready-for-agent"},
+             "created_at": "2020-01-01T00:00:00Z"}
+        ]});
+        state["edits"] = json!({"7": [
+            {"kind": "body", "by": editor, "at": "2020-01-02T00:00:00Z"}
+        ]});
+        scenario.write_gh_state(&state);
+        scenario.agent_does(
+            "touch work.txt\ngit add work.txt\ngit commit -qm work\n\
+             gh pr create --base main --head issue-7 --title Work --body 'Closes #7'",
+        );
+
+        let result = scenario.run(&words);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        if let Some(reason) = expected {
+            assert!(result.stderr.contains(reason), "{}", result.stderr);
+            assert!(scenario.claude_calls().is_empty());
+            assert_eq!(scenario.issue_labels(7), ["ready-for-agent"]);
+        } else {
+            assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+            assert_eq!(scenario.claude_calls().len(), 1);
+            let (_, notification) = support::resend::saved_notification(&scenario, "pickup");
+            assert!(
+                notification.contains("Trusted author: intake[bot]"),
+                "{notification}"
+            );
+        }
+    }
+}
+
+#[test]
 fn pickup_passes_over_a_skipped_authors_whole_spec() {
     let scenario = Scenario::new();
     scenario.spec_has_tickets(7, &[(8, &[])]);

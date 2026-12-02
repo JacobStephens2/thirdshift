@@ -113,6 +113,7 @@ pub(super) fn run(
         base_fix: &mut repair_base,
         logs: &logs,
         started: Utc::now() - crate::run::STARTED_MARGIN,
+        named_author: None,
         repair_cap: asks.delivery_limits.repair_cap,
         protected_paths: &asks.delivery_limits.protected_paths,
     }

@@ -44,7 +44,12 @@ pub(super) fn run(prepared: &Prepared, step: &ResolvedStep, index: usize) -> Res
     let before_each = |worktree: &Path| {
         link_harnesses(worktree, std::slice::from_ref(step))?;
         if let Some(issue) = &prepared.issue {
-            prepare_for_session(issue, prepared.started, worktree)?;
+            prepare_for_session(
+                issue,
+                prepared.started,
+                worktree,
+                prepared.named_author.as_deref(),
+            )?;
         }
         Ok(())
     };

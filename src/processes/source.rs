@@ -232,7 +232,9 @@ impl TicketSource {
                     );
                 }
                 let before_each = || match run.issue {
-                    Some(issue) => prepare_for_session(issue, run.started, worktree),
+                    Some(issue) => {
+                        prepare_for_session(issue, run.started, worktree, run.named_author)
+                    }
                     None => Ok(()),
                 };
                 session::Sessions::checked_within(
@@ -848,7 +850,7 @@ pub(super) fn run_issue_branch(
         .to_string();
     let on_origin = matches!(selection, Selection::Continuation { .. });
     let branch = selection.branch().to_string();
-    let made = match claim::make(&issue, &launch_git, &branch) {
+    let made = match claim::make(&issue, &launch_git, &branch, None) {
         Ok(claim) => claim,
         Err(error) => return Err(failed_before_steps(notification, error)),
     };
@@ -1035,7 +1037,14 @@ pub(super) fn run_security_review(
         .checkout
         .as_ref()
         .context("the Issue-branch worktree is gone")?;
-    let before_each = || prepare_for_session(issue_run.issue, prepared.started, checkout.path());
+    let before_each = || {
+        prepare_for_session(
+            issue_run.issue,
+            prepared.started,
+            checkout.path(),
+            prepared.named_author.as_deref(),
+        )
+    };
     let text = prompt::security_review(
         issue_run.issue,
         issue_run.base,
@@ -1141,6 +1150,7 @@ pub(super) fn run_delivery(
         base_fix: issue_run.base_fix,
         logs: issue_run.logs,
         started,
+        named_author: prepared.named_author.as_deref(),
         repair_cap: prepared.limits.repair_cap,
         protected_paths: protected,
     })
@@ -1213,9 +1223,10 @@ pub(super) fn prepare_for_session(
     issue: &IssueUrl,
     started: DateTime<Utc>,
     worktree: &Path,
+    named_author: Option<&str>,
 ) -> Result<()> {
-    delivery::no_untrusted_edit_since(issue, started, "Process")?;
-    delivery::hand_over_issue(issue, worktree)
+    delivery::no_untrusted_edit_since(issue, started, "Process", named_author)?;
+    delivery::hand_over_issue(issue, worktree, named_author)
 }
 
 pub(super) fn run_implement(

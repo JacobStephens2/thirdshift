@@ -1325,11 +1325,23 @@ directories in the clone. Supported origins are <code>https://github.com/owner/r
 Zero, overflow and malformed numbers are rejected. A missing or non-GitHub
 <code>origin</code>, or starting outside a clone, stops shorthand resolution before any
 session or tracker change. All Ticket run options work with either form.</p>
+<p>An Issue URL run requires an author who is a <strong>Trusted account</strong> or listed
+in <a href="#named-triage-authors"><code>trust.authors</code></a> for that repository. Add
+<code>--trust-author &lt;login&gt;</code> for one run. Match the full login, including
+<code>[bot]</code>, without regard to case. You can repeat the option. An explicit
+Issue URL run can proceed without a Trusted <code>ready-for-agent</code> labelling.
+An edit by another untrusted account after the Trusted labelling stops the
+run. For a named author with no Trusted labelling, all title and body edits
+are checked.</p>
 <p>A Ticket run takes minutes to tens of minutes.</p>
 <p>To have the Ticket run merge its pull request instead of leaving it for your review, ask the Ticket run to <strong>Self-merge</strong>:</p>
 <pre><code class="language-sh">thirdshift merge https://github.com/acme/widgets/issues/7
 </code></pre>
 <p><code>thirdshift --merge &lt;Issue URL&gt;</code> does the same, and either goes before or after the URL. The agent gets the same implement prompt either way; the differences are the Self-merge at the end and the review of <a href="#foreign-commits-in-a-ticket-run-that-self-merges">Foreign commits</a>. To have every Ticket run on a machine Self-merge, set <code>merge.always</code> in the <a href="#user-config">User config</a>; <code>no-merge</code> (or <code>--no-merge</code>), before or after the URL, then makes one Ticket run end ready for review instead. Giving a flag twice, or <code>merge</code> together with <code>no-merge</code>, is an argument error.</p>
+<p><strong>Intake and Self-merge.</strong> Combining the <code>ready-for-agent</code> Triage role with
+Self-merge can let intake text reach the <strong>Base branch</strong> without a person
+reading it. Implement sessions run with the operator&#39;s full permissions
+until <a href="https://github.com/JacobStephens2/thirdshift/issues/1486">#1486</a>.</p>
 <p>A Ticket run that Self-merges ends in one of four ways:</p>
 <ul>
 <li><strong>Merged</strong>: exit <code>0</code>, the pull request&#39;s URL on stdout, and <code>PR &lt;url&gt; is merged</code> as stderr&#39;s last line.</li>
@@ -3172,12 +3184,17 @@ from = &quot;thirdshift@your-verified-domain.example&quot;
 <p>Setup validates the Credentials before asking questions on a terminal. For email, <code>email-test</code>, the Console and a Run or a Pass that asks for a notification read them only when <code>RESEND_API_KEY</code> is unset or empty. A missing file just means no key from it. The file accepts quoted <code>resend.key</code>, <code>claude.setup_token</code> and <code>opencode.api_key</code> values, an <code>[opencode.keys]</code> table of quoted keys by OpenCode provider name, and a <code>[providers]</code> table of quoted Trials-only direct-SDK keys for Custom runners (<code>anthropic</code>, <code>openai</code>, <code>xai</code>, <code>meta</code>, <code>google</code>, <code>fireworks-ai</code>, <code>baseten</code>, <code>kimi</code>). Invalid TOML, unknown sections or keys (such as <code>kye</code>), and values of other types stop the command with exit <code>1</code>, naming the file and the offending key, and nothing is sent. An OpenCode Trial&#39;s provider key goes there by hand until <code>setup</code> asks for it: one per provider under <code>[opencode.keys]</code>, such as <code>fireworks-ai = &quot;…&quot;</code> and <code>baseten = &quot;…&quot;</code>, or a single <code>api_key</code> under <code>[opencode]</code> for any provider without its own. Each OpenCode session takes the key for the provider its Model names, so two OpenCode sessions on different providers, such as two Graders in a Grader panel, each get their own; without one, an OpenCode Trial fails before its session starts. A Grok Trial signs its own Trials home in once, with <code>GROK_HOME=~/.thirdshift/trials/grok grok login</code>; without that login, a Grok Trial fails before its session starts. One that others can read is still used, with a <code>warning:</code> line on stderr saying to <code>chmod 600</code> it. Nothing is sent to check the key itself. When Resend accepts the email, it prints <code>accepted by Resend; check your inbox</code> and exits <code>0</code>; that is all it can verify, so check that the email arrives. When Resend refuses it, for example for a bad key or a sender it won&#39;t send from, it prints Resend&#39;s error text word for word, with where the key came from, and exits <code>1</code>. It gives up after 30 seconds without an answer.</p>
 <details class="fold"><summary><h4>Named Triage authors</h4></summary>
 <div class="manual-content" id="named-triage-authors">
-<p>Use <code>[trust]</code> to approve intake authors for existing-issue Triage in specific repositories.</p>
+<p>Use <code>[trust]</code> to approve named issue authors for existing-issue Triage,
+Pickup, Spec runs and direct Issue URL runs in specific repositories.</p>
 <pre><code class="language-toml">[trust]
 authors = { &quot;acme/widgets&quot; = [&quot;tourbot-help-intake[bot]&quot;] }
 author_triage_roles = { &quot;acme/widgets&quot; = [&quot;ready-for-human&quot;, &quot;needs-info&quot;] }
 </code></pre>
 <p>Both maps use quoted <code>owner/repo</code> keys, matched without regard to case. Logins match in full without regard to case, including the <code>[bot]</code> suffix. Blank entries, unknown roles and duplicate repository keys differing only in case fail when thirdshift loads the config. The available roles are <code>ready-for-human</code>, <code>needs-info</code>, <code>wontfix</code> and <code>ready-for-agent</code>. A repository without a role list defaults to <code>[&quot;ready-for-human&quot;]</code>. Keeping <code>ready-for-agent</code> also requires <code>triage.allow_ready_for_agent = true</code>.</p>
+<p>The exception covers the named author&#39;s own edits and comments on their
+issue. Only a <strong>Trusted account</strong> can apply a Ready labelling that counts.
+When a run needs the exception, the <strong>Activity log</strong> and <strong>Run notification</strong>
+name the issue and login. The role list controls Triage publication.</p>
 </div></details>
 <details class="fold"><summary><h4>Run notifications</h4></summary>
 <div class="manual-content" id="run-notifications">
@@ -3471,6 +3488,11 @@ thirdshift: 03:12:40 command log: ~/.thirdshift/logs/acme/widgets/commands/issue
 <p>The <strong>Spec review</strong> session reviews the whole Spec branch against the Base branch and the Spec, captures unified <code>Before</code> (<code>refs/remotes/origin/&lt;base&gt;</code>) and <code>After</code> (<code>HEAD</code>) <strong>Visual evidence</strong> via <code>thirdshift-verify-ui</code> when the Spec modifies rendered UI files, and attaches them to the Spec PR via <code>gh pr edit --attach</code> (child Ticket runs run interactive UI verification locally in their <strong>Worktree</strong> without calling <code>gh</code> or uploading attachments for child Ticket PRs). Once it is marked ready, the Spec PR goes through the same step 6 as a Ticket run&#39;s pull request, with the Spec as the issue and the Spec branch as the Issue branch: the Base branch is merged in (never rebased), CI watched, and a conflict or red CI handed to a Repair, within the same budgets, with the same Check re-run after a CI-fix Repair that leaves the head unchanged. Inherited failures are told apart the same way everywhere: the Spec PR&#39;s against the Base branch, and a Ticket&#39;s against the Spec branch, its Base branch, with the cause shown on the Ticket&#39;s line of the checklist.</p>
 <p>Tickets always merge into the Spec branch, whatever the command or the User config says. <code>merge</code> (or <code>--merge</code>, or <code>merge.always = true</code> without <code>no-merge</code>) applies to the Spec PR alone: the Spec run ends with the Self-merge of the Spec PR into the Base branch, then deletes the Spec branch on <code>origin</code> and closes the Spec if the merge did not. Without it, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the <a href="#failed-ticket-runs">Failed ticket run</a> rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits <code>1</code>.</p>
 <p>A Spec run takes every Ticket it can reach. A Ticket runs once it is open, has every blocker closed, and is not an <strong>Unready Ticket</strong>: an open Ticket labelled <code>ready-for-human</code>, <code>needs-info</code>, <code>wontfix</code> or <code>needs-triage</code>. An open Ticket with no triage label is taken. A Ticket with sub-issues of its own is never run either, and is reported as unready. A blocker outside the Spec counts once it is closed. The graph is read again from GitHub whenever a Ticket run ends, so removing a label, adding a Ticket or closing one by hand takes effect in the same Spec run.</p>
+<p>The Spec and its Tickets use the same named-author list from the User config
+and command. A Ticket&#39;s edit cutoff is the later of its own and its Spec&#39;s
+last <code>ready-for-agent</code> labelling by a Trusted account. Each issue&#39;s named
+author can edit and comment on their own issue. The same exception applies
+when the run rechecks edits before a session, Resume, push or Self-merge.</p>
 <p>A Ticket whose Ticket run fails is not tried again in that Spec run, and stops only the Tickets it blocks; every other Ticket it can reach still runs. Nor do Unready Tickets, Tickets blocked by an open issue outside the Spec, or Tickets in a cycle of &quot;blocked by&quot; links run, nor any Ticket downstream of them.</p>
 <p>Independent Tickets run at once, up to 3 by default. Whenever a Ticket run ends, the Spec run reads the graph from GitHub again and starts ready Tickets until the limit is reached. To change the limit for one Spec run, add <code>parallel &lt;n&gt;</code> (or <code>--parallel &lt;n&gt;</code>) before or after the URL; <code>spec.parallel</code> in the <a href="#user-config">User config</a> sets it for every Spec run on the machine:</p>
 <pre><code class="language-sh">thirdshift parallel 5 https://github.com/acme/widgets/issues/20   # up to 5 Tickets at once
@@ -4038,15 +4060,19 @@ thirdshift pickup merge parallel 2     # merge its pull request; two Tickets at 
 thirdshift pickup base main no-merge   # run it on main, whatever branch the clone is on, and leave its pull request for review
 thirdshift pickup highest-first        # take the highest-numbered Ready issue instead, for that one pass
 thirdshift pickup skip-author alice --skip-author bob  # leave these authors&#39; issues alone
+thirdshift pickup trust-author &#39;intake[bot]&#39;  # approve this author for one Pass
 </code></pre>
 <p>Pickup has no Built-in process file. It selects and reserves the Ready issue,
 then starts <code>ticket-run</code> or <code>spec-run</code> as a command on that Issue URL would.</p>
 <p>Which end of the issue numbers the pass takes is its order: <code>lowest-first</code> by default, <code>highest-first</code> with <code>pickup.order = &quot;highest-first&quot;</code> in the <a href="#user-config">User config</a>, or for one pass with <code>lowest-first</code> or <code>highest-first</code> on the command, which wins over the User config. Two schedules working through the same queue from opposite ends, one with each order, collide less often; the reservation below still protects either choice.</p>
 <p>Add <code>skip-author &lt;login&gt;</code> (or <code>--skip-author &lt;login&gt;</code>) on each cron line to pass over issues written by that account, even a <strong>Trusted account</strong>. Repeat it for several accounts; logins match case-insensitively. The Pass logs <code>#947 passed over: written by alice, whom this Pass skips</code> and searches for the next Ready issue. A skipped Spec author excludes the whole Spec. A Spec run dispatched by this Pass also stops before a Ticket written by a skipped account, with the same failure handling as an untrusted Ticket author. These choices belong to this Pass, with no User config setting; explicitly running <code>thirdshift &lt;Issue URL&gt;</code> still runs the named issue under the usual trust checks. The word never makes an untrusted author eligible.</p>
+<p>Pickup uses <a href="#named-triage-authors"><code>trust.authors</code></a> for its repository. Add
+repeatable <code>trust-author &lt;login&gt;</code> or <code>--trust-author &lt;login&gt;</code> to extend that
+list for one Pass, including a Spec run and its Tickets.</p>
 <p>A Ready issue is an open issue that:</p>
 <ul>
 <li>is labelled <code>ready-for-agent</code>: an issue without the label is never taken;</li>
-<li>was written by a <strong>Trusted account</strong>, with its latest <code>ready-for-agent</code> labelling made by one and no later title or body edit by another account; this Pass may additionally exclude its author with <code>skip-author &lt;login&gt;</code>;</li>
+<li>was written by a <strong>Trusted account</strong> or a named author, with its latest <code>ready-for-agent</code> labelling made by a Trusted account and no later title or body edit by anyone except a Trusted account or that issue&#39;s authorized named author. This Pass may additionally exclude its author with <code>skip-author &lt;login&gt;</code>;</li>
 <li>has none of the labels that make an <strong>Unready Ticket</strong>, <code>ready-for-human</code>, <code>needs-info</code>, <code>wontfix</code> and <code>needs-triage</code>, so a contradictory label errs on the side of not running;</li>
 <li>carries no <a href="#the-claim">Claim</a>: it is not labelled <code>in-progress</code>;</li>
 <li>is not a sub-issue. A sub-issue is a <strong>Ticket</strong> of a <strong>Spec</strong>, and is never run on its own, whatever the Spec&#39;s labels: it is reached through its Spec, when the Spec is itself a Ready issue, so its work always goes through the <strong>Spec branch</strong>. Labelling one Ticket never promotes its Spec, either;</li>

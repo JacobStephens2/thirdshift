@@ -304,6 +304,7 @@ pub struct ArchitectArgs {
 pub struct PassArgs {
     /// Authors excluded by this Pickup Pass only.
     pub skip_authors: crate::skip_authors::SkipAuthors,
+    pub trust_authors: Vec<String>,
     /// The Base branch `base <branch>` named, if given; without it, the
     /// branch checked out in the Launch directory is the Base branch.
     pub base: Option<String>,
@@ -324,6 +325,7 @@ const BASE_FIX: &str = "base-fix";
 /// A Run's arguments.
 pub struct RunArgs {
     pub issue: IssueInput,
+    pub trust_authors: Vec<String>,
     /// Its flags, as given: for each one the command left out, the User
     /// config decides.
     pub flags: Flags,
@@ -1036,9 +1038,13 @@ pub fn parse(args: &[String]) -> Result<Command> {
     let mut issue = None;
     let mut flags = Flags::default();
     let mut hidden = child_run::Reader::default();
+    let mut trust_authors = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
-        if take_flag(&mut flags, arg, &mut args)? || hidden.take(arg, &mut args)? {
+        if take_flag(&mut flags, arg, &mut args)?
+            || take_trust_author(&mut trust_authors, arg, &mut args)?
+            || hidden.take(arg, &mut args)?
+        {
             continue;
         }
         if issue.is_some() {
@@ -1047,11 +1053,16 @@ pub fn parse(args: &[String]) -> Result<Command> {
         issue = Some(IssueInput::parse(arg)?);
     }
     let given = hidden.finish()?;
+    ensure!(
+        given.is_none() || trust_authors.is_empty(),
+        "a child Run inherits its author's trust"
+    );
     let Some(issue) = issue else {
         bail!("missing Issue URL");
     };
     Ok(Command::Run(Box::new(RunArgs {
         issue,
+        trust_authors,
         flags,
         given,
     })))
@@ -1738,13 +1749,7 @@ fn parse_triage(args: &[String]) -> Result<TriageArgs> {
             }
             "--file" => ask_word(&mut parsed.file, arg, rest.next(), "a Report path")?,
             "base" => ask_word(&mut parsed.base, arg, rest.next(), "a Base branch")?,
-            "trust-author" | "--trust-author" => {
-                let login = rest
-                    .next()
-                    .filter(|login| !login.trim().is_empty() && !login.starts_with('-'))
-                    .with_context(|| format!("{arg} requires a login"))?;
-                parsed.trust_authors.push(login.clone());
-            }
+            _ if take_trust_author(&mut parsed.trust_authors, arg, &mut rest)? => {}
             _ if take_skip_author(&mut parsed.skip_authors, arg, &mut rest)? => {}
             _ if take_email_flag(&mut parsed.email, arg, &mut rest)? => {}
             _ if take_harness_flag(&mut parsed.harness, arg, &mut rest)? => {}
@@ -1775,9 +1780,13 @@ fn parse_pass(args: &[String], command: &str) -> Result<PassArgs> {
     let mut flags = Flags::default();
     let mut order = None;
     let mut skip_authors = crate::skip_authors::SkipAuthors::default();
+    let mut trust_authors = Vec::new();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
-        if command == "pickup" && take_skip_author(&mut skip_authors, arg, &mut args)? {
+        if command == "pickup"
+            && (take_skip_author(&mut skip_authors, arg, &mut args)?
+                || take_trust_author(&mut trust_authors, arg, &mut args)?)
+        {
             continue;
         }
         if command == "pickup" && take_pickup_order(&mut order, arg)? {
@@ -1792,7 +1801,24 @@ fn parse_pass(args: &[String], command: &str) -> Result<PassArgs> {
         flags,
         order,
         skip_authors,
+        trust_authors,
     })
+}
+
+fn take_trust_author<'a>(
+    authors: &mut Vec<String>,
+    arg: &str,
+    rest: &mut impl Iterator<Item = &'a String>,
+) -> Result<bool> {
+    if !matches!(arg, "trust-author" | "--trust-author") {
+        return Ok(false);
+    }
+    let login = rest
+        .next()
+        .filter(|login| !login.trim().is_empty() && !login.starts_with('-'))
+        .with_context(|| format!("{arg} requires a login"))?;
+    authors.push(login.clone());
+    Ok(true)
 }
 
 fn take_skip_author<'a>(
@@ -2836,6 +2862,7 @@ mod tests {
     fn pickup_takes_each_of_its_flags_with_or_without_dashes_in_any_order() {
         let none = PassArgs {
             skip_authors: Default::default(),
+            trust_authors: vec![],
             base: None,
             flags: Flags::default(),
             order: None,
@@ -2843,6 +2870,7 @@ mod tests {
         assert_eq!(pickup_args(&["pickup"]), none);
         let all = PassArgs {
             skip_authors: Default::default(),
+            trust_authors: vec![],
             base: Some("develop".to_string()),
             flags: Flags {
                 security_fix: None,
@@ -2902,6 +2930,7 @@ mod tests {
         }
         let cautious = PassArgs {
             skip_authors: Default::default(),
+            trust_authors: vec![],
             base: None,
             flags: Flags {
                 security_fix: None,

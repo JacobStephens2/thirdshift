@@ -152,6 +152,7 @@ pub fn run(
     harness: &mut Choice,
     order: PickupOrder,
     skip_authors: &crate::skip_authors::SkipAuthors,
+    additional_authors: &[String],
 ) -> Result<Outcome> {
     let Launch {
         directory,
@@ -169,8 +170,10 @@ pub fn run(
     if let Err(error) = handle_base_ci(directory.git(), &repo, base.name()) {
         crate::progress::warn(&error, format_args!("could not file CI-red Ticket"));
     }
+    let authors = config.implementation_authors(&repo, additional_authors);
     let mut outside = LaunchAndGitHub {
         skip_authors,
+        authors: &authors,
         launch: directory.git(),
         base: &base,
         repo: &repo,
@@ -190,7 +193,7 @@ pub fn run(
                 return Ok(None);
             };
             Ok(
-                crate::ready::refresh(directory.git(), ready, config.pickup_wait)?
+                crate::ready::refresh(directory.git(), ready, config.pickup_wait, &authors)?
                     .map(|ready| (ready, reservation)),
             )
         },

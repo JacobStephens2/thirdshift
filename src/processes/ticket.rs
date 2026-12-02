@@ -67,6 +67,7 @@ pub(crate) fn run_custom(
     // its Steps, including parallel siblings and later sessions, finish.
     prepared._written.remove_on_drop = false;
     prepared.dispatched = Some(identity);
+    prepared.named_author = delivery.named_author.map(str::to_owned);
     refuse_unstartable(&prepared)?;
     let branch = worktree.branch().to_string();
     let mut held = Some(worktree);

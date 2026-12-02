@@ -430,6 +430,7 @@ struct Prepared {
     issue: Option<IssueUrl>,
     /// A dispatched Ticket shares its Command but keeps its own artifacts.
     dispatched: Option<Identity>,
+    named_author: Option<String>,
     /// When untrusted edits start counting, set when a run begins.
     started: DateTime<Utc>,
     /// The Base branch checked out in the Launch directory.
@@ -503,6 +504,7 @@ struct StepRun<'a> {
     choice: &'a Choice,
     issue: Option<&'a IssueUrl>,
     dispatched: Option<&'a Identity>,
+    named_author: Option<&'a str>,
     started: DateTime<Utc>,
     /// Branch and Base branch when this Step continues an Issue branch.
     continuation: Option<(String, String)>,
@@ -541,6 +543,7 @@ impl Prepared {
             choice: &step.choice,
             issue: self.issue.as_ref(),
             dispatched: self.dispatched.as_ref(),
+            named_author: self.named_author.as_deref(),
             started: self.started,
             continuation,
             checkout,
@@ -1679,7 +1682,10 @@ fn run_published(
     let ended = crate::run::run_process_to_end(
         &issue,
         &mut asks,
-        crate::run::StartedBy::Dispatch { base: run.base },
+        crate::run::StartedBy::Dispatch {
+            base: run.base,
+            authors: &config.implementation_authors(&issue.repo(), &[]),
+        },
         process,
     );
     logs::dispatch_ended(&ended);
@@ -2079,6 +2085,7 @@ fn prepare_from(
         steps,
         issue,
         dispatched: None,
+        named_author: None,
         started,
         base: source.base.to_string(),
         limits: file.limits,

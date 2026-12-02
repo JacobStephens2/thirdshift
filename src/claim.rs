@@ -142,6 +142,7 @@ pub struct Claim<'a> {
     launch: &'a Git,
     claimed: Claimed<'a>,
     branch: String,
+    named_author: Option<&'a str>,
     /// Captured before the run's sessions: one can read a private Security
     /// report and delete it, and its failure can be posted in a comment.
     private_reports: Vec<PrivateReportMaterial>,
@@ -160,12 +161,18 @@ const WITHHELD: &str = "thirdshift's Run on this issue ended, but how it ended i
 /// `in-progress` and not `ready-for-agent`, only has `agent-failed` taken
 /// off, if it has that, a failure to do so a warning; with neither, no
 /// request is made. A failure names the Claim as what could not be made.
-pub fn make<'a>(issue: &'a IssueUrl, launch: &'a Git, branch: &str) -> Result<Claim<'a>> {
+pub fn make<'a>(
+    issue: &'a IssueUrl,
+    launch: &'a Git,
+    branch: &str,
+    named_author: Option<&'a str>,
+) -> Result<Claim<'a>> {
     let claimed = Claimed::make(
         &mut OnGitHub {
             launch,
             github: GitHub::new(),
             branch,
+            named_author,
         },
         issue,
     )?;
@@ -173,6 +180,7 @@ pub fn make<'a>(issue: &'a IssueUrl, launch: &'a Git, branch: &str) -> Result<Cl
         launch,
         claimed,
         branch: branch.into(),
+        named_author,
         private_reports: vec![private_report_material_if_configured(&issue.repo())],
     })
 }
@@ -232,6 +240,7 @@ impl Claim<'_> {
             launch: &launch,
             github: GitHub::new().completion(),
             branch: &self.branch,
+            named_author: self.named_author,
         };
         if self.claimed.end(outside, ending)
             && let Some(comment) = comment
@@ -265,6 +274,7 @@ impl Claim<'_> {
             launch: &launch,
             github: GitHub::new().completion(),
             branch: &self.branch,
+            named_author: self.named_author,
         });
     }
 }
@@ -315,6 +325,7 @@ struct OnGitHub<'a> {
     launch: &'a Git,
     github: GitHub,
     branch: &'a str,
+    named_author: Option<&'a str>,
 }
 
 impl Outside for OnGitHub<'_> {
@@ -346,7 +357,7 @@ impl Outside for OnGitHub<'_> {
     }
 
     fn untrusted_edit(&mut self, issue: &IssueUrl) -> Result<Option<IssueText>> {
-        trust::untrusted_edit_since_ready(&self.github, issue)
+        trust::untrusted_edit_since_ready(&self.github, issue, self.named_author)
     }
 
     fn apply(&mut self, edit: &Edit) -> Result<()> {

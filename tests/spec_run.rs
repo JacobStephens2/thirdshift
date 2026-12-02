@@ -48,6 +48,42 @@ fn linear_spec() -> Scenario {
 }
 
 #[test]
+fn a_named_authors_spec_runs_its_named_authors_tickets_with_the_same_trust() {
+    let scenario = linear_spec();
+    scenario.user_config_is("[trust]\nauthors = { 'acme/widgets' = ['spec[bot]'] }");
+    scenario.agent_does_for(
+        21,
+        &format!(
+            "grep -F 'Ticket author detail' .thirdshift-issue.md || exit 42\n\
+             if grep -F 'Other named author detail' .thirdshift-issue.md; then exit 43; fi\n{}\n\
+             gh fake edits 21 '[{{\"kind\": \"body\", \"by\": \"TICKET[bot]\", \"at\": \"2999-01-01T00:00:00Z\"}}]'",
+            agent_lands(21, "first.txt"),
+        ),
+    );
+    let mut state = scenario.gh_state();
+    state["issue_authors"] =
+        serde_json::json!({"20": "spec[bot]", "21": "ticket[bot]", "22": "ticket[bot]"});
+    state["author_associations"] = serde_json::json!({"20": "NONE", "21": "NONE", "22": "NONE"});
+    state["comments"] = serde_json::json!({"21": [
+        {"by": "TICKET[bot]", "association": "NONE", "body": "Ticket author detail"},
+        {"by": "SPEC[bot]", "association": "NONE", "body": "Other named author detail"}
+    ]});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&[&spec_url(&scenario), "--trust-author", "ticket[bot]"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(spec_pr(&scenario)["state"], "OPEN");
+    assert_eq!(pr_from(&scenario, "issue-21").unwrap()["state"], "MERGED");
+    assert_eq!(pr_from(&scenario, "issue-22").unwrap()["state"], "MERGED");
+    let (_, notification) = support::resend::saved_notification(&scenario, "issue");
+    for (login, number) in [("spec[bot]", 20), ("ticket[bot]", 21), ("ticket[bot]", 22)] {
+        let line = format!("Trusted author: {login} (trust-author for #{number})");
+        assert!(notification.contains(&line), "{notification}");
+    }
+}
+
+#[test]
 fn an_unusable_security_harness_falls_back_for_every_ticket_and_the_spec_pr() {
     let scenario = linear_spec();
     scenario.user_config_is(

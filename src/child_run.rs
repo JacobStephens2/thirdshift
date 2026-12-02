@@ -89,6 +89,8 @@ pub struct SpecPr {
 /// What a child Run is given by the Run that starts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Given {
+    /// The named author authorized for this child Ticket's own issue.
+    pub named_author: Option<String>,
     /// The Ticket Process selected for this child; Base fixes use the Built-in.
     pub process: Option<String>,
     /// What it is, with its Base branch.
@@ -145,6 +147,7 @@ const ALLOW_SECURITY_FIX: &str = "--allow-security-fix";
 const ALLOW_SECURITY_CLOSE: &str = "--allow-security-close";
 const DELIVERY_LIMITS: &str = "--delivery-limits";
 const TICKET_PROCESS: &str = "--ticket-process";
+const NAMED_TICKET_AUTHOR: &str = "--named-ticket-author";
 
 /// The hidden argument followed by the command that starts the Spec run
 /// again with a Base fix allowed, for the child Run to offer: it asks
@@ -223,6 +226,9 @@ impl Given {
         let mut args: Vec<String> = args.into_iter().map(str::to_string).collect();
         if let Some(process) = &self.process {
             args.extend([TICKET_PROCESS.to_string(), process.clone()]);
+        }
+        if let Some(login) = &self.named_author {
+            args.extend([NAMED_TICKET_AUTHOR.to_string(), login.clone()]);
         }
         if let Some(spec_pr) = self.kind.spec_pr() {
             args.extend([
@@ -325,6 +331,7 @@ impl PendingChoice {
 #[derive(Default)]
 pub struct Reader {
     process: Option<String>,
+    named_author: Option<String>,
     delivery_limits: Option<crate::delivery::Limits>,
     kind: Option<Kind>,
     spec_pr: Option<SpecPr>,
@@ -361,6 +368,10 @@ impl Reader {
             None => bail!("missing {missing}"),
         };
         match arg {
+            NAMED_TICKET_AUTHOR => {
+                not_yet_given(&self.named_author, arg)?;
+                self.named_author = Some(value("named Ticket author")?);
+            }
             TICKET_PROCESS => {
                 not_yet_given(&self.process, arg)?;
                 let name = value("Ticket Process")?;
@@ -487,6 +498,7 @@ impl Reader {
         };
         let Some(kind) = kind else {
             if self.process.is_some()
+                || self.named_author.is_some()
                 || self.command.is_some()
                 || self.delivery_limits.is_some()
                 || self.stamp.is_some()
@@ -506,11 +518,15 @@ impl Reader {
                      {SECURITY_REVIEW_HARNESS}, {SECURITY_REVIEW_MODEL}, \
                      {SECURITY_REVIEW_EFFORT}, {SECURITY_REVIEW_DEFAULT}, \
                      {SECURITY_REVIEW_DEFAULT_MODEL}, {SECURITY_REVIEW_DEFAULT_EFFORT}, {LOGS_COMMAND} or \
-                     {SUPPRESS_OTLP}"
+                     {SUPPRESS_OTLP}, or {NAMED_TICKET_AUTHOR}"
                 );
             }
             return Ok(None);
         };
+        anyhow::ensure!(
+            self.named_author.is_none() || matches!(kind, Kind::Ticket { .. }),
+            "only a child Ticket run is given {NAMED_TICKET_AUTHOR}"
+        );
         let security_review_harness = self.review.finish(REVIEW_FLAGS, ChosenBy::SecurityConfig)?;
         let security_review_default = self
             .review_default
@@ -528,6 +544,7 @@ impl Reader {
             )?
             .with_context(|| format!("missing {SESSIONS_HARNESS}"))?;
         Ok(Some(Given {
+            named_author: self.named_author,
             process: self.process,
             kind,
             stamp,
@@ -614,7 +631,7 @@ pub fn start(
     base_fix: BaseFixAsk,
     asks: &ChildAsks,
 ) -> Result<Handle> {
-    start_process(issue, kind, base_fix, asks, "ticket-run")
+    start_process(issue, kind, base_fix, asks, "ticket-run", None)
 }
 
 pub(super) fn start_process(
@@ -623,8 +640,10 @@ pub(super) fn start_process(
     base_fix: BaseFixAsk,
     asks: &ChildAsks,
     process: &str,
+    named_author: Option<&str>,
 ) -> Result<Handle> {
     let given = Given {
+        named_author: named_author.map(str::to_owned),
         process: (process != "ticket-run").then(|| process.to_string()),
         kind,
         stamp: logs::stamp(),
@@ -1018,6 +1037,7 @@ mod tests {
     fn cause_of_not_starting_from(executable: &Path) -> String {
         let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/248").unwrap();
         let given = Given {
+            named_author: None,
             process: None,
             kind: ticket(),
             stamp: STAMPED.to_string(),
@@ -1138,6 +1158,7 @@ mod tests {
                     .flat_map(|base_fix| securities.map(|security| (base_fix.clone(), security)))
             {
                 let given = Given {
+                    named_author: None,
                     process: None,
                     kind: kind.clone(),
                     stamp: STAMPED.to_string(),
