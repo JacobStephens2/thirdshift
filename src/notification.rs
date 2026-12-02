@@ -444,10 +444,13 @@ fn body(
             text += &format!("{line}\n");
         }
     }
-    if let Err(cause) = &account.ended
-        && let Some(notification) = cause.private_triage_notification()
-    {
-        text += notification;
+    if let Err(cause) = &account.ended {
+        if let Some(notification) = cause.private_triage_notification() {
+            text += notification;
+        }
+        if let Some(author) = cause.trusted_triage_author() {
+            text += &format!("{author}\n");
+        }
     }
     if let Some(findings) = account.security_findings {
         // A fix's ending is told by the Result and Pull request lines.

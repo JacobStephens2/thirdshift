@@ -192,7 +192,7 @@ usage: thirdshift <Issue URL>                         Run the factory on the iss
        thirdshift secure base <branch>                Use <branch> as the Base branch
        thirdshift review <PR URL> | --author <login> [merge | no-merge]  Review and fix one PR; --recommend-only posts findings
        thirdshift fix [<PR URL or number>]           Repair conflicts and CI; no target selects a PR Pass (Pass-only merge-base-fix: Self-merge new Base CI repairs)
-       thirdshift triage [<Issue URL or number>] [base <branch>] [--file <path>]  Triage an issue, Report or backlog Pass; --recommend-only writes nothing
+       thirdshift triage [<Issue URL or number> | --file <path>] [base <branch>]  Triage an issue, Report or Pass (--recommend-only, --trust-author <login> for issues)
        thirdshift release [<version> | --major | --minor | --patch] [--with-experiment] [--review]  Release or resume green shipped changes; no version runs a Pass
        thirdshift skill <skill> [issue <issue>]        Run one skill and print its final message
        thirdshift process [list] | processes       List Processes, marking Built-in processes (experimental)
@@ -682,6 +682,11 @@ fn triage(args: args::TriageArgs) -> ExitCode {
             "skip-author applies only to a Triage Pass, not an issue or Report"
         ));
     }
+    if matches!(input, Some(triage::Input::Report(_))) && !args.trust_authors.is_empty() {
+        return argument_error(format_args!(
+            "trust-author applies only to an existing issue or a Triage Pass"
+        ));
+    }
     let flags = asks::Flags {
         email: args.email,
         harness: args.harness,
@@ -699,12 +704,19 @@ fn triage(args: args::TriageArgs) -> ExitCode {
     };
     let mut harness = flags.harness(&config);
     started.built_with(&harness);
+    let repo = launch::repo().ok();
     let options = triage::Options {
         recommend_only: args.recommend_only,
         allow_ready_for_agent: args.allow_ready_for_agent || config.triage_allow_ready_for_agent,
         // Without an origin the run fails at once, before any session.
         read_machine: args.read_machine
-            || launch::repo().is_ok_and(|repo| config.triage_reads_machine(&repo)),
+            || repo
+                .as_ref()
+                .is_some_and(|repo| config.triage_reads_machine(repo)),
+        authors: repo
+            .as_ref()
+            .map(|repo| config.triage_authors(repo, &args.trust_authors))
+            .unwrap_or_default(),
     };
     let ending = match input {
         Some(input) => Ending::Triage(triage::run(

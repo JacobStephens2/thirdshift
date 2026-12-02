@@ -985,6 +985,30 @@ test -f {root}/{COPY_REPLACED}
         write_executable(&self.path("bin/bwrap"), BWRAP_WITHOUT_USER_NAMESPACES);
     }
 
+    /// Exercises the launch protocol without using real namespaces.
+    pub fn use_forwarding_triage_sandbox(&self) {
+        // The sandbox resolves symlinks before launching. The fake dispatches
+        // by executable name, so leave a real file named claude for it.
+        let claude = self.path("bin/claude");
+        let fake = claude.canonicalize().unwrap();
+        fs::remove_file(&claude).unwrap();
+        fs::copy(fake, claude).unwrap();
+        write_executable(
+            &self.path("bin/bwrap"),
+            r#"#!/bin/bash
+set -eu
+while [ "$1" != -- ]; do
+    case "$1" in
+        --setenv) export "$2=$3"; shift 3 ;;
+        *) shift ;;
+    esac
+done
+shift
+exec "$@"
+"#,
+        );
+    }
+
     /// Like [`Scenario::command`], running the thirdshift at `executable`.
     fn command_running(&self, executable: &Path, args: &[&str]) -> Command {
         let host_path = std::env::var_os("PATH").unwrap();

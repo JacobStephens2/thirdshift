@@ -14,6 +14,194 @@ fn recommend(scenario: &Scenario, recommendation: &str) {
 }
 
 #[test]
+fn the_issue_flag_keeps_the_named_authors_text_and_holds_a_disallowed_role() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.use_forwarding_triage_sandbox();
+    let mut state = scenario.gh_state();
+    state["issue_authors"]["7"] = json!("intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    state["edits"]["7"] = json!([
+        {"kind": "body", "by": "Intake[Bot]", "at": "2020-01-01T00:00:00Z"},
+        {"kind": "title", "by": "intake[bot]", "at": "2020-01-02T00:00:00Z"}
+    ]);
+    state["comments"]["7"] = json!([
+        {"by": "INTAKE[bot]", "association": "NONE", "body": "Named author detail"},
+        {"by": "intake", "association": "NONE", "body": "Different account detail"},
+        {"by": "owner", "association": "OWNER", "body": "Repository owner detail"}
+    ]);
+    scenario.write_gh_state(&state);
+    let recommendation = r#"{"category":"bug","state":"wontfix","issues":[{"title":"Handle an empty cache","body":"The caller already handles the empty result."}],"investigation":"The existing test covers this cache miss."}"#;
+    recommend(&scenario, recommendation);
+    let script = std::fs::read_to_string(scenario.path("claude-script.sh")).unwrap();
+    scenario.agent_does(&format!(
+        "cat .thirdshift-issue.md > '{}'\n{script}",
+        scenario.path("issue-input").display()
+    ));
+    let result = scenario.run(&[
+        "triage",
+        &scenario.issue_url(7),
+        "--trust-author",
+        "INTAKE[bot]",
+    ]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let input = std::fs::read_to_string(scenario.path("issue-input")).unwrap();
+    assert!(input.contains("Named author detail"), "{input}");
+    assert!(input.contains("Repository owner detail"), "{input}");
+    assert!(!input.contains("Different account detail"), "{input}");
+    assert!(input.contains("was left out"), "{input}");
+    assert_eq!(scenario.issue_labels(7), ["ready-for-human", "bug"]);
+    assert_eq!(scenario.gh_state()["issues"]["7"], "OPEN");
+    let output: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(
+        output["investigation"],
+        "The existing test covers this cache miss."
+    );
+    assert!(
+        output["issues"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("wontfix was recommended"),
+        "{output}"
+    );
+}
+
+fn named_author_for_audit() -> Scenario {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.use_forwarding_triage_sandbox();
+    let mut state = scenario.gh_state();
+    state["issue_authors"]["7"] = json!("intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    scenario.write_gh_state(&state);
+    scenario
+}
+
+#[test]
+fn failed_named_author_triage_records_one_audit_and_keeps_the_exit_cause() {
+    let scenario = named_author_for_audit();
+    scenario.agent_does("exit 23");
+    let result = scenario.run(&["triage", "7", "--trust-author", "intake[bot]"]);
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    let activity =
+        std::fs::read_to_string(scenario.path("home/.thirdshift/logs/acme/widgets/activity.log"))
+            .unwrap();
+    assert_eq!(
+        activity
+            .lines()
+            .filter(|line| line.contains("#7") && line.contains("intake[bot]"))
+            .count(),
+        1,
+        "{activity}"
+    );
+    assert!(activity.contains("claude exited 23"), "{activity}");
+}
+
+#[test]
+fn interrupted_named_author_triage_names_the_author_in_its_notification() {
+    let scenario = named_author_for_audit();
+    scenario.agent_does(&support::concurrency::waits_on("triage"));
+    let result = scenario.run_and_signal(
+        &["triage", "7", "--trust-author", "intake[bot]"],
+        "started-triage",
+        "TERM",
+    );
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    let (_, notification) = support::resend::saved_notification(&scenario, "triage");
+    assert!(
+        notification.contains("Trusted author: intake[bot]"),
+        "{notification}"
+    );
+}
+
+#[test]
+fn interrupted_named_author_triage_still_notifies_the_trust_audit() {
+    let scenario = named_author_for_audit();
+    scenario.agent_does(&support::concurrency::waits_on("triage"));
+    let result = scenario.run_and_signal(
+        &["triage", "7", "--trust-author", "intake[bot]"],
+        "started-triage",
+        "TERM",
+    );
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    let (_, notification) = support::resend::saved_notification(&scenario, "triage");
+    assert!(
+        notification.contains("Trusted author: intake[bot]"),
+        "{notification}"
+    );
+}
+
+#[test]
+fn failed_named_author_triage_audits_the_login_once() {
+    let scenario = named_author_for_audit();
+    scenario.agent_does("exit 1");
+    let result = scenario.run(&["triage", "7", "--trust-author", "intake[bot]"]);
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    let activity =
+        std::fs::read_to_string(scenario.path("home/.thirdshift/logs/acme/widgets/activity.log"))
+            .unwrap();
+    assert_eq!(
+        activity
+            .lines()
+            .filter(|line| line.contains("#7") && line.contains("intake[bot]"))
+            .count(),
+        1,
+        "{activity}",
+    );
+}
+
+#[test]
+fn a_held_needs_info_role_does_not_publish_a_questionnaire() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.use_forwarding_triage_sandbox();
+    let mut state = scenario.gh_state();
+    state["issue_authors"]["7"] = json!("intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    scenario.write_gh_state(&state);
+    recommend(
+        &scenario,
+        r#"{"category":"bug","state":"needs-info","issues":[{"title":"Investigate cache","body":"The logs do not identify the cache.","questionnaire":"Which cache is affected?"}],"investigation":"The trace lacks a cache identifier."}"#,
+    );
+    let result = scenario.run(&["triage", "7", "--trust-author", "intake[bot]"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["ready-for-human", "bug"]);
+    let comments = scenario.issue_comments(7).join("\n");
+    assert!(
+        comments.contains("needs-info was recommended"),
+        "{comments}"
+    );
+    assert!(!comments.contains("## Questionnaire"), "{comments}");
+    let (_, notification) = support::resend::saved_notification(&scenario, "triage");
+    assert!(
+        !notification.contains("Which cache is affected?"),
+        "{notification}"
+    );
+}
+
+#[test]
+fn the_named_author_ready_role_requires_permission_in_user_config() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.use_forwarding_triage_sandbox();
+    let mut state = scenario.gh_state();
+    state["issue_authors"]["7"] = json!("intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    scenario.write_gh_state(&state);
+    scenario.user_config_is(
+        "[trust]\nauthors = { \"acme/widgets\" = [\"intake[bot]\"] }\nauthor_triage_roles = { \"acme/widgets\" = [\"ready-for-agent\"] }\n",
+    );
+    recommend(&scenario, RECOMMENDATION);
+    let result = scenario.run(&["triage", &scenario.issue_url(7), "--allow-ready-for-agent"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["ready-for-human", "bug"]);
+}
+
+#[test]
 fn security_finding_triage_uses_repository_categories_instead_of_its_factory_label() {
     for existing_category in [false, true] {
         for recommend_only in [false, true] {

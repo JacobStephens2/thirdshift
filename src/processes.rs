@@ -1628,7 +1628,7 @@ fn run_published(
     if !viewed.is_open {
         bail!("the issue {} is closed", issue.url);
     }
-    let association = trust::Reads::author_association(&github, &issue)?;
+    let association = trust::Reads::author(&github, &issue)?.association;
     if !trust::trusted_association(&association) {
         bail!("#{}'s author is not a Trusted account", issue.number);
     }

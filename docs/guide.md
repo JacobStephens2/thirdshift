@@ -3064,6 +3064,10 @@ effort = ""   # the Model's variant, passed as #effort; default blank, for OpenC
 model = ""    # the Model alias in Kimi Code's config its sessions run on; default blank, for Kimi Code's default_model
 effort = ""   # leave blank: Kimi Code takes its thinking from its own config; default blank
 
+[trust]
+authors = {}                     # Triage authors keyed by "owner/repo"
+author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default ["ready-for-human"]
+
 [security]
 fix = false   # Security runs may fix reproduced findings; default false
 close = true   # Security runs may close a finding their fix merged, when fixing is allowed; default true
@@ -3251,6 +3255,18 @@ no Resend API key. Either:
 ```
 
 Setup validates the Credentials before asking questions on a terminal. For email, `email-test`, the Console and a Run or a Pass that asks for a notification read them only when `RESEND_API_KEY` is unset or empty. A missing file just means no key from it. The file accepts quoted `resend.key`, `claude.setup_token` and `opencode.api_key` values, an `[opencode.keys]` table of quoted keys by OpenCode provider name, and a `[providers]` table of quoted Trials-only direct-SDK keys for Custom runners (`anthropic`, `openai`, `xai`, `meta`, `google`, `fireworks-ai`, `baseten`, `kimi`). Invalid TOML, unknown sections or keys (such as `kye`), and values of other types stop the command with exit `1`, naming the file and the offending key, and nothing is sent. An OpenCode Trial's provider key goes there by hand until `setup` asks for it: one per provider under `[opencode.keys]`, such as `fireworks-ai = "…"` and `baseten = "…"`, or a single `api_key` under `[opencode]` for any provider without its own. Each OpenCode session takes the key for the provider its Model names, so two OpenCode sessions on different providers, such as two Graders in a Grader panel, each get their own; without one, an OpenCode Trial fails before its session starts. A Grok Trial signs its own Trials home in once, with `GROK_HOME=~/.thirdshift/trials/grok grok login`; without that login, a Grok Trial fails before its session starts. One that others can read is still used, with a `warning:` line on stderr saying to `chmod 600` it. Nothing is sent to check the key itself. When Resend accepts the email, it prints `accepted by Resend; check your inbox` and exits `0`; that is all it can verify, so check that the email arrives. When Resend refuses it, for example for a bad key or a sender it won't send from, it prints Resend's error text word for word, with where the key came from, and exits `1`. It gives up after 30 seconds without an answer.
+
+#### Named Triage authors
+
+Use `[trust]` to approve intake authors for existing-issue Triage in specific repositories.
+
+```toml
+[trust]
+authors = { "acme/widgets" = ["tourbot-help-intake[bot]"] }
+author_triage_roles = { "acme/widgets" = ["ready-for-human", "needs-info"] }
+```
+
+Both maps use quoted `owner/repo` keys, matched without regard to case. Logins match in full without regard to case, including the `[bot]` suffix. Blank entries, unknown roles and duplicate repository keys differing only in case fail when thirdshift loads the config. The available roles are `ready-for-human`, `needs-info`, `wontfix` and `ready-for-agent`. A repository without a role list defaults to `["ready-for-human"]`. Keeping `ready-for-agent` also requires `triage.allow_ready_for_agent = true`.
 
 #### Run notifications
 
@@ -4485,6 +4501,8 @@ A Triage Pass checks the [Command limit](#the-command-limit), runs the [Sweep](#
 
 The same repeatable `skip-author <login>` / `--skip-author <login>` word excludes named authors case-insensitively from this Triage Pass, logging why and continuing to the next eligible issue without changing the skipped issue. Use it on both Pickup and Triage cron lines to leave that account's backlog alone. It only narrows the Trusted-account rule. The word requires a login and is refused on other commands, on targeted Triage runs and on Triage Reports, including non-empty piped input.
 
+Add repeatable `trust-author <login>` words to a Triage Pass to approve intake authors for that invocation. For example, run `thirdshift triage base main trust-author 'tourbot-help-intake[bot]'`. Authors added for the invocation default to `ready-for-human`. `skip-author` still excludes the named login.
+
 A skipped Triage Pass exits `0`, prints nothing on stdout and sends no Run notification. Its reason is recorded in the Activity log only when it changes; `activity.quiet_skips` also suppresses terminal output. A Pass that takes an issue keeps its Command log and Session trace, records the Triage run in the Activity log and sends the configured Run notification.
 
 To investigate an existing open issue in place, name its Issue URL or number, optionally followed by `base <branch>`:
@@ -4493,9 +4511,12 @@ To investigate an existing open issue in place, name its Issue URL or number, op
 thirdshift triage 123
 thirdshift triage https://github.com/acme/widgets/issues/123 base release
 thirdshift triage 123 --recommend-only
+thirdshift triage 123 --trust-author 'tourbot-help-intake[bot]'
 ```
 
 The Base branch defaults to the Launch directory's checked-out branch. The issue must belong to that repository, have a Trusted-account author and have no title or body edits by other accounts. Any current triage state is accepted. The session receives `.thirdshift-issue.md` with the title, body and only Trusted-account comments. Combining an issue with `--file` is refused.
+
+For an existing issue, [named Triage authors](#named-triage-authors) and repeatable `--trust-author <login>` flags grant trust to the named author, its own title and body edits, and its comments on that issue. Other untrusted edits still make the issue ineligible, and other untrusted comments are omitted. When a trust check relies on the exception, the Activity log records the issue and matched login once, and the Run notification names the author. Publication applies `ready-for-human` for disallowed roles, keeps the investigation and names the recommended role in the comment.
 
 The session also receives the repository's available category labels, excluding triage states and factory labels. It must recommend one of those categories even when publication will preserve an existing category. A Security finding's `security-finding` label is kept, and a recommendation supplies a repository category when the issue has none.
 
@@ -4539,13 +4560,13 @@ Standard output is one JSON object with `category`, `state`, `issues` (titles, b
 
 If publication fails partway, links to issues already filed or commented on still appear after the failure diagnostics and in the Run notification. Proposed writes that failed get no link in that list.
 
-When triaging an existing issue labelled `security-finding`, the Run notification carries only its recorded title and link. Investigation text, questionnaires and failure diagnostics stay on the private issue or in local output and logs, including when triage fails; they are not emailed through Resend.
+When triaging an existing issue labelled `security-finding`, the Run notification carries its recorded title and link and any author trust audit. Investigation text, questionnaires and failure diagnostics stay on the private issue or in local output and logs, including when triage fails.
 
 The Command record, Activity log, `status` and Run notification name it a **Triage run**. A Report or explicitly named issue always takes a Command slot, even above the Command limit; unattended Triage Passes honour that limit. Its worktree is removed when it ends.
 
 Every Triage session runs in Bubblewrap when `bwrap` and Linux user namespaces are available. The throwaway worktree and a private Command scratch directory are writable. By default the session sees those directories, its Harness files and the system paths it needs. The private home holds copies of the Harness login and settings. The session drops GitHub and GitHub Enterprise token variables and the SSH agent socket, and GitHub CLI starts with an empty config directory. The network stays available for the Harness, and Unix-domain sockets are refused. thirdshift publishes the proposed issues and comments unless `--recommend-only` was given.
 
-Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores and thirdshift Credentials file. If `bwrap` is missing or Linux user namespaces are unavailable, thirdshift names the missing capability in a one-line warning and proceeds without filesystem isolation. The environment still drops the token variables and SSH agent socket in that fallback.
+Add `--read-machine`, or name the repository in `read_machine` under `[triage]` in the User config (`read_machine = ["acme/widgets"]`), to mount the rest of the host read-only, subject to the OS account's normal read permissions. This mode masks the operator's GitHub CLI config, SSH directory, Git credential stores and thirdshift Credentials file. If `bwrap` or Linux user namespaces are unavailable, Triage passes over an issue whose trust depends on the named-author exception. Reports and issues trusted by repository membership can proceed with a warning and without filesystem isolation. The fallback environment still drops the token variables and SSH agent socket.
 
 ## Scoring runs
 
