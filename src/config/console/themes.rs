@@ -26,6 +26,55 @@ pub struct Theme {
     tokens: BTreeMap<String, String>,
 }
 
+/// The Theme in effect for one read of the saved selection.
+pub(crate) enum Resolved {
+    BuiltIn(String),
+    Custom(Theme),
+    Fallback { warning: String },
+}
+
+impl Resolved {
+    pub(super) fn from_selection(name: &str) -> Self {
+        if super::is_builtin_theme(name) {
+            return Self::BuiltIn(name.into());
+        }
+        match Theme::export(name) {
+            Ok(theme) => Self::Custom(theme),
+            Err(error) => {
+                let reason = format!("{error:#}");
+                let warning = format!(
+                    "Console Theme {name:?} could not be loaded: {}; using {}",
+                    reason.escape_debug(),
+                    super::DEFAULT_THEME
+                );
+                Self::Fallback { warning }
+            }
+        }
+    }
+
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::BuiltIn(name) => name,
+            Self::Custom(theme) => &theme.name,
+            Self::Fallback { .. } => super::DEFAULT_THEME,
+        }
+    }
+
+    pub(crate) fn warning(&self) -> Option<&str> {
+        match self {
+            Self::Fallback { warning } => Some(warning),
+            Self::BuiltIn(_) | Self::Custom(_) => None,
+        }
+    }
+
+    pub(crate) fn document(self) -> Result<Theme> {
+        match self {
+            Self::Custom(theme) => Ok(theme),
+            Self::BuiltIn(_) | Self::Fallback { .. } => Theme::export(self.name()),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ThemeDocument {
@@ -47,7 +96,7 @@ fn built_in_font(family: &str) -> bool {
 }
 
 fn default_base() -> String {
-    "focus-auto".into()
+    super::DEFAULT_THEME.into()
 }
 
 pub fn directory() -> Result<PathBuf> {
@@ -63,10 +112,7 @@ fn identifier(name: &str) -> bool {
 }
 
 fn defaults(base: &str) -> Result<BTreeMap<String, String>> {
-    ensure!(
-        super::theme_names().iter().any(|name| name == base),
-        "unknown base Theme: {base}"
-    );
+    ensure!(super::is_builtin_theme(base), "unknown base Theme: {base}");
     let family = base.rsplit_once('-').expect("built-in mode").0;
     let selector = format!(":root[data-theme^=\"{family}-\"] {{");
     let block = CSS
@@ -170,7 +216,7 @@ impl Theme {
             tokens.insert(key.clone(), value.clone());
         }
         theme.tokens = tokens;
-        if super::theme_names().contains(&theme.name) {
+        if super::is_builtin_theme(&theme.name) {
             ensure!(
                 theme.base == theme.name && theme.tokens == defaults(&theme.name)?,
                 "built-in Theme {} cannot be replaced; choose a new name",
@@ -181,7 +227,7 @@ impl Theme {
     }
 
     pub fn export(name: &str) -> Result<Self> {
-        if super::theme_names().iter().any(|builtin| builtin == name) {
+        if super::is_builtin_theme(name) {
             return Ok(Self {
                 name: name.into(),
                 base: name.into(),
@@ -202,7 +248,7 @@ impl Theme {
     pub fn save(&self) -> Result<()> {
         // An unchanged built-in already exists on every installation. Accept
         // its export without creating a file that could shadow it.
-        if super::theme_names().contains(&self.name) {
+        if super::is_builtin_theme(&self.name) {
             return Ok(());
         }
         let root = directory()?;

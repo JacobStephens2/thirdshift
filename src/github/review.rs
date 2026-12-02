@@ -2,10 +2,12 @@
 
 use anyhow::{Context, Result, ensure};
 
-use super::GitHub;
+use super::{GitHub, Mergeable, PrSnapshot, PrState};
+use crate::ci;
+use crate::config::SignOffHold;
 use crate::issue::IssueUrl;
+use crate::pull_request::settled_sign_off_snapshot;
 use crate::review::PullRequestUrl;
-use crate::trust::trusted_association;
 
 #[derive(Clone)]
 pub(crate) struct ReviewPullRequest {
@@ -22,6 +24,13 @@ pub(crate) struct ReviewInput {
     pub body_alone: bool,
     /// Closing issues whose title and body were copied into `markdown`.
     pub closing_issues: Vec<crate::issue::IssueUrl>,
+}
+
+pub(crate) struct FixCandidate {
+    pub branch: String,
+    pub needs_repair: bool,
+    head: String,
+    base: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -64,7 +73,7 @@ impl GitHub {
                     .as_str()
                     .context("pull request has no URL")?,
             )?;
-            if fix_candidate(&pr, &node, base, author, false)? {
+            if fix_candidate(self, &pr, &node, base, author, false)? {
                 candidates.push(pr);
             }
         }
@@ -72,48 +81,86 @@ impl GitHub {
         Ok(candidates)
     }
 
-    /// Recheck admission both before reserving and while our label is held,
-    /// returning the eligible head branch from that same observation.
-    pub fn fix_candidate_branch(
+    /// Observe an eligible PR's current head, mergeability and CI. The
+    /// reservation owner can reobserve it with its own label held.
+    pub fn observe_fix_candidate(
         &self,
         pr: &PullRequestUrl,
         base: &str,
         author: Option<&str>,
         reserved: bool,
-    ) -> Result<Option<String>> {
+        sign_off_hold: Option<&SignOffHold>,
+    ) -> Result<Option<FixCandidate>> {
         let node = self.gh_json(&[
             "api",
             &format!("repos/{}/pulls/{}", pr.issue.repo_slug(), pr.issue.number),
         ])?;
-        if !fix_candidate(pr, &node, base, author, reserved)? {
+        if !fix_candidate(self, pr, &node, base, author, reserved)? {
             return Ok(None);
         }
-        let Some(snapshot) = self.pr_snapshot(&pr.issue, &pr.issue.number.to_string())? else {
+        let selector = pr.issue.number.to_string();
+        let head = node["head"]["sha"].as_str();
+        let observe = |label| -> Result<Option<PrSnapshot>> {
+            Ok(self
+                .pr_snapshot_requiring_label(&pr.issue, &selector, label)?
+                .filter(|snapshot| {
+                    snapshot.pr.state == PrState::Open
+                        && !snapshot.pr.is_draft
+                        && !snapshot.from_fork
+                        && snapshot.pr.base == base
+                        && Some(snapshot.head_commit.as_str()) == head
+                }))
+        };
+        let Some(snapshot) = observe(None)? else {
             return Ok(None);
         };
-        if snapshot.pr.state != super::PrState::Open
-            || snapshot.pr.is_draft
-            || snapshot.from_fork
-            || snapshot.pr.base != base
-            || node["head"]["sha"].as_str() != Some(&snapshot.head_commit)
-        {
-            return Ok(None);
-        }
-        if snapshot.mergeable != super::Mergeable::No
-            && !crate::ci::needs_repair(&self.checks_on(&pr.issue, &snapshot.head_commit)?)
-        {
-            return Ok(None);
-        }
+        let needs_repair = if snapshot.mergeable == Mergeable::No {
+            true
+        } else {
+            let checks = self.checks_on(&pr.issue, &snapshot.head_commit)?;
+            if let Some(hold) = sign_off_hold.filter(|hold| ci::only_sign_off_is_red(&checks, hold))
+            {
+                // Confirm the label after reading CI, on the same head. A
+                // conflict still needs Repair, so let GitHub settle Unknown.
+                let current = settled_sign_off_snapshot(&snapshot.head_commit, || {
+                    observe(Some(hold.label.as_str()))
+                })?;
+                if current.is_none_or(|current| {
+                    current.has_required_label && current.mergeable != Mergeable::No
+                }) {
+                    return Ok(None);
+                }
+            }
+            ci::needs_repair(&checks)
+        };
+        Ok(Some(FixCandidate {
+            branch: snapshot.pr.head,
+            needs_repair,
+            head: snapshot.head_commit,
+            base: node["base"]["sha"].as_str().map(String::from),
+        }))
+    }
+
+    pub fn fix_commits_behind(&self, pr: &PullRequestUrl, candidate: &FixCandidate) -> Result<u64> {
+        let base = candidate
+            .base
+            .as_deref()
+            .context("pull request has no Base branch commit")?;
+        self.commits_behind(&pr.issue.repo_slug(), &candidate.head, base)
+            .with_context(|| format!("cannot compare the head and Base branch of {}", pr.url))
+    }
+
+    pub fn fix_has_claimed_issue(&self, pr: &PullRequestUrl) -> Result<bool> {
         for issue in self.closing_issues(pr)? {
             if self.issue_labels(&issue)?.has(crate::claim::IN_PROGRESS) {
                 crate::progress::step(format_args!(
                     "skipping #{} ({}): closing issue #{} ({}) has an in-progress Claim from a live Command",
                     pr.issue.number, pr.url, issue.number, issue.url
                 ));
-                return Ok(None);
+                return Ok(true);
             }
         }
-        Ok(Some(snapshot.pr.head))
+        Ok(false)
     }
 
     pub fn review_labels(&self, pr: &PullRequestUrl) -> Result<crate::labels::Labels> {
@@ -156,7 +203,7 @@ impl GitHub {
                     .as_str()
                     .context("pull request has no URL")?,
             )?;
-            if ensure_reviewable(&pr, node).is_err() {
+            if self.ensure_reviewable(&pr, node).is_err() {
                 continue;
             }
             if self.reviewed_head(
@@ -340,9 +387,9 @@ impl GitHub {
             node["draft"]
                 .as_bool()
                 .context("pull request has no draft state")?;
-            ensure_owned_and_trusted(pr, &node)?;
+            self.ensure_owned_and_trusted(pr, &node)?;
         } else {
-            ensure_reviewable(pr, &node)?;
+            self.ensure_reviewable(pr, &node)?;
         }
         Ok(ReviewPullRequest {
             title: text(&node["title"])?,
@@ -446,10 +493,9 @@ impl GitHub {
                 let association = comment["author_association"]
                     .as_str()
                     .context("PR comment has no author association")?;
-                if let Some(login) = comment["user"]["login"]
-                    .as_str()
-                    .filter(|_| trusted_association(association))
-                {
+                let login = comment["user"]["login"].as_str();
+                let trusted = self.trusted_commenter(association, login)?;
+                if let Some(login) = login.filter(|_| trusted) {
                     markdown.push_str(&format!(
                         "\n### Comment by @{login}\n\n{}\n",
                         comment["body"].as_str().unwrap_or("")
@@ -480,20 +526,52 @@ fn trailing_review_marker(body: &str) -> Option<ReviewMarker> {
     serde_json::from_str(json.trim()).ok()
 }
 
-/// Shared by explicit runs (which explain refusal) and author selection
-/// (which passes over ineligible pull requests).
-fn ensure_reviewable(pr: &PullRequestUrl, node: &serde_json::Value) -> Result<()> {
-    ensure!(
-        !node["draft"]
-            .as_bool()
-            .context("pull request has no draft state")?,
-        "pull request {} is a draft",
-        pr.url
-    );
-    ensure_owned_and_trusted(pr, node)
+impl GitHub {
+    /// Shared by explicit runs (which explain refusal) and author selection
+    /// (which passes over ineligible pull requests).
+    fn ensure_reviewable(&self, pr: &PullRequestUrl, node: &serde_json::Value) -> Result<()> {
+        ensure!(
+            !node["draft"]
+                .as_bool()
+                .context("pull request has no draft state")?,
+            "pull request {} is a draft",
+            pr.url
+        );
+        self.ensure_owned_and_trusted(pr, node)
+    }
+
+    fn ensure_owned_and_trusted(
+        &self,
+        pr: &PullRequestUrl,
+        node: &serde_json::Value,
+    ) -> Result<()> {
+        fn text(value: &serde_json::Value) -> Result<&str> {
+            value
+                .as_str()
+                .context("pull request metadata is missing text")
+        }
+        let head_repo = text(&node["head"]["repo"]["full_name"])?;
+        let base_repo = text(&node["base"]["repo"]["full_name"])?;
+        ensure!(
+            head_repo.eq_ignore_ascii_case(base_repo)
+                && base_repo.eq_ignore_ascii_case(&pr.issue.repo_slug()),
+            "pull request {} is from a fork",
+            pr.url
+        );
+        ensure!(
+            self.trusted_commenter(
+                text(&node["author_association"])?,
+                node["user"]["login"].as_str()
+            )?,
+            "pull request {} author is not a Trusted account",
+            pr.url
+        );
+        Ok(())
+    }
 }
 
 fn fix_candidate(
+    github: &GitHub,
     pr: &PullRequestUrl,
     node: &serde_json::Value,
     base: &str,
@@ -508,7 +586,7 @@ fn fix_candidate(
                 .as_str()
                 .is_some_and(|login| login.eq_ignore_ascii_case(author))
         })
-        && ensure_reviewable(pr, node).is_ok()
+        && github.ensure_reviewable(pr, node).is_ok()
         && (reserved || !super::labels_of(node)?.has(crate::claim::IN_PROGRESS)))
 }
 
@@ -519,28 +597,6 @@ fn is_release_bump(node: &serde_json::Value) -> bool {
         && node["head"]["ref"]
             .as_str()
             .is_some_and(|branch| branch.starts_with("release-"))
-}
-
-fn ensure_owned_and_trusted(pr: &PullRequestUrl, node: &serde_json::Value) -> Result<()> {
-    fn text(value: &serde_json::Value) -> Result<&str> {
-        value
-            .as_str()
-            .context("pull request metadata is missing text")
-    }
-    let head_repo = text(&node["head"]["repo"]["full_name"])?;
-    let base_repo = text(&node["base"]["repo"]["full_name"])?;
-    ensure!(
-        head_repo.eq_ignore_ascii_case(base_repo)
-            && base_repo.eq_ignore_ascii_case(&pr.issue.repo_slug()),
-        "pull request {} is from a fork",
-        pr.url
-    );
-    ensure!(
-        trusted_association(text(&node["author_association"])?),
-        "pull request {} author is not a Trusted account",
-        pr.url
-    );
-    Ok(())
 }
 
 const CLOSING_ISSUES: &str =

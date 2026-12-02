@@ -417,7 +417,8 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
             object(json!({"suite": text, "task": text, "state": {"const": "approved"}}))
         }
         View::Look | View::Theme | View::Sections => record,
-        View::FleetRun
+        View::StartPage
+        | View::FleetRun
         | View::Changes
         | View::LogStream
         | View::Account
@@ -604,6 +605,7 @@ fn action_body(view: View) -> Value {
         | View::ExperimentPair
         | View::CronJobs
         | View::LaunchDirectories
+        | View::StartPage
         | View::StartOptions
         | View::FleetRun
         | View::Resources
@@ -653,6 +655,7 @@ fn start_schema() -> Value {
         "allow_ready_for_agent": boolean, "merge": boolean, "base_fix": boolean,
         "security_review": boolean, "security_fix": boolean, "security_close": boolean,
         "parallel": {"type":"integer","minimum":1},
+        "behind": {"type":"integer","minimum":0},
         "harness": {"enum":["claude","codex","agy","grok","muse","opencode","kimi"]},
         "model": text, "effort": text,
         "email": {"oneOf":[
@@ -695,7 +698,8 @@ fn start_schema() -> Value {
         } else if command == "fix" {
             variant["not"] = json!({"anyOf":[
                 {"required":["pull_request","base"]},
-                {"required":["pull_request","author"]}
+                {"required":["pull_request","author"]},
+                {"required":["pull_request","behind"]}
             ]});
         }
         variants.push(variant);

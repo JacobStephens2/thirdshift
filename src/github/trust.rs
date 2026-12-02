@@ -9,12 +9,16 @@ use serde_json::Value;
 use super::{CommandFailure, GitHub};
 use crate::issue::IssueUrl;
 use crate::labels::READY_FOR_AGENT;
-use crate::trust::{Action, Author, IssueText, Reads};
+use crate::merge_label::{MERGE, MergeLabel};
+use crate::trust::{Action, Author, IssueText, Reads, trusted_association};
 
 impl GitHub {
     /// The issue author's login, or none for a deleted account.
     pub fn issue_author(&self, issue: &IssueUrl) -> Result<Option<String>> {
-        let json = self.issue_author_record(issue)?;
+        let json = self.gh_json(&[
+            "api",
+            &format!("repos/{}/issues/{}", issue.repo_slug(), issue.number),
+        ])?;
         if json["user"].is_null() {
             return Ok(None);
         }
@@ -26,37 +30,65 @@ impl GitHub {
         ))
     }
 
-    fn issue_author_record(&self, issue: &IssueUrl) -> Result<Value> {
-        self.gh_json(&[
-            "api",
-            &format!("repos/{}/issues/{}", issue.repo_slug(), issue.number),
-        ])
+    /// Return the current merge labelling, including its event identity so
+    /// a removal and reapplication cannot revive the authorization.
+    pub(crate) fn merge_labelling(&self, issue: &IssueUrl) -> Result<Option<MergeLabel>> {
+        if !self.issue_labels(issue)?.has(MERGE) {
+            return Ok(None);
+        }
+        let events = self.issue_events(issue)?;
+        let Some(event) = events.iter().rev().find(|event| {
+            matches!(event["event"].as_str(), Some("labeled" | "unlabeled"))
+                && event["label"]["name"]
+                    .as_str()
+                    .is_some_and(|name| MERGE.is_named(name))
+        }) else {
+            return Ok(None);
+        };
+        if event["event"] != "labeled" {
+            return Ok(None);
+        }
+        let Action { actor, at } = action(event, "created_at")?;
+        let Some(actor) = actor else {
+            return Ok(None);
+        };
+        let id = event["id"]
+            .as_u64()
+            .context("merge labelling has no event ID")?;
+        Ok(Some(MergeLabel { id, actor, at }))
     }
-}
 
-impl Reads for GitHub {
-    fn author(&self, issue: &IssueUrl) -> Result<Author> {
-        let json = self.issue_author_record(issue)?;
-        Ok(Author {
-            association: json["author_association"]
-                .as_str()
-                .context("gh api output has no author_association")?
-                .into(),
-            login: json["user"]["login"].as_str().map(String::from),
-        })
-    }
-
-    /// A Claim removes the label, but its historical event still matters.
-    /// Every page is read: a later reapplication supersedes an earlier one.
-    fn ready_labellings(&self, issue: &IssueUrl) -> Result<Vec<Action>> {
-        let events = self.gh_api_items(
+    fn issue_events(&self, issue: &IssueUrl) -> Result<Vec<Value>> {
+        self.gh_api_items(
             &format!(
                 "repos/{}/issues/{}/events?per_page=100",
                 issue.repo_slug(),
                 issue.number
             ),
             "",
-        )?;
+        )
+    }
+}
+
+impl Reads for GitHub {
+    fn author(&self, issue: &IssueUrl) -> Result<Author> {
+        let json = self.gh_json(&[
+            "api",
+            &format!("repos/{}/issues/{}", issue.repo_slug(), issue.number),
+        ])?;
+        Ok(Author {
+            association: json["author_association"]
+                .as_str()
+                .context("gh api output has no author_association")?
+                .to_string(),
+            login: json["user"]["login"].as_str().map(str::to_string),
+        })
+    }
+
+    /// A Claim removes the label, but its historical event still matters.
+    /// Every page is read: a later reapplication supersedes an earlier one.
+    fn ready_labellings(&self, issue: &IssueUrl) -> Result<Vec<Action>> {
+        let events = self.issue_events(issue)?;
         events
             .iter()
             .filter(|event| {
@@ -108,10 +140,29 @@ impl GitHub {
             return Ok(true);
         }
         let repo = self.gh_json(&["api", &format!("repos/{}", repository.slug())])?;
-        if repo["owner"]["type"] == "Organization" {
-            return self.membership(&format!("orgs/{}/members/{login}", repository.owner));
+        if repo["owner"]["type"] == "Organization"
+            && self.membership(&format!("orgs/{}/members/{login}", repository.owner))?
+        {
+            return Ok(true);
         }
-        Ok(false)
+        self.is_self(Some(login))
+    }
+
+    /// Whether an author with `association` and `login` is a Trusted account,
+    /// where a membership read for each author would cost too much: a trusted
+    /// association, or the account thirdshift's own credentials act as, such
+    /// as a GitHub App's `<app>[bot]`, whose association is not trusted.
+    pub(crate) fn trusted_commenter(&self, association: &str, login: Option<&str>) -> Result<bool> {
+        Ok(trusted_association(association) || self.is_self(login)?)
+    }
+
+    /// Whether `login` is the account thirdshift's credentials act as. Work
+    /// thirdshift published itself, under a GitHub App, is its own.
+    fn is_self(&self, login: Option<&str>) -> Result<bool> {
+        let Some(login) = login else {
+            return Ok(false);
+        };
+        Ok(same_account(login, &self.authenticated_login()?))
     }
 }
 
@@ -134,6 +185,15 @@ impl GitHub {
             ),
         }
     }
+}
+
+/// Whether two logins name one account. REST spells a GitHub App's bot
+/// `<app>[bot]`, and GraphQL spells it `<app>`.
+fn same_account(a: &str, b: &str) -> bool {
+    fn bare(login: &str) -> &str {
+        login.strip_suffix("[bot]").unwrap_or(login)
+    }
+    bare(&a.to_ascii_lowercase()).eq(bare(&b.to_ascii_lowercase()))
 }
 
 /// The account that made the event or edit `node`, if GitHub still knows it,
@@ -183,3 +243,16 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
     }
   }
 }";
+
+#[cfg(test)]
+mod tests {
+    use super::same_account;
+
+    #[test]
+    fn a_bot_is_the_same_account_with_or_without_its_rest_suffix() {
+        assert!(same_account("thirdshift-fleet[bot]", "Thirdshift-Fleet"));
+        assert!(same_account("thirdshift-fleet", "thirdshift-fleet[bot]"));
+        assert!(same_account("runner", "RUNNER"));
+        assert!(!same_account("thirdshift-fleet[bot]", "outsider"));
+    }
+}

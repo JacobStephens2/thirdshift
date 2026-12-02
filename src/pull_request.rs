@@ -117,6 +117,8 @@ pub(crate) struct PullRequest<A = GitHub> {
     spec_pr: Option<SpecPr>,
     /// An adopted head needs recorded agent review before Self-merge.
     merge_hold: Option<String>,
+    merge_label: Option<Box<crate::merge_label::MergeLabel>>,
+    merged_by_label: bool,
     require_unstacked_base: bool,
     adapter: A,
 }
@@ -129,6 +131,33 @@ pub(crate) struct PullRequest<A = GitHub> {
 enum Readiness<'h> {
     Delivery,
     Review { head: &'h str },
+}
+
+/// Settle mergeability while the same eligible head still carries the hold
+/// label. The caller validates its own eligibility on every observation.
+pub(crate) fn settled_sign_off_snapshot(
+    head: &str,
+    mut observe: impl FnMut() -> Result<Option<PrSnapshot>>,
+) -> Result<Option<PrSnapshot>> {
+    let deadline = std::time::Instant::now() + poll::grace_period();
+    let mut waiting_line = poll::WaitingLine::new();
+    let mut backoff = poll::Backoff::new();
+    while let Some(snapshot) = observe()?.filter(|snapshot| snapshot.head_commit == head) {
+        if !snapshot.has_required_label
+            || snapshot.mergeable != Mergeable::Unknown
+            || std::time::Instant::now() >= deadline
+        {
+            return Ok(Some(snapshot));
+        }
+        if waiting_line.should_report(()) {
+            progress::step(format!(
+                "waiting for GitHub to calculate mergeability of PR {}",
+                snapshot.pr.url
+            ));
+        }
+        poll::sleep(backoff.observe((), std::time::Instant::now()))?;
+    }
+    Ok(None)
 }
 
 #[derive(PartialEq, Eq)]
@@ -148,6 +177,8 @@ impl<A: Adapter> PullRequest<A> {
             security_review_count: None,
             spec_pr: None,
             merge_hold: None,
+            merge_label: None,
+            merged_by_label: false,
             require_unstacked_base: false,
             adapter,
         }
@@ -172,6 +203,25 @@ impl<A: Adapter> PullRequest<A> {
         self.merge_hold = Some(reason);
     }
 
+    pub(crate) fn use_merge_label(&mut self, label: Option<crate::merge_label::MergeLabel>) {
+        self.merge_label = label.map(Box::new);
+    }
+
+    pub(crate) fn check_merge_label(&self) -> Result<()> {
+        if let Some(label) = &self.merge_label {
+            self.adapter.check_merge_label(&self.issue, label)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn take_merged_label(&mut self) -> Option<Box<crate::merge_label::MergeLabel>> {
+        if self.merged_by_label {
+            self.merge_label.take()
+        } else {
+            None
+        }
+    }
+
     /// Review runs opt into checking this again immediately before each merge.
     pub(crate) fn require_unstacked_base(&mut self) {
         self.require_unstacked_base = true;
@@ -181,7 +231,9 @@ impl<A: Adapter> PullRequest<A> {
     /// number only after a fresh numbered gate. Closed PRs allow a new landing.
     pub fn resume_spec(&mut self) -> Result<()> {
         self.scope = CaptureScope::TicketAccounting;
-        let snapshot = self.adapter.observe(&self.issue, &self.branch, false)?;
+        let snapshot = self
+            .adapter
+            .observe(&self.issue, &self.branch, false, None)?;
         let Some(snapshot) = snapshot.filter(|snapshot| snapshot.pr.is_open()) else {
             return Ok(());
         };
@@ -331,7 +383,7 @@ impl<A: Adapter> PullRequest<A> {
         let selector = spec_pr.number.to_string();
         let snapshot = self
             .adapter
-            .observe(&self.issue, &selector, false)?
+            .observe(&self.issue, &selector, false, None)?
             .with_context(|| format!("the Spec PR #{selector} is not found"))?;
         self.check_ownership(&snapshot, &self.base, Some(spec_pr.number))?;
         let pr = &snapshot.pr;
@@ -365,21 +417,31 @@ impl<A: Adapter> PullRequest<A> {
     /// session has produced a PR, absence is allowed; a captured PR may not
     /// disappear. Drafts are allowed only before initial readiness.
     pub fn ensure_actionable(&mut self, ready: bool) -> Result<()> {
-        self.actionable_head(ready).map(|_| ())
+        self.actionable_head(ready, None).map(|_| ())
     }
 
     /// The head seen by the same actionability observation, for waits that
-    /// must reset their cadence when another writer moves the PR.
-    pub fn actionable_head(&mut self, ready: bool) -> Result<Option<String>> {
+    /// must reset their cadence when another writer moves the PR. If a label
+    /// is required, return the head only when that same observation has it.
+    pub fn actionable_head(&mut self, ready: bool, label: Option<&str>) -> Result<Option<String>> {
         let captured = self.identified.is_some();
-        match self.observe(false)? {
+        match self.observe_with_label(false, label)? {
             Some(snapshot) => {
                 self.validate(&snapshot, ready)?;
-                Ok(Some(snapshot.head_commit))
+                Ok(snapshot.has_required_label.then_some(snapshot.head_commit))
             }
             None if !captured => Ok(None),
             None => bail!("no PR found"),
         }
+    }
+
+    /// Mergeability of the ready, watched head while it still has the label.
+    pub fn sign_off_mergeability(&mut self, head: &str, label: &str) -> Result<Option<Mergeable>> {
+        let snapshot =
+            settled_sign_off_snapshot(head, || self.observe_ready(Some(label)).map(Some))?;
+        Ok(snapshot
+            .filter(|snapshot| snapshot.has_required_label)
+            .map(|snapshot| snapshot.mergeable))
     }
 
     /// Failed run preservation must never resurrect a terminal PR's branch.
@@ -589,19 +651,19 @@ impl<A: Adapter> PullRequest<A> {
             self.ensure_review_eligible(readiness)?;
             let snapshot = self.ready_snapshot(readiness)?;
             self.ensure_review_eligible(readiness)?;
-            match (snapshot.mergeable, readiness) {
-                (Mergeable::Unknown, Readiness::Review { .. }) => {}
-                (Mergeable::Unknown, Readiness::Delivery)
-                    if std::time::Instant::now() < deadline =>
-                {
-                    if waiting_line.should_report(()) {
-                        progress::step(format!(
-                            "waiting for GitHub to calculate mergeability of PR {}",
-                            snapshot.pr.url
-                        ));
-                    }
-                }
-                (Mergeable::Yes | Mergeable::No | Mergeable::Unknown, _) => return Ok(snapshot),
+            let before_deadline = std::time::Instant::now() < deadline;
+            let wait = match readiness {
+                Readiness::Delivery => before_deadline,
+                Readiness::Review { .. } => true,
+            };
+            if snapshot.mergeable != Mergeable::Unknown || !wait {
+                return Ok(snapshot);
+            }
+            if !matches!(readiness, Readiness::Review { .. }) && waiting_line.should_report(()) {
+                progress::step(format!(
+                    "waiting for GitHub to calculate mergeability of PR {}",
+                    snapshot.pr.url
+                ));
             }
             let state = (snapshot.head_commit, snapshot.mergeable);
             self.adapter
@@ -609,18 +671,24 @@ impl<A: Adapter> PullRequest<A> {
         }
     }
 
+    fn observe_ready(&mut self, label: Option<&str>) -> Result<PrSnapshot> {
+        let snapshot = self
+            .observe_with_label(false, label)?
+            .context("no PR found")?;
+        self.validate(&snapshot, true)?;
+        Ok(snapshot)
+    }
+
     /// One numbered observation, validated as an open, ready PR of this
     /// owner. Review also requires the exact captured URL and `head`, and
     /// reports a merged target as a failed check.
     fn ready_snapshot(&mut self, readiness: Readiness) -> Result<PrSnapshot> {
         let Readiness::Review { head } = readiness else {
-            let snapshot = self.observe(false)?.context("no PR found")?;
-            self.validate(&snapshot, true)?;
-            return Ok(snapshot);
+            return self.observe_ready(None);
         };
         let snapshot = self
             .adapter
-            .observe(&self.issue, &self.selector(), false)?
+            .observe(&self.issue, &self.selector(), false, None)?
             .context("captured pull request disappeared during Review run")?;
         let pr = &snapshot.pr;
         let refused = self.capture(&snapshot).is_err()
@@ -680,23 +748,35 @@ impl<A: Adapter> PullRequest<A> {
             .as_ref()
             .expect("gate captured identity")
             .number;
-        self.check_merge_policy(number)?;
+        let label_gated = self.merge_label.is_some();
+        if !label_gated {
+            self.check_merge_policy(number)?;
+        }
         let issue = self.issue.clone();
         // The request's transport retries after quota waits. Use another
         // handle so the gate can re-observe the captured PR before a retry.
         let mut transport = self.adapter.clone();
         let mut first_attempt = true;
         let error = match transport.merge(&issue, number, watched, &mut || {
-            let mut gate = || {
-                if !std::mem::take(&mut first_attempt) {
+            let mut gate = || -> Result<bool> {
+                self.check_merge_label()?;
+                // Label reads can wait or retry. Reobserve the PR and Base
+                // after them before sending the guarded merge request.
+                if label_gated || !std::mem::take(&mut first_attempt) {
                     self.ensure_ready_and_mergeable()?;
                     self.check_merge_policy(number)?;
                 }
-                base_current()
+                let current = base_current()?;
+                if current {
+                    // That reobservation is its own wait. A removal or an
+                    // untrusted edit during it still cancels the request.
+                    self.check_merge_label()?;
+                }
+                Ok(current)
             };
             gate().context(SelfMergeGate)
         }) {
-            Ok(true) => return Ok(MergeAttempt::Merged),
+            Ok(true) => return Ok(self.confirm_self_merge()),
             Ok(false) => return Ok(MergeAttempt::BaseMoved),
             Err(error) if error.is::<SelfMergeGate>() => return Err(error),
             Err(error) => error,
@@ -708,9 +788,17 @@ impl<A: Adapter> PullRequest<A> {
             && snapshot.pr.base == self.base
             && snapshot.head_commit == watched
         {
-            return Ok(MergeAttempt::Merged);
+            return Ok(self.confirm_self_merge());
         }
         Ok(MergeAttempt::Refused(error))
+    }
+
+    fn confirm_self_merge(&mut self) -> MergeAttempt {
+        if let Some(label) = &self.merge_label {
+            self.merged_by_label = true;
+            crate::progress::step(crate::merge_label::requested_by(&label.actor));
+        }
+        MergeAttempt::Merged
     }
 
     fn check_merge_policy(&mut self, number: u64) -> Result<()> {
@@ -775,8 +863,18 @@ impl<A: Adapter> PullRequest<A> {
     }
 
     fn observe(&mut self, completion: bool) -> Result<Option<PrSnapshot>> {
+        self.observe_with_label(completion, None)
+    }
+
+    fn observe_with_label(
+        &mut self,
+        completion: bool,
+        label: Option<&str>,
+    ) -> Result<Option<PrSnapshot>> {
         let selector = self.selector();
-        let snapshot = self.adapter.observe(&self.issue, &selector, completion)?;
+        let snapshot = self
+            .adapter
+            .observe(&self.issue, &selector, completion, label)?;
         if let Some(snapshot) = &snapshot {
             self.capture(snapshot)?;
         }
@@ -880,6 +978,7 @@ pub(crate) trait Adapter: Clone {
         issue: &IssueUrl,
         selector: &str,
         completion: bool,
+        label: Option<&str>,
     ) -> Result<Option<PrSnapshot>>;
     fn body(&mut self, issue: &IssueUrl, number: u64, completion: bool) -> Result<String>;
     fn set_body(
@@ -901,6 +1000,11 @@ pub(crate) trait Adapter: Clone {
         body: &str,
     ) -> Result<String>;
     fn review_blocks_merge(&mut self, issue: &IssueUrl, number: u64) -> bool;
+    fn check_merge_label(
+        &self,
+        issue: &IssueUrl,
+        label: &crate::merge_label::MergeLabel,
+    ) -> Result<()>;
     fn base_is_open_pr(&mut self, issue: &IssueUrl, base: &str) -> Result<bool>;
     fn merge(
         &mut self,
@@ -929,11 +1033,13 @@ impl Adapter for GitHub {
         issue: &IssueUrl,
         selector: &str,
         completion: bool,
+        label: Option<&str>,
     ) -> Result<Option<PrSnapshot>> {
         if completion {
-            self.completion().pr_snapshot(issue, selector)
+            self.completion()
+                .pr_snapshot_requiring_label(issue, selector, label)
         } else {
-            self.pr_snapshot(issue, selector)
+            self.pr_snapshot_requiring_label(issue, selector, label)
         }
     }
     fn body(&mut self, issue: &IssueUrl, number: u64, completion: bool) -> Result<String> {
@@ -983,6 +1089,13 @@ impl Adapter for GitHub {
     }
     fn review_blocks_merge(&mut self, issue: &IssueUrl, number: u64) -> bool {
         GitHub::review_blocks_merge(self, issue, number)
+    }
+    fn check_merge_label(
+        &self,
+        issue: &IssueUrl,
+        label: &crate::merge_label::MergeLabel,
+    ) -> Result<()> {
+        label.check(self, issue)
     }
     fn base_is_open_pr(&mut self, issue: &IssueUrl, base: &str) -> Result<bool> {
         self.review_base_is_open_pr(issue, base)
@@ -1078,6 +1191,7 @@ mod tests {
             mergeable: Mergeable::Yes,
             head_commit: "watched".to_string(),
             from_fork: false,
+            has_required_label: true,
         }
     }
 
@@ -1147,6 +1261,7 @@ mod tests {
             issue: &IssueUrl,
             selector: &str,
             completion: bool,
+            _label: Option<&str>,
         ) -> Result<Option<PrSnapshot>> {
             if !completion {
                 crate::process::Interruption::Ordinary.check()?;
@@ -1243,6 +1358,13 @@ mod tests {
         }
         fn review_blocks_merge(&mut self, _: &IssueUrl, _: u64) -> bool {
             false
+        }
+        fn check_merge_label(
+            &self,
+            _: &IssueUrl,
+            _: &crate::merge_label::MergeLabel,
+        ) -> Result<()> {
+            Ok(())
         }
         fn base_is_open_pr(&mut self, _: &IssueUrl, _: &str) -> Result<bool> {
             Ok(false)

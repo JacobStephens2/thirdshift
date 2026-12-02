@@ -1456,9 +1456,13 @@ to = \"me@example.com\"  # my inbox
 launch_directories = []
 [merge]
 always = true
+label_from = { \"Acme/Widgets\" = [\"maintainer\"] }
 
 [base]
 fix = true
+
+[delivery]
+sign_off_hold = { \"Acme/Widgets\" = { check = \"Visual sign-off\", label = \"needs-sign-off\" } }
 
 [launch]
 pull = true
@@ -1473,6 +1477,9 @@ to_by_repo = {}
 [review]
 merge = false
 commands_by_repo = { \"Acme/Widgets\" = [\"cargo test --test slow\"] }
+
+[fix]
+behind = { \"Acme/Widgets\" = 25 }
 
 [logs]
 dir = \"/var/log/thirdshift\"

@@ -498,6 +498,15 @@ fn pr_view(state: &mut Json, positional: &[String], flags: &Flags) {
     let pr = &prs(state)[at];
     let wanted = wanted_fields(flags);
     let mut fields = pr_fields(pr, &wanted);
+    if wanted.iter().any(|field| field == "labels") {
+        let number = pr.at("number").python();
+        let labels = issue_labels(state, &number)
+            .iter()
+            .chain(pr.get("labels").map(Json::items).unwrap_or_default())
+            .map(|label| object([("name", label.clone())]))
+            .collect();
+        fields.set("labels", Array(labels));
+    }
     fields.set("title", pr.at("title").clone());
     let mut fields = json_fields(&fields, &wanted);
     if let Some(jq) = flag(flags, "jq") {

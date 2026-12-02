@@ -46,6 +46,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_labels: &[],
                 ticket_lines: &[],
                 review: None,
                 triage: None,
@@ -54,6 +55,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: vec![&ended.pr_url],
@@ -70,6 +72,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_labels: &[],
                 ticket_lines: &[],
                 review: None,
                 triage: None,
@@ -78,6 +81,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: Vec::new(),
@@ -99,6 +103,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_labels: &[],
                 ticket_lines: &[],
                 review: None,
                 triage: Some(ended),
@@ -107,6 +112,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: Vec::new(),
@@ -181,6 +187,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                     advice: &[],
                     base_fix: None,
                     log: None,
+                    merge_labels: &[],
                     ticket_lines: &[],
                     review: None,
                     triage: None,
@@ -189,6 +196,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                     security_fix: None,
                     security_close: None,
                     failed_reproduction: None,
+                    sign_off_hold: None,
                     pre_audit_failure: None,
                     recovery: None,
                     urls: Vec::new(),
@@ -205,6 +213,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 ),
             };
             Ok(Account {
+                sign_off_hold: None,
                 pre_audit_failure: if !audited.audit_started {
                     audited.outcome.as_ref().err().map(|failed| {
                         crate::github::operational_cause(&failed.error)
@@ -252,6 +261,8 @@ pub struct Account<'a> {
     pub interrupted: bool,
     /// Its pull request's URL, if it has one.
     pub pr_url: Option<&'a str>,
+    /// The check and label that held a successful Run for sign-off.
+    pub sign_off_hold: Option<&'a crate::config::SignOffHold>,
     /// Its published GitHub Release URL, if a Release run published one.
     pub release_url: Option<&'a str>,
     /// What a failed Run says after its cause, if Inherited failures failed
@@ -262,6 +273,8 @@ pub struct Account<'a> {
     /// The Session trace of the session a failure came from, else the most
     /// recent one, if a session was started.
     pub log: Option<&'a Path>,
+    /// The issue labellings that authorized completed Self-merges.
+    pub(crate) merge_labels: &'a [crate::merge_label::MergeLabel],
     /// In a Spec run, a line on each Ticket, as in its summary on stderr.
     pub ticket_lines: &'a [String],
     /// In an Architect run, how its Architecture review ended.
@@ -433,6 +446,7 @@ impl<'a> Account<'a> {
                     .unwrap_or(match &reached.resolution {
                         crate::run::Resolution::NotReproduced { .. } => "bug not reproduced",
                         crate::run::Resolution::PullRequest { .. }
+                        | crate::run::Resolution::SignOffHeld { .. }
                         | crate::run::Resolution::ArchitectureReview { .. }
                         | crate::run::Resolution::BaseCiUnchanged { .. } => "succeeded",
                     }),
@@ -440,6 +454,7 @@ impl<'a> Account<'a> {
                     crate::run::Resolution::PullRequest { url, goal } => {
                         format!("PR {url} is {}", goal.outcome())
                     }
+                    crate::run::Resolution::SignOffHeld { url, hold } => sign_off_ready(url, hold),
                     crate::run::Resolution::NotReproduced { comment_url } => {
                         format!("bug not reproduced: {comment_url}")
                     }
@@ -456,6 +471,10 @@ impl<'a> Account<'a> {
                 advice: &[],
                 base_fix,
                 log: reached.log.as_deref(),
+                merge_labels: reached
+                    .merge_label
+                    .as_deref()
+                    .map_or(&[], std::slice::from_ref),
                 ticket_lines: &reached.ticket_lines,
                 triage: None,
                 review: match &reached.resolution {
@@ -466,6 +485,7 @@ impl<'a> Account<'a> {
                         dispatched: None,
                     }),
                     crate::run::Resolution::PullRequest { .. }
+                    | crate::run::Resolution::SignOffHeld { .. }
                     | crate::run::Resolution::NotReproduced { .. }
                     | crate::run::Resolution::BaseCiUnchanged { .. } => None,
                 },
@@ -474,6 +494,7 @@ impl<'a> Account<'a> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: reached.resolution.sign_off_hold(),
                 pre_audit_failure: None,
                 recovery: None,
                 urls: vec![reached.resolution.url()],
@@ -498,6 +519,7 @@ impl<'a> Account<'a> {
             advice: &[],
             base_fix: None,
             log: failed.log.as_deref(),
+            merge_labels: &[],
             ticket_lines: &failed.ticket_lines,
             review: None,
             triage: None,
@@ -506,6 +528,7 @@ impl<'a> Account<'a> {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: failed.recovery.as_deref(),
             urls: failed.pr_url.as_deref().into_iter().collect(),
@@ -534,6 +557,7 @@ impl<'a> Account<'a> {
                 advice: &[],
                 base_fix: None,
                 log: None,
+                merge_labels: &[],
                 ticket_lines: &[],
                 review: None,
                 triage: None,
@@ -542,6 +566,7 @@ impl<'a> Account<'a> {
                 security_fix: None,
                 security_close: None,
                 failed_reproduction: None,
+                sign_off_hold: None,
                 pre_audit_failure: None,
                 recovery: None,
                 urls: vec![reviewed.url()],
@@ -742,6 +767,12 @@ impl Shown {
     }
 }
 
+const SIGN_OFF_WAITING: &str = " is ready for review waiting for ";
+
+pub(crate) fn sign_off_ready(url: &str, hold: &crate::config::SignOffHold) -> String {
+    format!("PR {url}{SIGN_OFF_WAITING}{hold}")
+}
+
 /// The ending of a child Run, as read back from what it showed.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ChildEnding {
@@ -788,6 +819,16 @@ impl Reader {
         self.cause
             .as_deref()?
             .strip_prefix("Architecture review ended: ")
+    }
+
+    /// A child requested to merge can instead leave its printed PR held.
+    pub fn sign_off_hold(&self, pr_url: &str) -> Option<&str> {
+        let (url, hold) = self
+            .cause
+            .as_deref()?
+            .strip_prefix("PR ")?
+            .split_once(SIGN_OFF_WAITING)?;
+        (url == pr_url && hold.starts_with("Sign-off hold for ")).then_some(hold)
     }
 
     /// Read the next line of the child's stderr.
@@ -903,6 +944,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: Some(Path::new(LOG)),
+            merge_labels: &[],
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -911,6 +953,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: vec![PR],
@@ -929,6 +972,7 @@ mod tests {
             advice: &[],
             base_fix: None,
             log: Some(Path::new(LOG)),
+            merge_labels: &[],
             ticket_lines: &[],
             review: None,
             triage: None,
@@ -937,6 +981,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
+            sign_off_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: Vec::new(),
@@ -1115,6 +1160,7 @@ mod tests {
                     advice: &[],
                     base_fix: None,
                     log: None,
+                    merge_labels: &[],
                     ticket_lines: &[],
                     triage: None,
                     review: Some(Review {
@@ -1132,6 +1178,7 @@ mod tests {
                     security_fix: None,
                     security_close: None,
                     failed_reproduction: None,
+                    sign_off_hold: None,
                     pre_audit_failure: None,
                     recovery: None,
                     urls: vec![PLAN],
@@ -1373,6 +1420,7 @@ mod tests {
     fn reached(goal: Goal) -> Ended {
         Ended {
             outcome: Ok(Reached {
+                merge_label: None,
                 resolution: crate::run::Resolution::PullRequest {
                     url: PR.to_string(),
                     goal,

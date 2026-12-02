@@ -21,7 +21,16 @@
   {% include "console/header.html" %}
   {% include "console/nav.html" %}
   {% if !page.consoles.is_empty() %}{% include "console/machine_controls.html" %}{% endif %}
-  <div id="inbox-start">{% if let Some(start) = start %}{% include "console/start_form.html" %}{% include "console/start_confirm.html" %}{% endif %}</div>
+  {% if title == "Inbox" %}
+  <div data-live-start>
+    {% if let Some(start) = start %}
+    {% if !start.repositories.is_empty() %}
+    <div data-start-area data-csrf="{{ csrf }}"><div data-start-result role="status" aria-live="polite"></div></div>
+    {% include "console/start_confirm.html" %}
+    {% endif %}
+    {% endif %}
+  </div>
+  {% endif %}
   <main {% if title == "Inbox" %}id="inbox" class="one-line"{% else if archive.is_some() %}class="one-line"{% endif %}>
     <div class="page-title"><h2>{{ title }}</h2><code>{{ cli }}</code></div>
     {% match archive %}{% when Some with (archive) %}
@@ -88,9 +97,9 @@
           <option value="{{ ReadyReview::HIDE_PROBLEMS }}"{% if ready_review.hide_problems %} selected{% endif %}>Hide CI red or Merge conflict</option>
         </select></label>
         <label>Sort <select id="ready-review-sort" name="{{ ReadyReview::SORT_PARAM }}">
-          <option value="">Most recent first</option>
-          <option value="{{ ReadyReview::OLDEST_FIRST }}"{% if ready_review.sort == ReadyReviewSort::Oldest %} selected{% endif %}>Oldest first</option>
-          <option value="{{ ReadyReview::PROBLEMS_FIRST }}"{% if ready_review.sort == ReadyReviewSort::ProblemsFirst %} selected{% endif %}>CI red or Merge conflict first</option>
+          {% for (sort, value, label) in ReadyReviewSort::OPTIONS %}
+          <option value="{{ value }}"{% if ready_review.sort == sort %} selected{% endif %}>{{ label }}</option>
+          {% endfor %}
         </select></label>
         <input type="hidden" name="section" value="{{ self.slug(self.folder()) }}">
         {% if !machine.is_empty() %}<input type="hidden" name="machine" value="{{ machine }}">{% endif %}

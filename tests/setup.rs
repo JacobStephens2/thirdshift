@@ -225,9 +225,11 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
         [
             "[merge]",
             "[base]",
+            "[delivery]",
             "[launch]",
             "[email]",
             "[review]",
+            "[fix]",
             "[logs]",
             "[otlp]",
             "[inbox]",
@@ -255,6 +257,12 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
     );
     assert_eq!(config["merge"]["always"].as_bool(), Some(false));
     assert_eq!(config["base"]["fix"].as_bool(), Some(false));
+    assert!(
+        config["delivery"]["sign_off_hold"]
+            .as_table()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(config["launch"]["pull"].as_bool(), Some(false));
     assert!(config["trust"]["authors"].as_table().unwrap().is_empty());
     assert!(
@@ -269,6 +277,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             .unwrap()
             .is_empty()
     );
+    assert!(config["fix"]["behind"].as_table().unwrap().is_empty());
     assert_eq!(config["email"]["always"].as_bool(), Some(false));
     assert_eq!(
         config["email"]["from"].as_str(),
@@ -457,7 +466,9 @@ effort = 'high' # my Effort
             "[harness]",
             "[harness.claude]",
             "[harness.codex]",
+            "[delivery]",
             "[review]",
+            "[fix]",
             "[otlp]",
             "[inbox]",
             "[console]",
@@ -483,6 +494,12 @@ effort = 'high' # my Effort
     assert!(text.contains("effort = 'high' # my Effort\n"), "{text}");
     let config: toml::Table = text.parse().unwrap();
     assert_eq!(config["harness"]["default"].as_str(), Some("codex"));
+    assert!(
+        config["delivery"]["sign_off_hold"]
+            .as_table()
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         config["review"]["commands_by_repo"]
             .as_table()
@@ -576,6 +593,7 @@ fn completing_an_existing_file_replaces_it_atomically_keeps_permissions_and_then
     let original = "# my machine\n[logs]\ndir = '/var/log/ts' # custom\n\
                     waiting_line_minutes = 2 # waiting\n\
                     [merge]\nalways = true # merge\n\
+                    label_from = { 'Acme/Widgets' = ['maintainer'] } # merge-label approval\n\
                     [pickup]\nwait_minutes = 60 # time to attach Tickets\n";
     let path = scenario.user_config_is(original);
     fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();

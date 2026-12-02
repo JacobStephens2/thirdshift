@@ -65,6 +65,7 @@ use axum::routing::{get, post};
 use include_dir::{Dir, include_dir};
 
 use crate::config::UserConfig;
+use crate::github::InboxCi;
 use crate::logs::status::{self, Inbox, Row};
 
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/console/assets");
@@ -76,6 +77,7 @@ fn hostname() -> String {
 /// The machine identity and look shared by the Console's reader pages.
 struct PageContext {
     scopes: Vec<Scope>,
+    start_access: bool,
     hostname: String,
     consoles: Vec<crate::config::console::fleet::Entry>,
     theme: String,
@@ -85,15 +87,34 @@ struct PageContext {
 }
 
 impl PageContext {
-    fn new(config: &UserConfig, scopes: &[Scope]) -> Self {
+    fn new(config: &UserConfig, viewer: &auth::Viewer) -> Self {
+        let start_access = viewer.scopes.contains(&Scope::Run)
+            || viewer.scopes.contains(&Scope::Admin)
+            || !fleet_control::controls(config, viewer).is_empty();
+        Self::with_start_access(config, viewer, start_access)
+    }
+
+    fn with_start_access(config: &UserConfig, viewer: &auth::Viewer, start_access: bool) -> Self {
         Self {
-            scopes: scopes.to_vec(),
+            scopes: viewer.scopes.clone(),
+            start_access,
             hostname: hostname(),
             consoles: config.console.fleet.clone(),
             theme: config.console.theme.clone(),
             resources: resources::Status::new(config),
             plan_usage: plan_usage::Warning::new(config),
         }
+    }
+
+    fn with_machine_controls(
+        config: &UserConfig,
+        viewer: &auth::Viewer,
+        permitted: impl FnMut(&fleet_control::Target) -> bool,
+    ) -> (Self, Vec<fleet_control::Target>) {
+        let mut targets = fleet_control::controls(config, viewer);
+        let page = Self::with_start_access(config, viewer, !targets.is_empty());
+        targets.retain(permitted);
+        (page, targets)
     }
 
     fn can_act(&self) -> bool {
@@ -104,6 +125,9 @@ impl PageContext {
     }
     fn can_admin(&self) -> bool {
         self.scopes.contains(&Scope::Admin)
+    }
+    fn can_start(&self) -> bool {
+        self.start_access
     }
     fn can_security(&self) -> bool {
         self.scopes.contains(&Scope::Security)
@@ -243,6 +267,7 @@ enum View {
     ApproveEvalTask,
     CronJobs,
     LaunchDirectories,
+    StartPage,
     StartRun,
     StartOptions,
     FleetRun,
@@ -535,6 +560,17 @@ const PAGES: &[PageRoute] = &[
         cli: &["thirdshift launch-directories --json"],
         method: Method::GET,
         view: View::LaunchDirectories,
+    },
+    PageRoute {
+        path: "/start",
+        api: "",
+        scope: None,
+        cli: &[
+            "thirdshift start acme/widgets 7",
+            "thirdshift release 1.2.3",
+        ],
+        method: Method::GET,
+        view: View::StartPage,
     },
     PageRoute {
         path: "/api/v1/start-options",
@@ -1084,6 +1120,7 @@ const PAGES: &[PageRoute] = &[
 ];
 
 pub fn serve(no_sign_in: bool) -> Result<()> {
+    crate::config::console::set_theme_warning_reporter(look::log_theme_fallback);
     let config = UserConfig::load()?;
     ensure!(
         no_sign_in || !config.console.allowed_emails.is_empty(),
@@ -1199,6 +1236,7 @@ fn router(no_sign_in: bool, changes: changes::Receiver) -> Router {
             (View::ApproveEvalTask, Method::POST) => post(experiments::approve),
             (View::CronJobs, Method::GET) => get(cronjobs::show),
             (View::LaunchDirectories, Method::GET) => get(known_launch_directories),
+            (View::StartPage, Method::GET) => get(start_controls::show),
             (View::StartRun, Method::POST) => post(start::submit),
             (View::StartOptions, Method::GET) => get(start_controls::options),
             (View::FleetRun, Method::POST) => post(fleet_control::submit),
@@ -1321,29 +1359,41 @@ struct ReadyReview {
     empty_after_filter: bool,
 }
 
-#[derive(Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ReadyReviewSort {
     #[default]
     MostRecent,
     Oldest,
     ProblemsFirst,
+    CiGreenFirst,
+}
+
+impl ReadyReviewSort {
+    const OPTIONS: [(Self, &'static str, &'static str); 4] = [
+        (Self::MostRecent, "", "Most recent first"),
+        (Self::Oldest, "oldest-first", "Oldest first"),
+        (
+            Self::ProblemsFirst,
+            "problems-first",
+            "CI red or Merge conflict first",
+        ),
+        (Self::CiGreenFirst, "ci-green-first", "CI green first"),
+    ];
 }
 
 impl ReadyReview {
     const FILTER_PARAM: &'static str = "ready_filter";
     const SORT_PARAM: &'static str = "ready_sort";
     const HIDE_PROBLEMS: &'static str = "hide-problems";
-    const OLDEST_FIRST: &'static str = "oldest-first";
-    const PROBLEMS_FIRST: &'static str = "problems-first";
 
     fn from_query(query: &Option<String>) -> Self {
+        let sort_value = query_value(query, Self::SORT_PARAM);
         Self {
             hide_problems: query_value(query, Self::FILTER_PARAM) == Self::HIDE_PROBLEMS,
-            sort: match query_value(query, Self::SORT_PARAM).as_str() {
-                Self::OLDEST_FIRST => ReadyReviewSort::Oldest,
-                Self::PROBLEMS_FIRST => ReadyReviewSort::ProblemsFirst,
-                _ => ReadyReviewSort::MostRecent,
-            },
+            sort: ReadyReviewSort::OPTIONS
+                .into_iter()
+                .find_map(|(sort, value, _)| (value == sort_value).then_some(sort))
+                .unwrap_or_default(),
             ..Self::default()
         }
     }
@@ -1352,11 +1402,11 @@ impl ReadyReview {
         [
             self.hide_problems
                 .then_some((Self::FILTER_PARAM, Self::HIDE_PROBLEMS)),
-            match self.sort {
-                ReadyReviewSort::MostRecent => None,
-                ReadyReviewSort::Oldest => Some((Self::SORT_PARAM, Self::OLDEST_FIRST)),
-                ReadyReviewSort::ProblemsFirst => Some((Self::SORT_PARAM, Self::PROBLEMS_FIRST)),
-            },
+            ReadyReviewSort::OPTIONS
+                .into_iter()
+                .find_map(|(sort, value, _)| {
+                    (sort == self.sort && !value.is_empty()).then_some((Self::SORT_PARAM, value))
+                }),
         ]
         .into_iter()
         .flatten()
@@ -1382,6 +1432,11 @@ impl ReadyReview {
             }
             ReadyReviewSort::ProblemsFirst if !self.hide_problems => {
                 section.rows.sort_by_key(|row| !row.needs_fix());
+            }
+            ReadyReviewSort::CiGreenFirst => {
+                section
+                    .rows
+                    .sort_by_key(|row| row.heading_ci() != InboxCi::Green);
             }
             ReadyReviewSort::MostRecent | ReadyReviewSort::ProblemsFirst => {}
         }
@@ -1509,7 +1564,6 @@ impl InboxPage<'_> {
     }
 
     fn review_warnings(&self, members: &[&Row]) -> Vec<&'static str> {
-        use crate::github::InboxCi;
         let mut warnings = Vec::new();
         for ci in [InboxCi::Red, InboxCi::Unknown] {
             if members
@@ -1769,7 +1823,7 @@ async fn render_page(
             ready_review.apply(&mut sections);
         }
         let targets = fleet_control::controls(&config, &viewer);
-        let page = PageContext::new(&config, &viewer.scopes);
+        let page = PageContext::with_start_access(&config, &viewer, !targets.is_empty());
         let group_machine_args = match machine.as_str() {
             "" => Some(String::new()),
             name if name == page.hostname => Some(" --local".into()),
@@ -1782,11 +1836,8 @@ async fn render_page(
         };
         let html = InboxPage {
             page,
-            start: if archive_page.is_none() {
-                start_controls::Form::fleet(&config, &viewer, &targets)
-            } else {
-                None
-            },
+            start: (archive_page.is_none() && targets.iter().any(|target| target.run))
+                .then(|| start_controls::Form::fleet(&config, &viewer, &targets)),
             csrf: viewer.csrf,
             targets,
             hidden_sections: config.console.hidden_sections.clone(),
@@ -2004,28 +2055,20 @@ fn user_asset(path: &str) -> Response {
             _ => StatusCode::NOT_FOUND.into_response(),
         };
     }
-    match themes::names() {
-        Ok(names) => {
-            let css: String = names
-                .iter()
-                .filter(|name| !crate::config::console::theme_names().contains(name))
-                .filter_map(|name| Theme::export(name).ok())
-                .map(|theme| theme.stylesheet())
-                .collect();
-            (
-                [
-                    (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                css,
-            )
-                .into_response()
-        }
-        Err(error) => {
-            eprintln!("thirdshift Console: Theme stylesheet failed: {error:#}");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    let css: String = look::available_theme_names()
+        .iter()
+        .filter(|name| !crate::config::console::is_builtin_theme(name))
+        .filter_map(|name| Theme::export(name).ok())
+        .map(|theme| theme.stylesheet())
+        .collect();
+    (
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        css,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

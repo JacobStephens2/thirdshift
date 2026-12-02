@@ -554,6 +554,7 @@ impl Reader {
             base_fix: self.base_fix.unwrap_or(BaseFixAsk::Forbid),
             asks: ChildAsks {
                 delivery_limits: self.delivery_limits.unwrap_or_default(),
+                sign_off_hold: None,
                 harness,
                 security_review_harness,
                 security_review_default,
@@ -580,6 +581,8 @@ pub enum Ended {
     NotReproduced { comment_url: String },
     /// A Custom Ticket Process ended successfully without delivering its Ticket.
     ArchitectureReview { reason: String },
+    /// Self-merge waits for sign-off on this ready pull request.
+    SignOffHeld { pr_url: String, hold: String },
     /// It reached its goal, with its PR as it printed it, and what became
     /// of the Base fix it took, if any, as it reported it.
     Reached {
@@ -943,6 +946,11 @@ impl Handle {
         let reader = self.stderr.as_mut().unwrap().value.take().unwrap();
         let not_reproduced = reader.not_reproduced().map(String::from);
         let architecture_end = reader.architecture_end().map(String::from);
+        let sign_off_hold = stdout
+            .lines()
+            .last()
+            .and_then(|pr_url| reader.sign_off_hold(pr_url))
+            .map(String::from);
         let ending = reader.finish(&stdout, status.success());
         Ok(match ending.outcome {
             Ok(_) if not_reproduced.is_some() => Ended::NotReproduced {
@@ -951,9 +959,12 @@ impl Handle {
             Ok(_) if architecture_end.is_some() => Ended::ArchitectureReview {
                 reason: architecture_end.unwrap(),
             },
-            Ok(pr_url) => Ended::Reached {
-                pr_url,
-                base_fix: ending.base_fix,
+            Ok(pr_url) => match (pr_url, sign_off_hold) {
+                (Some(pr_url), Some(hold)) => Ended::SignOffHeld { pr_url, hold },
+                (pr_url, _) => Ended::Reached {
+                    pr_url,
+                    base_fix: ending.base_fix,
+                },
             },
             Err(_) if interrupt::requested() => Ended::Interrupted { local_work },
             Err(failure) if status.code() == Some(i32::from(run_ending::PAUSED_EXIT)) => {
@@ -1166,6 +1177,7 @@ mod tests {
                     base_fix,
                     asks: ChildAsks {
                         delivery_limits: crate::delivery::Limits::default(),
+                        sign_off_hold: None,
                         harness: harness.clone(),
                         security_review_harness: security_review_harness.clone(),
                         security_review_default: security_review.then(|| Choice {

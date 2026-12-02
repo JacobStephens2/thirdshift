@@ -53,8 +53,9 @@ Pass-selected issue when the Command starts, so failures retain the link.
 Older records and Report-based Triage without a target keep the repository and
 Command fallback; links are never inferred from failure messages.
 
-The Inbox's **Start work** controls offer **Start Release run** to callers with
-`admin` scope when `JacobStephens2/thirdshift` has a known Launch directory.
+Open **Start work** from the shared **Pages** navigation. Issue starts require
+`run`. The page offers **Start Release run** with `admin` when
+`JacobStephens2/thirdshift` has a known Launch directory.
 Leave Version and Bump empty for an automatic minor/patch Release Pass, choose
 a pinned Bump, or supply an explicit `X.Y.Z` version. Choose Harness, Model, Effort and email preference,
 optionally check **Run release Experiment**, then confirm the request.

@@ -12,6 +12,355 @@ git commit -qm 'Fix branch CI'
 gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]'
 "#;
 
+const SIGN_OFF_CONFIG: &str = r#"
+[delivery]
+sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }
+"#;
+
+#[test]
+fn pass_skips_a_sign_off_hold_and_repairs_the_next_pull_request() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    for branch in ["held", "red"] {
+        scenario.origin_has_branch(branch, "main", &["Feature"]);
+        scenario.github_has_pr(branch, "main", "OPEN");
+    }
+    let held_head = scenario.origin_git(&["rev-parse", "held"]);
+    let red_head = scenario.origin_git(&["rev-parse", "red"]);
+    let mut state = scenario.gh_state();
+    state["labels"]["1"] = json!(["Needs-Sign-Off"]);
+    state["checks"][held_head.trim()] = json!([
+        {"name":"Visual sign-off","conclusion":"failure"},
+        {"name":"test","conclusion":"success"}
+    ]);
+    state["checks"][red_head.trim()] = json!([{"name":"test","conclusion":"failure"}]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+
+    let result = scenario.run(&["fix", "no-base-fix", "no-email"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.origin_git(&["rev-parse", "held"]), held_head);
+    assert_eq!(
+        scenario.origin_file("red", "ci-fix.txt").as_deref(),
+        Some("repaired\n"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert_eq!(scenario.issue_labels(1), ["Needs-Sign-Off"]);
+}
+
+#[test]
+fn pass_skips_a_sign_off_hold_even_at_the_behind_threshold() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.origin_has_branch("held", "main", &["Feature"]);
+    scenario.github_has_pr("held", "main", "OPEN");
+    advance_base(&scenario, 2);
+    let head = scenario.origin_git(&["rev-parse", "held"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    state["labels"]["1"] = json!(["needs-sign-off"]);
+    state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"failure"}]);
+    record_behind(&mut state, head.trim(), base.trim(), 2);
+    scenario.write_gh_state(&state);
+
+    let result = fix_pass(&scenario, &["behind", "2"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("no eligible pull request"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.origin_git(&["rev-parse", "held"]), head);
+    assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.issue_labels(1), ["needs-sign-off"]);
+}
+
+#[test]
+fn pass_repairs_ci_red_alongside_a_sign_off_hold() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.origin_has_branch("held", "main", &["Feature"]);
+    scenario.github_has_pr("held", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "held"]);
+    let mut state = scenario.gh_state();
+    state["labels"]["1"] = json!(["needs-sign-off"]);
+    state["checks"][head.trim()] = json!([
+        {"name":"Visual sign-off","conclusion":"failure"},
+        {"name":"test","conclusion":"failure","url":"https://ci.example/test"}
+    ]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+
+    let result = scenario.run(&["fix", "no-base-fix", "no-email"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 1);
+    let prompt = scenario.first_prompt();
+    assert!(prompt.contains("Failed checks:\n- test:"), "{prompt}");
+    assert!(!prompt.contains("Visual sign-off"), "{prompt}");
+    assert_eq!(
+        scenario.origin_file("held", "ci-fix.txt").as_deref(),
+        Some("repaired\n")
+    );
+}
+
+#[test]
+fn pass_repairs_a_red_check_after_the_sign_off_label_is_removed() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.origin_has_branch("held", "main", &["Feature"]);
+    scenario.github_has_pr("held", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "held"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    state["labels"]["1"] = json!(["needs-sign-off"]);
+    state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"success"}]);
+    state["on_ci_read"] = json!({
+        "times": 1,
+        "seen": [base.trim()],
+        "script": r#"
+gh fake labels 1 '[]'
+gh fake checks "$FAKE_CI_SHA" '[{"name":"Visual sign-off","conclusion":"failure"}]'
+"#,
+    });
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+
+    let result = scenario.run(&["fix", "no-base-fix", "no-email"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.issue_labels(1).is_empty());
+    assert_eq!(
+        scenario.origin_file("held", "ci-fix.txt").as_deref(),
+        Some("repaired\n"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn pass_repairs_a_merge_conflict_alongside_a_sign_off_hold() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(SIGN_OFF_CONFIG);
+    scenario.origin_has_branch("conflict", "main", &["Feature"]);
+    scenario.origin_has_commit("conflict", "shared.txt", "feature", "Feature content");
+    scenario.origin_has_commit("main", "shared.txt", "base", "Base content");
+    let url = scenario.github_has_pr("conflict", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "conflict"]);
+    let mut state = scenario.gh_state();
+    state["prs"][0]["mergeable"] = "CONFLICTING".into();
+    state["prs"][0]["unknown_polls"] = 1.into();
+    state["labels"]["1"] = json!(["needs-sign-off"]);
+    state["checks"][head.trim()] = json!([{"name":"Visual sign-off","conclusion":"failure"}]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does(
+        r#"
+echo resolved > shared.txt
+git add shared.txt
+git commit -qm 'Resolve base conflict'
+gh fake pr conflict mergeable '"MERGEABLE"'
+gh fake checks "$(git rev-parse HEAD)" '[{"name":"Visual sign-off","conclusion":"failure"}]'
+"#,
+    );
+
+    let result = scenario.run(&["fix", "no-base-fix", "no-email"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains(&format!(
+            "PR {url} is ready for review waiting for Sign-off hold"
+        )),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(
+        scenario
+            .first_prompt()
+            .contains("/thirdshift-resolving-merge-conflicts")
+    );
+    assert_eq!(
+        scenario.origin_file("conflict", "shared.txt").as_deref(),
+        Some("resolved\n")
+    );
+}
+
+#[test]
+fn pass_updates_a_green_pull_request_at_the_behind_threshold() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    let url = scenario.github_has_pr("feature", "main", "OPEN");
+    advance_base(&scenario, 30);
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    state["checks"][head.trim()] = json!([{"name":"test","conclusion":"success"}]);
+    record_behind(&mut state, head.trim(), base.trim(), 30);
+    scenario.write_gh_state(&state);
+
+    for threshold in [&[][..], &["behind", "50"][..]] {
+        let result = fix_pass(&scenario, threshold);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert!(
+            result.stderr.contains("no eligible pull request"),
+            "{}",
+            result.stderr
+        );
+        assert_eq!(scenario.origin_git(&["rev-parse", "feature"]), head);
+    }
+
+    let result = fix_pass(&scenario, &["behind", "25"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(result.stdout.contains(&url), "{}", result.stdout);
+    assert_eq!(scenario.origin_git(&["rev-parse", "feature^1"]), head);
+    assert_eq!(scenario.origin_git(&["rev-parse", "feature^2"]), base);
+    assert!(scenario.claude_calls().is_empty());
+}
+
+fn advance_base(scenario: &Scenario, commits: usize) {
+    let update = format!("base-updates-{commits}");
+    scenario.origin_has_branch(&update, "main", &vec!["Base update"; commits]);
+    let tip = scenario.origin_git(&["rev-parse", &update]);
+    scenario.origin_git(&["update-ref", "refs/heads/main", tip.trim()]);
+}
+
+fn record_behind(state: &mut serde_json::Value, head: &str, base: &str, commits: u64) {
+    state["comparisons"][format!("repos/acme/widgets/compare/{head}...{base}?per_page=1")] =
+        json!({"ahead_by": commits});
+}
+
+fn fix_pass(scenario: &Scenario, words: &[&str]) -> support::RunResult {
+    let mut args = vec!["fix", "base", "main", "no-merge", "no-base-fix", "no-email"];
+    args.extend_from_slice(words);
+    scenario.run(&args)
+}
+
+#[test]
+fn pass_uses_the_repository_threshold_unless_the_command_overrides_it() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    scenario.github_has_pr("feature", "main", "OPEN");
+    advance_base(&scenario, 30);
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    record_behind(&mut state, head.trim(), base.trim(), 30);
+    scenario.write_gh_state(&state);
+    let configured = scenario.run(&[
+        "config",
+        "fix.behind",
+        r#"{ "ACME/Widgets" = 30, "acme/elsewhere" = 40 }"#,
+    ]);
+    assert_eq!(configured.code, Some(0), "{}", configured.stderr);
+
+    for words in [["behind", "0"], ["--behind", "31"]] {
+        let skipped = fix_pass(&scenario, &words);
+        assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
+        assert!(
+            skipped.stderr.contains("no eligible pull request"),
+            "{}",
+            skipped.stderr
+        );
+        assert_eq!(scenario.origin_git(&["rev-parse", "feature"]), head);
+    }
+
+    let result = fix_pass(&scenario, &[]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.origin_git(&["rev-parse", "feature^2"]), base);
+    assert!(scenario.claude_calls().is_empty());
+}
+
+#[test]
+fn pass_updates_the_furthest_behind_pull_request_first() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("older", "main", &["Older feature"]);
+    advance_base(&scenario, 20);
+    scenario.origin_has_branch("newer", "main", &["Newer feature"]);
+    scenario.github_has_pr("newer", "main", "OPEN");
+    scenario.github_has_pr("older", "main", "OPEN");
+    advance_base(&scenario, 10);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let older = scenario.origin_git(&["rev-parse", "older"]);
+    let newer = scenario.origin_git(&["rev-parse", "newer"]);
+    let mut state = scenario.gh_state();
+    record_behind(&mut state, newer.trim(), base.trim(), 10);
+    record_behind(&mut state, older.trim(), base.trim(), 30);
+    scenario.write_gh_state(&state);
+
+    let result = fix_pass(&scenario, &["behind", "10"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.origin_git(&["rev-parse", "older^2"]), base);
+    assert_eq!(scenario.origin_git(&["rev-parse", "newer"]), newer);
+    assert!(scenario.claude_calls().is_empty());
+}
+
+#[test]
+fn pass_skips_a_locally_occupied_head_before_comparing_distance() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("occupied", "main", &["Occupied feature"]);
+    scenario.github_has_pr("occupied", "main", "OPEN");
+    scenario.origin_has_branch("available", "main", &["Available feature"]);
+    scenario.github_has_pr("available", "main", "OPEN");
+    advance_base(&scenario, 2);
+    scenario.launch_git(&["fetch", "-q", "origin"]);
+    scenario.launch_checks_out("occupied");
+
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let occupied = scenario.origin_git(&["rev-parse", "occupied"]);
+    let available = scenario.origin_git(&["rev-parse", "available"]);
+    let mut state = scenario.gh_state();
+    state["comparisons"][format!(
+        "repos/acme/widgets/compare/{}...{}?per_page=1",
+        occupied.trim(),
+        base.trim()
+    )] = json!({});
+    record_behind(&mut state, available.trim(), base.trim(), 2);
+    scenario.write_gh_state(&state);
+
+    let result = fix_pass(&scenario, &["behind", "1"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.origin_git(&["rev-parse", "available^2"]), base);
+    assert_eq!(scenario.origin_git(&["rev-parse", "occupied"]), occupied);
+}
+
+#[test]
+fn pass_still_updates_a_behind_pr_when_ci_recovers_during_reservation() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    scenario.github_has_pr("feature", "main", "OPEN");
+    advance_base(&scenario, 2);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let mut state = scenario.gh_state();
+    state["checks"][head.trim()] = json!([{
+        "id": 2,
+        "name": "test",
+        "conclusion": "success",
+        "stale": {"id": 1, "polls": 1, "conclusion": "failure"}
+    }]);
+    record_behind(&mut state, head.trim(), base.trim(), 2);
+    scenario.write_gh_state(&state);
+
+    let result = fix_pass(&scenario, &["behind", "1"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        !result.stderr.contains("no eligible pull request"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.origin_git(&["rev-parse", "feature^2"]), base);
+    assert!(scenario.claude_calls().is_empty());
+}
+
 #[test]
 fn pass_stops_before_using_an_unusable_closing_issue() {
     for (association, edits, message) in [
@@ -648,6 +997,10 @@ fn targeted_prs_reject_pass_filters_and_missing_or_repeated_values() {
         vec!["fix", "--base", "--merge"],
         vec!["fix", "author", "colleague", "--author", "colleague"],
         vec!["fix", "base", "main", "--base", "main"],
+        vec!["fix", "1", "behind", "0"],
+        vec!["fix", "--behind"],
+        vec!["fix", "behind", "-1"],
+        vec!["fix", "behind", "5", "--behind", "0"],
     ] {
         let result = scenario.run(&args);
         assert_eq!(result.code, Some(2), "{args:?}: {}", result.stderr);
@@ -718,22 +1071,27 @@ fn pass_skips_at_the_command_limit_without_a_session_or_notification() {
 }
 
 #[test]
-fn conflict_is_selected_even_while_ci_is_pending_and_finishes_ready() {
+fn conflict_with_pending_ci_goes_before_a_pull_request_that_is_only_behind() {
     let scenario = Scenario::new();
+    scenario.origin_has_branch("behind", "main", &["Older feature"]);
+    scenario.github_has_pr("behind", "main", "OPEN");
     scenario.origin_has_branch("conflict", "main", &["Feature"]);
     scenario.origin_has_commit("conflict", "shared.txt", "feature", "Feature content");
     scenario.origin_has_commit("main", "shared.txt", "base", "Base content");
     let url = scenario.github_has_pr("conflict", "main", "OPEN");
     let head = scenario.origin_git(&["rev-parse", "conflict"]);
+    let behind = scenario.origin_git(&["rev-parse", "behind"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
     let mut state = scenario.gh_state();
-    state["prs"][0]["mergeable"] = "CONFLICTING".into();
+    state["prs"][1]["mergeable"] = "CONFLICTING".into();
+    record_behind(&mut state, behind.trim(), base.trim(), 1);
     state["checks"][head.trim()] =
         json!([{"name":"test","conclusion":"success","pending_polls":1000}]);
     scenario.write_gh_state(&state);
     scenario.agent_does(
         r#"
 test -s .thirdshift-review-input.md
-test -n "$(git ls-remote origin refs/thirdshift/reservations/1)"
+test -n "$(git ls-remote origin refs/thirdshift/reservations/2)"
 echo resolved > shared.txt
 git add shared.txt
 git commit -qm 'Resolve base conflict'
@@ -742,7 +1100,7 @@ gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]
 "#,
     );
 
-    let result = scenario.run(&["fix"]);
+    let result = scenario.run(&["fix", "behind", "1"]);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(
         result
@@ -761,7 +1119,8 @@ gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]
         scenario.origin_file("conflict", "shared.txt").as_deref(),
         Some("resolved\n")
     );
-    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+    assert_eq!(scenario.gh_state()["prs"][1]["isDraft"], false);
+    assert_eq!(scenario.origin_git(&["rev-parse", "behind"]), behind);
     assert!(
         scenario
             .launch_git(&["ls-remote", "origin", "refs/thirdshift/reservations/*"])

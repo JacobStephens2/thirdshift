@@ -69,6 +69,8 @@ mod local_time;
 #[cfg(target_os = "linux")]
 mod logs;
 #[cfg(target_os = "linux")]
+mod merge_label;
+#[cfg(target_os = "linux")]
 mod notification;
 #[cfg(target_os = "linux")]
 mod otlp_jsonl;
@@ -191,8 +193,8 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
        thirdshift secure                              Audit and record findings privately
        thirdshift secure base <branch>                Use <branch> as the Base branch
        thirdshift review <PR URL> | --author <login> [merge | no-merge]  Review and fix one PR; --recommend-only posts findings
-       thirdshift fix [<PR URL or number>]           Repair conflicts and CI; no target selects a PR Pass (Pass-only merge-base-fix: Self-merge new Base CI repairs)
-       thirdshift triage [<Issue URL or number> | --file <path>] [base <branch>]  Triage an issue, Report or Pass (--recommend-only, --trust-author <login> for issues)
+       thirdshift fix [<PR URL or number>]           Repair a PR or run a Fix Pass with optional behind <n> and merge-base-fix (Pass-only merge-base-fix: Self-merge new Base CI repairs)
+       thirdshift triage [<Issue URL or number> | --file <path>] [base <branch>]  Triage an issue, Report or backlog Pass (--recommend-only, --trust-author <login> for issues)
        thirdshift release [<version> | --major | --minor | --patch] [--with-experiment] [--review]  Release or resume green shipped changes; no version runs a Pass
        thirdshift skill <skill> [issue <issue>]        Run one skill and print its final message
        thirdshift process [list] | processes       List Processes, marking Built-in processes (experimental)
@@ -545,7 +547,7 @@ fn main() -> ExitCode {
         None => Begin::Run(&issue),
     };
     let asks_of = |config: &UserConfig| match &given {
-        Some(given) => Asks::of_child_run(given, config),
+        Some(given) => Asks::of_child_run(&issue, given, config),
         None => Asks::of_run(&issue, &flags, config),
     };
     let ask = |config: &UserConfig| asks_of(config).notification;

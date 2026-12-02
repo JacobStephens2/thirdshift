@@ -36,6 +36,8 @@ pub struct FixArgs {
     pub flags: Flags,
     /// Permit Self-merge only for a repair newly authored by this Fix Pass.
     pub merge_base_fix: bool,
+    /// This Pass's override of the repository's threshold. Zero disables it.
+    pub behind: Option<u64>,
 }
 
 /// A Custom process to check or run, with the Command's explicit choices.
@@ -348,7 +350,7 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
 /// is valid only on a Spec; Launch directory/Base branch are stated separately.
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
     let flags = Flags {
-        goal: Some(asks.goal),
+        goal: asks.merge_label_from.is_empty().then_some(asks.goal),
         trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
@@ -1374,12 +1376,23 @@ fn parse_fix(args: &[String]) -> Result<FixArgs> {
     let mut pull_request = None;
     let mut base = None;
     let mut author = None;
+    let mut behind = None;
     let mut merge_base_fix = false;
     let mut flags = Flags::default();
     let mut words = args.iter().peekable();
     while let Some(arg) = words.next() {
         if matches!(arg.as_str(), "author" | "--author") {
             ask_word(&mut author, arg, words.next(), "a login")?;
+        } else if matches!(arg.as_str(), "behind" | "--behind") {
+            ensure!(behind.is_none(), "repeated argument: {arg}");
+            behind = Some(
+                words
+                    .next()
+                    .and_then(|word| word.parse().ok())
+                    .with_context(|| {
+                        format!("{arg} must be followed by a whole number from 0 up")
+                    })?,
+            );
         } else if matches!(arg.as_str(), "merge-base-fix" | "--merge-base-fix") {
             ensure!(!merge_base_fix, "repeated argument: {arg}");
             merge_base_fix = true;
@@ -1405,6 +1418,10 @@ fn parse_fix(args: &[String]) -> Result<FixArgs> {
         pull_request.is_none() || !merge_base_fix,
         "merge-base-fix applies only to a Fix Pass, not a targeted pull request"
     );
+    ensure!(
+        pull_request.is_none() || behind.is_none(),
+        "behind applies only to a Fix Pass, not a targeted pull request"
+    );
     Ok(FixArgs {
         target: match pull_request {
             Some(pr) => crate::fix::Target::PullRequest(pr),
@@ -1412,6 +1429,7 @@ fn parse_fix(args: &[String]) -> Result<FixArgs> {
         },
         flags,
         merge_base_fix,
+        behind,
     })
 }
 
@@ -2106,7 +2124,9 @@ mod tests {
                 ] {
                     let asks = Asks {
                         trust_authors: vec![],
+                        merge_label_from: Vec::new(),
                         delivery_limits: crate::delivery::Limits::default(),
+                        sign_off_hold: None,
                         security_review_harness: None,
                         security_review_default: None,
                         goal,

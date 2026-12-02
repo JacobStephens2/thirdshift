@@ -97,6 +97,8 @@ struct ProcessFile {
     /// Filled by `run` from the merge flag or `merge_always`. Parsing leaves
     /// this ready for review; `check` never merges.
     goal: Goal,
+    /// The merge choice inherited by a published issue, if already decided.
+    dispatched_goal: Option<Goal>,
     security_review: bool,
     security_flags: Flags,
     security_fix: bool,
@@ -438,6 +440,7 @@ struct Prepared {
     limits: Limits,
     /// `Merged` only when this run was asked to Self-merge.
     goal: Goal,
+    dispatched_goal: Option<Goal>,
     security_review: bool,
     security_flags: Flags,
     security_fix: bool,
@@ -453,6 +456,7 @@ struct Prepared {
 #[derive(Default)]
 struct CompletedRuns {
     resolutions: Vec<crate::run::Resolution>,
+    merge_labels: Vec<crate::merge_label::MergeLabel>,
     failed: bool,
     /// Direct branch Processes retain the same failure facts as dispatched Runs.
     failed_run: Option<crate::failed_run::FailedRun>,
@@ -462,6 +466,15 @@ struct CompletedRuns {
     architecture_end: Option<String>,
     /// Presence keeps private Security diagnostics out of Run notifications.
     security_findings: Option<Vec<crate::security::RecordedFinding>>,
+}
+
+impl CompletedRuns {
+    fn last_delivery(&self) -> Option<&crate::run::Resolution> {
+        self.resolutions
+            .iter()
+            .rev()
+            .find(|resolution| resolution.goal().is_some())
+    }
 }
 
 /// The Issue branch a run is delivering, beside the throwaway worktrees.
@@ -497,6 +510,7 @@ struct StepRun<'a> {
     security_flags: &'a Flags,
     security_fix: bool,
     goal: Goal,
+    dispatched_goal: Option<Goal>,
     limits: &'a Limits,
     completed: &'a Mutex<CompletedRuns>,
     killed_work: &'a Mutex<BTreeMap<usize, Vec<String>>>,
@@ -539,6 +553,7 @@ impl Prepared {
             security_flags: &self.security_flags,
             security_fix: self.security_fix,
             goal: self.goal,
+            dispatched_goal: self.dispatched_goal,
             limits: &self.limits,
             completed: &self.completed,
             killed_work: &self.killed_work,
@@ -663,6 +678,7 @@ fn run(command: &ProcessRun) -> Result<String> {
         ));
     }
     file.goal = goal;
+    file.dispatched_goal = command.goal.or((goal == Goal::Merged).then_some(goal));
     file.plan_only = command.plan_only;
     file.security_review = Flags {
         security_review: command.security_review,
@@ -840,10 +856,16 @@ fn notify(
             .iter()
             .all(|resolution| resolution.goal() == Some(Goal::Merged));
     let not_reproduced = completed.unreproduced_bug.as_ref();
+    let delivered = completed.last_delivery();
+    let sign_off_hold = delivered
+        .and_then(crate::run::Resolution::sign_off_hold)
+        .filter(|_| outcome == "succeeded");
     let account_outcome = if outcome == "succeeded" && not_reproduced.is_some() {
         "bug not reproduced"
     } else if merged {
         Goal::Merged.outcome()
+    } else if sign_off_hold.is_some() {
+        Goal::ReadyForReview.outcome()
     } else {
         outcome
     };
@@ -866,22 +888,12 @@ fn notify(
         interrupted: outcome == "interrupted",
         pr_url: failed
             .and_then(|failed| failed.pr_url.as_deref())
-            .or_else(|| {
-                completed
-                    .resolutions
-                    .iter()
-                    .rev()
-                    .find_map(|resolution| match resolution {
-                        crate::run::Resolution::PullRequest { url, .. } => Some(url.as_str()),
-                        crate::run::Resolution::NotReproduced { .. }
-                        | crate::run::Resolution::ArchitectureReview { .. }
-                        | crate::run::Resolution::BaseCiUnchanged { .. } => None,
-                    })
-            }),
+            .or_else(|| delivered.map(crate::run::Resolution::url)),
         release_url: failed.and_then(|failed| failed.release_url.as_deref()),
         advice: &[],
         base_fix: None,
         log: failed.and_then(|failed| failed.log.as_deref()),
+        merge_labels: &completed.merge_labels,
         ticket_lines: failed.map_or(&[], |failed| failed.ticket_lines.as_slice()),
         triage: None,
         review: completed
@@ -894,6 +906,7 @@ fn notify(
                 dispatched: None,
             }),
         failed_reproduction: None,
+        sign_off_hold,
         pre_audit_failure: None,
         security_findings: completed.security_findings.as_deref(),
         security_findings_waiting: false,
@@ -1637,8 +1650,7 @@ fn run_published(
     if !viewed.is_open {
         bail!("the issue {} is closed", issue.url);
     }
-    let association = trust::Reads::author(&github, &issue)?.association;
-    if !trust::trusted_association(&association) {
+    if !trust::trusted_author(&github, &issue)? {
         bail!("#{}'s author is not a Trusted account", issue.number);
     }
     let started = prior
@@ -1662,11 +1674,11 @@ fn run_published(
     logs::dispatching(Work::Run(&issue), run.choice, &[]);
     let config = UserConfig::load()?;
     let flags = Flags {
-        goal: Some(if run.limits.forbid_self_merge {
-            Goal::ReadyForReview
+        goal: if run.limits.forbid_self_merge {
+            Some(Goal::ReadyForReview)
         } else {
-            run.goal
-        }),
+            run.dispatched_goal
+        },
         security_fix: Some(if run.security_fix {
             crate::security::FixAsk::Allow
         } else {
@@ -1698,11 +1710,11 @@ fn run_published(
     match ended.outcome {
         Ok(reached) => {
             let url = reached.resolution.url().to_string();
-            run.completed
-                .lock()
-                .expect("completed Runs")
-                .resolutions
-                .push(reached.resolution);
+            let mut completed = run.completed.lock().expect("completed Runs");
+            completed.resolutions.push(reached.resolution);
+            if let Some(label) = reached.merge_label {
+                completed.merge_labels.push(*label);
+            }
             Ok(url)
         }
         Err(failed) => {
@@ -2096,6 +2108,7 @@ fn prepare_from(
         base: source.base.to_string(),
         limits: file.limits,
         goal: file.goal,
+        dispatched_goal: file.dispatched_goal,
         security_review: file.security_review,
         security_flags: file.security_flags,
         security_fix: file.security_fix,
@@ -2736,6 +2749,7 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         steps,
         limits,
         goal: Goal::ReadyForReview,
+        dispatched_goal: None,
         security_review: false,
         security_fix: false,
         plan_only: false,

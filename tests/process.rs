@@ -4510,6 +4510,7 @@ printf '%s\\n' \"$url\" > \"$FAKE_CLAUDE_FINAL_MESSAGE\"
         if reason.contains("Trusted") {
             let mut state = scenario.gh_state();
             state["author_associations"] = serde_json::json!({"8": "NONE"});
+            state["issue_authors"] = serde_json::json!({"8": "outsider"});
             scenario.write_gh_state(&state);
         }
         scenario.agent_does_in_session(1, script);
@@ -4539,6 +4540,37 @@ fn pr_from(scenario: &Scenario, head: &str) -> serde_json::Value {
         .rfind(|pr| pr["head"] == head)
         .unwrap_or_else(|| panic!("no PR from {head}"))
         .clone()
+}
+
+#[test]
+fn a_published_ticket_honors_the_issue_merge_label() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[merge]\nalways = false\nlabel_from = { \"acme/widgets\" = [\"acme\"] }\n",
+    );
+    let mut state = scenario.gh_state();
+    state["trust_events"]["8"] = serde_json::json!([
+        {"id": 1, "created_at": "2020-01-02T00:00:00Z", "event": "labeled", "label": {"name": "merge"}, "actor": {"login": "acme"}}
+    ]);
+    scenario.write_gh_state(&state);
+    write_process(&scenario, "publish", PUBLISH_THEN_RUN);
+    scenario.agent_does_in_session(
+        1,
+        r#"
+url=$(gh issue create --title Ticket --body 'Do the thing')
+gh fake labels "${url##*/}" '["merge"]'
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+    let result = scenario.run(&["process", "publish"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
+    let (_, saved) = saved_notification(&scenario, "process");
+    assert!(
+        saved.contains("Self-merge requested by the merge label applied by acme"),
+        "{saved}"
+    );
 }
 
 #[test]
@@ -5367,6 +5399,24 @@ fn prepare_ship(body: &str) -> Scenario {
     scenario.issue_labelled(7, &["ready-for-agent"]);
     scenario.agent_does_for_in_session(7, 1, COMMIT_FEATURE);
     scenario
+}
+
+#[test]
+fn a_concurrent_merge_does_not_keep_the_claim_of_a_delivery_only_process() {
+    let scenario = prepare_ship(DELIVER);
+    scenario.agent_does_for_in_session(7, 1, &format!("{COMMIT_FEATURE}\ngh fake checks \"$(git rev-parse HEAD)\" '[{{\"name\":\"test\",\"conclusion\":\"failure\"}}]'\n"));
+    scenario.agent_does_for_in_session(7, 2, "gh fake pr issue-7 state '\"MERGED\"'\n");
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("the pull request was merged while Delivery was running"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["issues"]["7"], "OPEN");
+    assert!(scenario.issue_labels(7).is_empty(), "{}", result.stderr);
 }
 
 fn assert_merged(scenario: &Scenario, result: &RunResult) {

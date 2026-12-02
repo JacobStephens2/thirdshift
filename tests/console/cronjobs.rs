@@ -215,12 +215,14 @@ fn invalid_configured_directory_keeps_cron_inventory_and_reports_start_error() {
         html.contains("Could not load startable Passes: invalid configured Launch directory"),
         "{html}"
     );
+    let inbox = console.get("/").text().unwrap();
+    assert!(!inbox.contains("invalid configured Launch directory"));
+    let page = console.get("/start");
+    assert_eq!(page.status(), 200);
+    let html = page.text().unwrap();
     assert!(
-        console
-            .get("/")
-            .text()
-            .unwrap()
-            .contains("invalid configured Launch directory")
+        html.contains("Could not load Launch directories: invalid configured Launch directory"),
+        "{html}"
     );
 }
 

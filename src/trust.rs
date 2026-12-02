@@ -105,17 +105,20 @@ impl fmt::Display for UnusableClosingIssue {
 
 impl std::error::Error for UnusableClosingIssue {}
 
+/// An issue's author: their `authorAssociation` with its repository, and
+/// their login if GitHub still knows the account.
+#[derive(Clone, Debug)]
+pub struct Author {
+    pub association: String,
+    pub login: Option<String>,
+}
+
 /// A `ready-for-agent` labelling or an edit of an issue: the account that
 /// made it, if GitHub still knows it, and when.
 #[derive(Clone, Debug)]
 pub struct Action {
     pub actor: Option<String>,
     pub at: DateTime<Utc>,
-}
-
-pub struct Author {
-    pub association: String,
-    pub login: Option<String>,
 }
 
 /// What the rule reads of GitHub about an issue.
@@ -132,8 +135,9 @@ pub trait Reads {
         issue: &IssueUrl,
         text: IssueText,
     ) -> Result<impl Iterator<Item = Result<Action>>>;
-    /// Whether `login` is a collaborator on `issue`'s repository or a member
-    /// of the organization that owns it.
+    /// Whether `login` is a collaborator on `issue`'s repository, a member
+    /// of the organization that owns it, or the account thirdshift's own
+    /// credentials act as.
     fn is_member(&self, issue: &IssueUrl, login: &str) -> Result<bool>;
 }
 
@@ -155,14 +159,22 @@ impl<'a> IssueAuthor<'a> {
         if trusted_association(&author.association) {
             return Ok(Some(Self::repository(issue)));
         }
-        Ok(author
-            .login
-            .and_then(|login| {
-                authors
-                    .iter()
-                    .find(|named| named.eq_ignore_ascii_case(&login))
-            })
-            .map(|login| Self::from_run(issue, Some(login))))
+        let Some(login) = author.login else {
+            return Ok(None);
+        };
+        if let Some(named) = authors
+            .iter()
+            .find(|named| named.eq_ignore_ascii_case(&login))
+        {
+            return Ok(Some(Self::from_run(issue, Some(named))));
+        }
+        // Membership, including the account thirdshift acts as, is trusted
+        // without the named-author exception.
+        let mut check = Check::new(reads, None);
+        if check.trusted_actor(issue, &login)? {
+            return Ok(Some(Self::repository(issue)));
+        }
+        Ok(None)
     }
 
     pub fn repository(issue: &'a IssueUrl) -> Self {
@@ -250,6 +262,25 @@ impl<'a> IssueAuthor<'a> {
     }
 }
 
+/// Whether `issue`'s author is a Trusted account: by association, else, as
+/// for an actor, by membership or as the account thirdshift acts as.
+pub fn trusted_author(reads: &impl Reads, issue: &IssueUrl) -> Result<bool> {
+    let mut check = Check::new(reads, None);
+    check.trusted_author(issue)
+}
+
+/// The first edit to `issue`'s body or title made after `since`, or ever
+/// if `since` is `None`, by an account that is not a Trusted account, if
+/// there is one. An edit whose account GitHub no longer knows counts.
+pub fn untrusted_edit(
+    reads: &impl Reads,
+    issue: &IssueUrl,
+    since: Option<DateTime<Utc>>,
+) -> Result<Option<IssueText>> {
+    let mut check = Check::new(reads, None);
+    check.untrusted_edit(issue, since)
+}
+
 /// Check a linked closing issue: its author must be a Trusted account, and
 /// no account that is not one may have edited its title or body. The author
 /// is read first; edits are read only after that passes, body before title.
@@ -309,7 +340,14 @@ pub fn triage_issue_trust(
     } else if let Some(login) = author.login.filter(|login| authors.roles(login).is_some()) {
         Some(login)
     } else {
-        return Ok(TriageTrust::Untrusted(UntrustedClosingIssue::Author));
+        let mut check = Check::new(reads, None);
+        if !check.trusted_author(issue)? {
+            return Ok(TriageTrust::Untrusted(UntrustedClosingIssue::Author));
+        }
+        if let Some(text) = check.untrusted_edit(issue, None)? {
+            return Ok(TriageTrust::Untrusted(UntrustedClosingIssue::Edited(text)));
+        }
+        return Ok(TriageTrust::Repository);
     };
     let mut check = Check::new(reads, named.as_deref());
     if let Some(text) = check.untrusted_edit(issue, None)? {
@@ -335,8 +373,17 @@ impl<'a, R: Reads> Check<'a, R> {
         }
     }
 
-    fn trusted_author(&self, issue: &IssueUrl) -> Result<bool> {
-        Ok(trusted_association(&self.reads.author(issue)?.association))
+    /// An author with no trusted association, such as a GitHub App's bot,
+    /// is still trusted by membership, as an actor is.
+    fn trusted_author(&mut self, issue: &IssueUrl) -> Result<bool> {
+        let author = self.reads.author(issue)?;
+        if trusted_association(&author.association) {
+            return Ok(true);
+        }
+        match author.login {
+            Some(login) => self.trusted_actor(issue, &login),
+            None => Ok(false),
+        }
     }
 
     fn untrusted_edit(
@@ -419,15 +466,21 @@ mod tests {
         let issue = url(ISSUE);
         let mut authors = TriageAuthors::default();
         authors.add("Intake[bot]", &[]);
-        for (login, expected) in [
-            ("INTAKE[bot]", TriageTrust::Named("INTAKE[bot]".into())),
+        for (login, expected, looked_up) in [
+            (
+                "INTAKE[bot]",
+                TriageTrust::Named("INTAKE[bot]".into()),
+                Vec::new(),
+            ),
             (
                 "intake",
                 TriageTrust::Untrusted(UntrustedClosingIssue::Author),
+                vec!["intake".to_string()],
             ),
             (
                 "other-intake[bot]",
                 TriageTrust::Untrusted(UntrustedClosingIssue::Author),
+                vec!["other-intake[bot]".to_string()],
             ),
         ] {
             let reads = InMemory::with(Issue {
@@ -441,7 +494,9 @@ mod tests {
                 triage_issue_trust(&reads, &issue, &authors).unwrap(),
                 expected
             );
-            assert!(reads.looked_up.borrow().is_empty());
+            // A named author needs no membership read. A near miss is still
+            // checked as an actor, including the account thirdshift acts as.
+            assert_eq!(*reads.looked_up.borrow(), looked_up);
         }
     }
 
@@ -580,6 +635,27 @@ mod tests {
             Some(author) => author.ticket_trust(reads, &url(SPEC)).unwrap(),
             None => Some(UntrustedIssue::Author),
         }
+    }
+
+    /// A GitHub App's bot has no trusted association on the issues it
+    /// opens, but the rule trusts it as it would trust it as an actor.
+    #[test]
+    fn an_author_with_no_trusted_association_is_trusted_by_membership() {
+        let reads = InMemory::with(Issue {
+            association: Some("NONE"),
+            author: Some("member"),
+            ..ready()
+        });
+        assert_eq!(issue_trust_of(&reads), None);
+
+        let reads = InMemory::with(Issue {
+            association: Some("NONE"),
+            author: Some("outsider"),
+            ..ready()
+        });
+        assert_eq!(issue_trust_of(&reads), Some(UntrustedIssue::Author));
+        assert_eq!(*reads.looked_up.borrow(), ["outsider"]);
+        assert!(reads.edits_read.borrow().is_empty());
     }
 
     #[test]

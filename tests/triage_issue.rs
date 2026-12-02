@@ -485,7 +485,10 @@ fn invalid_issue_inputs_fail_without_claims_or_sessions() {
         let mut state = scenario.gh_state();
         match invalid {
             "closed" => state["issues"]["7"] = json!("CLOSED"),
-            "author" => state["author_associations"]["7"] = json!("NONE"),
+            "author" => {
+                state["author_associations"]["7"] = json!("NONE");
+                state["issue_authors"]["7"] = json!("outsider");
+            }
             "body" | "title" => {
                 state["edits"]["7"] = json!([
                     {"kind": invalid, "by": "stranger", "at": "2019-01-01T00:00:00Z"}

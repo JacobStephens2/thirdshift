@@ -260,6 +260,7 @@ fn malformed_stderr_preserves_a_successful_ending_and_base_fix_account() {
         }
         Ended::NotReproduced { .. }
         | Ended::ArchitectureReview { .. }
+        | Ended::SignOffHeld { .. }
         | Ended::Failed { .. }
         | Ended::Paused { .. }
         | Ended::Interrupted { .. } => {

@@ -414,6 +414,7 @@ fn pass_filters_conflicting_states_claims_failures_parent_specs_and_untrusted_te
     }
     let mut state = scenario.gh_state();
     state["author_associations"]["8"] = json!("NONE");
+    state["issue_authors"]["8"] = json!("outsider");
     for (number, kind) in [(9, "body"), (10, "title")] {
         state["edits"][number.to_string()] =
             json!([{"kind":kind,"by":"stranger","at":"2019-01-01T00:00:00Z"}]);
@@ -563,7 +564,9 @@ fn reserved_or_stale_candidates_give_way_to_the_next_issue() {
                 "closed" => "s['issues']['7']='CLOSED'",
                 "state" => "s['labels']['7']=['ready-for-human']",
                 "claimed" => "s['labels']['7']=['needs-triage','in-progress']",
-                "author" => "s.setdefault('author_associations',{})['7']='NONE'",
+                "author" => {
+                    "s.setdefault('author_associations',{})['7']='NONE'; s.setdefault('issue_authors',{})['7']='outsider'"
+                }
                 "edit" => {
                     "s.setdefault('edits',{})['7']=[dict(kind='body',by='stranger',at='2020-01-01T00:00:00Z')]"
                 }

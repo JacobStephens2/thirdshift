@@ -383,6 +383,9 @@ impl TicketBoard {
             Some(Standing::Ended(Ended::ArchitectureReview { reason })) => {
                 return format!("Architecture review ended: {reason}");
             }
+            Some(Standing::Ended(Ended::SignOffHeld { pr_url, hold })) => {
+                return format!("did not land: {hold} on {pr_url}");
+            }
             Some(Standing::Running) => return "running".to_string(),
             Some(Standing::Ended(Ended::Interrupted { .. })) => return "interrupted".to_string(),
             Some(Standing::Ended(Ended::Paused { .. })) => {

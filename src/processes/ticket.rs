@@ -21,6 +21,11 @@ pub(crate) fn run_custom(
     logs::process_running(identity.clone());
     let config = UserConfig::load()?;
     file.goal = delivery.goal;
+    file.dispatched_goal = Some(if delivery.merge_label.is_some() {
+        Goal::ReadyForReview
+    } else {
+        delivery.goal
+    });
     file.security_review = delivery.security_review;
     file.security_fix = delivery.child_asks.security_fix;
     file.security_flags.security_fix = Some(if file.security_fix {
@@ -91,6 +96,7 @@ pub(crate) fn run_custom(
                 delivery.base,
                 GitHub::new(),
             );
+            pull_request.use_merge_label(delivery.merge_label);
             if let Some(spec_pr) = spec_pr {
                 pull_request.gate_self_merge_on(spec_pr);
             }
@@ -133,6 +139,7 @@ pub(crate) fn run_custom(
     };
     Ok(crate::run::Reached {
         resolution,
+        merge_label: issue_run.pull_request.take_merged_label(),
         log: None,
         ticket_lines: Vec::new(),
     })

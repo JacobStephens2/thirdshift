@@ -19,6 +19,328 @@ gh pr create --base main --head issue-7 --title "Add feature" --body "Closes #7"
 
 const PR_URL: &str = "https://github.com/acme/widgets/pull/1";
 
+const MERGE_LABEL_CONFIG: &str =
+    "[merge]\nalways = false\nlabel_from = { \"Acme/Widgets\" = [\"ACME\"] }\n";
+
+fn label_issue_for_merge(scenario: &Scenario) {
+    scenario.issue_labelled(7, &["ready-for-agent", "MERGE"]);
+    let mut state = scenario.gh_state();
+    state["trust_events"]["7"] = serde_json::json!([
+        {"id": 1, "created_at": "2020-01-01T00:00:00Z", "event": "labeled", "label": {"name": "ready-for-agent"}, "actor": {"login": "acme"}},
+        {"id": 2, "created_at": "2020-01-02T00:00:00Z", "event": "labeled", "label": {"name": "MERGE"}, "actor": {"login": "acme"}}
+    ]);
+    scenario.write_gh_state(&state);
+}
+
+#[test]
+fn a_merge_label_from_a_listed_login_requests_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(AGENT_OPENS_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "MERGED");
+    let attribution = "Self-merge requested by the merge label applied by acme";
+    assert!(result.stderr.contains(attribution), "{}", result.stderr);
+    let (_, saved) = support::resend::saved_notification(&scenario, "issue");
+    assert!(saved.contains(attribution), "{saved}");
+}
+
+fn assert_merge_label_leaves_pr_ready(scenario: &Scenario, result: &support::RunResult) {
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("is ready for review"),
+        "{}",
+        result.stderr
+    );
+    let state = scenario.gh_state();
+    assert_eq!(state["prs"][0]["state"], "OPEN");
+    assert_eq!(state["prs"][0]["isDraft"], false);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert!(
+        !scenario
+            .issue_labels(7)
+            .iter()
+            .any(|label| label == "in-progress")
+    );
+}
+
+#[test]
+fn a_merge_label_requires_a_listed_login_for_the_repository() {
+    for config in [
+        "[merge]\nalways = false\n",
+        "[merge]\nlabel_from = { \"acme/widgets\" = [] }\n",
+        "[merge]\nlabel_from = { \"acme/widgets\" = [\"other\"] }\n",
+        "[merge]\nlabel_from = { \"acme/other\" = [\"acme\"] }\n",
+    ] {
+        let scenario = Scenario::new();
+        scenario.user_config_is(config);
+        label_issue_for_merge(&scenario);
+        scenario.agent_does(AGENT_OPENS_PR);
+
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+
+        assert_merge_label_leaves_pr_ready(&scenario, &result);
+    }
+}
+
+#[test]
+fn a_merge_label_uses_only_the_most_recent_labelling() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    let mut state = scenario.gh_state();
+    state["trust_events"]["7"].as_array_mut().unwrap().extend([
+        serde_json::json!({"id": 3, "created_at": "2020-01-02T00:00:00Z", "event": "unlabeled", "label": {"name": "MERGE"}, "actor": {"login": "acme"}}),
+        serde_json::json!({"id": 4, "created_at": "2020-01-02T00:00:00Z", "event": "labeled", "label": {"name": "MERGE"}, "actor": {"login": "other"}}),
+    ]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does(AGENT_OPENS_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+}
+
+#[test]
+fn a_merge_label_is_overridden_by_no_merge() {
+    for no_merge in ["no-merge", "--no-merge"] {
+        let scenario = Scenario::new();
+        scenario.user_config_is(MERGE_LABEL_CONFIG);
+        label_issue_for_merge(&scenario);
+        scenario.agent_does(AGENT_OPENS_PR);
+
+        let result = scenario.run(&[no_merge, &scenario.issue_url(7)]);
+
+        assert_merge_label_leaves_pr_ready(&scenario, &result);
+    }
+}
+
+#[test]
+fn a_merge_label_removed_during_ci_leaves_the_pr_ready_for_review() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}",
+        on_ci_read(
+            1,
+            "gh api --method DELETE repos/acme/widgets/issues/7/labels/merge"
+        )
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+    assert!(
+        result.stderr.contains("the merge label was removed"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_merge_label_cannot_authorize_an_untrusted_edit_to_the_issue() {
+    for part in ["body", "title"] {
+        let scenario = Scenario::new();
+        scenario.user_config_is(MERGE_LABEL_CONFIG);
+        label_issue_for_merge(&scenario);
+        scenario.agent_does(&format!(
+            "{AGENT_OPENS_PR}{}",
+            on_ci_read(1, &edits_issue_7(part, "outsider"))
+        ));
+
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+
+        assert_merge_label_leaves_pr_ready(&scenario, &result);
+        assert!(
+            result.stderr.contains(&format!("edited the issue {part}")),
+            "{}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
+fn a_merge_label_added_after_the_claim_does_not_authorize_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}gh fake labels 7 '[\"in-progress\", \"merge\"]'\n"
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+}
+
+#[test]
+fn a_merge_label_preserves_the_required_review_gate() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}gh fake pr issue-7 reviewDecision '\"REVIEW_REQUIRED\"'\n"
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("needs an approving review"),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    let state = scenario.gh_state();
+    assert_eq!(state["prs"][0]["state"], "OPEN");
+    assert_eq!(state["prs"][0]["isDraft"], false);
+}
+
+#[test]
+fn merge_label_keeps_the_base_check_current() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    let advance = r#"
+other="$(mktemp -d)"
+git clone -q -b main https://github.com/acme/widgets.git "$other"
+git -C "$other" commit --allow-empty -q -m "Advance Base during label read"
+git -C "$other" push -q origin main
+rm -rf "$other"
+"#;
+    let arm = format!(
+        "gh fake on-issue-view 7 '{}'",
+        advance.replace('\'', r"'\''")
+    );
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}{}",
+        checks_on_head(r#"[{"name":"test","conclusion":"success"}]"#),
+        on_ci_read(1, &arm),
+    ));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert!(
+        scenario.gh_calls_of("pr", "merge").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_revoked_merge_label_has_no_required_review_failure() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}gh fake pr issue-7 reviewDecision '\"REVIEW_REQUIRED\"'\n{}",
+        on_ci_read(
+            1,
+            "gh api --method DELETE repos/acme/widgets/issues/7/labels/merge"
+        ),
+    ));
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+}
+
+#[test]
+fn a_merge_label_removed_after_its_recheck_leaves_the_pr_ready() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    let mut state = scenario.gh_state();
+    // The merge gate reads the review decision after it rechecks the label.
+    // Removing the label there is a revocation the request must not outrun.
+    state["on_review_decision"] = serde_json::json!({
+        "times": 1,
+        "script": "gh api --method DELETE repos/acme/widgets/issues/7/labels/merge",
+    });
+    scenario.write_gh_state(&state);
+    scenario.agent_does(AGENT_OPENS_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+    assert!(
+        result.stderr.contains("the merge label was removed"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn ctrl_c_during_the_merge_label_recheck_is_interrupted() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(&format!(
+        "{AGENT_OPENS_PR}{}",
+        on_ci_read(1, r#"touch "$(dirname "$FAKE_GH_STATE")/ci-read""#),
+    ));
+    let original = scenario.path("original-bin");
+    fs::create_dir(&original).unwrap();
+    let gh = scenario.path("bin/gh");
+    fs::rename(&gh, original.join("gh")).unwrap();
+    fs::write(
+        &gh,
+        r#"#!/bin/bash
+root=$(dirname "$FAKE_GH_STATE")
+if [[ "$1" == api && "${*: -1}" == 'repos/acme/widgets/issues/7/events?per_page=100' && -f "$root/ci-read" ]]; then
+  touch "$root/rechecking-merge-label"
+  exec sleep 30
+fi
+exec "$root/original-bin/gh" "$@"
+"#,
+    ).unwrap();
+    fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let result =
+        scenario.run_and_signal(&[&scenario.issue_url(7)], "rechecking-merge-label", "INT");
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_eq!(
+        scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/issue")["outcome"],
+        "interrupted"
+    );
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn ctrl_c_during_merge_label_read_remains_interrupted() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(MERGE_LABEL_CONFIG);
+    label_issue_for_merge(&scenario);
+    let pause = r#"touch "$(dirname "$FAKE_GH_STATE")/reading-label"; sleep 2"#;
+    let arm = format!("gh fake on-issue-view 7 '{pause}'");
+    scenario.agent_does(&format!("{AGENT_OPENS_PR}{}", on_ci_read(1, &arm)));
+    let result = scenario.run_and_signal(&[&scenario.issue_url(7)], "reading-label", "INT");
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn an_untrusted_edit_in_the_merge_labelling_second_cannot_authorize_merge() {
+    for kind in ["body", "title"] {
+        let scenario = Scenario::new();
+        scenario.user_config_is(MERGE_LABEL_CONFIG);
+        label_issue_for_merge(&scenario);
+        let mut state = scenario.gh_state();
+        state["edits"]["7"] = serde_json::json!([
+            {"kind": kind, "by": "outsider", "at": "2020-01-02T00:00:00Z"}
+        ]);
+        scenario.write_gh_state(&state);
+        scenario.agent_does(AGENT_OPENS_PR);
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+        assert_merge_label_leaves_pr_ready(&scenario, &result);
+    }
+}
+
 #[test]
 fn quota_retry_revalidates_base_before_retrying_self_merge() {
     let scenario = Scenario::new();

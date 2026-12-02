@@ -92,7 +92,7 @@ pub(super) async fn show(
         let config = UserConfig::load()?;
         format.render(resources::observe(config.resources)?, |snapshot| {
             Ok(ResourcesPage {
-                page: super::PageContext::new(&config, &viewer.scopes),
+                page: super::PageContext::new(&config, &viewer),
                 snapshot,
             }
             .render()?)

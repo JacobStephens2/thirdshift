@@ -17,7 +17,7 @@ A [Ticket run](#what-a-ticket-run-does), one issue in and one pull request out, 
 - **[Pickup run](#pickup-runs)**, `thirdshift pickup`: takes the lowest-numbered **Ready issue** by default, the highest-numbered with `pickup.order = "highest-first"` or `highest-first` on the command, and runs it.
 - **[Security run](#security-runs)**, `thirdshift secure`: audits the **Base branch** and records each **Security finding** privately. It is report-only by default; with fixing allowed, it fixes one finding it reproduced.
 - **[Review run](#review-runs)**, `thirdshift review <PR URL>`: reviews an existing pull request, addresses its Standards and Spec findings and posts one comment. Add `merge` for an opt-in Self-merge, or `--recommend-only` to get findings without fixes.
-- **[Fix run](#fix-runs)**, `thirdshift fix [<PR URL or number>]`: takes an existing pull request through Delivery and the Repair loop against its own Base branch, without repeating implementation or initial code review. With no target, a Pass first checks Base branch CI unless scoped by author, then selects the lowest-numbered eligible non-draft PR with a Merge conflict or CI red.
+- **[Fix run](#fix-runs)**, `thirdshift fix [<PR URL or number>]`: takes an existing pull request through Delivery and the Repair loop against its own Base branch, without repeating implementation or initial code review. With no target, a Pass first checks Base branch CI unless scoped by author, then gives eligible PRs with a Merge conflict or CI red priority. A configured threshold or `behind <n>` also lets it update PRs that are behind.
 - **[Triage run](#triage-runs)**, `thirdshift triage`: investigates a **Report** and files shaped issues, or recommends them with `--recommend-only`.
 
 Architect, Pickup and Security runs, `review --author <login>`, and `fix` with no PR target are **Passes**, as is a Custom process started with no issue and no Issue-branch worktree: they take no Issue URL, so your operating system's scheduler can start them. A Custom process started with an issue is not a Pass. A file that declares an Issue-branch worktree is refused when no issue is given, before any session, rather than skipped. See [A Pickup run on a schedule](#a-pickup-run-on-a-schedule), [Architect runs every few minutes](#architect-runs-every-few-minutes) for Architect runs, and [Security runs on a schedule, with fixing allowed](#security-runs-on-a-schedule-with-fixing-allowed) for Security runs.
@@ -55,6 +55,10 @@ From a clone of the issue's repository, `thirdshift <Issue URL>`:
 8. Cleans up: removes the worktree, the local Issue branch and the temporary directory the Factory skills were written out to, whether the Ticket run succeeded or not. The one exception is a **Failed ticket run** whose work could not be pushed: see below.
 
 CI watch quota exhaustion follows the [Command's Quota wait policy](#delivery-and-pull-request-identity): reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.
+
+A **Sign-off hold** leaves a mergeable PR ready for review after a Ticket, Spec or Fix run when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
+
+With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.
 
 ### Worktree ownership and cleanup
 
@@ -521,7 +525,7 @@ To open this machine's Inbox locally, run:
 thirdshift console --no-sign-in
 ```
 
-Open the localhost address it prints. The Console shows the same Inbox as `thirdshift status`, with live stages, logs and Session traces. It opens on Overview, showing Needs you, Ready for review, Landing and Working together under labeled headings with counts, with Done and Resolved folded below them: open either to see what finished without leaving the page. The folders beside the one-line rows filter to an individual section; `/?section=done` opens Done and `/?section=overview` returns to Overview. Hidden sections stay hidden in Overview, and these views work without JavaScript. A clicked row's Command details open alongside on a wide screen. Ended rows show their relative age, with the recorded finish in this machine's time zone on hover, or in full without JavaScript, for example **Ended 2026-10-23 19:03 EDT · 52 min ago**. Every date and time the Console shows reads this way, to the minute. This is time since finish, not run duration. Nested Ticket runs and History use each Command's own finish time; missing or invalid finish times say **End time unknown**. The finish information also works without JavaScript. With `run`, use **Start work** on Inbox or **Run now** on Cron jobs to request a Command with confirmation. The Console starts work only when asked; the CLI and operating system's scheduler remain available too.
+Open the localhost address it prints. The Console shows the same Inbox as `thirdshift status`, with live stages, logs and Session traces. It opens on Overview, showing Needs you, Ready for review, Landing and Working together under labeled headings with counts, with Done and Resolved folded below them: open either to see what finished without leaving the page. The folders beside the one-line rows filter to an individual section; `/?section=done` opens Done and `/?section=overview` returns to Overview. Hidden sections stay hidden in Overview, and these views work without JavaScript. A clicked row's Command details open alongside on a wide screen. Ended rows show their relative age, with the recorded finish in this machine's time zone on hover, or in full without JavaScript, for example **Ended 2026-10-23 19:03 EDT · 52 min ago**. Every date and time the Console shows reads this way, to the minute. This is time since finish, not run duration. Nested Ticket runs and History use each Command's own finish time; missing or invalid finish times say **End time unknown**. The finish information also works without JavaScript. With `run`, use **Start work** in Pages or **Run now** on Cron jobs to request a Command with confirmation. The Console starts work only when asked; the CLI and operating system's scheduler remain available too.
 
 Choose **Machine** and **Repository** above the Inbox to narrow every section and its count, including Done. Repository choices come from the Inbox rows on the selected Machine, or the whole Fleet when no Machine is chosen. For example, `/?section=done&repository=acme/widgets` shows that repository's Done rows. Section links keep both filters; **Every repository** clears the repository choice. The active-runs count still includes all repositories on the selected Machine or Fleet. These filters work without JavaScript and apply only to the Console page.
 
@@ -851,8 +855,16 @@ by later Console API tickets appear when they are served.
 | Plan usage | `/api/v1/plan-usage` (`fleet=true`, `machine=<name>` or `local=true`); the Fleet by default once a Fleet machine is paired, saved or reported | `plan-usage` (`--fleet`, `--machine <name>`, `--local`) |
 | Cron jobs, Resources, Console log, Theme export | `/api/v1/cronjobs`, `/api/v1/resources`, `/api/v1/console-log`, `/api/v1/themes/<name>` | `cronjobs`, `resources`, `console log`, `console theme export <name>` (already JSON) |
 | Known Launch directories | `/api/v1/launch-directories` | `launch-directories` |
-| Selected Theme and hidden sections | `/api/v1/look` | `console sections` |
+| Theme in effect and hidden sections | `/api/v1/look` | `console sections` |
 | Available Themes | `/api/v1/themes` | `console theme list` |
+
+The Console uses `focus-auto` if the selected Theme is missing or invalid.
+The CLI warns on stderr when it loads User config with an unavailable Theme.
+The running Console records the fallback and its reason in the Console log
+when the warning first appears or changes. The saved `console.theme` stays in
+place, so restoring a valid Theme file brings it back. To change the saved
+selection, use the Themes picker or run `thirdshift console theme focus-auto`.
+Selecting an unavailable Theme is still refused.
 
 Finite log reads support `--json`, returning `{"version":1,"contents":"..."}`;
 `--follow` stays a separate streaming option. Other-account Commands retain
@@ -949,7 +961,7 @@ CLI-only. Updates, imports and judgments name their requester
 in the Console log.
 
 Every attempted API change records its holder or session address, endpoint and
-HTTP outcome in the Console log; reads add no events. Activity log lines for
+HTTP outcome in the Console log. Activity log lines for
 token Stops and Dismissals say `by token <holder>`, alongside the CLI and
 Console callers already recorded there. A token naming a person records
 `by <person> from the Console on <holder>`, naming both. Token secrets and action bodies are
@@ -973,22 +985,23 @@ An account without `crontab` can use the config list alone.
 
 A client with `run` starts work with structured JSON:
 
-On the Console's Inbox, a signed-in person with `run` can open **Start work**,
+From the Console's **Pages** navigation, a signed-in person with `run` can open **Start work**,
 choose a repository from the known Launch directories and enter an issue number
 or URL. **Shared options** offers merge, email, Harness, Model, Effort, parallel
 Tickets, Base fix, Security review, Security fix and closing Security findings.
 **Review start** shows the request and its Harness; only **Start now** submits
-it. Cancel or Escape starts nothing. The result names the new Command, which
-appears in the Inbox, or explains a refused start. Check Inbox and logs before
-retrying after a lost response.
+it. Cancel or Escape starts nothing. The result names the new Command and offers
+**Open Inbox** when you have `read`, or explains a refused start. Check Inbox and
+logs before retrying after a lost response.
 
 On **Cron jobs**, **Run now** offers the same confirmation for each recognizable
 Pass, preserving its CLI arguments. Literal `cd` directories and Pass arguments
 are supported; shell expressions and per-invocation environment wrappers remain
 display-only. The result names a Command
 or gives the Pass's skip reason, with a link to Inbox for started work.
-Both controls require JavaScript and are hidden without `run`. Each confirmed
-start uses the same scoped, CSRF-protected API as a client.
+Issue starts and Run now require JavaScript and `run`. The Start work page
+also offers Release starts with `admin`. Each confirmed start uses the same
+scoped, CSRF-protected API as a client.
 
 ```sh
 curl -H "Authorization: Bearer $THIRDSHIFT_TOKEN" \
@@ -1017,7 +1030,7 @@ which also starts a Spec run when the issue has Tickets. Every request names
 | `pickup` | Optional `base`, `order` (`lowest-first` or `highest-first`), `skip_authors` (login array); shared run options, `parallel`, `security_close` |
 | `secure` | Optional `base`; shared run options, `parallel`, `security_close` |
 | `review` | Required `pull_request` URL or `author` login; optional `recommend_only`, `email`, `harness`, `model`, `effort`, `security_review` |
-| `fix` | Optional `pull_request` URL for a targeted Fix run, or `base` and `author` for a Fix Pass; optional `merge`, `base_fix`, `email`, `harness`, `model`, `effort` |
+| `fix` | Optional `pull_request` URL for a targeted Fix run, or `base`, `author` and nonnegative integer `behind` for a Fix Pass. Also accepts `merge`, `base_fix`, `email`, `harness`, `model` and `effort`. |
 | `process` | Required `name`; optional `issue` or `pull_request` URL, `plan_only`, `merge`, `email`, `harness`, `model`, `effort`, `security_review`, `security_fix`, `security_close` |
 | `skill` | Required `name`; optional `issue` |
 | `score` | No options; uses the CLI's machine-wide Scoring lock and fixed Scoring repository |
@@ -1240,9 +1253,26 @@ Self-merge can let intake text reach the **Base branch** without a person
 reading it. Implement sessions run with the operator's full permissions
 until [#1486](https://github.com/JacobStephens2/thirdshift/issues/1486).
 
-A Ticket run that Self-merges ends in one of four ways:
+A repository can also opt in to a `merge` label on its issues through
+[`merge.label_from`](#user-config). If the label is on the issue at the Claim
+and the login that last applied it is listed for the repository, it requests
+Self-merge even with `merge.always = false`. On a Spec, it requests Self-merge
+of the Spec PR. `no-merge` and `--no-merge` override the label. A
+`merge` label on a pull request has no effect.
+
+A Ticket run asked to Self-merge can end in five ways:
 
 - **Merged**: exit `0`, the pull request's URL on stdout, and `PR <url> is merged` as stderr's last line.
+- **Ready for review**: thirdshift checks the issue again immediately before
+  requesting Self-merge. If the authorization came from the label and it was
+  removed or reapplied, could not be verified, or an account that is not a
+  Trusted account edited the issue title or body after the labelling, the run
+  exits `0` and leaves the pull request ready for review. The usual Self-merge
+  guards apply, including merge holds, protected paths, Security findings and
+  required reviews. When the label authorizes a completed Self-merge, the
+  Command log and Run notification name the login that applied it. GitHub
+  records times to the second, so an untrusted edit with the same timestamp
+  as the labelling also cancels it.
 - **Review required**: the PR's `reviewDecision` is `REVIEW_REQUIRED` or `CHANGES_REQUESTED` just before a Self-merge attempt. Exit `1`, the PR URL on stdout, and `PR <url> needs an approving review before it can merge; it is ready for review` on stderr and in the Run notification. The Run notification and Activity log summary name `review required`. The PR stays ready, the Claim is kept, and no merge attempt or further Repair round runs. An empty or `APPROVED` decision, or a failed read, leaves the existing merge behavior in place.
 - **Policy refusal**: GitHub refused the merge and a round of merging the Base branch and watching CI found nothing left to fix. Exit `1`, the pull request's URL on stdout, and GitHub's error on stderr. The pull request stays open and ready for review, not a draft, for you to merge by hand or to change the repository's settings. thirdshift never reads GitHub's error text to decide this.
 - **Any other failure**: a [Failed ticket run](#failed-ticket-runs), as for a Ticket run without `merge`.
@@ -2863,6 +2893,18 @@ skipped. While the repository is at its [Command limit](#the-command-limit), a P
 
 A **User config** at `~/.thirdshift/config.toml` sets this machine's defaults for every Ticket run. It is optional: with no file, or one that says nothing about a setting, a Ticket run does only what its command asks for.
 
+To let particular GitHub logins request Self-merge with an issue's `merge`
+label, add them to the existing `[merge]` section, keyed by quoted
+`owner/repo`. Set it on every host that runs Pickup for that repository.
+Repositories with a missing or empty list ignore the label.
+
+```toml
+[merge]
+label_from = { "owner/repo" = ["maintainer-login"] }
+```
+
+Configure one **Sign-off hold** per repository with `delivery.sign_off_hold`. Repository keys and label names match without regard to case. Check names match exactly. Config validation rejects blank checks or labels, repository keys that differ only in case, and the factory's `in-progress` reservation label. Add the entry on each machine that runs on the repository.
+
 After saving the User config and any entered Credentials, `thirdshift setup`
 checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
 `ffmpeg` on `PATH`, and an installed Playwright Chromium executable. It checks
@@ -2893,6 +2935,8 @@ thirdshift config spec.parallel 6
 thirdshift config harness.codex.model gpt-6.1-sol --json
 thirdshift config console.hidden_sections '["done", "resolved"]'
 thirdshift config email.to_by_repo '{ "acme/widgets" = "team@example.com" }'
+thirdshift config fix.behind '{ "acme/widgets" = 25 }'
+thirdshift config delivery.sign_off_hold '{ "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }'
 ```
 
 All three forms accept `--json`, before or after their arguments. The whole
@@ -2901,6 +2945,19 @@ returns its `key`, `value`, `default`, `editable` and `reason`. Strings accept
 bare text or TOML quotes; arrays and maps use TOML. `null` means no default
 for `email.to`. A write validates exactly as `setup` does and preserves the
 other settings, comments and layout. An invalid value leaves the file intact.
+
+To let [Fix Passes](#fix-runs) on this machine update a repository's older
+pull requests, set a threshold in commits behind its Base branch.
+
+```toml
+[fix]
+behind = { "acme/widgets" = 25 }
+```
+
+The map uses quoted, case-insensitive `owner/repo` keys and whole numbers from
+zero up. No entry means the repository has no threshold. A `behind <n>` word
+on a Fix Pass overrides its entry for that invocation, including `behind 0` to
+switch off selection by distance.
 
 Open **User config** in the Console navigation (`/config`) to see the same
 inventory. A session with `admin` can save one setting at a time; a `read`
@@ -2938,6 +2995,9 @@ always = true   # every Ticket run Self-merges, without the merge word
 
 [base]
 fix = true      # every Ticket run may start a Base fix, without the base-fix word
+
+[delivery]
+sign_off_hold = { "acme/widgets" = { check = "Visual sign-off", label = "needs-sign-off" } }
 
 [launch]
 pull = true     # every Ticket run first fast-forwards your checkout of the Base branch
@@ -2997,6 +3057,7 @@ launch_directories = []  # additional known Launch directories for API starts; c
 
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
+label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by "owner/repo"; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false
@@ -3014,6 +3075,9 @@ to_by_repo = {}                 # Run notification recipients keyed by "owner/re
 [review]
 merge = false          # Review runs Self-merge only with this opt-in or a merge command word; default false
 commands_by_repo = {}   # extra validation commands for each "owner/repo" in every Review run; default empty
+
+[fix]
+behind = {}   # minimum commits behind the Base branch for each "owner/repo" in a Fix Pass; default empty
 
 [logs]
 dir = "~/.thirdshift/logs"   # the root of the logs, each repository's in <owner>/<repo>/; default ~/.thirdshift/logs
@@ -3591,7 +3655,7 @@ A Ticket run is not idempotent: re-running builds on whatever is already on the 
 
 <a name="failed-runs" id="failed-runs"></a>
 
-A **Failed ticket run** is one that ends, including by Ctrl-C or a closed terminal, without an open pull request from its Issue branch that targets the Base branch, is mergeable and has passing CI, or, for a Ticket run that Self-merges, without that pull request merged. Causes include the session exiting non-zero, no pull request or one with the wrong base, running out of Repairs, CI red only on **Inherited failures** (`CI red on <check>[, <check>…], which also fails on <base> at <short sha>; fix <base> first`), a CI-fix Repair that finds nothing on the branch to fix (a **declined CI fix**: the head is unchanged after it, and its one Check re-run left CI red or could not happen), and a Base branch that keeps moving while CI runs, or in a Ticket run that Self-merges, an Issue branch that keeps getting Foreign commits.
+A **Failed ticket run** ends without completing Delivery, including by Ctrl-C or a closed terminal. A successful Ticket run delivers a mergeable pull request ready for review with green CI, no checks or a **Sign-off hold**, or completes its Self-merge. When a Sign-off hold blocks a requested Self-merge, the Ticket run succeeds with the pull request ready for review. Causes of failure include the session exiting non-zero, no pull request or one with the wrong base, running out of Repairs, CI red only on **Inherited failures** (`CI red on <check>[, <check>…], which also fails on <base> at <short sha>; fix <base> first`), a CI-fix Repair that finds nothing on the branch to fix (a **declined CI fix**: the head is unchanged after it, and its one Check re-run left CI red or could not happen), and a Base branch that keeps moving while CI runs, or in a Ticket run that Self-merges, an Issue branch that keeps getting Foreign commits.
 
 A Failed ticket run:
 
@@ -3651,7 +3715,7 @@ An Unready Ticket's checklist and Command log line also name its open blockers, 
 
 The **Spec review** session reviews the whole Spec branch against the Base branch and the Spec, captures unified `Before` (`refs/remotes/origin/<base>`) and `After` (`HEAD`) **Visual evidence** via `thirdshift-verify-ui` when the Spec modifies rendered UI files, and attaches them to the Spec PR via `gh pr edit --attach` (child Ticket runs run interactive UI verification locally in their **Worktree** without calling `gh` or uploading attachments for child Ticket PRs). Once it is marked ready, the Spec PR goes through the same step 6 as a Ticket run's pull request, with the Spec as the issue and the Spec branch as the Issue branch: the Base branch is merged in (never rebased), CI watched, and a conflict or red CI handed to a Repair, within the same budgets, with the same Check re-run after a CI-fix Repair that leaves the head unchanged. Inherited failures are told apart the same way everywhere: the Spec PR's against the Base branch, and a Ticket's against the Spec branch, its Base branch, with the cause shown on the Ticket's line of the checklist.
 
-Tickets always merge into the Spec branch, whatever the command or the User config says. `merge` (or `--merge`, or `merge.always = true` without `no-merge`) applies to the Spec PR alone: the Spec run ends with the Self-merge of the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. Without it, the Spec run ends with the Spec PR ready for review. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
+Tickets always merge into the Spec branch, whatever the command or the User config says. A merge request applies to the Spec PR alone, whether it comes from `merge`, `--merge`, `merge.always = true` or the Spec issue's authorized `merge` label. On Self-merge, the Spec run merges the Spec PR into the Base branch, then deletes the Spec branch on `origin` and closes the Spec if the merge did not. The Spec run ends with the Spec PR ready for review when there is no merge request, with `no-merge`, or when a Sign-off hold applies. A Spec PR that fails from the Spec review on follows the [Failed ticket run](#failed-ticket-runs) rules for its pull request, back to draft unless only the Self-merge could not happen (a policy refusal), and the Spec run exits `1`.
 
 A Spec run takes every Ticket it can reach. A Ticket runs once it is open, has every blocker closed, and is not an **Unready Ticket**: an open Ticket labelled `ready-for-human`, `needs-info`, `wontfix` or `needs-triage`. An open Ticket with no triage label is taken. A Ticket with sub-issues of its own is never run either, and is reported as unready. A blocker outside the Spec counts once it is closed. The graph is read again from GitHub whenever a Ticket run ends, so removing a label, adding a Ticket or closing one by hand takes effect in the same Spec run.
 
@@ -3717,6 +3781,7 @@ thirdshift fix 42 merge
 thirdshift fix 42 --no-merge base-fix harness codex model gpt-6.1-sol effort high
 thirdshift fix
 thirdshift fix base main --author colleague
+thirdshift fix base main behind 25
 thirdshift fix base master no-merge merge-base-fix
 ```
 
@@ -3727,12 +3792,12 @@ branch does not choose the Base branch: the pull request does.
 
 With no pull request target, `thirdshift fix` is a **Pass**. It searches open,
 non-draft, same-repository pull requests targeting the Launch directory's
-checked-out branch, or `base <branch>` / `--base <branch>`, in ascending number
-order. Only Trusted accounts are eligible; `--author <login>` / `author <login>`
+checked-out branch, or `base <branch>` / `--base <branch>`. Only Trusted
+accounts are eligible; `--author <login>` / `author <login>`
 restricts selection to that account, which must itself be trusted. It skips
 `release-*` pull requests targeting `main`, leaving those version bumps to
 `thirdshift release`; an explicit `thirdshift fix <pr-url>` still repairs them.
-Neither `base` nor `author` can be combined with a targeted PR.
+`base`, `author` and `behind` apply only to a Fix Pass.
 
 Without `--author`, the Pass first checks the selected Base branch's tip on
 `origin`. A failed first push-workflow attempt with failed jobs gets one
@@ -3784,9 +3849,23 @@ A Pass that starts a Base branch CI repair ends with that Run's outcome.
 A successful Self-merge closes open
 `CI red on <base>` reports and Base fix issues naming that Base branch.
 
-The Pass selects the first PR with a Merge conflict or CI red on its current
-head. It skips `in-progress` PRs, pending CI without a Merge conflict, and
-mergeable PRs with green or absent CI. It reserves and rechecks each candidate;
+The Pass takes PRs with a Merge conflict or CI red on their current head first,
+in ascending PR number. Add `behind <n>` or `--behind <n>` to a cron line to
+also take PRs that are at least that many commits behind their Base branch,
+furthest behind first. The word overrides `fix.behind` from the
+[User config](#user-config) for that Pass. `behind 0` switches off this extra
+eligibility, and without a word or a configured threshold, only a Merge conflict
+or CI red qualifies. Delivery merges and pushes the Base branch, then watches CI.
+A PR selected for being behind needs a Repair session only if a conflict or red
+CI occurs.
+
+A Fix Pass skips a PR held only by a Sign-off hold, even when it meets the
+behind threshold, and continues to the next candidate. A Merge conflict or
+other settled CI red keeps the PR eligible, with the held check left out of
+the Repair's failure list. An explicit Fix run on a PR held only by a Sign-off
+hold succeeds ready for review and names the check and label it is waiting on.
+
+The Pass skips `in-progress` PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the
 PR if any carries an `in-progress` Claim, including a Spec or standalone Ticket run
@@ -3840,7 +3919,8 @@ review** (exit `0`), with a logged explanation of the review hold. A targeted
 Fix run whose merge goal comes only from `merge.always = true` does the same.
 An explicit `thirdshift fix <PR URL or number> merge` still exits non-zero with
 the Self-merge hold, because that command asked to merge that specific PR.
-Once the repaired PR is mergeable and green, a later Fix Pass skips it. Run
+Once the repaired PR is mergeable and green, a later Fix Pass can take it again
+if it falls behind the configured threshold. Run
 `thirdshift review <PR URL>` before retrying the Fix run with `merge`; a Fix run
 never adds an opening review session for an existing PR. A newly authored Base
 branch CI fix has its own CI-fix session instead of adopting another PR's head.
@@ -4509,7 +4589,7 @@ PATH=/home/you/.local/bin:/home/you/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 
 For one Architect run a night instead of every few minutes, put the nightly line from [On a schedule](#on-a-schedule) in place of the frequent Architect run line: a repository needs one or the other, since both lines start Architect runs at different intervals. Adding a repository is adding its lines. Add the lines with `crontab -e` rather than by joining files, and end each with a newline: a line run together with the comment after it, such as `... 2>&1# Edit this file`, is a shell syntax error, so cron fires it but the pass never starts and nothing reaches its log.
 
-The command's flags and the User config decide what a pass does with the issue it takes, as for a hand-typed `thirdshift <Issue URL>`: with `merge.always` it merges the pull request, and without it the pull request is left for review. This is the cautious variant, whatever the User config says:
+Pickup uses the same Self-merge settings as a hand-typed `thirdshift <Issue URL>`. An authorized `merge` label on the issue can request Self-merge even with `merge.always = false`. To leave every pull request from a Pickup line ready for review, pass `no-merge`:
 
 ```
 */30 * * * * cd ~/repos/widgets && thirdshift pickup base main no-merge >> ~/.thirdshift/logs/cron.log 2>&1
