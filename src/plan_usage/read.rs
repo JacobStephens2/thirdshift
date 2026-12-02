@@ -4,9 +4,10 @@
 //! Claude Code and Antigravity. Claude also reports its account status.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use super::observation::{Exhausted, Window, from_percent, milliseconds, seconds, token};
-use super::store::{Credits, State};
+use super::store::{Credits, ExecutableStamp, State};
 use crate::harness::Harness;
 
 mod slash;
@@ -35,21 +36,44 @@ pub const WINDOWED: [Harness; 4] = READABLE;
 pub enum Reading {
     Codex(Result<Value>, Option<bool>),
     Muse(Result<BTreeMap<i64, Value>>),
-    Claude(Option<Value>, slash::Reading),
+    Claude(Option<Value>, Option<slash::Reading>),
     Agy(slash::Reading),
 }
 
-/// Run `harness`'s read, if it has one.
-pub fn read(harness: Harness) -> Option<Reading> {
-    match harness {
-        Harness::Codex => Some(match codex() {
-            Ok(result) => Reading::Codex(Ok(result), None),
-            Err(error) => Reading::Codex(Err(error), codex_signed_in()),
-        }),
-        Harness::Muse => Some(Reading::Muse(muse())),
-        Harness::Claude => Some(Reading::Claude(claude().ok(), slash::read(harness))),
-        Harness::Agy => Some(Reading::Agy(slash::read(harness))),
-        Harness::Grok | Harness::OpenCode | Harness::Kimi => None,
+/// One scheduled read. Claude's account status can still be read when
+/// its `/usage` command has been disabled.
+#[derive(Clone, Copy)]
+pub(super) struct Probe {
+    pub harness: Harness,
+    usage: bool,
+}
+
+impl Probe {
+    pub(super) fn available(harness: Harness, state: Option<&State>) -> Option<Self> {
+        if !READABLE.contains(&harness) {
+            return None;
+        }
+        let usage = can_read_usage(harness, state);
+        (usage || harness == Harness::Claude).then_some(Self { harness, usage })
+    }
+
+    pub(super) fn read(self) -> (Harness, Reading) {
+        let harness = self.harness;
+        let reading = match harness {
+            Harness::Codex => match codex() {
+                Ok(result) => Reading::Codex(Ok(result), None),
+                Err(error) => Reading::Codex(Err(error), codex_signed_in()),
+            },
+            Harness::Muse => Reading::Muse(muse()),
+            Harness::Claude => {
+                Reading::Claude(claude().ok(), self.usage.then(|| slash::read(harness)))
+            }
+            Harness::Agy => Reading::Agy(slash::read(harness)),
+            Harness::Grok | Harness::OpenCode | Harness::Kimi => {
+                unreachable!("only readable Harnesses are scheduled")
+            }
+        };
+        (harness, reading)
     }
 }
 
@@ -71,27 +95,34 @@ impl Reading {
                 if let Some(status) = status {
                     take_claude(state, &status);
                 }
-                windows.apply(state, "claude /usage", now);
+                if let Some(windows) = windows {
+                    windows.apply(state, "claude /usage");
+                }
             }
-            Self::Agy(windows) => windows.apply(state, "agy /usage", now),
+            Self::Agy(windows) => windows.apply(state, "agy /usage"),
         }
     }
 }
 
 /// A CLI that ran a model turn may be probed again once it is replaced.
-pub(super) fn can_refresh(harness: Harness, state: Option<&State>) -> bool {
+fn can_read_usage(harness: Harness, state: Option<&State>) -> bool {
     let Some(blocked) = state.and_then(|state| state.blocked_read_executable) else {
         return true;
     };
-    executable(harness).is_ok_and(|(_, modified)| modified != blocked)
+    executable(harness).is_ok_and(|(_, stamp)| stamp != blocked)
 }
 
-fn executable(harness: Harness) -> Result<(PathBuf, DateTime<Utc>)> {
+fn executable(harness: Harness) -> Result<(PathBuf, ExecutableStamp)> {
     let path = crate::process::find_executable(harness.name())
         .with_context(|| format!("{} is not on PATH", harness.name()))?;
     let path = std::path::absolute(path)?;
-    let modified = path.metadata()?.modified()?;
-    Ok((path, modified.into()))
+    let metadata = path.metadata()?;
+    let stamp = ExecutableStamp {
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        modified_at: metadata.modified()?.into(),
+    };
+    Ok((path, stamp))
 }
 
 fn signed_in(state: &mut State, signed_in: Option<bool>) {
@@ -373,7 +404,7 @@ fn claude() -> Result<Value> {
         "claude",
         Command::new("claude").args(["auth", "status", "--json"]),
     )?;
-    Ok(serde_json::from_slice(&output)?)
+    Ok(serde_json::from_slice(&output.stdout)?)
 }
 
 fn take_claude(state: &mut State, status: &Value) {
@@ -394,9 +425,8 @@ fn client() -> Value {
     json!({"name": "thirdshift", "title": "thirdshift", "version": env!("CARGO_PKG_VERSION")})
 }
 
-/// Run `cli` with `args` and keep its stdout, whatever its exit status, if
-/// it ends within the timeout.
-fn output_within(cli: &str, command: &mut Command) -> Result<Vec<u8>> {
+/// Keep stdout and the exit status if `cli` ends within the timeout.
+fn output_within(cli: &str, command: &mut Command) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -407,13 +437,31 @@ fn output_within(cli: &str, command: &mut Command) -> Result<Vec<u8>> {
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut bytes);
-        let _ = sender.send(bytes);
+        let _ = sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
     });
-    let bytes = receiver.recv_timeout(TIMEOUT);
-    let _ = child.kill();
-    let _ = child.wait();
-    bytes.with_context(|| format!("{cli} did not answer in time"))
+    let deadline = Instant::now() + TIMEOUT;
+    let output = (|| -> Result<Output> {
+        let stdout = receiver.recv_timeout(TIMEOUT)??;
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr: Vec::new(),
+                });
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                bail!("{cli} did not exit in time");
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+    })();
+    if output.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    output.with_context(|| format!("{cli} did not produce a completed response"))
 }
 
 /// Send JSON-RPC `requests`, one per line with the caller's envelope, to
@@ -497,7 +545,6 @@ mod tests {
         take_muse(&mut state, &responses, now).unwrap();
         let availability = state.availability(
             &Route::named(Harness::Muse),
-            None,
             &Routing::default(),
             true,
             short_reset + chrono::TimeDelta::seconds(1),

@@ -6,14 +6,16 @@ use chrono::{DateTime, Utc};
 use serde_json::Value;
 use std::process::Command;
 
-use super::{Harness, State, Window, executable, output_within, seconds, text, token};
+use super::{
+    ExecutableStamp, Harness, State, Window, executable, output_within, seconds, text, token,
+};
 
 mod claude;
 
-pub(super) enum Reading {
-    Windows(Vec<Window>),
+pub(in crate::plan_usage) enum Reading {
+    Windows(Vec<Window>, DateTime<Utc>),
     Failed(anyhow::Error),
-    ModelTurn(DateTime<Utc>),
+    ModelTurn(ExecutableStamp),
 }
 
 pub(super) fn read(harness: Harness) -> Reading {
@@ -21,7 +23,7 @@ pub(super) fn read(harness: Harness) -> Reading {
 }
 
 fn probe(harness: Harness) -> Result<Reading> {
-    let (program, modified) = executable(harness)?;
+    let (program, stamp) = executable(harness)?;
     // A view may be opened from any repository. Load the command from an
     // empty directory, away from project-local skills and settings.
     let directory = tempfile::tempdir()?;
@@ -32,55 +34,66 @@ fn probe(harness: Harness) -> Result<Reading> {
             .current_dir(directory.path())
             .args(["-p", "/usage", "--output-format", "json"]),
     )?;
-    let answer: Value = serde_json::from_slice(&output).context("/usage did not return JSON")?;
+    let answer: Value =
+        serde_json::from_slice(&output.stdout).context("/usage did not return JSON")?;
     if answer["num_turns"]
         .as_f64()
         .is_some_and(|turns| turns > 0.0)
         || answer["total_cost_usd"]
             .as_f64()
             .is_some_and(|cost| cost > 0.0)
-        || has_tokens(&answer["usage"])
+        || has_model_activity(&answer["usage"])
+        || has_model_activity(&answer["modelUsage"])
     {
-        return Ok(Reading::ModelTurn(modified));
+        return Ok(Reading::ModelTurn(stamp));
     }
+    ensure!(
+        output.status.success(),
+        "{} /usage exited unsuccessfully",
+        harness.name()
+    );
     ensure!(
         answer["num_turns"].as_u64() == Some(0),
         "/usage did not report zero model turns"
     );
+    let now = Utc::now();
     let windows = match harness {
-        Harness::Claude => claude::windows(&answer, Utc::now()),
+        Harness::Claude => claude::windows(&answer, now),
         Harness::Agy => agy_windows(&answer),
         _ => unreachable!("only Claude and Antigravity read with /usage"),
     }?;
-    Ok(Reading::Windows(windows))
+    Ok(Reading::Windows(windows, now))
 }
 
-fn has_tokens(usage: &Value) -> bool {
+fn has_model_activity(usage: &Value) -> bool {
     match usage {
         Value::Object(fields) => fields.iter().any(|(key, value)| {
-            (key.ends_with("_tokens") && value.as_f64().is_some_and(|tokens| tokens > 0.0))
-                || has_tokens(value)
+            ((key.ends_with("_tokens") || key.ends_with("Tokens") || key == "costUSD")
+                && value.as_f64().is_some_and(|amount| amount > 0.0))
+                || has_model_activity(value)
         }),
-        Value::Array(values) => values.iter().any(has_tokens),
+        Value::Array(values) => values.iter().any(has_model_activity),
         _ => false,
     }
 }
 
 impl Reading {
-    pub(super) fn apply(self, state: &mut State, source: &str, now: DateTime<Utc>) {
+    pub(super) fn apply(self, state: &mut State, source: &str) {
         state.blocked_read_executable = None;
         state.read_error = match self {
-            Self::Windows(windows) => {
-                state.windows = windows;
-                state.observed_at = Some(now);
-                state.source = Some(source.into());
+            Self::Windows(windows, observed) => {
+                if state.observed_at.is_none_or(|saved| observed >= saved) {
+                    state.windows = windows;
+                    state.observed_at = Some(observed);
+                    state.source = Some(source.into());
+                }
                 None
             }
             Self::Failed(error) => {
                 Some(super::super::store::one_line_read_error(&error.to_string()))
             }
-            Self::ModelTurn(modified) => {
-                state.blocked_read_executable = Some(modified);
+            Self::ModelTurn(stamp) => {
+                state.blocked_read_executable = Some(stamp);
                 Some(
                     "/usage ran a model turn or spent tokens; read disabled until the CLI changes"
                         .into(),
@@ -118,9 +131,16 @@ fn agy_windows(answer: &Value) -> Result<Vec<Window>> {
                 .context("agy /usage returned invalid remaining utilization")?;
             let reset = seconds(&bucket["reset_time"])
                 .context("agy /usage returned an invalid reset time")?;
-            // A full, unused bucket reports the Unix epoch before it has a reset.
+            // An unused bucket reports the Unix epoch before it has a reset.
             window.resets_at = (reset != DateTime::UNIX_EPOCH).then_some(reset);
-            window.used_percent = Some(100.0 - remaining * 100.0);
+            let used = 100.0 - remaining * 100.0;
+            let whole = used.round();
+            // Undo floating point error at the integer ceilings the User config accepts.
+            window.used_percent = Some(if (used - whole).abs() <= 100.0 * f64::EPSILON {
+                whole
+            } else {
+                used
+            });
             window.model_group = Some(name.clone());
             if windows
                 .iter()

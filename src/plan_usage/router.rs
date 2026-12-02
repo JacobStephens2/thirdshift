@@ -47,6 +47,10 @@ impl Candidate {
             choice: choice.clone(),
         }
     }
+
+    fn resolved_route(&self) -> Route {
+        self.route.with_model(self.choice.model.as_deref())
+    }
 }
 
 /// The routes a Command's session Steps may take, in order: ordinary
@@ -222,13 +226,7 @@ impl Router {
                 .iter()
                 .any(|candidate| configured(&candidate.route))
         {
-            return candidates
-                .iter()
-                .map(|candidate| Route {
-                    model: candidate.choice.model.clone(),
-                    ..candidate.route.clone()
-                })
-                .collect();
+            return candidates.iter().map(Candidate::resolved_route).collect();
         }
         let pinned = candidates
             .first()
@@ -286,13 +284,7 @@ fn select(
                 .get(harness.name())
                 .cloned()
                 .unwrap_or_default()
-                .availability(
-                    &candidate.route,
-                    candidate.choice.model.as_deref(),
-                    routing,
-                    installed,
-                    now,
-                )
+                .availability(&candidate.resolved_route(), routing, installed, now)
         } else if installed {
             Availability::Available
         } else {

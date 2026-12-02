@@ -161,7 +161,6 @@ impl State {
     pub(super) fn availability(
         &self,
         route: &Route,
-        model: Option<&str>,
         routing: &Routing,
         installed: bool,
         now: DateTime<Utc>,
@@ -182,7 +181,7 @@ impl State {
                 == Some(true);
         let cooldown = state.cooldown.as_ref().filter(|cooldown| {
             cooldown.window.as_deref().is_none_or(|window| {
-                super::model_scope::applies(route.harness, window, None, model)
+                super::model_scope::applies(route.harness, window, None, route.model.as_deref())
             })
         });
         if let Some(cooldown) = cooldown {
@@ -190,17 +189,16 @@ impl State {
                 if !credits {
                     return Availability::Cooldown;
                 }
-            } else if !matches!(
-                state.source.as_deref(),
-                Some("claude /usage" | "agy /usage")
-            ) {
+            } else if !(matches!(route.harness, Harness::Claude | Harness::Agy)
+                && state
+                    .observed_at
+                    .is_some_and(|observed| observed > cooldown.since))
+            {
                 return Availability::Revalidating;
             }
         }
         let ceiling = f64::from(routing.ceiling(route));
-        let full = state
-            .ceiling_window(route.harness, model, ceiling, now)
-            .is_some();
+        let full = state.ceiling_window(route, ceiling, now).is_some();
         if full && !(credits && ceiling >= 100.0) {
             return Availability::AtCeiling;
         }
@@ -212,8 +210,7 @@ impl State {
 
     pub(super) fn ceiling_window(
         &self,
-        harness: Harness,
-        model: Option<&str>,
+        route: &Route,
         ceiling: f64,
         now: DateTime<Utc>,
     ) -> Option<&Window> {
@@ -224,10 +221,10 @@ impl State {
                 *used >= ceiling
                     && !window.reset_by(now)
                     && super::model_scope::applies(
-                        harness,
+                        route.harness,
                         &window.name,
                         window.model_group.as_deref(),
-                        model,
+                        route.model.as_deref(),
                     )
             })
             .max_by(|(_, a), (_, b)| a.total_cmp(b))
@@ -263,21 +260,18 @@ impl View {
             };
             let row = &mut rows[index];
             let set = config.harness.of(route.harness);
-            let model = route.model(&config.harness);
+            let route = route.with_model(route.model(&config.harness));
+            let availability = row
+                .state
+                .availability(&route, &config.routing, row.installed, now);
             row.routes.push(ConfiguredRoute {
                 setting,
                 position,
-                model: model.map(str::to_owned),
+                model: route.model.clone(),
                 effort: route.effort.clone().or(set.effort.clone()),
                 max_utilization: config.routing.ceiling(&route),
                 allow_credits: route.allow_credits,
-                availability: row.state.availability(
-                    &route,
-                    model,
-                    &config.routing,
-                    row.installed,
-                    now,
-                ),
+                availability,
                 active: false,
             });
         }

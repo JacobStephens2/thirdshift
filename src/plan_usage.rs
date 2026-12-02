@@ -168,29 +168,28 @@ fn refresh_if(
     harnesses: &[Harness],
     stale_for_purpose: impl Fn(Option<&store::State>, chrono::DateTime<Utc>) -> bool,
 ) -> Result<()> {
-    let stale_harnesses = || -> Result<Vec<Harness>> {
+    let stale_probes = || -> Result<Vec<read::Probe>> {
         let saved = store.read()?;
         let now = Utc::now();
-        let mut stale = Vec::new();
+        let mut stale: Vec<read::Probe> = Vec::new();
         for &harness in harnesses {
             let state = saved.get(harness.name());
-            if read::READABLE.contains(&harness)
-                && !stale.contains(&harness)
+            if !stale.iter().any(|probe| probe.harness == harness)
                 && harness.installed()
                 && !read_lately(state, now)
                 && stale_for_purpose(state, now)
-                && read::can_refresh(harness, state)
+                && let Some(probe) = read::Probe::available(harness, state)
             {
-                stale.push(harness);
+                stale.push(probe);
             }
         }
         Ok(stale)
     };
-    if stale_harnesses()?.is_empty() {
+    if stale_probes()?.is_empty() {
         return Ok(());
     }
     let _lock = store.lock_reads()?;
-    read_into(store, &stale_harnesses()?)
+    read_into(store, &stale_probes()?)
 }
 
 /// Whether `state`'s non-billed read ran within the last minute, so it is
@@ -204,15 +203,15 @@ fn read_lately(state: Option<&store::State>, now: chrono::DateTime<Utc>) -> bool
 
 /// Run each of `stale`'s non-billed reads side by side, and take their
 /// answers into the snapshot.
-fn read_into(store: &Store, stale: &[Harness]) -> Result<()> {
+fn read_into(store: &Store, stale: &[read::Probe]) -> Result<()> {
     let read: Vec<(Harness, read::Reading)> = std::thread::scope(|scope| {
         let reads: Vec<_> = stale
             .iter()
-            .map(|harness| scope.spawn(move || read::read(*harness).map(|read| (*harness, read))))
+            .map(|probe| scope.spawn(move || probe.read()))
             .collect();
         reads
             .into_iter()
-            .filter_map(|read| read.join().ok().flatten())
+            .filter_map(|read| read.join().ok())
             .collect()
     });
     if read.is_empty() {
@@ -354,10 +353,7 @@ pub fn machine_exhaustion(config: &UserConfig) -> Option<Exhaustion> {
             .routing
             .routes
             .iter()
-            .map(|route| route::Route {
-                model: route.model(&config.harness).map(str::to_owned),
-                ..route.clone()
-            })
+            .map(|route| route.with_model(route.model(&config.harness)))
             .collect()
     };
     let saved = Store::machine().ok()?.read().ok()?;

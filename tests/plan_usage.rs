@@ -406,10 +406,10 @@ fn malformed_and_billed_plan_usage_reads_keep_windows_and_billed_reads_stay_disa
 
 #[test]
 fn routing_refreshes_agy_and_only_judges_the_resolved_models_group() {
-    for (remaining, expected) in [(0.81, "agy"), (0.8, "grok")] {
+    for (remaining, expected) in [(0.56, "agy"), (0.55, "grok")] {
         let scenario = Scenario::new();
         scenario.user_config_is(
-            "[harness]\nroutes = [{ harness = 'agy', max_utilization = 20 }, 'grok']\n\
+            "[harness]\nroutes = [{ harness = 'agy', max_utilization = 45 }, 'grok']\n\
              [harness.agy]\nmodel = 'Gemini 3.8 Flash (Low)'\n",
         );
         scenario.agent_does(OPENS_PR);
@@ -443,6 +443,166 @@ fn routing_refreshes_agy_and_only_judges_the_resolved_models_group() {
     }
 }
 
+fn claude_usage_test_case(scenario: &Scenario, answer: &Value, exit: u8) -> Value {
+    scenario.plan_usage_is(json!({"claude": {"windows": [{"name": "five_hour", "used_percent": 12.0}], "observed_at": "2020-01-01T00:00:00Z"}}));
+    scripted(
+        scenario,
+        "claude",
+        &format!(
+            "if [ \"$1\" = auth ]; then printf '%s\\n' '{{\"loggedIn\":true}}'; exit; fi\nprintf '%s\\n' '{}'\nexit {exit}\n",
+            answer
+        ),
+    );
+    plan_usage(scenario, &[])
+}
+
+#[test]
+fn slash_read_rejects_claude_model_activity() {
+    let scenario = Scenario::new();
+    let view = claude_usage_test_case(
+        &scenario,
+        &json!({"type":"result", "subtype":"success", "is_error":false, "num_turns":0, "total_cost_usd":0, "usage":{"input_tokens":0}, "modelUsage":{"claude-sonnet-test":{"inputTokens":50,"costUSD":0.02}}, "result":"Current session: 95% used"}),
+        0,
+    );
+    let claude = row(&view, "claude");
+    assert_eq!(
+        window(claude, "five_hour")["used_percent"],
+        12.0,
+        "{claude:#}"
+    );
+    assert!(
+        claude["read_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("read disabled")),
+        "{claude:#}"
+    );
+}
+
+#[test]
+fn claude_auth_refresh_survives_disabled_usage_read() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\ndefault = 'claude'\n");
+    let auth = scenario.path("auth.json");
+    let attempts = scenario.path("reads.claude");
+    scripted(
+        &scenario,
+        "claude",
+        &format!(
+            r#"
+case "$*" in
+  'auth status --json') /bin/cat '{}' ;;
+  '-p /usage --output-format json')
+    echo read >> '{}'
+    echo '{{"type":"result","subtype":"success","num_turns":1}}' ;;
+  *) exit 2 ;;
+esac
+"#,
+            auth.display(),
+            attempts.display()
+        ),
+    );
+    std::fs::write(&auth, r#"{"loggedIn":false}"#).unwrap();
+    let first = plan_usage(&scenario, &[]);
+    assert_eq!(row(&first, "claude")["account"]["signed_in"], false);
+    assert_eq!(reads(&scenario, "claude"), 1);
+    assert!(
+        row(&first, "claude")["read_error"]
+            .as_str()
+            .unwrap()
+            .contains("ran a model turn")
+    );
+
+    std::fs::write(&auth, r#"{"loggedIn":true}"#).unwrap();
+    let mut saved = scenario.saved_plan_usage();
+    saved["harnesses"]["claude"]["read_at"] = json!("2020-01-01T00:00:00Z");
+    std::fs::write(
+        scenario.path("home/.thirdshift/plan-usage.json"),
+        saved.to_string(),
+    )
+    .unwrap();
+    let second = plan_usage(&scenario, &[]);
+    assert_eq!(reads(&scenario, "claude"), 1);
+    assert_eq!(row(&second, "claude")["account"]["signed_in"], true);
+}
+
+#[test]
+fn slash_read_with_failed_exit_preserves_prior_windows() {
+    let scenario = Scenario::new();
+    let view = claude_usage_test_case(
+        &scenario,
+        &json!({"type":"result", "subtype":"success", "is_error":false, "num_turns":0, "result":"Current session: 95% used"}),
+        1,
+    );
+    let claude = row(&view, "claude");
+    assert_eq!(
+        window(claude, "five_hour")["used_percent"],
+        12.0,
+        "{claude:#}"
+    );
+    assert!(claude["read_error"].is_string(), "{claude:#}");
+}
+
+#[test]
+fn slash_read_recovers_after_executable_replacement_with_same_timestamp() {
+    let scenario = Scenario::new();
+    let charged = json!({"type":"result", "subtype":"success", "num_turns":1, "result":"Current session: 95% used"});
+    let view = claude_usage_test_case(&scenario, &charged, 0);
+    assert!(
+        row(&view, "claude")["read_error"]
+            .as_str()
+            .unwrap()
+            .contains("read disabled")
+    );
+    let path = scenario.path("bin/claude");
+    let old = std::fs::File::open(&path).unwrap();
+    let modified = old.metadata().unwrap().modified().unwrap();
+    scripted(
+        &scenario,
+        "claude",
+        "if [ \"$1\" = auth ]; then printf '%s\\n' '{\"loggedIn\":true}'; exit; fi\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":0,\"result\":\"Current session: 22% used\"}'\n",
+    );
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_times(std::fs::FileTimes::new().set_modified(modified))
+        .unwrap();
+    let mut saved = scenario.saved_plan_usage();
+    saved["harnesses"]["claude"]["read_at"] = json!("2020-01-01T00:00:00Z");
+    std::fs::write(
+        scenario.path("home/.thirdshift/plan-usage.json"),
+        saved.to_string(),
+    )
+    .unwrap();
+    let view = plan_usage(&scenario, &[]);
+    let claude = row(&view, "claude");
+    assert_eq!(
+        window(claude, "five_hour")["used_percent"],
+        22.0,
+        "{claude:#}"
+    );
+    assert!(claude["read_error"].is_null(), "{claude:#}");
+}
+
+#[test]
+fn agy_exact_decimal_usage_holds_at_its_ceiling() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\nroutes = [{ harness = 'agy', model = 'gemini-3.8-flash-low', max_utilization = 45 }]\n");
+    let answer = json!({"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.55,"reset_time":"2096-10-02T07:06:40Z"}]}]}}}).to_string();
+    let result = scenario.run_with_env(
+        &["plan-usage", "--json"],
+        &[("FAKE_AGY_PLAN_USAGE", &answer)],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let view: Value = serde_json::from_str(&result.stdout).unwrap();
+    let agy = row(&view, "agy");
+    let route = agy["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|route| route["model"] == "gemini-3.8-flash-low")
+        .unwrap();
+    assert_eq!(route["availability"], "at_ceiling", "{agy:#}");
+}
+
 #[test]
 fn muse_failed_and_empty_reads_are_visible_and_preserve_saved_limits() {
     for (answer, message) in [
@@ -461,6 +621,7 @@ fn muse_failed_and_empty_reads_are_visible_and_preserve_saved_limits() {
             scenario.user_config_is("[harness]\ndefault = \"muse\"\n");
             uninstalled(&scenario, "claude");
             uninstalled(&scenario, "codex");
+            uninstalled(&scenario, "agy");
             let bin = scenario.path("bin");
             let env = [("PATH", bin.to_str().unwrap())];
             if saved {

@@ -115,8 +115,7 @@ pub(super) fn judge(
             continue;
         }
         let state = saved.get(harness.name()).cloned().unwrap_or_default();
-        let availability =
-            state.availability(route, route.model.as_deref(), routing, installed, now);
+        let availability = state.availability(route, routing, installed, now);
         if availability.usable() {
             return None;
         }
@@ -155,7 +154,7 @@ impl Stop {
             }
             Availability::AtCeiling => {
                 let ceiling = f64::from(routing.ceiling(route));
-                let window = state.ceiling_window(harness, route.model.as_deref(), ceiling, now)?;
+                let window = state.ceiling_window(route, ceiling, now)?;
                 Some(Self {
                     harness,
                     availability,

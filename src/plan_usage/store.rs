@@ -61,6 +61,14 @@ pub struct Credits {
     pub balance: Option<String>,
 }
 
+/// Identity of the installed CLI that answered `/usage` with a model turn.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct ExecutableStamp {
+    pub device: u64,
+    pub inode: u64,
+    pub modified_at: DateTime<Utc>,
+}
+
 /// Everything saved about one Harness's Plan usage.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
@@ -86,9 +94,9 @@ pub struct State {
     /// When thirdshift last ran the Harness's non-billed reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_at: Option<DateTime<Utc>>,
-    /// Modification time of a CLI that ran a model turn instead of a read.
+    /// Suppress usage probes for this installed copy of the CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) blocked_read_executable: Option<DateTime<Utc>>,
+    pub(super) blocked_read_executable: Option<ExecutableStamp>,
     /// Why the latest non-billed usage read failed; saved observations stay.
     /// A control character or Unicode line separator is stored as a visible
     /// symbol, so the message cannot start another Plan usage line.

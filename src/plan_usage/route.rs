@@ -63,6 +63,14 @@ impl Route {
             .or(settings.of(self.harness).model.as_deref())
     }
 
+    /// Copy the route with the Model resolved for a view or routing decision.
+    pub(super) fn with_model(&self, model: Option<&str>) -> Self {
+        Self {
+            model: model.map(str::to_owned),
+            ..self.clone()
+        }
+    }
+
     /// Whether a session on `choice` runs as this route does, given the
     /// `[harness.<name>]` Model and Effort it inherits from `settings`.
     fn runs_as(&self, choice: &Choice, settings: &Settings) -> bool {
