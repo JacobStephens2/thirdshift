@@ -100,6 +100,7 @@
           <option value="">Most recent first</option>
           <option value="{{ ReadyReview::OLDEST_FIRST }}"{% if ready_review.sort == ReadyReviewSort::Oldest %} selected{% endif %}>Oldest first</option>
           <option value="{{ ReadyReview::PROBLEMS_FIRST }}"{% if ready_review.sort == ReadyReviewSort::ProblemsFirst %} selected{% endif %}>CI red or Merge conflict first</option>
+          <option value="{{ ReadyReview::CI_GREEN_FIRST }}"{% if ready_review.sort == ReadyReviewSort::CiGreenFirst %} selected{% endif %}>CI green first</option>
         </select></label>
         <input type="hidden" name="section" value="{{ self.slug(self.folder()) }}">
         {% if !machine.is_empty() %}<input type="hidden" name="machine" value="{{ machine }}">{% endif %}

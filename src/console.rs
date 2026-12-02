@@ -1364,6 +1364,7 @@ enum ReadyReviewSort {
     MostRecent,
     Oldest,
     ProblemsFirst,
+    CiGreenFirst,
 }
 
 impl ReadyReview {
@@ -1372,6 +1373,7 @@ impl ReadyReview {
     const HIDE_PROBLEMS: &'static str = "hide-problems";
     const OLDEST_FIRST: &'static str = "oldest-first";
     const PROBLEMS_FIRST: &'static str = "problems-first";
+    const CI_GREEN_FIRST: &'static str = "ci-green-first";
 
     fn from_query(query: &Option<String>) -> Self {
         Self {
@@ -1379,6 +1381,7 @@ impl ReadyReview {
             sort: match query_value(query, Self::SORT_PARAM).as_str() {
                 Self::OLDEST_FIRST => ReadyReviewSort::Oldest,
                 Self::PROBLEMS_FIRST => ReadyReviewSort::ProblemsFirst,
+                Self::CI_GREEN_FIRST => ReadyReviewSort::CiGreenFirst,
                 _ => ReadyReviewSort::MostRecent,
             },
             ..Self::default()
@@ -1393,6 +1396,7 @@ impl ReadyReview {
                 ReadyReviewSort::MostRecent => None,
                 ReadyReviewSort::Oldest => Some((Self::SORT_PARAM, Self::OLDEST_FIRST)),
                 ReadyReviewSort::ProblemsFirst => Some((Self::SORT_PARAM, Self::PROBLEMS_FIRST)),
+                ReadyReviewSort::CiGreenFirst => Some((Self::SORT_PARAM, Self::CI_GREEN_FIRST)),
             },
         ]
         .into_iter()
@@ -1419,6 +1423,14 @@ impl ReadyReview {
             }
             ReadyReviewSort::ProblemsFirst if !self.hide_problems => {
                 section.rows.sort_by_key(|row| !row.needs_fix());
+            }
+            ReadyReviewSort::CiGreenFirst => {
+                section.rows.sort_by_key(|row| {
+                    row.heading()
+                        .pr_checks
+                        .as_ref()
+                        .is_none_or(|checks| checks.ci() != crate::github::InboxCi::Green)
+                });
             }
             ReadyReviewSort::MostRecent | ReadyReviewSort::ProblemsFirst => {}
         }
