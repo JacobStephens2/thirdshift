@@ -165,7 +165,7 @@ fn write_joined(
 /// How an Architecture review ended, short of a failure, with the issue it
 /// ended on. Its `Display` is the line that says how it ended, naming that
 /// issue.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum Reviewed {
     /// The plan the review published is marked ready.
     PlanReady(IssueUrl, Option<String>),
@@ -178,7 +178,7 @@ pub enum Reviewed {
 }
 
 /// The Architecture review's rating of its top recommendation.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Strength {
     Strong,
     WorthExploring,
@@ -235,10 +235,15 @@ impl Reviewed {
 
     /// The URL of the issue the Architecture review ended on.
     pub fn url(&self) -> &str {
+        &self.issue().url
+    }
+
+    /// The validated issue the Architecture review ended on.
+    pub(crate) fn issue(&self) -> &IssueUrl {
         match self {
             Self::PlanReady(issue, _)
             | Self::IdeaFiled(issue, _, _)
-            | Self::AlreadyFiled(issue, _, _) => &issue.url,
+            | Self::AlreadyFiled(issue, _, _) => issue,
         }
     }
 

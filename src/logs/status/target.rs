@@ -102,18 +102,33 @@ pub(super) fn is_safe_github_url(raw: &str) -> bool {
     })
 }
 
-fn valid_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
-    issue.number > 0
-        && crate::github::valid_repo_slug(repository)
-        && crate::github::valid_repo_slug(&issue.repo_slug())
-        && issue.repo_slug().eq_ignore_ascii_case(repository)
+fn same_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
+    issue.number > 0 && issue.repo_slug().eq_ignore_ascii_case(repository)
 }
 
-fn validated_issue_url(url: &str, repository: &str, expected_number: u64) -> Option<IssueUrl> {
-    is_safe_github_url(url)
-        .then(|| IssueUrl::parse(url).ok())
-        .flatten()
-        .filter(|parsed| parsed.number == expected_number && valid_repo_issue(parsed, repository))
+fn valid_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
+    same_repo_issue(issue, repository) && crate::github::valid_repo_slug(repository)
+}
+
+/// Match an Inbox issue link to its record, including names such as `.github`.
+pub(super) fn recorded_issue_url_matches(issue: &Issue, repository: &str) -> bool {
+    validated_issue_url(&issue.url, repository, issue.number).is_some()
+}
+
+pub(super) fn validated_issue_url(
+    url: &str,
+    repository: &str,
+    expected_number: u64,
+) -> Option<IssueUrl> {
+    let parsed = IssueUrl::parse(url).ok()?;
+    let browser_url = reqwest::Url::parse(url).ok()?;
+    (parsed.number == expected_number
+        && same_repo_issue(&parsed, repository)
+        && crate::github::github_name(&parsed.owner)
+        && crate::github::github_repository_name(&parsed.repo)
+        // Match the browser path without query, fragment or path normalization.
+        && url.strip_prefix("https://github.com") == Some(browser_url.path()))
+    .then_some(parsed)
 }
 
 pub(super) fn validated_pr_url(url: &str, repository: &str) -> Option<PullRequestUrl> {
@@ -442,6 +457,39 @@ mod tests {
             });
         }
         assert!(GitHubTarget::from_details(&nested).is_none());
+    }
+
+    #[test]
+    fn recorded_issue_url_requires_the_issue_to_be_in_the_path() {
+        let issue = Issue {
+            number: 42,
+            url: "https://github.com/acme/.github/issues/42".into(),
+            title: None,
+        };
+        assert!(recorded_issue_url_matches(&issue, "acme/.github"));
+
+        for repository in ["acme/.github?tab=readme", "acme/.github#readme"] {
+            let issue = Issue {
+                number: 42,
+                url: format!("https://github.com/{repository}/issues/42"),
+                title: None,
+            };
+            assert!(
+                !recorded_issue_url_matches(&issue, repository),
+                "{repository}"
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_issue_url_rejects_an_invalid_repository_name() {
+        let issue = Issue {
+            number: 42,
+            url: "https://github.com/acme/widgets@old/issues/42".into(),
+            title: None,
+        };
+
+        assert!(!recorded_issue_url_matches(&issue, "acme/widgets@old"));
     }
 
     #[test]

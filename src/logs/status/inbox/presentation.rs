@@ -22,6 +22,7 @@ struct CommandFacts<'a> {
     kind: &'a str,
     name: &'a str,
     issue: Option<&'a Issue>,
+    architecture_review_issue: Option<&'a Issue>,
     started_at: &'a str,
     ended_at: Option<&'a str>,
     recorded_finish: Option<&'a str>,
@@ -77,6 +78,7 @@ impl<'a> State<'a> {
 
 enum Subject<'a> {
     Recorded,
+    Done,
     NeedsYou,
     Ready {
         title: Option<&'a str>,
@@ -102,6 +104,32 @@ struct PreparedRow<'a> {
     sessions: Vec<PathBuf>,
     dispatched: Vec<PreparedRow<'a>>,
     children: Vec<PreparedRow<'a>>,
+}
+
+impl<'a> PreparedRow<'a> {
+    fn subject_issue(&self) -> Option<&'a Issue> {
+        let facts = &self.command;
+        if facts.kind != "Architect run" || !matches!(self.subject, Subject::Done) {
+            return facts.issue;
+        }
+        // Older records have only the issue on the Architect run's direct dispatch.
+        let dispatched_issues = self
+            .dispatched
+            .iter()
+            .filter(|child| {
+                matches!(child.command.kind, "Run" | "Spec run")
+                    && child
+                        .command
+                        .repository
+                        .eq_ignore_ascii_case(facts.repository)
+            })
+            .filter_map(|child| child.command.issue);
+        facts
+            .architecture_review_issue
+            .into_iter()
+            .chain(dispatched_issues)
+            .find(|issue| super::super::target::recorded_issue_url_matches(issue, facts.repository))
+    }
 }
 
 /// The owning machine's evaluated decisions and kept answer for one local row.
@@ -176,6 +204,7 @@ fn prepare_local<'a>(
             )
         }
         Some(Evaluated { item, .. }) if item.group == Group::NeedsYou => (Subject::NeedsYou, false),
+        Some(Evaluated { item, .. }) if item.group == Group::Done => (Subject::Done, false),
         _ => (Subject::Recorded, false),
     };
     let state = evaluated.map_or_else(
@@ -195,6 +224,7 @@ fn prepare_local<'a>(
             kind: &record.kind,
             name: &record.name,
             issue: record.issue.as_ref(),
+            architecture_review_issue: record.architecture_review_issue.as_ref(),
             started_at: &record.started_at,
             ended_at: record.ended_at.as_deref(),
             recorded_finish: record
@@ -363,6 +393,8 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
         }
     } else if checked.group == Some(Group::NeedsYou) {
         Subject::NeedsYou
+    } else if checked.named_group == Some(Group::Done) {
+        Subject::Done
     } else {
         Subject::Recorded
     };
@@ -377,6 +409,7 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
                 &summary.kind
             },
             issue: summary.issue.as_ref(),
+            architecture_review_issue: fields.architecture_review_issue.as_ref(),
             started_at: &summary.started_at,
             ended_at: summary.ended_at.as_deref(),
             recorded_finish: checked.recorded_finish(),
@@ -456,7 +489,8 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
     let live = facts.state == "live";
     let live_target = live && matches!(facts.kind, "Fix run" | "Review run");
     let name = if live_target { facts.kind } else { facts.name };
-    let (subject, title) = super::subject(facts.repository, name, facts.issue, facts.process);
+    let issue = prepared.subject_issue();
+    let (subject, title) = super::subject(facts.repository, name, issue, facts.process);
     let mut children: Vec<_> = prepared
         .dispatched
         .into_iter()
@@ -506,7 +540,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
         remote_undo: prepared.remote_undo,
         logs_url: prepared.logs_url,
         subject,
-        subject_url: super::issue_url(facts.issue),
+        subject_url: super::issue_url(issue),
         target_pr: facts
             .pull_request
             .filter(|_| live_target)
@@ -578,7 +612,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
     match prepared.subject {
         Subject::NeedsYou => row.present_needs_you_target(facts.kind, facts.repository),
         Subject::Ready { title, checks, .. } => row.present_ready(title, checks),
-        Subject::Recorded => {}
+        Subject::Recorded | Subject::Done => {}
     }
     // Checked rows keep Release subject precedence. The owning Console uses
     // the evaluated Ready PR as its subject, with the Release link alongside it.

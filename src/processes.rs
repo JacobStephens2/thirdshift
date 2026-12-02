@@ -898,13 +898,8 @@ fn notify(
         triage: None,
         review: completed
             .architecture_end
-            .as_ref()
-            .map(|line| crate::run_ending::Review {
-                title: None,
-                strength: None,
-                line: line.clone(),
-                dispatched: None,
-            }),
+            .as_deref()
+            .map(crate::run_ending::Review::OutcomeLine),
         failed_reproduction: None,
         sign_off_hold,
         pre_audit_failure: None,
