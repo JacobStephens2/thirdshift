@@ -289,7 +289,7 @@ impl Delivery<'_> {
                 outside.stage(Stage::PullRequestReadiness);
                 let pr = outside.mark_pr_ready(None)?;
                 if check_existing_hold && let Some(hold) = outside.existing_sign_off_hold()? {
-                    return Ok(Resolution::SignOffHeld { url: pr.url, hold });
+                    return Ok(Resolution::delivered(pr.url, goal, Some(hold)));
                 }
                 let resolution = outside.take_to_goal(&pr.url, goal)?;
                 if resolution.goal() == Some(Goal::Merged) {

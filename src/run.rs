@@ -68,7 +68,7 @@ pub enum Resolution {
     },
     SignOffHeld {
         url: String,
-        hold: crate::config::SignOffHold,
+        hold: Box<crate::config::SignOffHold>,
     },
     NotReproduced {
         comment_url: String,
@@ -87,7 +87,10 @@ pub enum Resolution {
 impl Resolution {
     pub fn delivered(url: String, goal: Goal, hold: Option<crate::config::SignOffHold>) -> Self {
         match hold {
-            Some(hold) => Self::SignOffHeld { url, hold },
+            Some(hold) => Self::SignOffHeld {
+                url,
+                hold: Box::new(hold),
+            },
             None => Self::PullRequest { url, goal },
         }
     }
