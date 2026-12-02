@@ -76,11 +76,7 @@ fn usage_args(harness: Harness) -> Vec<&'static str> {
     let mut args = vec!["-p", "/usage", "--output-format", "json"];
     match harness {
         Harness::Claude => args.extend(["--tools", "", "--strict-mcp-config"]),
-        Harness::Agy => args.extend([
-            "--sandbox",
-            "--settings",
-            crate::harness::agy::NO_CREDITS,
-        ]),
+        Harness::Agy => args.extend(["--sandbox", "--settings", crate::harness::agy::NO_CREDITS]),
         Harness::Codex | Harness::Grok | Harness::Muse | Harness::OpenCode | Harness::Kimi => {
             unreachable!("only Claude and Antigravity read with /usage")
         }
