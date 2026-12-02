@@ -143,12 +143,13 @@ test('CI green first uses the CI of the Command that supplies a Fleet pull reque
   t.after(() => page.context().close());
   await page.goto(`${caller.origin}/?section=ready-for-review&ready_sort=ci-green-first`);
   const ready = page.getByRole('group', { name: 'Ready for review', exact: true });
-  const rows = ready.locator(':scope > .commands > li > :is(.row-head, .review-heading) > :is(.subject, h4) > a');
+  const pullRequests = ready.getByRole('link', { name: /^acme\/widgets\s*#\d+$/ });
   for (const number of [610, 611]) {
     const row = ready.locator('.review-group').filter({ has: page.getByRole('heading', { name: `acme/widgets#${number}` }) });
     await row.getByText('2 contributing Commands', { exact: true }).waitFor({ timeout: 15_000 });
   }
-  assert.deepEqual(await rows.evaluateAll(links => links.map(link => Number(link.href.split('/').at(-1)))), [611, 612, 610]);
+  assert.deepEqual((await pullRequests.allTextContents()).map(text => text.trim()),
+    ['acme/widgets#611', 'acme/widgets#612', 'acme/widgets#610']);
 });
 
 test('Oldest first uses a Fleet Command’s start when its completion is unknown', async t => {
