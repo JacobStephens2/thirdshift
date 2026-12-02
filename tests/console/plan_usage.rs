@@ -10,13 +10,12 @@ use super::*;
 /// Not this host's name, which the receiving Console keeps for itself.
 const HOLDER: &str = "laptop-vm-fixture";
 
-/// Where the Console fixture puts its fake executables ahead of PATH.
+/// The Console fixture's isolated PATH.
 fn fixture_bin(home: &Path) -> std::path::PathBuf {
     home.join("console-fixture-bin")
 }
 
-/// Fake passive-only Harness CLIs, so routes to them count as installed on
-/// this machine's Console and CLI alike.
+/// Fake Harness CLIs for tests that use saved observations.
 fn installed(home: &Path) {
     let bin = fixture_bin(home);
     fs::create_dir_all(&bin).unwrap();
@@ -25,18 +24,23 @@ fn installed(home: &Path) {
     }
 }
 
-/// The CLI with the Console fixture's PATH.
-fn thirdshift(home: &Path, args: &[&str]) -> std::process::Output {
-    let mut paths = vec![fixture_bin(home)];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    Command::new(env!("CARGO_BIN_EXE_thirdshift"))
-        .args(args)
+fn fixture_command(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_thirdshift"));
+    command
         .env("HOME", home)
-        .env("PATH", std::env::join_paths(paths).unwrap())
-        .output()
-        .unwrap()
+        .env("PATH", fixture_bin(home))
+        .env_remove("RESEND_API_KEY");
+    command
+}
+
+fn start_console(home: &Path) -> Console {
+    let mut command = fixture_command(home);
+    command.args(["console", "--no-sign-in"]);
+    Console::start_command(command)
+}
+
+fn thirdshift(home: &Path, args: &[&str]) -> std::process::Output {
+    fixture_command(home).args(args).output().unwrap()
 }
 
 fn cli(home: &Path, args: &[&str]) -> Value {
@@ -169,7 +173,7 @@ fn muse_read_failures_are_visible_in_the_summary_details_cli_and_api() {
             "read_at": rfc3339(0), "read_error": "muse serve refused <login> & usage"
         }}),
     );
-    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let console = start_console(home.path());
 
     let html = console.get("/plan-usage?local=true").text().unwrap();
     let escaped = "usage read failed: muse serve refused &#60;login&#62; &#38; usage";
@@ -203,7 +207,7 @@ fn muse_summary_shows_the_age_of_saved_windows_after_a_failed_read() {
             "read_error": "temporary read failure"
         }}),
     );
-    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let console = start_console(home.path());
     let html = console.get("/plan-usage?local=true").text().unwrap();
     let muse = harness_summary(&html)
         .split_once("data-harness=\"muse\"")
@@ -227,9 +231,8 @@ fn fleet_plan_usage_keeps_the_latest_muse_read_error_for_a_shared_login() {
     for home in [local_home.path(), remote_home.path()] {
         configure_with(home, "[harness]\ndefault = \"muse\"\n");
     }
-    let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
-    let local = Console::start(binary, local_home.path());
-    let remote = Console::start(binary, remote_home.path());
+    let local = start_console(local_home.path());
+    let remote = start_console(remote_home.path());
     let token = tokens::create(remote_home.path(), "watcher", &[]);
     assert!(
         super::fleet::add(local_home.path(), "remote", &remote.address, &token)
@@ -289,7 +292,7 @@ while read -r line; do
   esac
 done"#,
     );
-    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let console = start_console(home.path());
     let html = console.get("/plan-usage?local=true").text().unwrap();
     let required = "usage read failed: fixture: Meta-account login required";
     let muse = harness_summary(&html)
@@ -374,7 +377,7 @@ fn plan_usage_page_and_api_answer_as_the_cli_and_the_header_warns_of_limited_rou
     configure_with(home.path(), ROUTES);
     limited(home.path());
     installed(home.path());
-    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let console = start_console(home.path());
     let host = hostname(&console);
 
     // Without a paired or saved Fleet machine, the view is this machine's.
@@ -530,7 +533,7 @@ fn no_header_warning_while_every_configured_route_has_room() {
         json!({"agy": {"observed_at": rfc3339(0), "source": "session",
             "windows": [{"name": "weekly", "used_percent": 40.0, "resets_at": rfc3339(24)}]}}),
     );
-    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    let console = start_console(home.path());
     let html = console.get("/").text().unwrap();
     assert!(!html.contains("plan-usage-warning"), "{html}");
 }
@@ -557,7 +560,8 @@ fn harness_summary_keeps_identities_restrictions_and_freshest_unidentified_state
         local_home.path(),
         json!({
             "claude": claude(2, 10.0),
-            "agy": {"observed_at": observed, "read_at": rfc3339(-1),
+            "agy": {"observed_at": observed,
+                "read_at": (chrono::Utc::now() - chrono::TimeDelta::seconds(15)).to_rfc3339(),
                 "windows": [{"name": "weekly", "used_percent": 90.0}]},
             "grok": {"observed_at": observed,
                 "ordinary_usage_allowed": false, "spend_control_reached": true,
@@ -579,9 +583,8 @@ fn harness_summary_keeps_identities_restrictions_and_freshest_unidentified_state
                 "windows": [{"name": "weekly", "used_percent": 33.0}]}
         }),
     );
-    let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
-    let local = Console::start(binary, local_home.path());
-    let remote = Console::start(binary, remote_home.path());
+    let local = start_console(local_home.path());
+    let remote = start_console(remote_home.path());
     let token = tokens::create(remote_home.path(), "watcher", &[]);
     assert!(
         super::fleet::add(local_home.path(), "remote", &remote.address, &token)
@@ -667,9 +670,8 @@ fn fleet_plan_usage_groups_shared_logins_and_keeps_an_offline_peer_cached() {
         remote_home.path(),
         json!({"claude": claude(0, 70.0), "agy": agy}),
     );
-    let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
-    let remote = Console::start(binary, remote_home.path());
-    let local = Console::start(binary, local_home.path());
+    let remote = start_console(remote_home.path());
+    let local = start_console(local_home.path());
     let host = hostname(&local);
     // Only a link-only entry: this machine's view.
     assert!(
@@ -788,7 +790,7 @@ fn a_pushed_plan_usage_view_shows_the_worker_read_only_on_the_hub() {
     configure_with(worker_home.path(), ROUTES);
     limited(worker_home.path());
     installed(worker_home.path());
-    let hub = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), hub_home.path());
+    let hub = start_console(hub_home.path());
     let token = tokens::create(hub_home.path(), HOLDER, &["--scopes", "report"]);
 
     // The token pushes only its holder's own view, and a readable one.
@@ -869,7 +871,7 @@ fn a_pushed_plan_usage_view_shows_the_worker_read_only_on_the_hub() {
 fn a_finished_command_pushes_its_machines_plan_usage() {
     let hub_home = tempfile::tempdir().unwrap();
     configure(hub_home.path());
-    let hub = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), hub_home.path());
+    let hub = start_console(hub_home.path());
     let token = tokens::create(hub_home.path(), HOLDER, &["--scopes", "report"]);
     let scenario = support::Scenario::new();
     scenario.user_config_is(&format!(

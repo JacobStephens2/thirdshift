@@ -1306,8 +1306,9 @@ fn read_machine_reads_outside_but_writes_only_inside_the_worktree() {
         "production login",
     )
     .unwrap();
-    // The ordinary fake records outside the worktree. This Harness stand-in
-    // emits its observations through the real Session protocol instead.
+    // The ordinary fake records outside the worktree. This stand-in answers
+    // Plan usage probes separately and emits sandbox observations through
+    // the real Session protocol.
     fs::remove_file(scenario.path("bin/claude")).unwrap();
     support::write_executable(
         &scenario.path("bin/claude"),
@@ -1315,6 +1316,7 @@ fn read_machine_reads_outside_but_writes_only_inside_the_worktree() {
             r#"#!/bin/bash
 set -eu
 if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
 test "$(cat {outside:?})" = 'host evidence'
 if (echo changed > {outside:?}) 2>/dev/null; then exit 31; fi
 if touch {outside:?}.new 2>/dev/null; then exit 32; fi
@@ -1439,6 +1441,7 @@ fn read_machine_cannot_delegate_a_write_through_a_host_socket() {
             r#"#!/bin/bash
 set -eu
 if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
 python3 - {socket_path:?} {port} <<'PY'
 import socket, sys
 sock_path, port = sys.argv[1], int(sys.argv[2])
@@ -2028,6 +2031,7 @@ fn read_machine_cannot_retarget_a_unix_datagram_socketpair_to_a_host_service() {
             r#"#!/bin/bash
 set -eu
 if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
 python3 - {socket_path:?} <<'PYTHON'
 import socket, sys
 try:

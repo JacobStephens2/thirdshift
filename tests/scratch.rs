@@ -193,6 +193,7 @@ fn sandboxed_triage_uses_writable_command_scratch() {
             r#"#!/bin/bash
 set -eu
 if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
 case "$TMPDIR" in '{expected}'/*) ;; *) echo "wrong TMPDIR: $TMPDIR" >&2; exit 42 ;; esac
 mktemp
 printf '%s\n' '{event}'
