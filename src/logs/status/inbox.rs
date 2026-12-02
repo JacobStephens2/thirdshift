@@ -514,12 +514,10 @@ pub(crate) fn subject_link_matches(subject: &str, url: Option<&str>) -> bool {
     let Ok(number) = number.parse::<u64>() else {
         return false;
     };
-    if let Ok(issue) = crate::issue::IssueUrl::parse(url) {
-        return issue.repo_slug().eq_ignore_ascii_case(repository) && issue.number == number;
-    }
-    crate::review::PullRequestUrl::parse(url).is_ok_and(|pull| {
-        pull.issue.repo_slug().eq_ignore_ascii_case(repository) && pull.issue.number == number
-    })
+    super::target::validated_issue_url(url, repository, number).is_some()
+        || crate::review::PullRequestUrl::parse(url).is_ok_and(|pull| {
+            pull.issue.repo_slug().eq_ignore_ascii_case(repository) && pull.issue.number == number
+        })
 }
 
 /// Rows matching the archive filters and the available filter choices.

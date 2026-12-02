@@ -2229,13 +2229,19 @@ impl PullRequestState {
 /// `gh api` path: one letter or digit, then only letters, digits, `.`, `_`
 /// and `-`, at most 100 bytes.
 pub(crate) fn github_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    let Some(first) = bytes.next() else {
-        return false;
-    };
-    first.is_ascii_alphanumeric()
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && github_repository_name(name)
+}
+
+/// Repository names used in browser links can start with punctuation, as in `.github`.
+pub(crate) fn github_repository_name(name: &str) -> bool {
+    !name.is_empty()
         && name.len() <= 100
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 /// `owner/repo`, with both sides a [`github_name`] and no extra slash.

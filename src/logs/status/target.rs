@@ -112,22 +112,23 @@ fn valid_repo_issue(issue: &IssueUrl, repository: &str) -> bool {
 
 /// Match an Inbox issue link to its record, including names such as `.github`.
 pub(super) fn recorded_issue_url_matches(issue: &Issue, repository: &str) -> bool {
-    IssueUrl::parse(&issue.url).is_ok_and(|parsed| {
-        parsed.number == issue.number
-            && same_repo_issue(&parsed, repository)
-            && reqwest::Url::parse(&issue.url).is_ok_and(|url| {
-                // Match the browser's issue path without query, fragment or path normalization.
-                issue.url.strip_prefix("https://github.com") == Some(url.path())
-                    && !url.path().contains('%')
-            })
-    })
+    validated_issue_url(&issue.url, repository, issue.number).is_some()
 }
 
-fn validated_issue_url(url: &str, repository: &str, expected_number: u64) -> Option<IssueUrl> {
-    is_safe_github_url(url)
-        .then(|| IssueUrl::parse(url).ok())
-        .flatten()
-        .filter(|parsed| parsed.number == expected_number && valid_repo_issue(parsed, repository))
+pub(super) fn validated_issue_url(
+    url: &str,
+    repository: &str,
+    expected_number: u64,
+) -> Option<IssueUrl> {
+    let parsed = IssueUrl::parse(url).ok()?;
+    let browser_url = reqwest::Url::parse(url).ok()?;
+    (parsed.number == expected_number
+        && same_repo_issue(&parsed, repository)
+        && crate::github::github_name(&parsed.owner)
+        && crate::github::github_repository_name(&parsed.repo)
+        // Match the browser path without query, fragment or path normalization.
+        && url.strip_prefix("https://github.com") == Some(browser_url.path()))
+    .then_some(parsed)
 }
 
 pub(super) fn validated_pr_url(url: &str, repository: &str) -> Option<PullRequestUrl> {
@@ -478,6 +479,17 @@ mod tests {
                 "{repository}"
             );
         }
+    }
+
+    #[test]
+    fn recorded_issue_url_rejects_an_invalid_repository_name() {
+        let issue = Issue {
+            number: 42,
+            url: "https://github.com/acme/widgets@old/issues/42".into(),
+            title: None,
+        };
+
+        assert!(!recorded_issue_url_matches(&issue, "acme/widgets@old"));
     }
 
     #[test]
