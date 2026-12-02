@@ -525,14 +525,14 @@ fn body(
         }
     }
     if let Some(review) = &account.review {
-        text += &format!("Review:       {}\n", review.line);
-        if let Some(recommendation) = review.recommendation {
+        text += &format!("Review:       {review}\n");
+        if let Some(recommendation) = review.recommendation() {
             if let Some(title) = recommendation.title() {
                 text += &format!("Description:  {title}\n");
             }
             text += &format!("Strength:     {}\n", recommendation.strength());
         }
-        if review.dispatched.is_some() {
+        if review.dispatched_url().is_some() {
             text += &format!("Dispatched:   {}\n", account.outcome);
         }
     }
@@ -906,10 +906,9 @@ mod tests {
     fn an_architect_runs_notification_with_its_plan_dispatched_tells_how_both_ended() {
         let plan = crate::architect::Reviewed::PlanReady(IssueUrl::parse(PLAN).unwrap(), None);
         let account = Account {
-            review: Some(Review {
-                recommendation: Some(&plan),
-                line: format!("plan published: {PLAN}"),
-                dispatched: Some(PLAN),
+            review: Some(Review::Completed {
+                recommendation: &plan,
+                dispatched: true,
             }),
             ..merged()
         };
@@ -945,10 +944,9 @@ mod tests {
             )),
             pr_url: None,
             log: None,
-            review: Some(Review {
-                recommendation: Some(&idea),
-                line: format!("idea filed: {PLAN}"),
-                dispatched: None,
+            review: Some(Review::Completed {
+                recommendation: &idea,
+                dispatched: false,
             }),
             recovery: None,
             urls: vec![PLAN],
@@ -977,11 +975,7 @@ mod tests {
         let account = Account {
             outcome: "review failed",
             log: Some(Path::new(LOG)),
-            review: Some(Review {
-                recommendation: None,
-                line: "failed".to_string(),
-                dispatched: None,
-            }),
+            review: Some(Review::OutcomeLine("failed")),
             ..failed("claude exited 1")
         };
         assert_eq!(

@@ -523,7 +523,7 @@ impl CommandRecord {
         self.architecture_review_issue = account
             .review
             .as_ref()
-            .and_then(|review| review.recommendation)
+            .and_then(|review| review.recommendation())
             .map(|reviewed| Issue {
                 title: reviewed.title().map(str::to_owned),
                 ..Issue::from(reviewed.issue())

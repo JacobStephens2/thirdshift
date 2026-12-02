@@ -7,6 +7,7 @@
 //! here. What a line of advice looks like is the Base fix module's to say,
 //! and which lines are a child's own the progress module's.
 
+use std::fmt;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -328,16 +329,45 @@ pub enum SecurityClose<'a> {
     },
 }
 
-/// How an Architect run's Architecture review ended.
+/// How an Architecture review ended.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Review<'a> {
-    /// The validated recommendation when the Architect run's review completed.
-    pub recommendation: Option<&'a Reviewed>,
-    /// How it ended, with the issue it ended on, as in `plan published:
-    /// <url>`; else `failed` or `interrupted`.
-    pub line: String,
-    /// The URL of the plan it dispatched, if it dispatched it.
-    pub dispatched: Option<&'a str>,
+pub enum Review<'a> {
+    Completed {
+        recommendation: &'a Reviewed,
+        dispatched: bool,
+    },
+    /// A reported outcome without a typed recommendation.
+    OutcomeLine(&'a str),
+}
+
+impl<'a> Review<'a> {
+    pub fn recommendation(&self) -> Option<&'a Reviewed> {
+        match self {
+            Self::Completed { recommendation, .. } => Some(recommendation),
+            Self::OutcomeLine(_) => None,
+        }
+    }
+
+    pub fn dispatched_url(&self) -> Option<&'a str> {
+        match self {
+            Self::Completed {
+                recommendation,
+                dispatched: true,
+            } => Some(recommendation.url()),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Review<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Completed { recommendation, .. } => {
+                write!(f, "{}: {}", recommendation.review(), recommendation.url())
+            }
+            Self::OutcomeLine(line) => f.write_str(line),
+        }
+    }
 }
 
 /// A failure's cause, as stderr gives it, down to what a session left
@@ -454,11 +484,9 @@ impl<'a> Account<'a> {
                 ticket_lines: &reached.ticket_lines,
                 triage: None,
                 review: match &reached.resolution {
-                    crate::run::Resolution::ArchitectureReview { reason, .. } => Some(Review {
-                        recommendation: None,
-                        line: reason.clone(),
-                        dispatched: None,
-                    }),
+                    crate::run::Resolution::ArchitectureReview { reason, .. } => {
+                        Some(Review::OutcomeLine(reason))
+                    }
                     crate::run::Resolution::PullRequest { .. }
                     | crate::run::Resolution::SignOffHeld { .. }
                     | crate::run::Resolution::NotReproduced { .. }
@@ -517,9 +545,12 @@ impl<'a> Account<'a> {
         review: &'a Result<Reviewed, FailedRun>,
         dispatched: Option<&'a Ended>,
     ) -> Self {
-        let line = match review {
-            Ok(reviewed) => format!("{}: {}", reviewed.review(), reviewed.url()),
-            Err(failed) => failure_outcome(failed, "failed").to_string(),
+        let review_outcome = match review {
+            Ok(recommendation) => Review::Completed {
+                recommendation,
+                dispatched: dispatched.is_some(),
+            },
+            Err(failed) => Review::OutcomeLine(failure_outcome(failed, "failed")),
         };
         let account = match (review, dispatched) {
             (_, Some(dispatched)) => Account::of_run(dispatched),
@@ -548,14 +579,8 @@ impl<'a> Account<'a> {
             },
             (Err(failed), None) => Account::of_failure(failed, "review failed"),
         };
-        let reviewed = review.as_ref().ok();
-        let dispatched = dispatched.and(reviewed).map(Reviewed::url);
         Account {
-            review: Some(Review {
-                recommendation: reviewed,
-                line,
-                dispatched,
-            }),
+            review: Some(review_outcome),
             ..account
         }
     }
@@ -625,7 +650,7 @@ impl<'a> Account<'a> {
         } else {
             ended
         };
-        match self.review.as_ref().and_then(|review| review.dispatched) {
+        match self.review.as_ref().and_then(Review::dispatched_url) {
             Some(plan) => format!("plan {plan} dispatched: {ended}"),
             None => ended,
         }
@@ -1071,10 +1096,9 @@ mod tests {
         assert_eq!(
             read_account(&ending),
             Account {
-                review: Some(Review {
-                    recommendation: Some(&expected_plan),
-                    line: format!("plan published: {PLAN}"),
-                    dispatched: Some(PLAN),
+                review: Some(Review::Completed {
+                    recommendation: &expected_plan,
+                    dispatched: true,
                 }),
                 ..reached_account(Goal::ReadyForReview)
             }
@@ -1086,10 +1110,9 @@ mod tests {
         assert_eq!(
             read_account(&ending),
             Account {
-                review: Some(Review {
-                    recommendation: Some(&expected_plan),
-                    line: format!("plan published: {PLAN}"),
-                    dispatched: Some(PLAN),
+                review: Some(Review::Completed {
+                    recommendation: &expected_plan,
+                    dispatched: true,
                 }),
                 ..failed_account("CI red on test")
             }
@@ -1144,10 +1167,9 @@ mod tests {
                     merge_labels: &[],
                     ticket_lines: &[],
                     triage: None,
-                    review: Some(Review {
-                        recommendation: Some(recommendation),
-                        line: format!("{outcome}: {PLAN}"),
-                        dispatched: None,
+                    review: Some(Review::Completed {
+                        recommendation,
+                        dispatched: false,
                     }),
                     security_findings: None,
                     security_findings_waiting: false,
@@ -1173,11 +1195,7 @@ mod tests {
             read_account(&ending),
             Account {
                 outcome: "review failed",
-                review: Some(Review {
-                    recommendation: None,
-                    line: "failed".to_string(),
-                    dispatched: None,
-                }),
+                review: Some(Review::OutcomeLine("failed")),
                 ..failed_account("claude exited 1\nno such model")
             }
         );
@@ -1190,11 +1208,7 @@ mod tests {
             Account {
                 outcome: "interrupted",
                 interrupted: true,
-                review: Some(Review {
-                    recommendation: None,
-                    line: "interrupted".to_string(),
-                    dispatched: None,
-                }),
+                review: Some(Review::OutcomeLine("interrupted")),
                 ..failed_account("interrupted")
             }
         );
@@ -1332,14 +1346,13 @@ mod tests {
     fn an_architect_run_sums_up_the_plan_it_dispatched_before_how_that_run_ended() {
         let plan = plan();
         let review = |dispatched| {
-            Some(Review {
-                recommendation: Some(&plan),
-                line: format!("plan published: {PLAN}"),
+            Some(Review::Completed {
+                recommendation: &plan,
                 dispatched,
             })
         };
         let account = Account {
-            review: review(Some(PLAN)),
+            review: review(true),
             ..reached_account(Goal::ReadyForReview)
         };
         assert_eq!(
@@ -1355,7 +1368,7 @@ mod tests {
             )
         );
         let account = Account {
-            review: review(Some(PLAN)),
+            review: review(true),
             ..failed_account("CI red on test")
         };
         assert_eq!(
@@ -1368,7 +1381,7 @@ mod tests {
             ended: Ok(line.clone()),
             pr_url: None,
             log: None,
-            review: review(None),
+            review: review(false),
             recovery: None,
             urls: vec![PLAN],
             ..reached_account(Goal::ReadyForReview)
