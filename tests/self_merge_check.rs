@@ -144,13 +144,17 @@ gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]
 }
 
 #[test]
-fn a_check_from_origin_base_ignores_the_issue_branch_copy() {
+fn a_check_from_origin_base_receives_arguments_and_ignores_the_issue_branch_copy() {
     let scenario = Scenario::new();
-    configure(&scenario, "./check");
+    configure(&scenario, "./check 'release policy' review");
     scenario.origin_has_commit(
         "main",
         "check",
-        "#!/bin/sh\necho Base policy\nexit 1\n",
+        r#"#!/bin/sh
+test "$#" = 2 && test "$1" = 'release policy' && test "$2" = review || exit 2
+echo Base policy
+exit 1
+"#,
         "Add policy",
     );
     scenario.agent_does(&format!(
@@ -161,13 +165,46 @@ fn a_check_from_origin_base_ignores_the_issue_branch_copy() {
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(result.stderr.contains("Base policy"), "{}", result.stderr);
-    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    let state = scenario.gh_state();
+    assert_eq!(state["prs"][0]["state"], "OPEN");
+    assert_eq!(state["prs"][0]["isDraft"], false);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
 }
 
 #[test]
-fn a_missing_or_unstartable_check_holds_and_a_silent_exit_has_a_reason() {
+fn a_missing_repository_check_names_the_path_in_the_hold() {
+    let scenario = Scenario::new();
+    configure(&scenario, "policy/check");
+    scenario.agent_does(&format!(
+        r#"
+mkdir policy
+printf '#!/bin/sh\nexit 0\n' > policy/check
+git add policy/check
+{OPEN_PR}
+"#
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let inbox = scenario.run(&["status"]);
+    assert!(
+        inbox.stdout.contains(
+            "Self-merge check held: Repository script \"policy/check\" is missing from origin/main"
+        ),
+        "{}\n{}",
+        inbox.stdout,
+        result.stderr
+    );
+    let state = scenario.gh_state();
+    assert_eq!(state["prs"][0]["state"], "OPEN");
+    assert_eq!(state["prs"][0]["isDraft"], false);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn an_unstartable_check_holds_and_a_silent_exit_has_a_reason() {
     for (command, reason) in [
-        ("check", "Self-merge check could not start"),
         (
             "/no/such/self-merge-check",
             "Self-merge check could not start",
@@ -181,9 +218,7 @@ fn a_missing_or_unstartable_check_holds_and_a_silent_exit_has_a_reason() {
             "bad-interpreter" => host_check(&scenario, "#!/no/such/interpreter\n"),
             _ => configure(&scenario, command),
         }
-        scenario.agent_does(&format!(
-            "printf '#!/bin/sh\\nexit 0\\n' > check\ngit add check\n{OPEN_PR}"
-        ));
+        scenario.agent_does(OPEN_PR);
 
         let result = scenario.run(&[&scenario.issue_url(7)]);
 

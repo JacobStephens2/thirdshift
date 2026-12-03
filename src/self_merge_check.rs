@@ -1,5 +1,6 @@
 //! Run the repository's last decision before a guarded Self-merge request.
 
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
@@ -87,6 +88,9 @@ impl Check {
             Err(error) if error.is::<process::TimedOut>() => {
                 ("timed out".into(), "Self-merge check timed out".into())
             }
+            Err(error) if error.is::<MissingRepositoryScript>() => {
+                ("could not start".into(), error.to_string())
+            }
             Err(error) => (
                 format!("could not start: {error:#}"),
                 "Self-merge check could not start".into(),
@@ -142,6 +146,20 @@ impl Check {
                 })
                 .collect::<Vec<_>>()
                 .join("/");
+            let entry = git.run(&[
+                "ls-tree",
+                "--full-tree",
+                &commit,
+                "--",
+                &format!(":(literal){path}"),
+            ])?;
+            if entry.is_empty() {
+                return Err(MissingRepositoryScript {
+                    path,
+                    base: base.into(),
+                }
+                .into());
+            }
             let blob = git.run_bytes(&["cat-file", "blob", &format!("{commit}:{path}")])?;
             let mut file = tempfile::Builder::new()
                 .prefix("self-merge-check-")
@@ -171,6 +189,24 @@ impl Check {
         )
     }
 }
+
+#[derive(Debug)]
+struct MissingRepositoryScript {
+    path: String,
+    base: String,
+}
+
+impl fmt::Display for MissingRepositoryScript {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Repository script {:?} is missing from origin/{}",
+            self.path, self.base
+        )
+    }
+}
+
+impl std::error::Error for MissingRepositoryScript {}
 
 fn read_reason(stdout: &mut dyn Read, reason: &Mutex<Option<String>>) -> io::Result<()> {
     let mut stdout = BufReader::new(stdout);
