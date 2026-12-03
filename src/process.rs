@@ -574,7 +574,7 @@ impl<T> Execution<'_, T> {
                 return Ok(status);
             }
             if let Stop::Hard { group, .. } = &mut self.stop {
-                group.observe();
+                group.observe(status.is_none());
             }
             // Worker completion (including unwind) wakes us immediately.
             // EOF can precede child exit: when all I/O is joined, recheck
@@ -605,7 +605,7 @@ impl<T> Execution<'_, T> {
         match &mut self.stop {
             Stop::Configured(stop) => stop(&mut self.child),
             Stop::Hard { group, cancelled } => {
-                group.kill();
+                group.kill(&mut self.child);
                 cancelled.store(true, Ordering::Release);
             }
         }

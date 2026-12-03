@@ -1,7 +1,7 @@
 //! Behavior through process supervision and signalling interfaces.
 
 use super::*;
-use crate::test_support::with_recorded_signal;
+use crate::test_support::{ran_in_isolated_child, with_recorded_signal, write_executable};
 
 use std::fs;
 use std::path::Path;
@@ -530,7 +530,96 @@ fn one_shot_deadline_stops_a_stdout_holder_after_its_launcher_exits() {
         "{result:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(6));
-    holder.assert_stopped();
+    // The launcher is reaped by one_shot, but the orphan's reaper can run
+    // later. Check that it has stopped even if it is still a zombie.
+    let pid = holder.pid();
+    let process = sysinfo::Pid::from_u32(pid as u32);
+    let mut system = sysinfo::System::new();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while is_alive(pid) {
+        system.refresh_processes_specifics(
+            sysinfo::ProcessesToUpdate::Some(&[process]),
+            true,
+            sysinfo::ProcessRefreshKind::nothing().without_tasks(),
+        );
+        if system
+            .process(process)
+            .is_some_and(|process| process.status() == sysinfo::ProcessStatus::Zombie)
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "stdout holder survived cleanup");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_slow_process_listing_does_not_extend_a_one_shot_deadline() {
+    if ran_in_isolated_child(|root, command| {
+        write_executable(&root.join("ps"), "#!/bin/sh\nexec /bin/sleep 8\n");
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let path = std::iter::once(root.to_path_buf()).chain(std::env::split_paths(&path));
+        command.env("PATH", std::env::join_paths(path).unwrap());
+    }) {
+        return;
+    }
+    let started = Instant::now();
+    let result = one_shot(
+        &mut shell("exec sleep 12"),
+        "fixture",
+        Stdout::Discard,
+        started + Duration::from_secs(3),
+    );
+
+    assert!(
+        matches!(result, Err(ref error) if error.is::<TimedOut>()),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(6));
+}
+
+#[test]
+fn interrupting_a_one_shot_stops_its_launcher_in_another_group() {
+    if ran_in_isolated_child(|_, command| {
+        command.process_group(0);
+    }) {
+        return;
+    }
+    with_recorded_signal(
+        "process::tests::interrupting_a_one_shot_stops_its_launcher_in_another_group",
+        |signal| {
+            let launcher = RecordedProcess::new();
+            let mut command = launcher.command(
+                "echo $$ > \"$PID_FILE\"; kill -\"$SIGNAL\" \"$SUPERVISOR\"; exec sleep 12",
+            );
+            command
+                .env("SIGNAL", signal.to_string())
+                .env("SUPERVISOR", std::process::id().to_string());
+            // SAFETY: these calls only query the test's group and move the
+            // fixture itself into it after one_shot creates a fresh group.
+            unsafe {
+                let group = libc::getpgrp();
+                command.pre_exec(move || {
+                    if libc::setpgid(0, group) == 0 {
+                        Ok(())
+                    } else {
+                        Err(io::Error::last_os_error())
+                    }
+                });
+            }
+            let started = Instant::now();
+            let result = one_shot(
+                &mut command,
+                "fixture",
+                Stdout::Discard,
+                started + Duration::from_secs(10),
+            );
+
+            assert_eq!(result.unwrap_err().to_string(), "interrupted");
+            assert!(started.elapsed() < Duration::from_secs(6));
+            launcher.assert_stopped();
+        },
+    );
 }
 
 #[test]
