@@ -88,13 +88,15 @@ impl Check {
             Err(error) if error.is::<process::TimedOut>() => {
                 ("timed out".into(), "Self-merge check timed out".into())
             }
-            Err(error) if error.is::<MissingRepositoryScript>() => {
-                ("could not start".into(), error.to_string())
+            Err(error) => {
+                let fallback = error
+                    .downcast_ref::<RepositoryScriptReadFailed>()
+                    .map_or_else(
+                        || "Self-merge check could not start".into(),
+                        ToString::to_string,
+                    );
+                (format!("could not start: {error:#}"), fallback)
             }
-            Err(error) => (
-                format!("could not start: {error:#}"),
-                "Self-merge check could not start".into(),
-            ),
         };
         let reason = printed.unwrap_or(fallback);
         crate::progress::step(format!(
@@ -146,21 +148,12 @@ impl Check {
                 })
                 .collect::<Vec<_>>()
                 .join("/");
-            let entry = git.run(&[
-                "ls-tree",
-                "--full-tree",
-                &commit,
-                "--",
-                &format!(":(literal){path}"),
-            ])?;
-            if entry.is_empty() {
-                return Err(MissingRepositoryScript {
+            let blob = git
+                .run_bytes(&["cat-file", "blob", &format!("{commit}:{path}")])
+                .with_context(|| RepositoryScriptReadFailed {
                     path,
                     base: base.into(),
-                }
-                .into());
-            }
-            let blob = git.run_bytes(&["cat-file", "blob", &format!("{commit}:{path}")])?;
+                })?;
             let mut file = tempfile::Builder::new()
                 .prefix("self-merge-check-")
                 .tempfile_in(&scratch)?;
@@ -191,22 +184,20 @@ impl Check {
 }
 
 #[derive(Debug)]
-struct MissingRepositoryScript {
+struct RepositoryScriptReadFailed {
     path: String,
     base: String,
 }
 
-impl fmt::Display for MissingRepositoryScript {
+impl fmt::Display for RepositoryScriptReadFailed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Repository script {:?} is missing from origin/{}",
+            "Could not read repository script {:?} from origin/{}",
             self.path, self.base
         )
     }
 }
-
-impl std::error::Error for MissingRepositoryScript {}
 
 fn read_reason(stdout: &mut dyn Read, reason: &Mutex<Option<String>>) -> io::Result<()> {
     let mut stdout = BufReader::new(stdout);

@@ -190,7 +190,7 @@ git add policy/check
     let inbox = scenario.run(&["status"]);
     assert!(
         inbox.stdout.contains(
-            "Self-merge check held: Repository script \"policy/check\" is missing from origin/main"
+            "Self-merge check held: Could not read repository script \"policy/check\" from origin/main"
         ),
         "{}\n{}",
         inbox.stdout,
@@ -200,6 +200,51 @@ git add policy/check
     assert_eq!(state["prs"][0]["state"], "OPEN");
     assert_eq!(state["prs"][0]["isDraft"], false);
     assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn a_base_branch_check_runs_with_literal_pathspecs_enabled() {
+    let scenario = Scenario::new();
+    configure(&scenario, "policy/check");
+    scenario.origin_has_commit("main", "policy/check", "#!/bin/sh\nexit 0\n", "Add policy");
+    scenario.agent_does(OPEN_PR);
+
+    let result =
+        scenario.run_with_env(&[&scenario.issue_url(7)], &[("GIT_LITERAL_PATHSPECS", "1")]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "MERGED",
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_repository_check_path_occupied_by_a_directory_names_the_path_in_the_hold() {
+    let scenario = Scenario::new();
+    configure(&scenario, "policy/check");
+    scenario.origin_has_commit(
+        "main",
+        "policy/check/README.md",
+        "Policy directory\n",
+        "Add policy directory",
+    );
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+
+    let inbox = scenario.run(&["status"]);
+    assert!(
+        inbox.stdout.lines().any(|line| {
+            line.contains("Self-merge check held: ") && line.contains("policy/check")
+        }),
+        "{}\n{}",
+        inbox.stdout,
+        result.stderr
+    );
 }
 
 #[test]
