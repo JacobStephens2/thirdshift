@@ -1,6 +1,7 @@
 //! Own a Command CLI child and all its I/O until completion or whole-tree cleanup.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio};
@@ -120,6 +121,54 @@ pub(crate) fn output_until(
     captured(command, input, control, Some(deadline), check)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Stdout {
+    Capture,
+    Discard,
+}
+
+#[derive(Debug)]
+pub(crate) struct OneShot {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+}
+
+/// Run a command with null stdin and stderr and optional raw stdout. The
+/// deadline covers exit and stdout EOF. Failure hard-stops the owned work.
+pub(crate) fn one_shot(
+    command: &mut Command,
+    name: &str,
+    stdout: Stdout,
+    deadline: Instant,
+) -> Result<OneShot> {
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let reader_cancelled = Arc::clone(&cancelled);
+    let cli = name.to_owned();
+    let (execution, _) = execute(
+        command,
+        None,
+        Operation::OneShot {
+            name,
+            stdout,
+            cancelled: &cancelled,
+        },
+        Some(deadline),
+        &|| Ok(()),
+        move |pipe| {
+            read(CancellableStdout {
+                pipe,
+                cancelled: reader_cancelled,
+            })
+            .with_context(|| format!("could not read {cli}'s stdout"))
+        },
+    );
+    let output = execution?;
+    Ok(OneShot {
+        status: output.status,
+        stdout: output.stdout.unwrap_or_default(),
+    })
+}
+
 #[derive(Debug)]
 pub(crate) struct TimedOut;
 
@@ -130,6 +179,13 @@ impl std::fmt::Display for TimedOut {
 }
 
 impl std::error::Error for TimedOut {}
+
+fn check_deadline(deadline: Option<Instant>) -> Result<()> {
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(TimedOut.into());
+    }
+    Ok(())
+}
 
 /// No child existed: callers can distinguish launcher failure from a child
 /// that started and then failed its own work.
@@ -157,17 +213,16 @@ fn captured(
     let (execution, _) = execute(
         command,
         input,
-        control,
-        true,
+        Operation::Capture(control),
         deadline,
         check,
         move |pipe| read(pipe).with_context(|| format!("could not read {cli}'s stdout")),
     );
-    let (status, stdout, stderr) = execution?;
+    let output = execution?;
     Ok(Output {
-        status,
-        stdout,
-        stderr,
+        status: output.status,
+        stdout: output.stdout.expect("captured stdout"),
+        stderr: output.stderr,
     })
 }
 
@@ -197,8 +252,7 @@ pub(crate) fn streaming<T: Send + 'static>(
     let (execution, started) = execute(
         command,
         input,
-        control,
-        false,
+        Operation::Stream(control),
         deadline,
         &|| Ok(()),
         move |pipe| {
@@ -207,7 +261,7 @@ pub(crate) fn streaming<T: Send + 'static>(
             result
         },
     );
-    let execution = execution.map(|(status, (), _)| status);
+    let execution = execution.map(|output| output.status);
     control.interruption.check()?;
     if !started {
         return Err(execution.expect_err("startup failure cannot execute successfully"));
@@ -224,27 +278,87 @@ fn read(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+struct CancellableStdout {
+    pipe: ChildStdout,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Read for CancellableStdout {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut descriptor = libc::pollfd {
+            fd: self.pipe.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // A writer outside the tracked tree must not hold up worker cleanup.
+        while !self.cancelled.load(Ordering::Acquire) {
+            // SAFETY: poll borrows one initialized descriptor owned by this reader.
+            match unsafe { libc::poll(&mut descriptor, 1, 100) } {
+                0 => continue,
+                -1 => return Err(io::Error::last_os_error()),
+                _ => return self.pipe.read(buffer),
+            }
+        }
+        Ok(0)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operation<'a> {
+    Capture(Control<'a>),
+    Stream(Control<'a>),
+    OneShot {
+        name: &'a str,
+        stdout: Stdout,
+        cancelled: &'a AtomicBool,
+    },
+}
+
+enum Stop<'a> {
+    Configured(&'a dyn Fn(&mut Child)),
+    Hard {
+        group: tree::OwnedGroup,
+        cancelled: &'a AtomicBool,
+    },
+}
+
+struct ExecutionOutput<T> {
+    status: ExitStatus,
+    stdout: Option<T>,
+    stderr: Vec<u8>,
+}
+
 fn execute<'a, T: Send + 'static>(
     invocation: &'a mut dyn Invocation,
     input: Option<&[u8]>,
-    control: Control<'a>,
-    capture_stderr: bool,
+    operation: Operation<'a>,
     deadline: Option<Instant>,
     check: &'a dyn Fn() -> Result<()>,
     consume: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
-) -> (Result<(ExitStatus, T, Vec<u8>)>, bool) {
+) -> (Result<ExecutionOutput<T>>, bool) {
     let (command, observer) = invocation.parts();
-    let Control {
-        name,
-        interruption,
-        stop: _,
-    } = control;
+    let (name, interruption) = match operation {
+        Operation::Capture(control) | Operation::Stream(control) => {
+            (control.name, control.interruption)
+        }
+        Operation::OneShot { name, .. } => (name, Interruption::Ordinary),
+    };
+    let capture_stdout = !matches!(
+        operation,
+        Operation::OneShot {
+            stdout: Stdout::Discard,
+            ..
+        }
+    );
     let mut started = false;
     let result = (|| {
         if interruption.requested() {
             bail!("interrupted");
         }
         check()?;
+        if matches!(operation, Operation::OneShot { .. }) {
+            check_deadline(deadline)?;
+        }
         let cli = name.to_owned();
         let (wake, awakened) = mpsc::channel();
         #[cfg(test)]
@@ -256,23 +370,48 @@ fn execute<'a, T: Send + 'static>(
             } else {
                 Stdio::null()
             })
-            .stdout(Stdio::piped());
+            .stdout(if capture_stdout {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            });
         // Streaming callers can retain private stderr in a file. Otherwise a
         // new Command's default already inherits it, as ordinary sessions do.
-        if capture_stderr {
-            command.stderr(Stdio::piped());
+        match operation {
+            Operation::Capture(_) => {
+                command.stderr(Stdio::piped());
+            }
+            Operation::OneShot { .. } => {
+                command.stderr(Stdio::null());
+            }
+            Operation::Stream(_) => {}
         }
         let child = command
             .spawn()
             .with_context(|| NotStarted { name: cli.clone() })?;
+        let (stop, session) = match operation {
+            Operation::Capture(control) | Operation::Stream(control) => (
+                Stop::Configured(control.stop),
+                session::Session::of(command),
+            ),
+            Operation::OneShot { cancelled, .. } => (
+                Stop::Hard {
+                    group: tree::OwnedGroup::new(&child),
+                    cancelled,
+                },
+                None,
+            ),
+        };
         // Install ownership immediately: every fallible step after spawn is
         // covered, including pipe extraction and starting workers.
         let mut owned = Execution {
-            session: session::Session::of(command),
+            session,
             observer,
             check,
             deadline,
-            control,
+            name,
+            interruption,
+            stop,
             child,
             awakened,
             stdout: None,
@@ -281,28 +420,30 @@ fn execute<'a, T: Send + 'static>(
             completed: false,
         };
         let result = (|| {
-            #[cfg(test)]
-            fault.fire("stdout-pipe")?;
-            let pipe = owned
-                .child
-                .stdout
-                .take()
-                .with_context(|| format!("no stdout from {name}"))?;
-            let reader = if capture_stderr {
-                format!("{cli}'s stdout reader")
-            } else {
-                "the session stream reader".to_string()
-            };
-            #[cfg(test)]
-            fault.fire("stdout-start")?;
-            #[cfg(test)]
-            let stdout_fault = fault.clone();
-            owned.stdout = Some(Worker::start(reader, wake.clone(), move || {
+            if capture_stdout {
                 #[cfg(test)]
-                stdout_fault.fire("stdout-read")?;
-                consume(pipe)
-            })?);
-            if capture_stderr {
+                fault.fire("stdout-pipe")?;
+                let pipe = owned
+                    .child
+                    .stdout
+                    .take()
+                    .with_context(|| format!("no stdout from {name}"))?;
+                let reader = if matches!(operation, Operation::Stream(_)) {
+                    "the session stream reader".to_string()
+                } else {
+                    format!("{cli}'s stdout reader")
+                };
+                #[cfg(test)]
+                fault.fire("stdout-start")?;
+                #[cfg(test)]
+                let stdout_fault = fault.clone();
+                owned.stdout = Some(Worker::start(reader, wake.clone(), move || {
+                    #[cfg(test)]
+                    stdout_fault.fire("stdout-read")?;
+                    consume(pipe)
+                })?);
+            }
+            if matches!(operation, Operation::Capture(_)) {
                 #[cfg(test)]
                 fault.fire("stderr-pipe")?;
                 let pipe = owned.child.stderr.take().context("no captured stderr")?;
@@ -348,13 +489,17 @@ fn execute<'a, T: Send + 'static>(
             #[cfg(test)]
             fault.fire("wait")?;
             let status = owned.wait()?;
-            let stdout = owned.stdout.as_mut().unwrap().value.take().unwrap();
+            let stdout = owned.stdout.as_mut().and_then(|worker| worker.value.take());
             let stderr = owned
                 .stderr
                 .as_mut()
                 .and_then(|worker| worker.value.take())
                 .unwrap_or_default();
-            Ok((status, stdout, stderr))
+            Ok(ExecutionOutput {
+                status,
+                stdout,
+                stderr,
+            })
         })();
         if result.is_err() || interruption.requested() {
             owned.cleanup();
@@ -376,7 +521,9 @@ struct Execution<'a, T> {
     observer: Option<&'a crate::scope::Scope>,
     check: &'a dyn Fn() -> Result<()>,
     deadline: Option<Instant>,
-    control: Control<'a>,
+    name: &'a str,
+    interruption: Interruption,
+    stop: Stop<'a>,
     child: Child,
     awakened: mpsc::Receiver<()>,
     stdout: Option<Worker<T>>,
@@ -390,21 +537,16 @@ impl<T> Execution<'_, T> {
         let mut status = None;
         loop {
             self.observe();
-            if self.control.interruption.requested() {
+            if self.interruption.requested() {
                 bail!("interrupted");
             }
             (self.check)()?;
-            if self
-                .deadline
-                .is_some_and(|deadline| Instant::now() >= deadline)
-            {
-                return Err(TimedOut.into());
-            }
+            check_deadline(self.deadline)?;
             if status.is_none() {
                 status = self
                     .child
                     .try_wait()
-                    .with_context(|| format!("could not wait for {}", self.control.name))?;
+                    .with_context(|| format!("could not wait for {}", self.name))?;
             }
             if status.is_some() {
                 self.sweep_session();
@@ -415,7 +557,12 @@ impl<T> Execution<'_, T> {
                 .map(Worker::poll)
                 .transpose()?
                 .unwrap_or(true);
-            let stdout_done = self.stdout.as_mut().unwrap().poll()?;
+            let stdout_done = self
+                .stdout
+                .as_mut()
+                .map(Worker::poll)
+                .transpose()?
+                .unwrap_or(true);
             let stderr_done = self
                 .stderr
                 .as_mut()
@@ -427,21 +574,31 @@ impl<T> Execution<'_, T> {
                 && stdout_done
                 && stderr_done
             {
-                if self.control.interruption.requested() {
+                if self.interruption.requested() {
                     bail!("interrupted");
                 }
                 (self.check)()?;
+                if matches!(self.stop, Stop::Hard { .. }) {
+                    check_deadline(self.deadline)?;
+                }
                 return Ok(status);
+            }
+            if let Stop::Hard { group, .. } = &mut self.stop {
+                group.observe(status.is_none());
             }
             // Worker completion (including unwind) wakes us immediately.
             // EOF can precede child exit: when all I/O is joined, recheck
             // the child promptly without treating EOF as completion.
-            let wait = if stdin_done && stdout_done && stderr_done {
+            let millis = if stdin_done && stdout_done && stderr_done {
                 1
             } else {
                 100
             };
-            let _ = self.awakened.recv_timeout(Duration::from_millis(wait));
+            let wait = Duration::from_millis(millis);
+            let wait = self.deadline.map_or(wait, |deadline| {
+                wait.min(deadline.saturating_duration_since(Instant::now()))
+            });
+            let _ = self.awakened.recv_timeout(wait);
         }
     }
 
@@ -455,7 +612,13 @@ impl<T> Execution<'_, T> {
         if self.completed {
             return;
         }
-        (self.control.stop)(&mut self.child);
+        match &mut self.stop {
+            Stop::Configured(stop) => stop(&mut self.child),
+            Stop::Hard { group, cancelled } => {
+                group.kill(&mut self.child);
+                cancelled.store(true, Ordering::Release);
+            }
+        }
         self.sweep_session_after_stop();
         let _ = self.child.wait();
         // Pipes may still be attached if worker startup failed.
@@ -475,10 +638,12 @@ impl<T> Execution<'_, T> {
     }
 
     fn sweep_session(&mut self) {
-        if self.session.is_some() {
+        if self.session.is_some()
+            && let Stop::Configured(stop) = self.stop
+        {
             // Keep the tree snapshot first, even on normal completion. The
             // final sweep then catches descendants already reparented away.
-            (self.control.stop)(&mut self.child);
+            stop(&mut self.child);
             self.sweep_session_after_stop();
         }
     }

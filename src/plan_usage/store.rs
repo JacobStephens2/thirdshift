@@ -254,9 +254,25 @@ impl Store {
     }
 
     pub fn update_all(&self, change: impl FnOnce(&mut BTreeMap<String, State>)) -> Result<()> {
+        self.update_snapshot(change, || Ok(()))
+    }
+
+    pub(super) fn update_reads(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, State>),
+    ) -> Result<()> {
+        self.update_snapshot(change, crate::interrupt::check)
+    }
+
+    fn update_snapshot(
+        &self,
+        change: impl FnOnce(&mut BTreeMap<String, State>),
+        check: impl Fn() -> Result<()>,
+    ) -> Result<()> {
         let dir = self.path.parent().expect("the snapshot has a parent");
         fs::create_dir_all(dir)?;
         let _lock = crate::github::quota::lock_exclusive(&self.path.with_extension("lock"))?;
+        check()?;
         let mut record = self.record()?;
         let previous = serde_json::to_vec_pretty(&record)?;
         change(&mut record.harnesses);
@@ -266,6 +282,7 @@ impl Store {
         }
         let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
         tmp.write_all(&bytes)?;
+        check()?;
         tmp.persist(&self.path)?;
         Ok(())
     }

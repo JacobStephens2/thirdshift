@@ -7,6 +7,7 @@
 mod support;
 
 use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::Scenario;
@@ -68,6 +69,84 @@ fn window<'a>(row: &'a Value, name: &str) -> &'a Value {
         .iter()
         .find(|window| window["name"] == name)
         .unwrap_or_else(|| panic!("no {name} window: {row:#}"))
+}
+
+#[test]
+fn interrupting_a_local_refresh_stops_the_probes_and_keeps_saved_plan_usage() {
+    let scenario = Scenario::new();
+    scenario.plan_usage_is(json!({"claude": {
+        "observed_at": "2020-01-01T00:00:00Z",
+        "read_at": "2020-01-01T00:00:00Z",
+        "windows": [{"name": "five_hour", "used_percent": 73.0}],
+        "cooldown": {
+            "window": "five_hour", "since": "2020-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"
+        }
+    }}));
+    let snapshot = scenario.path("home/.thirdshift/plan-usage.json");
+    let saved = std::fs::read(&snapshot).unwrap();
+    scripted(
+        &scenario,
+        "muse",
+        r#"
+[ "$1" = serve ] || exit 2
+read -r request
+printf '%s\n' '{"id":1,"result":{"usage":{"window":{"usedPercent":88}}}}'
+printf '%s\n' "$$" > "$PROBE_DIR/muse-pid"
+exec sleep 30
+"#,
+    );
+    scripted(
+        &scenario,
+        "claude",
+        r#"
+[ "$*" = 'auth status --json' ] || exit 2
+until [ -s "$PROBE_DIR/muse-pid" ]; do sleep 0.01; done
+set -m
+sleep 30 &
+printf '%s\n%s\n' "$$" "$!" > "$PROBE_DIR/claude-pids"
+: > "$PROBE_DIR/claude-started"
+wait
+"#,
+    );
+    let mut run = scenario.run_until(
+        &["plan-usage", "--local", "--json"],
+        &[("PROBE_DIR", scenario.path(".").to_str().unwrap())],
+        "claude-started",
+    );
+    let started = Instant::now();
+    run.signal("INT");
+    let result = run.finish();
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stderr.contains("interrupted"), "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "{}",
+        result.stderr
+    );
+    for file in ["claude-pids", "muse-pid"] {
+        for pid in std::fs::read_to_string(scenario.path(file))
+            .unwrap()
+            .lines()
+        {
+            let pid = pid.parse::<libc::pid_t>().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            // SAFETY: signal 0 only checks the fixture PID.
+            while unsafe { libc::kill(pid, 0) } == 0 {
+                assert!(Instant::now() < deadline, "probe process {pid} survived");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+    assert_eq!(std::fs::read(&snapshot).unwrap(), saved);
+
+    readable_fakes(&scenario, 25);
+    assert_eq!(
+        row(&plan_usage(&scenario, &["--local"]), "muse")["windows"][0]["used_percent"],
+        25.0
+    );
+    assert_eq!(reads(&scenario, "claude"), 1);
 }
 
 #[test]

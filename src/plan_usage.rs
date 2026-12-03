@@ -168,6 +168,7 @@ fn refresh_if(
     harnesses: &[Harness],
     stale_for_purpose: impl Fn(Option<&store::State>, chrono::DateTime<Utc>) -> bool,
 ) -> Result<()> {
+    crate::interrupt::check()?;
     let stale_probes = || -> Result<Vec<read::Probe>> {
         let saved = store.read()?;
         let now = Utc::now();
@@ -214,13 +215,14 @@ fn read_into(store: &Store, stale: &[read::Probe]) -> Result<()> {
             .filter_map(|read| read.join().ok())
             .collect()
     });
+    crate::interrupt::check()?;
     if read.is_empty() {
         return Ok(());
     }
     // Sessions may have written meanwhile: take the answers into the
     // snapshot as it is now.
     let now = Utc::now();
-    store.update_all(|harnesses| {
+    store.update_reads(|harnesses| {
         for (harness, reading) in read {
             reading.apply(harnesses.entry(harness.name().into()).or_default(), now);
         }
@@ -437,6 +439,7 @@ pub fn execute(action: Action) -> Result<String> {
             ))
         }
         Action::Show { selection, json } => {
+            crate::interrupt::install()?;
             let config = UserConfig::load()?;
             let shown = show(&config, &selection, &fleet::Capture::new(&config, None))?;
             if json {

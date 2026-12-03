@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::progress;
 
@@ -44,10 +45,7 @@ pub(crate) fn signal(pid: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
 /// the CLI exits, skip the remaining grace periods but still kill its work.
 pub(crate) fn stop(child: &mut Child, signals: &[libc::c_int]) {
     let pid = child.id() as libc::pid_t;
-    let mut tree = ProcessTree {
-        pids: BTreeSet::from([pid]),
-        groups: BTreeSet::from([pid]),
-    };
+    let mut tree = ProcessTree::new(pid);
     tree.refresh();
     'signals: for &signal in signals {
         tree.signal(signal);
@@ -67,12 +65,97 @@ pub(crate) fn stop(child: &mut Child, signals: &[libc::c_int]) {
     let _ = child.wait();
 }
 
+/// Track the owned group and descendants seen during a bounded execution,
+/// even if a process changes groups and outlives its original parent.
+pub(super) struct OwnedGroup {
+    group: libc::pid_t,
+    descendants: HashMap<libc::pid_t, u64>,
+    next_snapshot: Instant,
+}
+
+impl OwnedGroup {
+    pub(super) fn new(child: &Child) -> Self {
+        let group = child.id() as libc::pid_t;
+        Self {
+            group,
+            descendants: HashMap::new(),
+            next_snapshot: Instant::now() + POLL,
+        }
+    }
+
+    pub(super) fn observe(&mut self, launcher_running: bool) {
+        if Instant::now() >= self.next_snapshot {
+            self.snapshot(launcher_running);
+            self.next_snapshot = Instant::now() + POLL;
+        }
+    }
+
+    pub(super) fn kill(&mut self, child: &mut Child) {
+        self.snapshot(!matches!(child.try_wait(), Ok(Some(_))));
+        // SAFETY: the positive group ID comes from spawning our own child
+        // as a group leader. The negative selector targets only that group.
+        unsafe { libc::kill(-self.group, libc::SIGKILL) };
+        // The launcher can move to another group, even before any snapshot.
+        let _ = child.kill();
+        for &pid in self.descendants.keys() {
+            let _ = signal(pid, libc::SIGKILL);
+        }
+    }
+
+    fn snapshot(&mut self, launcher_running: bool) {
+        // Read the host process table directly so a CLI on PATH cannot hold
+        // up deadline checks or stopping the owned work.
+        let mut system = System::new();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing().without_tasks(),
+        );
+        let mut children = HashMap::<_, Vec<_>>::new();
+        let mut starts = HashMap::new();
+        let mut roots = Vec::new();
+        if launcher_running {
+            roots.push(self.group);
+        }
+        for (&id, process) in system.processes() {
+            let pid = id.as_u32() as libc::pid_t;
+            if pid <= 0 || pid == self.group {
+                continue;
+            }
+            if let Some(parent) = process.parent() {
+                children
+                    .entry(parent.as_u32() as libc::pid_t)
+                    .or_default()
+                    .push(pid);
+            }
+            let start = process.start_time();
+            starts.insert(pid, start);
+            // SAFETY: a positive PID selects one process and getpgid only queries it.
+            let group = unsafe { libc::getpgid(pid) };
+            if group == self.group || self.descendants.get(&pid) == Some(&start) {
+                roots.push(pid);
+            }
+        }
+        self.descendants = descendants_of(roots, &children)
+            .into_iter()
+            .filter_map(|pid| starts.get(&pid).map(|&start| (pid, start)))
+            .collect();
+    }
+}
+
 struct ProcessTree {
     pids: BTreeSet<libc::pid_t>,
     groups: BTreeSet<libc::pid_t>,
 }
 
 impl ProcessTree {
+    fn new(pid: libc::pid_t) -> Self {
+        Self {
+            pids: BTreeSet::from([pid]),
+            groups: BTreeSet::from([pid]),
+        }
+    }
+
     fn refresh(&mut self) {
         if let Err(error) = self.snapshot() {
             progress::step(format_args!(
@@ -110,20 +193,12 @@ impl ProcessTree {
             children.entry(parent).or_default().push(pid);
             groups.insert(pid, group);
         }
-        let mut pending: Vec<_> = self.pids.iter().copied().collect();
-        let mut seen = BTreeSet::new();
-        while let Some(pid) = pending.pop() {
-            if !seen.insert(pid) {
-                continue;
-            }
-            self.pids.insert(pid);
-            if let Some(&group) = groups.get(&pid)
+        self.pids = descendants_of(self.pids.iter().copied(), &children);
+        for pid in &self.pids {
+            if let Some(&group) = groups.get(pid)
                 && group > 0
             {
                 self.groups.insert(group);
-            }
-            if let Some(children) = children.get(&pid) {
-                pending.extend(children);
             }
         }
         Ok(())
@@ -135,4 +210,20 @@ impl ProcessTree {
             unsafe { libc::kill(-group, signal) };
         }
     }
+}
+
+fn descendants_of(
+    roots: impl IntoIterator<Item = libc::pid_t>,
+    children: &HashMap<libc::pid_t, Vec<libc::pid_t>>,
+) -> BTreeSet<libc::pid_t> {
+    let mut pending: Vec<_> = roots.into_iter().collect();
+    let mut seen = BTreeSet::new();
+    while let Some(pid) = pending.pop() {
+        if seen.insert(pid)
+            && let Some(children) = children.get(&pid)
+        {
+            pending.extend(children);
+        }
+    }
+    seen
 }
