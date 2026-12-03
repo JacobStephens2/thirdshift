@@ -506,6 +506,62 @@ fn both_operations_wait_for_output_held_after_child_exit() {
 }
 
 #[test]
+fn one_shot_deadline_stops_a_stdout_holder_after_its_launcher_exits() {
+    let holder = RecordedProcess::new();
+    let ready = holder.0.path().join("launcher-reaped");
+    let mut command = holder.command(
+        "bash -c 'echo $$ > \"$PID_FILE\"; \
+         while kill -0 \"$1\" 2>/dev/null; do sleep 0.01; done; \
+         : > \"$READY\"; exec sleep 12' holder $$ & exit 7",
+    );
+    command.env("READY", &ready);
+    let started = Instant::now();
+
+    let result = one_shot(
+        &mut command,
+        "fixture",
+        Stdout::Capture,
+        started + Duration::from_secs(3),
+    );
+
+    assert!(ready.exists(), "fixture did not observe launcher exit");
+    assert!(
+        matches!(result, Err(ref error) if error.is::<TimedOut>()),
+        "{result:?}"
+    );
+    assert!(started.elapsed() < Duration::from_secs(6));
+    holder.assert_stopped();
+}
+
+#[test]
+fn one_shot_returns_raw_stdout_or_status_only_with_null_stdin_and_stderr() {
+    for stdout in [Stdout::Capture, Stdout::Discard] {
+        let result = one_shot(
+            &mut shell(
+                "[ /dev/fd/0 -ef /dev/null ] && [ /dev/fd/2 -ef /dev/null ] || exit 1; \
+                 if [ /dev/fd/1 -ef /dev/null ]; then exit 8; fi; \
+                 printf '\\377out\\000\\n'; exit 7",
+            ),
+            "fixture",
+            stdout,
+            Instant::now() + Duration::from_secs(5),
+        )
+        .unwrap();
+
+        match stdout {
+            Stdout::Capture => {
+                assert_eq!(result.status.code(), Some(7));
+                assert_eq!(result.stdout, b"\xffout\0\n");
+            }
+            Stdout::Discard => {
+                assert_eq!(result.status.code(), Some(8));
+                assert!(result.stdout.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
 fn normal_completion_leaves_background_work_without_owned_io_running() {
     for captured in [true, false] {
         let work = RecordedProcess::new();

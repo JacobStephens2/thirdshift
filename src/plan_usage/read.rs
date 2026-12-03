@@ -4,10 +4,10 @@
 //! Claude Code and Antigravity. Claude also reports its account status.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::observation::{Exhausted, Window, from_percent, milliseconds, seconds, token};
 use super::store::{Credits, ExecutableStamp, State};
 use crate::harness::Harness;
+use crate::{interrupt, process};
 
 mod slash;
 
@@ -160,25 +161,14 @@ fn codex() -> Result<Value> {
 }
 
 fn codex_signed_in() -> Option<bool> {
-    let mut child = Command::new("codex")
-        .args(["login", "status"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = Instant::now() + TIMEOUT;
-    loop {
-        if let Some(status) = child.try_wait().ok()? {
-            return Some(status.success());
-        }
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    process::one_shot(
+        Command::new("codex").args(["login", "status"]),
+        "codex login status",
+        process::Stdout::Discard,
+        Instant::now() + TIMEOUT,
+    )
+    .ok()
+    .map(|result| result.status.success())
 }
 
 fn codex_windows(limits: &Value, prefix: &str) -> Vec<Window> {
@@ -426,42 +416,20 @@ fn client() -> Value {
 }
 
 /// Keep stdout and the exit status if `cli` ends within the timeout.
-fn output_within(cli: &str, command: &mut Command) -> Result<Output> {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("could not run {cli}"))?;
-    let mut stdout = child.stdout.take().expect("piped stdout");
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = sender.send(stdout.read_to_end(&mut bytes).map(|_| bytes));
-    });
-    let deadline = Instant::now() + TIMEOUT;
-    let output = (|| -> Result<Output> {
-        let stdout = receiver.recv_timeout(TIMEOUT)??;
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(Output {
-                    status,
-                    stdout,
-                    stderr: Vec::new(),
-                });
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                bail!("{cli} did not exit in time");
-            }
-            std::thread::sleep(remaining.min(Duration::from_millis(20)));
-        }
-    })();
-    if output.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
+fn output_within(cli: &str, command: &mut Command) -> Result<process::OneShot> {
+    let result = process::one_shot(
+        command,
+        cli,
+        process::Stdout::Capture,
+        Instant::now() + TIMEOUT,
+    );
+    if result
+        .as_ref()
+        .is_err_and(|error| error.is::<process::NotStarted>())
+    {
+        return result;
     }
-    output.with_context(|| format!("{cli} did not produce a completed response"))
+    result.with_context(|| format!("{cli} did not produce a completed response"))
 }
 
 /// Send JSON-RPC `requests`, one per line with the caller's envelope, to
@@ -473,6 +441,7 @@ fn rpc(
     requests: &[Value],
     wanted: &[i64],
 ) -> Result<BTreeMap<i64, Value>> {
+    interrupt::check()?;
     let mut child = Command::new(cli)
         .args(args)
         .stdin(Stdio::piped())
@@ -499,10 +468,12 @@ fn rpc(
     let _ = stdin.flush();
     let deadline = Instant::now() + TIMEOUT;
     let mut responses = BTreeMap::new();
-    while wanted.iter().any(|id| !responses.contains_key(id)) {
+    while !interrupt::requested() && wanted.iter().any(|id| !responses.contains_key(id)) {
         let left = deadline.saturating_duration_since(Instant::now());
-        let Ok(line) = receiver.recv_timeout(left) else {
-            break;
+        let line = match receiver.recv_timeout(left.min(Duration::from_millis(100))) {
+            Ok(line) => line,
+            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => continue,
+            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
         };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
@@ -516,6 +487,7 @@ fn rpc(
     drop(stdin);
     let _ = child.kill();
     let _ = child.wait();
+    interrupt::check()?;
     if responses.is_empty() {
         bail!("{cli} {} gave no answer", args.join(" "));
     }

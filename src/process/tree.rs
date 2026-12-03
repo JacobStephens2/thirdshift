@@ -44,11 +44,8 @@ pub(crate) fn signal(pid: libc::pid_t, signal: libc::c_int) -> io::Result<()> {
 /// the CLI exits, skip the remaining grace periods but still kill its work.
 pub(crate) fn stop(child: &mut Child, signals: &[libc::c_int]) {
     let pid = child.id() as libc::pid_t;
-    let mut tree = ProcessTree {
-        pids: BTreeSet::from([pid]),
-        groups: BTreeSet::from([pid]),
-    };
-    tree.refresh();
+    let mut tree = ProcessTree::new(pid);
+    tree.refresh(None);
     'signals: for &signal in signals {
         tree.signal(signal);
         let deadline = Instant::now() + STOP_GRACE;
@@ -62,9 +59,47 @@ pub(crate) fn stop(child: &mut Child, signals: &[libc::c_int]) {
     // Retain the first snapshot: the CLI may already have exited, leaving
     // its descendants reparented. Known descendants also seed this lookup
     // so their new children are found even when the CLI is gone.
-    tree.refresh();
+    tree.refresh(None);
     tree.signal(libc::SIGKILL);
     let _ = child.wait();
+}
+
+/// Track the owned group and descendants seen during a bounded execution,
+/// even if a process changes groups and outlives its original parent.
+pub(super) struct OwnedGroup {
+    group: libc::pid_t,
+    tree: ProcessTree,
+    next_snapshot: Instant,
+}
+
+impl OwnedGroup {
+    pub(super) fn new(child: &Child) -> Self {
+        let group = child.id() as libc::pid_t;
+        Self {
+            group,
+            tree: ProcessTree::new(group),
+            next_snapshot: Instant::now() + POLL,
+        }
+    }
+
+    pub(super) fn observe(&mut self) {
+        if Instant::now() >= self.next_snapshot {
+            self.tree.refresh(Some(self.group));
+            self.next_snapshot = Instant::now() + POLL;
+        }
+    }
+
+    pub(super) fn kill(&mut self) {
+        self.tree.refresh(Some(self.group));
+        // SAFETY: the positive group ID comes from spawning our own child
+        // as a group leader. The negative selector targets only that group.
+        unsafe { libc::kill(-self.group, libc::SIGKILL) };
+        for &pid in &self.tree.pids {
+            if pid != self.group {
+                let _ = signal(pid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 struct ProcessTree {
@@ -73,8 +108,15 @@ struct ProcessTree {
 }
 
 impl ProcessTree {
-    fn refresh(&mut self) {
-        if let Err(error) = self.snapshot() {
+    fn new(pid: libc::pid_t) -> Self {
+        Self {
+            pids: BTreeSet::from([pid]),
+            groups: BTreeSet::from([pid]),
+        }
+    }
+
+    fn refresh(&mut self, owned_group: Option<libc::pid_t>) {
+        if let Err(error) = self.snapshot(owned_group) {
             progress::step(format_args!(
                 "could not snapshot the session's process tree: {error:#}; \
                  stopping its known process groups"
@@ -82,7 +124,7 @@ impl ProcessTree {
         }
     }
 
-    fn snapshot(&mut self) -> Result<()> {
+    fn snapshot(&mut self, owned_group: Option<libc::pid_t>) -> Result<()> {
         // Separate -o flags and empty headers work on Linux and macOS.
         let output = Command::new("ps")
             .args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "pgid="])
@@ -111,6 +153,13 @@ impl ProcessTree {
             groups.insert(pid, group);
         }
         let mut pending: Vec<_> = self.pids.iter().copied().collect();
+        if let Some(owned_group) = owned_group {
+            pending.extend(
+                groups
+                    .iter()
+                    .filter_map(|(&pid, &group)| (group == owned_group).then_some(pid)),
+            );
+        }
         let mut seen = BTreeSet::new();
         while let Some(pid) = pending.pop() {
             if !seen.insert(pid) {
