@@ -162,10 +162,10 @@ pub(crate) fn one_shot(
             .with_context(|| format!("could not read {cli}'s stdout"))
         },
     );
-    let (status, stdout, _) = execution?;
+    let output = execution?;
     Ok(OneShot {
-        status,
-        stdout: stdout.unwrap_or_default(),
+        status: output.status,
+        stdout: output.stdout.unwrap_or_default(),
     })
 }
 
@@ -218,11 +218,11 @@ fn captured(
         check,
         move |pipe| read(pipe).with_context(|| format!("could not read {cli}'s stdout")),
     );
-    let (status, stdout, stderr) = execution?;
+    let output = execution?;
     Ok(Output {
-        status,
-        stdout: stdout.expect("captured stdout"),
-        stderr,
+        status: output.status,
+        stdout: output.stdout.expect("captured stdout"),
+        stderr: output.stderr,
     })
 }
 
@@ -261,7 +261,7 @@ pub(crate) fn streaming<T: Send + 'static>(
             result
         },
     );
-    let execution = execution.map(|(status, _, _)| status);
+    let execution = execution.map(|output| output.status);
     control.interruption.check()?;
     if !started {
         return Err(execution.expect_err("startup failure cannot execute successfully"));
@@ -322,6 +322,12 @@ enum Stop<'a> {
     },
 }
 
+struct ExecutionOutput<T> {
+    status: ExitStatus,
+    stdout: Option<T>,
+    stderr: Vec<u8>,
+}
+
 fn execute<'a, T: Send + 'static>(
     invocation: &'a mut dyn Invocation,
     input: Option<&[u8]>,
@@ -329,7 +335,7 @@ fn execute<'a, T: Send + 'static>(
     deadline: Option<Instant>,
     check: &'a dyn Fn() -> Result<()>,
     consume: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
-) -> (Result<(ExitStatus, Option<T>, Vec<u8>)>, bool) {
+) -> (Result<ExecutionOutput<T>>, bool) {
     let (command, observer) = invocation.parts();
     let (name, interruption) = match operation {
         Operation::Capture(control) | Operation::Stream(control) => {
@@ -489,7 +495,11 @@ fn execute<'a, T: Send + 'static>(
                 .as_mut()
                 .and_then(|worker| worker.value.take())
                 .unwrap_or_default();
-            Ok((status, stdout, stderr))
+            Ok(ExecutionOutput {
+                status,
+                stdout,
+                stderr,
+            })
         })();
         if result.is_err() || interruption.requested() {
             owned.cleanup();
