@@ -14,6 +14,59 @@ fn pull_request(scenario: &Scenario) -> String {
 }
 
 #[test]
+fn an_author_pass_keeps_the_first_observed_body() {
+    let scenario = Scenario::new();
+    pull_request(&scenario);
+    let mut state = scenario.gh_state();
+    state["prs"][0]["body"] = "Original policy".into();
+    scenario.write_gh_state(&state);
+    scenario.agent_does(NO_FINDINGS);
+    let original = scenario.path("original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(scenario.path("bin/gh"), &original).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+original='{}'
+marker='{}'
+if [ "${{1-}}" = api ] && [ "${{2-}}" = repos/acme/widgets/pulls/1 ] && [ ! -e "$marker" ]; then
+    "$original" "$@"
+    "$original" fake pr colleague body '"Edited policy"' >&2
+    touch "$marker"
+else
+    exec "$original" "$@"
+fi
+"#,
+            original.display(),
+            scenario.path("edited").display()
+        ),
+    );
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        r#"#!/bin/sh
+if [ "$PR_BODY_AT_START" = 'Original policy' ]; then
+    echo original policy retained
+    exit 1
+fi
+exit 0
+"#,
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    let result = scenario.run(&["review", "--author", "colleague", "merge", "no-email"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("original policy retained"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+}
+
+#[test]
 fn a_review_self_merge_check_keeps_the_review_ready_for_review() {
     let scenario = Scenario::new();
     scenario.origin_has_commit(
@@ -28,7 +81,7 @@ fn a_review_self_merge_check_keeps_the_review_ready_for_review() {
 
     let result = scenario.run(&["review", &url, "merge"]);
 
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
     assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
     assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
     assert!(scenario.gh_calls_of("pr", "merge").is_empty());

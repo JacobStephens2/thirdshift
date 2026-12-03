@@ -33,6 +33,12 @@ pub(crate) struct FixCandidate {
     base: Option<String>,
 }
 
+/// The pull request and its body when a Pass first lists it.
+pub(crate) struct ListedPullRequest {
+    pub pr: PullRequestUrl,
+    pub body: String,
+}
+
 #[derive(serde::Deserialize)]
 struct ReviewMarker {
     reviewed_head: Option<String>,
@@ -54,7 +60,7 @@ impl GitHub {
         repo: &crate::issue::Repo,
         base: &str,
         author: Option<&str>,
-    ) -> Result<Vec<PullRequestUrl>> {
+    ) -> Result<Vec<ListedPullRequest>> {
         if let Some(author) = author {
             ensure!(
                 self.trusted_login(repo, author)?,
@@ -74,10 +80,13 @@ impl GitHub {
                     .context("pull request has no URL")?,
             )?;
             if fix_candidate(self, &pr, &node, base, author, false)? {
-                candidates.push(pr);
+                candidates.push(ListedPullRequest {
+                    pr,
+                    body: node["body"].as_str().unwrap_or_default().into(),
+                });
             }
         }
-        candidates.sort_by_key(|pr| pr.issue.number);
+        candidates.sort_by_key(|candidate| candidate.pr.issue.number);
         Ok(candidates)
     }
 
@@ -182,7 +191,7 @@ impl GitHub {
         repo: &crate::issue::Repo,
         author: &str,
         reserved: Option<u64>,
-    ) -> Result<Vec<PullRequestUrl>> {
+    ) -> Result<Vec<ListedPullRequest>> {
         let nodes = self.gh_api_items(
             &format!("repos/{}/pulls?state=open&per_page=100", repo.slug()),
             "",
@@ -237,9 +246,12 @@ impl GitHub {
             if base_waiting {
                 continue;
             }
-            candidates.push(pr);
+            candidates.push(ListedPullRequest {
+                pr,
+                body: node["body"].as_str().unwrap_or_default().into(),
+            });
         }
-        candidates.sort_by_key(|pr| pr.issue.number);
+        candidates.sort_by_key(|candidate| candidate.pr.issue.number);
         Ok(candidates)
     }
 

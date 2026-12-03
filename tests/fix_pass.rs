@@ -18,6 +18,112 @@ sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "needs-s
 "#;
 
 #[test]
+fn fix_pass_keeps_the_body_observed_before_selection_finishes() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    scenario.github_has_pr("feature", "main", "OPEN");
+    let check = scenario.path("hold-check");
+    support::write_executable(
+        &check,
+        r#"#!/bin/sh
+if [ "$PR_BODY_AT_START" = 'Original policy' ]; then
+    echo original policy retained
+    exit 1
+fi
+exit 0
+"#,
+    );
+    scenario.user_config_is(&format!(
+        "[merge]\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+        check.to_str().unwrap()
+    ));
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let mut state = scenario.gh_state();
+    state["prs"][0]["body"] = "Original policy".into();
+    state["collaborators"] = json!(["colleague"]);
+    state["prs"][0]["comments"] = json!([{
+        "body": format!("<!-- thirdshift-review {} -->", json!({"reviewed_head": head.trim()})),
+        "author_association": "COLLABORATOR", "user": {"login": "runner"}
+    }]);
+    state["checks"][head.trim()] = json!([{"name":"test","conclusion":"failure"}]);
+    state["on_ci_read"] = json!({
+        "times": 1, "seen": [],
+        "script": "gh fake pr feature body '\"Edited policy\"'"
+    });
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+    let result = scenario.run(&["fix", "--author", "colleague", "merge", "no-email"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("original policy retained"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+}
+
+#[test]
+fn fix_pass_keeps_the_body_observed_during_selection() {
+    let scenario = Scenario::new();
+    scenario.agent_does(
+        "echo feature > feature.txt; git add feature.txt; git commit -qm Feature\n\
+         gh pr create --base main --head issue-7 --title Feature --body 'Original declaration'",
+    );
+    let opened = scenario.run(&["no-merge", &scenario.issue_url(7)]);
+    assert_eq!(opened.code, Some(0), "{}", opened.stderr);
+    advance_base(&scenario, 2);
+    let head = scenario.origin_git(&["rev-parse", "issue-7"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    record_behind(&mut state, head.trim(), base.trim(), 2);
+    scenario.write_gh_state(&state);
+    let check = scenario.path("check");
+    support::write_executable(
+        &check,
+        r#"#!/bin/sh
+case "$PR_BODY_AT_START" in
+  *'Original declaration'*) ;;
+  *) echo 'Wrong start body'; exit 1 ;;
+esac
+case "$PR_BODY" in
+  *'Edited during selection'*) echo 'Observed both bodies'; exit 1 ;;
+  *) echo 'Wrong current body'; exit 1 ;;
+esac
+"#,
+    );
+    scenario.user_config_is(&format!(
+        "[merge]\nalways = true\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+        check.to_str().unwrap()
+    ));
+    let wrapper = scenario.path("bin/gh");
+    let original = scenario.path("bin/original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(&wrapper, original).unwrap();
+    support::write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+delegate="$(dirname "$0")/original/gh"
+marker="${FAKE_GH_STATE%/*}/body-edited"
+if [ "${1-} ${2-} ${3-}" = 'pr view 1' ] && [ ! -e "$marker" ]; then
+    "$delegate" "$@"
+    "$delegate" fake pr issue-7 body '"Edited during selection"' >&2
+    touch "$marker"
+    exit 0
+fi
+exec "$delegate" "$@"
+"#,
+    );
+    let result = scenario.run(&["fix", "base", "main", "behind", "2", "no-email"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Observed both bodies"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn fix_pass_skips_a_self_merge_check_hold_until_the_pr_has_red_ci() {
     let scenario = Scenario::new();
     let check = scenario.path("hold-check");
@@ -53,6 +159,17 @@ fn fix_pass_skips_a_self_merge_check_hold_until_the_pr_has_red_ci() {
 
     state = scenario.gh_state();
     state["checks"][head.trim()] = json!([{"name": "test", "conclusion": "failure"}]);
+    state["on_ci_read"] = json!({
+        "times": 20,
+        "seen": [],
+        "script": r#"
+case "$(git show -s --format=%s "$FAKE_CI_SHA")" in
+  "Merge remote-tracking branch 'origin/main' into issue-7")
+    gh fake checks "$FAKE_CI_SHA" '[{"name":"test","conclusion":"failure"}]'
+    ;;
+esac
+"#
+    });
     scenario.write_gh_state(&state);
     let repaired = fix_pass(&scenario, &["behind", "2"]);
 

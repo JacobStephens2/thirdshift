@@ -77,7 +77,7 @@ pub(crate) fn run(
                 .or_else(|| config.fix_behind(&launch.repo))
                 .and_then(NonZeroU64::new);
             let mut passed_over = Vec::new();
-            if let Some((pr, held)) = selection::take(
+            if let Some((listed, held)) = selection::take(
                 &launch,
                 &github,
                 author.as_deref(),
@@ -89,7 +89,7 @@ pub(crate) fn run(
                 &mut passed_over,
             )? {
                 let selected = FixArgs {
-                    target: Target::PullRequest(crate::review::PullRequestInput::Url(pr)),
+                    target: Target::PullRequest(crate::review::PullRequestInput::Url(listed.pr)),
                     flags: command.flags.clone(),
                     merge_base_fix: false,
                     behind: None,
@@ -99,7 +99,7 @@ pub(crate) fn run(
                     config,
                     harness,
                     started,
-                    Some(held),
+                    Some((held, listed.body)),
                 )));
             }
             let mut reason = format!(
@@ -137,7 +137,7 @@ fn targeted(
     config: &UserConfig,
     harness: &mut Choice,
     started_command: &mut crate::command::Started,
-    reservation: Option<Reservation>,
+    reservation: Option<(Reservation, String)>,
 ) -> Ended {
     let launch = std::env::current_dir()
         .map(Git::new)
@@ -199,7 +199,7 @@ fn targeted_at(
     config: &UserConfig,
     harness: &mut Choice,
     started_command: &mut crate::command::Started,
-    reservation: Option<Reservation>,
+    reservation: Option<(Reservation, String)>,
     launch: anyhow::Result<Git>,
     occupy_slot: bool,
 ) -> Ended {
@@ -220,10 +220,13 @@ fn targeted_at(
         let initial = github.fix_pull_request(&pr)?;
         started_command.pull_request(&pr, &initial.title);
         let pass = reservation.is_some();
-        let _reservation = match reservation {
-            Some(held) => held,
-            None => Reservation::take(&launch, &github, &pr)?
-                .context("pull request is already reserved or labelled in-progress")?,
+        let (_reservation, start_body) = match reservation {
+            Some((held, body)) => (held, body),
+            None => (
+                Reservation::take(&launch, &github, &pr)?
+                    .context("pull request is already reserved or labelled in-progress")?,
+                initial.body,
+            ),
         };
         let snapshot = github.fix_pull_request(&pr)?;
         started_command.pull_request(&pr, &snapshot.title);
@@ -266,7 +269,7 @@ fn targeted_at(
             asks.goal != Goal::Merged || github.authored_or_reviewed_head(&pr, &adopted_head)?;
         let mut target =
             PullRequest::on_pull_request(&pr, &snapshot.branch, &snapshot.base, github);
-        target.remember_body(pr.issue.number, &initial.body);
+        target.remember_body(pr.issue.number, &start_body);
         if !reviewed {
             let reason = format!(
                 "PR {} stays ready for review: adopted head {} has no recorded agent review; run thirdshift review {} before retrying Self-merge",

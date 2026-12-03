@@ -2934,9 +2934,11 @@ or a one-minute timeout leaves the pull request ready for review. The first
 nonempty stdout line, trimmed and capped at 240 characters, becomes the
 reason. Without a line, thirdshift reports the exit status, timeout, or start
 failure. The reason appears on stderr, in the Command log, in the Run
-notification and in the Inbox. The Run releases its Claim, keeps its open PR
-and exits successfully. If the body changes during the check, the Run leaves
-the pull request ready for review.
+notification and in the Inbox. The Run releases its Claim or PR reservation
+and keeps the open PR. A targeted Review that asked to Self-merge exits with
+status `1` when held. Ticket, Spec and Fix runs and author Review Passes
+exit successfully. If the body changes during the check, the Run leaves the
+pull request ready for review.
 
 Use `no-self-merge-check` or `--no-self-merge-check` to turn the check off for
 one Command. Use `self-merge-check` or `--self-merge-check` to require a

@@ -13,7 +13,7 @@ pub(super) fn private_failure(error: anyhow::Error) -> anyhow::Error {
 
 pub(super) fn fix(run: &StepRun<'_>, process: &str) -> Result<String> {
     let config = UserConfig::load()?;
-    if !run.security_flags.security_fix_allowed(&config) {
+    if !run.run_flags.security_fix_allowed(&config) {
         return Ok("Security fixing is not allowed".into());
     }
     // Held for publication, the Ticket run and every child it starts.
@@ -32,7 +32,7 @@ pub(super) fn fix(run: &StepRun<'_>, process: &str) -> Result<String> {
         } else {
             run.goal
         }),
-        ..run.security_flags.clone()
+        ..run.run_flags.clone()
     };
     let mut choice = run.choice.clone();
     let mut outside = LaunchAndGitHub {
@@ -128,7 +128,7 @@ pub(super) fn fix(run: &StepRun<'_>, process: &str) -> Result<String> {
 
 pub(super) fn close(run: &StepRun<'_>) -> Result<String> {
     let config = UserConfig::load()?;
-    if !run.security_flags.security_close_allowed(&config) {
+    if !run.run_flags.security_close_allowed(&config) {
         return Ok("Security closing is not allowed".into());
     }
     // The close check's prompt contains the private record.
@@ -149,7 +149,7 @@ pub(super) fn close(run: &StepRun<'_>) -> Result<String> {
         base: &base,
         repo: &repo,
         harness: &mut choice,
-        flags: run.security_flags,
+        flags: run.run_flags,
         config: &config,
         security_review_harness: None,
     };

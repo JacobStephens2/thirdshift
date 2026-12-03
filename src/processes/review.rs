@@ -49,18 +49,20 @@ pub(crate) fn run(command: ReviewArgs) -> Result<String> {
             crate::reservation::recover(&launch, &repo);
             let github = GitHub::new();
             let mut selected = None;
-            for pr in github.waiting_review_pull_requests(&repo, &author, None)? {
-                if !admission::eligible(&launch, &github, &pr)? {
+            for listed in github.waiting_review_pull_requests(&repo, &author, None)? {
+                let pr = &listed.pr;
+                if !admission::eligible(&launch, &github, pr)? {
                     continue;
                 }
-                if let Some(held) = Reservation::take(&launch, &github, &pr)?
+                if let Some(held) = Reservation::take(&launch, &github, pr)?
                     && github
                         .waiting_review_pull_requests(&repo, &author, Some(pr.issue.number))?
-                        .contains(&pr)
-                    && admission::eligible(&launch, &github, &pr)?
-                    && conflicts::eligible(&launch, &github, &pr, &command.flags, &config)?
+                        .iter()
+                        .any(|candidate| candidate.pr == *pr)
+                    && admission::eligible(&launch, &github, pr)?
+                    && conflicts::eligible(&launch, &github, pr, &command.flags, &config)?
                 {
-                    selected = Some((pr, Some(held)));
+                    selected = Some((listed.pr, Some((held, listed.body))));
                     break;
                 }
             }
@@ -153,7 +155,7 @@ impl ReviewProcess {
         flags: &Flags,
         mode: Mode,
         checking: bool,
-        reservation: Option<Reservation>,
+        reservation: Option<(Reservation, String)>,
     ) -> Result<String> {
         interrupt::install()?;
         let config = UserConfig::load()?;
@@ -264,10 +266,13 @@ impl ReviewProcess {
             // no label. Capture again after reservation for the actual run.
             let initial = github.review_pull_request(pr)?;
             notification.pull_request(pr, &initial.title);
-            let _reservation = match reservation {
-                Some(held) => held,
-                None => Reservation::take(&launch, &github, pr)?
-                    .context("pull request is already reserved or labelled in-progress")?,
+            let (_reservation, start_body) = match reservation {
+                Some((held, body)) => (held, body),
+                None => (
+                    Reservation::take(&launch, &github, pr)?
+                        .context("pull request is already reserved or labelled in-progress")?,
+                    initial.body,
+                ),
             };
             let snapshot = github.review_pull_request(pr)?;
             notification.pull_request(pr, &snapshot.title);
@@ -627,7 +632,7 @@ impl ReviewProcess {
                                 match (self_merge::SelfMerge {
                                     pr,
                                     snapshot: &snapshot,
-                                    start_body: &initial.body,
+                                    start_body: &start_body,
                                     check,
                                     closing_issues: &closing_issues,
                                     choice: &step.choice,
@@ -728,6 +733,12 @@ impl ReviewProcess {
         logs::finished(&account);
         logs::ended(outcome);
         notification.finish(&account);
+        if !pass && let Some(hold) = &review_hold {
+            return Err(crate::failed_run::MergeHold {
+                reason: hold.to_string(),
+            }
+            .into());
+        }
         if result.is_err() && !held && resumable {
             progress::step(format_args!("Recovery: {retry}"));
         }

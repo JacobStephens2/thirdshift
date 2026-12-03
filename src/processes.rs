@@ -100,7 +100,7 @@ struct ProcessFile {
     /// The merge choice inherited by a published issue, if already decided.
     dispatched_goal: Option<Goal>,
     security_review: bool,
-    security_flags: Flags,
+    run_flags: Flags,
     security_fix: bool,
     plan_only: bool,
 }
@@ -442,7 +442,7 @@ struct Prepared {
     goal: Goal,
     dispatched_goal: Option<Goal>,
     security_review: bool,
-    security_flags: Flags,
+    run_flags: Flags,
     security_fix: bool,
     security_findings: Mutex<Option<crate::security::findings::Findings>>,
     plan_only: bool,
@@ -507,7 +507,7 @@ struct StepRun<'a> {
     source: &'a source::TicketSource,
     process: &'a str,
     plan_only: bool,
-    security_flags: &'a Flags,
+    run_flags: &'a Flags,
     security_fix: bool,
     goal: Goal,
     dispatched_goal: Option<Goal>,
@@ -550,7 +550,7 @@ impl Prepared {
             source: &self.source,
             process,
             plan_only: self.plan_only,
-            security_flags: &self.security_flags,
+            run_flags: &self.run_flags,
             security_fix: self.security_fix,
             goal: self.goal,
             dispatched_goal: self.dispatched_goal,
@@ -685,14 +685,14 @@ fn run(command: &ProcessRun) -> Result<String> {
         ..Flags::default()
     }
     .security_review(&config);
-    file.security_flags = Flags {
+    file.run_flags = Flags {
         security_fix: command.security_fix,
         security_close: command.security_close,
         security_review: command.security_review,
         self_merge_check: command.self_merge_check,
         ..Flags::default()
     };
-    file.security_fix = file.security_flags.security_fix_allowed(&config);
+    file.security_fix = file.run_flags.security_fix_allowed(&config);
     // Before any worktree: a foreign Issue URL is an origin mismatch, and a
     // number that cannot be resolved stops the same way. An Issue-branch
     // worktree with no issue is refused before the Pass log. A failure here
@@ -706,7 +706,7 @@ fn run(command: &ProcessRun) -> Result<String> {
         let validation = issue
             .as_ref()
             .map_or_else(launch::repo, |issue| Ok(issue.repo()))
-            .and_then(|repo| file.security_flags.validate_merge_check(&repo, &config));
+            .and_then(|repo| file.run_flags.validate_merge_check(&repo, &config));
         if let Err(error) = validation {
             return Err(failed_before_steps(notification, error));
         }
@@ -1454,8 +1454,8 @@ fn run_land_tickets(
         } else {
             crate::security::FixAsk::Forbid
         }),
-        security_close: prepared.security_flags.security_close,
-        self_merge_check: prepared.security_flags.self_merge_check,
+        security_close: prepared.run_flags.security_close,
+        self_merge_check: prepared.run_flags.self_merge_check,
         ..Flags::default()
     };
     let mut asks = Asks::of_run(run.issue, &flags, &config);
@@ -1696,8 +1696,8 @@ fn run_published(
         } else {
             crate::security::FixAsk::Forbid
         }),
-        security_close: run.security_flags.security_close,
-        self_merge_check: run.security_flags.self_merge_check,
+        security_close: run.run_flags.security_close,
+        self_merge_check: run.run_flags.self_merge_check,
         ..Flags::default()
     };
     let mut asks = Asks::of_run(&issue, &flags, &config);
@@ -2123,7 +2123,7 @@ fn prepare_from(
         goal: file.goal,
         dispatched_goal: file.dispatched_goal,
         security_review: file.security_review,
-        security_flags: file.security_flags,
+        run_flags: file.run_flags,
         security_fix: file.security_fix,
         security_findings: Mutex::default(),
         plan_only: file.plan_only,
@@ -2766,7 +2766,7 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         security_review: false,
         security_fix: false,
         plan_only: false,
-        security_flags: Flags::default(),
+        run_flags: Flags::default(),
     })
 }
 

@@ -957,10 +957,7 @@ pub(super) fn run_issue_branch(
             spec_tickets: None,
             child_asks: ChildAsks {
                 sign_off_hold: config.sign_off_hold(&repo).cloned(),
-                self_merge_check: prepared
-                    .security_flags
-                    .merge_check_for(&repo, config)
-                    .cloned(),
+                self_merge_check: prepared.run_flags.merge_check_for(&repo, config).cloned(),
                 ..ChildAsks::default()
             },
             failure: None,

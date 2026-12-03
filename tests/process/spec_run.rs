@@ -25,15 +25,72 @@ fn the_built_in_spec_run_checks_its_final_self_merge_only() {
     scenario.spec_has_tickets(7, &[(8, &[])]);
     scenario.agent_does_for(8, &agent_lands_ticket(8, "issue-7"));
     scenario.agent_does_for(7, "true");
-    scenario.origin_has_commit("main", "check", "#!/bin/sh\necho built-in spec hold\nexit 1\n", "Add check");
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho built-in spec hold\nexit 1\n",
+        "Add check",
+    );
     scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
 
     let result = scenario.run(&["merge", &scenario.issue_url(7)]);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert!(result.stderr.contains("built-in spec hold"), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("built-in spec hold"),
+        "{}",
+        result.stderr
+    );
     assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
     assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
     assert_eq!(pr_from(&scenario, "issue-7")["isDraft"], false);
     assert!(scenario.issue_labels(7).is_empty());
+}
+
+#[test]
+fn the_spec_check_receives_the_opening_body() {
+    let scenario = Scenario::new();
+    scenario.spec_has_tickets(7, &[(8, &[])]);
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "issue-7"));
+    scenario.agent_does_for(7, "true");
+    let original = scenario.path("original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(scenario.path("bin/gh"), &original).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+original='{}'
+case " $* " in
+    ' pr create '*" --head issue-7 "*)
+        url=$("$original" "$@")
+        "$original" fake pr issue-7 body '"Edited after creation"' >&2
+        printf '%s\n' "$url"
+        ;;
+    *) exec "$original" "$@" ;;
+esac
+"#,
+            original.display()
+        ),
+    );
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        r#"#!/bin/sh
+case "$PR_BODY_AT_START" in *'Edited after creation'*) exit 0 ;; esac
+case "$PR_BODY" in *'Edited after creation'*) echo original body retained; exit 1 ;; esac
+exit 2
+"#,
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("original body retained"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
 }

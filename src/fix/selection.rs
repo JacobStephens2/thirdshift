@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::config::SignOffHold;
 use crate::github::GitHub;
-use crate::github::review::FixCandidate;
+use crate::github::review::{FixCandidate, ListedPullRequest};
 use crate::launch::Launch;
 use crate::review::{PullRequestUrl, Reservation};
 use crate::worktree::Worktree;
@@ -19,7 +19,7 @@ pub(super) fn take(
     sign_off_hold: Option<&SignOffHold>,
     hold_logs: Option<&std::path::Path>,
     passed_over: &mut Vec<String>,
-) -> Result<Option<(PullRequestUrl, Reservation)>> {
+) -> Result<Option<(ListedPullRequest, Reservation)>> {
     let holds = hold_logs
         .filter(|_| behind.is_some())
         .map(crate::logs::self_merge_check_holds)
@@ -34,22 +34,23 @@ pub(super) fn take(
 
     let mut without_repairs = Vec::new();
     let base = launch.base.name();
-    for pr in github.fix_candidates(&launch.repo, base, author)? {
+    for listed in github.fix_candidates(&launch.repo, base, author)? {
+        let pr = &listed.pr;
         let Some(candidate) =
-            github.observe_fix_candidate(&pr, base, author, false, sign_off_hold)?
+            github.observe_fix_candidate(pr, base, author, false, sign_off_hold)?
         else {
             continue;
         };
         if candidate.needs_repair {
-            match pass.reserve(&pr, &candidate.branch, None)? {
-                Recheck::Held(held) => return Ok(Some((pr, held))),
+            match pass.reserve(pr, &candidate.branch, None)? {
+                Recheck::Held(held) => return Ok(Some((listed, held))),
                 Recheck::Recovered(current) if behind.is_some() => {
-                    without_repairs.push((pr, current));
+                    without_repairs.push((listed, current));
                 }
                 Recheck::Recovered(_) | Recheck::Unavailable => {}
             }
-        } else if behind.is_some() && pass.checkout_is_free(&pr, &candidate.branch)? {
-            without_repairs.push((pr, candidate));
+        } else if behind.is_some() && pass.checkout_is_free(pr, &candidate.branch)? {
+            without_repairs.push((listed, candidate));
         }
     }
 
@@ -57,22 +58,23 @@ pub(super) fn take(
         return Ok(None);
     };
     let mut further_behind = Vec::new();
-    for (pr, candidate) in without_repairs {
+    for (listed, candidate) in without_repairs {
         if holds
             .as_ref()
-            .is_some_and(|holds| holds.self_merge_check_held(&pr.url))
+            .is_some_and(|holds| holds.self_merge_check_held(&listed.pr.url))
         {
             continue;
         }
-        let distance = github.fix_commits_behind(&pr, &candidate)?;
+        let distance = github.fix_commits_behind(&listed.pr, &candidate)?;
         if distance >= behind.get() {
-            further_behind.push((distance, pr, candidate.branch));
+            further_behind.push((distance, listed, candidate.branch));
         }
     }
-    further_behind.sort_by_key(|(distance, pr, _)| (Reverse(*distance), pr.issue.number));
-    for (_, pr, branch) in further_behind {
-        if let Recheck::Held(held) = pass.reserve(&pr, &branch, Some(behind))? {
-            return Ok(Some((pr, held)));
+    further_behind
+        .sort_by_key(|(distance, listed, _)| (Reverse(*distance), listed.pr.issue.number));
+    for (_, listed, branch) in further_behind {
+        if let Recheck::Held(held) = pass.reserve(&listed.pr, &branch, Some(behind))? {
+            return Ok(Some((listed, held)));
         }
     }
     Ok(None)

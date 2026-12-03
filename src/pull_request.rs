@@ -362,6 +362,7 @@ impl<A: Adapter> PullRequest<A> {
                     .create_draft(&self.issue, &self.branch, &self.base, &title, &body)?;
             let url = url.trim().to_string();
             let number = self.number_from_url(&url)?;
+            self.remember_body(number, &body);
             self.identified = Some(Identified { number, url });
             let snapshot = self.accounting_snapshot(true)?;
             if !snapshot.pr.is_draft {

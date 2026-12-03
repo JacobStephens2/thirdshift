@@ -31,7 +31,18 @@ fn a_self_merge_check_hold_leaves_the_pull_request_ready() {
     scenario.issue_labelled(7, &["ready-for-agent"]);
     scenario.agent_does(OPEN_PR);
 
-    let result = scenario.run(&[&scenario.issue_url(7)]);
+    let resend = support::resend::ResendStandIn::replying(200, r#"{"id":"accepted"}"#);
+    let result = scenario.run_with_env(
+        &[
+            &scenario.issue_url(7),
+            "email-unless-merged",
+            "day-shift@example.test",
+        ],
+        &[
+            ("THIRDSHIFT_RESEND_URL", resend.url()),
+            ("RESEND_API_KEY", "re_test_hold"),
+        ],
+    );
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(result.stdout.contains("/pull/1"), "{}", result.stderr);
@@ -44,6 +55,14 @@ fn a_self_merge_check_hold_leaves_the_pull_request_ready() {
     assert!(scenario.origin_log("issue-7").is_some());
 
     let (log, notification) = support::resend::saved_notification(&scenario, "issue");
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0].body["text"]
+            .as_str()
+            .unwrap()
+            .contains("Day shift decides")
+    );
     let inbox = scenario.run(&["status"]);
     assert!(
         inbox.stdout.contains("Ready for review"),
@@ -191,6 +210,23 @@ fn a_timed_out_check_leaves_the_pull_request_ready() {
     assert!(scenario.gh_calls_of("pr", "merge").is_empty());
     assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
     assert!(scenario.issue_labels(7).is_empty());
+}
+
+#[test]
+fn a_timed_out_check_keeps_its_printed_reason() {
+    let scenario = Scenario::new();
+    host_check(&scenario, "#!/bin/sh\necho Day shift decides\nsleep 120\n");
+    scenario.agent_does(OPEN_PR);
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Self-merge check held: Day shift decides"),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
 }
 
 #[test]

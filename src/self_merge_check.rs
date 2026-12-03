@@ -1,9 +1,10 @@
 //! Run the repository's last decision before a guarded Self-merge request.
 
-use std::io::Write;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -63,44 +64,39 @@ impl Check {
         pr: &PrSnapshot,
         start_body: &str,
     ) -> Result<Option<String>> {
-        let result = self.execute(git, repo, base, pr, start_body);
+        let reason = Arc::new(Mutex::new(None));
+        let result = self.execute(git, repo, base, pr, start_body, Arc::clone(&reason));
         if crate::interrupt::requested() {
             anyhow::bail!("interrupted");
         }
-        let reason = match result {
-            Ok(output) if output.status.success() => {
+        let printed = reason.lock().expect("check stdout").take();
+        let (status, fallback) = match result {
+            Ok(status) if status.success() => {
                 crate::progress::step(format!("Self-merge check {:?} exited 0", self.source));
                 return Ok(None);
             }
-            Ok(output) => {
-                let status = output
-                    .status
+            Ok(status) => {
+                let code = status
                     .code()
-                    .map_or_else(|| output.status.to_string(), |code| code.to_string());
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let reason = stdout.lines().map(str::trim).find(|line| !line.is_empty());
-                let reason = reason.map_or_else(
-                    || format!("Self-merge check exited {status}"),
-                    |line| line.chars().take(REASON_LIMIT).collect(),
-                );
-                crate::progress::step(format!(
-                    "Self-merge check {:?} exited {status}: {reason}",
-                    self.source
-                ));
-                reason
+                    .map_or_else(|| status.to_string(), |code| code.to_string());
+                (
+                    format!("exited {code}"),
+                    format!("Self-merge check exited {code}"),
+                )
             }
             Err(error) if error.is::<process::TimedOut>() => {
-                crate::progress::step(format!("Self-merge check {:?} timed out", self.source));
-                "Self-merge check timed out".into()
+                ("timed out".into(), "Self-merge check timed out".into())
             }
-            Err(error) => {
-                crate::progress::step(format!(
-                    "Self-merge check {:?} could not start: {error:#}",
-                    self.source
-                ));
-                "Self-merge check could not start".into()
-            }
+            Err(error) => (
+                format!("could not start: {error:#}"),
+                "Self-merge check could not start".into(),
+            ),
         };
+        let reason = printed.unwrap_or(fallback);
+        crate::progress::step(format!(
+            "Self-merge check {:?} {status}: {reason}",
+            self.source
+        ));
         Ok(Some(reason))
     }
 
@@ -111,7 +107,8 @@ impl Check {
         base: &str,
         pr: &PrSnapshot,
         start_body: &str,
-    ) -> Result<process::OneShot> {
+        reason: Arc<Mutex<Option<String>>>,
+    ) -> Result<ExitStatus> {
         let scratch = crate::scratch::temp_dir().context("Command scratch is unavailable")?;
         let program = Path::new(&self.words[0]);
         let script;
@@ -156,7 +153,7 @@ impl Check {
             script = file.into_temp_path();
             script.as_ref()
         };
-        process::one_shot(
+        process::one_shot_reading(
             Command::new(executable)
                 .args(&self.words[1..])
                 .current_dir(scratch)
@@ -169,8 +166,25 @@ impl Check {
                 .env("REPOSITORY", repo)
                 .env("BASE_BRANCH", base),
             "Self-merge check",
-            process::Stdout::Capture,
             Instant::now() + TIMEOUT,
+            move |stdout| read_reason(stdout, &reason),
         )
     }
+}
+
+fn read_reason(stdout: &mut dyn Read, reason: &Mutex<Option<String>>) -> io::Result<()> {
+    let mut stdout = BufReader::new(stdout);
+    let mut bytes = Vec::new();
+    while stdout.read_until(b'\n', &mut bytes)? != 0 {
+        let line = String::from_utf8_lossy(&bytes);
+        let line = line.trim();
+        if !line.is_empty() {
+            *reason.lock().expect("check stdout") = Some(line.chars().take(REASON_LIMIT).collect());
+            break;
+        }
+        bytes.clear();
+    }
+    // Keep draining stdout so a verbose check can finish before its deadline.
+    io::copy(&mut stdout, &mut io::sink())?;
+    Ok(())
 }
