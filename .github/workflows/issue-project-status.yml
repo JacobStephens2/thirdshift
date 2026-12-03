@@ -3,12 +3,11 @@ name: Issue label to project status
 on:
   issues:
     types: [labeled, unlabeled]
-  # Synchronize a pull request's own card when it opens or its in-progress
-  # label changes, and the issues it closes when it opens or its body changes.
-  # Only issue and project data is read; no pull request code is checked out,
-  # so pull_request_target is safe here.
-  pull_request_target:
-    types: [opened, reopened, edited, labeled, unlabeled]
+  # GitHub loads this workflow from the default branch. The pull request relay
+  # needs no Projects token, checkout, cache, or artifacts.
+  workflow_run:
+    workflows: [Pull request project status event]
+    types: [completed]
   workflow_dispatch:
     inputs:
       issue_number:
@@ -19,14 +18,23 @@ on:
 permissions: {}
 
 concurrency:
-  group: issue-project-status-${{ github.event.issue.number || inputs.issue_number || github.event.pull_request.number }}
+  group: >-
+    issue-project-status-${{ github.event.issue.number || inputs.issue_number
+      || github.event.workflow_run.pull_requests[0].number
+      || format('{0}:{1}', github.event.workflow_run.head_repository.id, github.event.workflow_run.head_branch) }}
   cancel-in-progress: false
 
 jobs:
   sync-status:
     if: >-
-      (github.event.action != 'labeled' && github.event.action != 'unlabeled')
-      || github.event.label.name == 'in-progress'
+      (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event == 'pull_request'
+        && github.event.workflow_run.path == '.github/workflows/issue-project-status-pr.yml'
+        && github.event.workflow_run.conclusion == 'success'
+        && startsWith(github.event.workflow_run.display_title, 'Sync project status for #'))
+      || (github.event_name != 'workflow_run'
+        && ((github.event.action != 'labeled' && github.event.action != 'unlabeled')
+          || github.event.label.name == 'in-progress'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -36,8 +44,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PROJECT_STATUS_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          ITEM_NUMBER: ${{ github.event.issue.number || inputs.issue_number || github.event.pull_request.number }}
-          PR_ACTION: ${{ github.event_name == 'pull_request_target' && github.event.action || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          ITEM_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          RELAY_TITLE: ${{ github.event.workflow_run.display_title }}
+          HEAD_OWNER: ${{ github.event.workflow_run.head_repository.owner.login }}
+          HEAD_REPO_ID: ${{ github.event.workflow_run.head_repository.id }}
+          HEAD_REF: ${{ github.event.workflow_run.head_branch }}
           PROJECT_ID: PVT_kwHOAzaH4M4BmapY
           STATUS_FIELD_ID: PVTSSF_lAHOAzaH4M4BmapYzhlDz3Y
           TODO_OPTION_ID: f75ad846
@@ -49,6 +61,29 @@ jobs:
           if [[ -z "$GH_TOKEN" ]]; then
             echo '::error::Configure the PROJECT_STATUS_TOKEN repository secret with Projects write access.'
             exit 1
+          fi
+
+          PR_ACTION=''
+          if [[ "$EVENT_NAME" == workflow_run ]]; then
+            # Pull requests can change the relay's run name. Use it as a hint
+            # and verify the number against open PRs from the run's actual head.
+            # GitHub may omit workflow_run.pull_requests for forks.
+            relay_title_pattern='^Sync project status for #([1-9][0-9]*) \((opened|reopened|edited|labeled|unlabeled)\)$'
+            if [[ ! "$RELAY_TITLE" =~ $relay_title_pattern ]]; then
+              echo 'Ignoring invalid pull request sync hint.'
+              exit 0
+            fi
+            ITEM_NUMBER=${BASH_REMATCH[1]}
+            PR_ACTION=${BASH_REMATCH[2]}
+            matching_pr=$(gh api "repos/$GH_REPO/pulls" --method GET --paginate --slurp \
+              -f state=open -f head="$HEAD_OWNER:$HEAD_REF" | jq -r \
+              --arg number "$ITEM_NUMBER" --arg repo "$HEAD_REPO_ID" --arg ref "$HEAD_REF" '
+                .[][] | select((.number | tostring) == $number
+                  and (.head.repo.id | tostring) == $repo and .head.ref == $ref) | .number')
+            if [[ "$matching_pr" != "$ITEM_NUMBER" ]]; then
+              echo 'No open pull request matching the relay head and number.'
+              exit 0
+            fi
           fi
 
           # Read the item's project card and Status, and whether an open pull
