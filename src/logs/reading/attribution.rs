@@ -30,10 +30,11 @@ impl CommandIdentity {
 struct Candidate {
     identity: CommandIdentity,
     started_at: Option<DateTime<FixedOffset>>,
+    held_by_self_merge_check: bool,
 }
 
 /// One matching and ordering rule for Scoring, Bug origins and Run metrics.
-pub(in crate::logs) struct PullRequestAttribution {
+pub(crate) struct PullRequestAttribution {
     candidates: BTreeMap<String, Vec<Candidate>>,
 }
 
@@ -52,11 +53,20 @@ impl PullRequestAttribution {
 
     /// Invalid starts precede valid instants; lexical path/name break ties.
     pub(in crate::logs) fn latest(&self, url: &str) -> Option<&CommandIdentity> {
+        self.latest_candidate(url)
+            .map(|candidate| &candidate.identity)
+    }
+
+    fn latest_candidate(&self, url: &str) -> Option<&Candidate> {
         self.candidates
             .get(&identity(url))?
             .iter()
             .max_by_key(|candidate| (candidate.started_at, &candidate.identity))
-            .map(|candidate| &candidate.identity)
+    }
+
+    pub(crate) fn self_merge_check_held(&self, url: &str) -> bool {
+        self.latest_candidate(url)
+            .is_some_and(|candidate| candidate.held_by_self_merge_check)
     }
 
     /// A saved local identity is authoritative, including its PR membership.
@@ -83,6 +93,11 @@ impl PullRequestAttribution {
                 .push(Candidate {
                     identity: CommandIdentity::of(command),
                     started_at: DateTime::parse_from_rfc3339(&command.record.started_at).ok(),
+                    held_by_self_merge_check: command.record.outcome.as_deref()
+                        == Some("ready for review")
+                        && command.record.cause.as_deref().is_some_and(|cause| {
+                            cause.starts_with(crate::self_merge_check::HOLD_PREFIX)
+                        }),
                 });
         }
         // Snapshot has already excluded orphaned and unmatched child records.

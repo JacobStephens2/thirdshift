@@ -172,6 +172,12 @@ pub fn run(
     config: &UserConfig,
     harness: &mut Choice,
 ) -> Outcome {
+    if flags.self_merge_check == Some(true)
+        && let Err(error) =
+            launch::repo().and_then(|repo| flags.validate_merge_check(&repo, config))
+    {
+        return Outcome::Audited(error.into());
+    }
     let offer_command = (flags.security_fix.is_none() && config.security_fix.is_none())
         .then(|| crate::args::retry_with_security_fix(base, flags));
     let Launch {

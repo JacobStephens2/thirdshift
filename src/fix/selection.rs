@@ -17,8 +17,13 @@ pub(super) fn take(
     author: Option<&str>,
     behind: Option<NonZeroU64>,
     sign_off_hold: Option<&SignOffHold>,
+    hold_logs: Option<&std::path::Path>,
     passed_over: &mut Vec<String>,
 ) -> Result<Option<(PullRequestUrl, Reservation)>> {
+    let holds = hold_logs
+        .filter(|_| behind.is_some())
+        .map(crate::logs::self_merge_check_holds)
+        .transpose()?;
     let mut pass = Pass {
         launch,
         github,
@@ -53,6 +58,12 @@ pub(super) fn take(
     };
     let mut further_behind = Vec::new();
     for (pr, candidate) in without_repairs {
+        if holds
+            .as_ref()
+            .is_some_and(|holds| holds.self_merge_check_held(&pr.url))
+        {
+            continue;
+        }
         let distance = github.fix_commits_behind(&pr, &candidate)?;
         if distance >= behind.get() {
             further_behind.push((distance, pr, candidate.branch));

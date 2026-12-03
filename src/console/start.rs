@@ -448,6 +448,7 @@ impl Request {
     fn flags(&self) -> Result<Flags> {
         Ok(Flags {
             trust_authors: vec![],
+            self_merge_check: None,
             goal: self.merge.map(|merge| {
                 if merge {
                     Goal::Merged

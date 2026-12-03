@@ -146,6 +146,7 @@ const SECURITY_REVIEW_DEFAULT_EFFORT: &str = "--security-review-default-effort";
 const ALLOW_SECURITY_FIX: &str = "--allow-security-fix";
 const ALLOW_SECURITY_CLOSE: &str = "--allow-security-close";
 const DELIVERY_LIMITS: &str = "--delivery-limits";
+const CHILD_SELF_MERGE_CHECK: &str = "--child-self-merge-check";
 const TICKET_PROCESS: &str = "--ticket-process";
 const NAMED_TICKET_AUTHOR: &str = "--named-ticket-author";
 
@@ -244,6 +245,14 @@ impl Given {
                     .expect("Delivery limits serialize"),
             ]);
         }
+        if matches!(self.kind, Kind::BaseFix { .. })
+            && let Some(check) = &self.asks.self_merge_check
+        {
+            args.extend([
+                CHILD_SELF_MERGE_CHECK.to_string(),
+                serde_json::to_string(check).expect("Self-merge check serializes"),
+            ]);
+        }
         args
     }
 }
@@ -333,6 +342,7 @@ pub struct Reader {
     process: Option<String>,
     named_author: Option<String>,
     delivery_limits: Option<crate::delivery::Limits>,
+    self_merge_check: Option<crate::self_merge_check::Check>,
     kind: Option<Kind>,
     spec_pr: Option<SpecPr>,
     stamp: Option<String>,
@@ -388,6 +398,10 @@ impl Reader {
                     bail!("Delivery limits cannot raise the Repair cap");
                 }
                 self.delivery_limits = Some(limits);
+            }
+            CHILD_SELF_MERGE_CHECK => {
+                not_yet_given(&self.self_merge_check, arg)?;
+                self.self_merge_check = Some(serde_json::from_str(&value("Self-merge check")?)?);
             }
             SECURITY_REVIEW => {
                 if self.security_review {
@@ -555,6 +569,7 @@ impl Reader {
             asks: ChildAsks {
                 delivery_limits: self.delivery_limits.unwrap_or_default(),
                 sign_off_hold: None,
+                self_merge_check: self.self_merge_check,
                 harness,
                 security_review_harness,
                 security_review_default,
@@ -582,7 +597,7 @@ pub enum Ended {
     /// A Custom Ticket Process ended successfully without delivering its Ticket.
     ArchitectureReview { reason: String },
     /// Self-merge waits for sign-off on this ready pull request.
-    SignOffHeld { pr_url: String, hold: String },
+    Held { pr_url: String, hold: String },
     /// It reached its goal, with its PR as it printed it, and what became
     /// of the Base fix it took, if any, as it reported it.
     Reached {
@@ -946,10 +961,10 @@ impl Handle {
         let reader = self.stderr.as_mut().unwrap().value.take().unwrap();
         let not_reproduced = reader.not_reproduced().map(String::from);
         let architecture_end = reader.architecture_end().map(String::from);
-        let sign_off_hold = stdout
+        let review_hold = stdout
             .lines()
             .last()
-            .and_then(|pr_url| reader.sign_off_hold(pr_url))
+            .and_then(|pr_url| reader.review_hold(pr_url))
             .map(String::from);
         let ending = reader.finish(&stdout, status.success());
         Ok(match ending.outcome {
@@ -959,8 +974,8 @@ impl Handle {
             Ok(_) if architecture_end.is_some() => Ended::ArchitectureReview {
                 reason: architecture_end.unwrap(),
             },
-            Ok(pr_url) => match (pr_url, sign_off_hold) {
-                (Some(pr_url), Some(hold)) => Ended::SignOffHeld { pr_url, hold },
+            Ok(pr_url) => match (pr_url, review_hold) {
+                (Some(pr_url), Some(hold)) => Ended::Held { pr_url, hold },
                 (pr_url, _) => Ended::Reached {
                     pr_url,
                     base_fix: ending.base_fix,
@@ -1178,6 +1193,7 @@ mod tests {
                     asks: ChildAsks {
                         delivery_limits: crate::delivery::Limits::default(),
                         sign_off_hold: None,
+                        self_merge_check: None,
                         harness: harness.clone(),
                         security_review_harness: security_review_harness.clone(),
                         security_review_default: security_review.then(|| Choice {

@@ -1,0 +1,270 @@
+mod support;
+
+use support::{Scenario, write_executable};
+
+const OPEN_PR: &str = r#"
+echo feature > feature.txt
+git add feature.txt
+git commit -qm 'Add feature'
+gh pr create --base main --head issue-7 --title 'Add feature' --body 'Closes #7'
+"#;
+
+fn configure(scenario: &Scenario, command: &str) {
+    scenario.user_config_is(&format!(
+        "[merge]\nalways = true\nself_merge_check = {{ \"Acme/Widgets\" = {command:?} }}\n"
+    ));
+}
+
+fn host_check(scenario: &Scenario, script: &str) {
+    let path = scenario.path("self merge check");
+    write_executable(&path, script);
+    configure(scenario, &format!("'{}' 'one argument'", path.display()));
+}
+
+#[test]
+fn a_self_merge_check_hold_leaves_the_pull_request_ready() {
+    let scenario = Scenario::new();
+    host_check(
+        &scenario,
+        "#!/bin/sh\nprintf '\\n  Day shift decides  \\nignored\\n'\nexit 7\n",
+    );
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(result.stdout.contains("/pull/1"), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert_eq!(state["prs"][0]["state"], "OPEN");
+    assert_eq!(state["prs"][0]["isDraft"], false);
+    assert!(scenario.issue_labels(7).is_empty());
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert!(scenario.origin_log("issue-7").is_some());
+
+    let (log, notification) = support::resend::saved_notification(&scenario, "issue");
+    let inbox = scenario.run(&["status"]);
+    assert!(
+        inbox.stdout.contains("Ready for review"),
+        "{}",
+        inbox.stdout
+    );
+    for text in [
+        result.stderr,
+        std::fs::read_to_string(log).unwrap(),
+        notification,
+        inbox.stdout,
+    ] {
+        assert!(text.contains("Day shift decides"), "{text}");
+        assert!(!text.contains("ignored"), "{text}");
+    }
+}
+
+#[test]
+fn a_passing_host_check_receives_the_opening_body_and_current_body() {
+    let scenario = Scenario::new();
+    host_check(
+        &scenario,
+        r#"#!/bin/sh
+set -eu
+test "$#" = 1 && test "$1" = 'one argument' || exit 2
+test "$PR_NUMBER" = 1 && test "$REPOSITORY" = acme/widgets && test "$BASE_BRANCH" = main || exit 3
+test "$PR_BODY_AT_START" = 'Closes #7' || exit 4
+case "$PR_BODY" in *'Closes #7'*'Built with'*) exit 0 ;; *) exit 5 ;; esac
+"#,
+    );
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7), "--self-merge-check"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "MERGED",
+        "{}",
+        result.stderr
+    );
+    assert!(result.stderr.contains("exited 0"), "{}", result.stderr);
+}
+
+#[test]
+fn a_repair_can_change_the_current_body_without_replacing_the_opening_body() {
+    let scenario = Scenario::new();
+    host_check(
+        &scenario,
+        r#"#!/bin/sh
+test "$PR_BODY_AT_START" = 'Closes #7' || exit 2
+case "$PR_BODY" in *'Updated by Repair'*) echo observed both bodies; exit 1 ;; *) exit 3 ;; esac
+"#,
+    );
+    scenario.agent_does(&format!(
+        r#"{OPEN_PR}
+gh fake checks "$(git rev-parse HEAD)" '[{{"name":"test","conclusion":"failure"}}]'
+"#
+    ));
+    scenario.agent_does_in_session(
+        2,
+        r#"
+git commit --allow-empty -qm Repair
+gh fake pr issue-7 body '"Updated by Repair"'
+gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]'
+"#,
+    );
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("observed both bodies"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn a_check_from_origin_base_ignores_the_issue_branch_copy() {
+    let scenario = Scenario::new();
+    configure(&scenario, "./check");
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Base policy\nexit 1\n",
+        "Add policy",
+    );
+    scenario.agent_does(&format!(
+        "printf '#!/bin/sh\\nexit 0\\n' > check\ngit add check\n{OPEN_PR}"
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(result.stderr.contains("Base policy"), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+}
+
+#[test]
+fn a_missing_or_unstartable_check_holds_and_a_silent_exit_has_a_reason() {
+    for (command, reason) in [
+        ("check", "Self-merge check could not start"),
+        (
+            "/no/such/self-merge-check",
+            "Self-merge check could not start",
+        ),
+        ("silent", "Self-merge check exited 9"),
+        ("bad-interpreter", "Self-merge check could not start"),
+    ] {
+        let scenario = Scenario::new();
+        match command {
+            "silent" => host_check(&scenario, "#!/bin/sh\nexit 9\n"),
+            "bad-interpreter" => host_check(&scenario, "#!/no/such/interpreter\n"),
+            _ => configure(&scenario, command),
+        }
+        scenario.agent_does(&format!(
+            "printf '#!/bin/sh\\nexit 0\\n' > check\ngit add check\n{OPEN_PR}"
+        ));
+
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert!(result.stderr.contains(reason), "{}", result.stderr);
+        assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    }
+}
+
+#[test]
+fn a_timed_out_check_leaves_the_pull_request_ready() {
+    let scenario = Scenario::new();
+    host_check(&scenario, "#!/bin/sh\nsleep 120\n");
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Self-merge check timed out"),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+    assert!(scenario.issue_labels(7).is_empty());
+}
+
+#[test]
+fn a_passing_check_cannot_authorize_a_changed_body() {
+    let scenario = Scenario::new();
+    host_check(
+        &scenario,
+        r#"#!/bin/sh
+set -eu
+gh pr edit "$PR_NUMBER" --repo "$REPOSITORY" --body 'Edited during check'
+"#,
+    );
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("PR body changed during the Self-merge check"),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert_eq!(scenario.gh_state()["prs"][0]["body"], "Edited during check");
+}
+
+#[test]
+fn a_command_can_turn_the_check_off_and_needs_an_entry_to_turn_it_on() {
+    let scenario = Scenario::new();
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&["merge", "self-merge-check", &scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(2), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("requires merge.self_merge_check for acme/widgets"),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.claude_calls().is_empty());
+
+    host_check(&scenario, "#!/bin/sh\necho unexpected check\nexit 1\n");
+    let result = scenario.run(&["--no-self-merge-check", &scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "MERGED",
+        "{}",
+        result.stderr
+    );
+    assert!(
+        !result.stderr.contains("unexpected check"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_check_hold_from_pickup_does_not_take_a_failure_slot() {
+    let scenario = Scenario::new();
+    host_check(&scenario, "#!/bin/sh\necho Day shift decides\nexit 1\n");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert!(scenario.issue_labels(7).is_empty());
+    let again = scenario.run(&["pickup"]);
+    assert_eq!(again.code, Some(0), "{}", again.stderr);
+    assert_eq!(scenario.claude_calls().len(), 1, "{}", again.stderr);
+    assert!(!again.stderr.contains("Failure limit"), "{}", again.stderr);
+}

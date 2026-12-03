@@ -302,7 +302,11 @@ impl Delivery<'_> {
                 outside.stage(Stage::PullRequestReadiness);
                 let pr = outside.mark_pr_ready(None)?;
                 if check_existing_hold && let Some(hold) = outside.existing_sign_off_hold()? {
-                    return Ok(Resolution::delivered(pr.url, goal, Some(hold)));
+                    return Ok(Resolution::delivered(
+                        pr.url,
+                        goal,
+                        Some(crate::run::ReviewHold::SignOff(hold)),
+                    ));
                 }
                 let resolution = outside.take_to_goal(&pr.url, goal)?;
                 if resolution.goal() == Some(Goal::Merged) {
@@ -1502,6 +1506,9 @@ impl Outside for InWorktree<'_> {
     ) -> Result<Option<String>> {
         let base = self.base;
         let pull_request = &mut *self.pull_request;
+        if self.child_asks.self_merge_check.is_some() {
+            pull_request.observe_start_body()?;
+        }
         let mut continue_with = |committed: bool| {
             crate::implement::continue_with(continuation, committed, base, pull_request)
         };
@@ -1584,9 +1591,9 @@ impl Outside for InWorktree<'_> {
             scope: self.scope,
             context: self.context,
         };
-        let (goal, sign_off_hold) =
+        let (goal, hold) =
             match repair_loop::take_to_goal(&mut outside, self.base, goal, self.repair_cap) {
-                Ok(sign_off_hold) => (goal, sign_off_hold),
+                Ok(hold) => (goal, hold),
                 Err(hold) if hold.is::<crate::failed_run::MergeHold>() => {
                     match self.check_merge_label() {
                         Ok(()) => return Err(hold),
@@ -1602,7 +1609,7 @@ impl Outside for InWorktree<'_> {
         // Ticket/Spec and Base CI Deliveries began with agent-authored or
         // reviewed work. Preserve exact-head evidence for a later Fix run.
         // An adopted PR cannot acquire that authority merely by passing CI.
-        if (goal == Goal::ReadyForReview || sign_off_hold.is_some())
+        if (goal == Goal::ReadyForReview || hold.is_some())
             && !matches!(self.context, RepairContext::PullRequest { .. })
             && let Err(error) = self.record_delivered_head(pr_url)
         {
@@ -1611,11 +1618,7 @@ impl Outside for InWorktree<'_> {
                 format_args!("could not record the delivered agent head"),
             );
         }
-        Ok(Resolution::delivered(
-            pr_url.to_owned(),
-            goal,
-            sign_off_hold,
-        ))
+        Ok(Resolution::delivered(pr_url.to_owned(), goal, hold))
     }
 
     fn check_merge_label(&self) -> Result<()> {
@@ -1885,7 +1888,12 @@ impl repair_loop::Outside for RunOutside<'_> {
 
     fn merge(&mut self, watched: &repair_loop::WatchedHead) -> Result<MergeAttempt> {
         self.check_closing_issues()?;
-        self.pull_request.merge(&watched.commit, || {
+        let check = self
+            .child_asks
+            .self_merge_check
+            .as_ref()
+            .map(|check| (check, self.worktree.launch()));
+        self.pull_request.merge_with_check(&watched.commit, || {
             use crate::worktree::BaseRelationship;
             use repair_loop::WatchedCi;
             let relationship = self.worktree.relationship_to_base(
@@ -1925,7 +1933,7 @@ impl repair_loop::Outside for RunOutside<'_> {
                     ))
                 }
             }
-        })
+        }, check)
     }
 
     fn merge_hold(&mut self) -> Result<Option<String>> {

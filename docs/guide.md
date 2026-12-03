@@ -2907,6 +2907,43 @@ label_from = { "owner/repo" = ["maintainer-login"] }
 
 Configure one **Sign-off hold** per repository with `delivery.sign_off_hold`. Repository keys and label names match without regard to case. Check names match exactly. Config validation rejects blank checks or labels, repository keys that differ only in case, and the factory's `in-progress` reservation label. Add the entry on each machine that runs on the repository.
 
+Configure a **Self-merge check** with `merge.self_merge_check`. Add the entry
+on every host that runs on the repository. Repository keys match without regard
+to case. The same repository can also have a Sign-off hold. CI watch handles
+the named red check and label first. The Self-merge check runs only when the
+pull request is otherwise ready to Self-merge.
+
+```toml
+[merge]
+self_merge_check = { "owner/repo" = "scripts/self-merge-check 'release policy'" }
+```
+
+The first word is the executable and the remaining words are its arguments.
+Use shell quoting to group words. A repository path is read from the current
+Base branch on `origin` and copied to Command scratch before execution. An
+absolute path names a host executable outside Git worktrees. Both run from
+Command scratch with `PR_NUMBER`, `PR_BODY`, `PR_BODY_AT_START`, `REPOSITORY`
+(`owner/repo`) and `BASE_BRANCH` in their environment. The current body comes
+from the readiness observation for the head about to merge. The start body is
+the first body observed by the Command, or the opening body when thirdshift
+creates the pull request. The command can use both bodies to enforce its own
+review policy.
+
+Exit `0` allows Self-merge. Any other exit, a missing or unstartable executable,
+or a one-minute timeout leaves the pull request ready for review. The first
+nonempty stdout line, trimmed and capped at 240 characters, becomes the
+reason. Without a line, thirdshift reports the exit status, timeout, or start
+failure. The reason appears on stderr, in the Command log, in the Run
+notification and in the Inbox. The Run releases its Claim, keeps its open PR
+and exits successfully. If the body changes during the check, the Run leaves
+the pull request ready for review.
+
+Use `no-self-merge-check` or `--no-self-merge-check` to turn the check off for
+one Command. Use `self-merge-check` or `--self-merge-check` to require a
+configured command for that run. Repositories with no entry have no check.
+The check applies to each requested Self-merge, including the Spec PR into
+the Base branch. Tickets land into the Spec branch without running the check.
+
 After saving the User config and any entered Credentials, `thirdshift setup`
 checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
 `ffmpeg` on `PATH`, and an installed Playwright Chromium executable. It checks
@@ -3866,6 +3903,8 @@ behind threshold, and continues to the next candidate. A Merge conflict or
 other settled CI red keeps the PR eligible, with the held check left out of
 the Repair's failure list. An explicit Fix run on a PR held only by a Sign-off
 hold succeeds ready for review and names the check and label it is waiting on.
+A Fix Pass also passes over a PR whose latest Run on the machine ended at a
+Self-merge check, unless the PR has a Merge conflict or settled CI red.
 
 The Pass skips `in-progress` PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.

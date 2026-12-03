@@ -412,6 +412,28 @@ fn merge_base_fix_self_merges_only_the_new_base_repair() {
     }
 }
 
+#[test]
+fn a_self_merge_check_can_hold_a_base_ci_repair() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho base hold\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    failed_base(&scenario, 2);
+    scenario.agent_does(FIX);
+
+    let result = scenario.run(&["fix", "base", "main", "merge-base-fix", "no-email"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(result.stderr.contains("base hold"), "{}", result.stderr);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+}
+
 fn recorded_review(scenario: &Scenario, branch: &str) {
     let head = scenario.origin_git(&["rev-parse", branch]);
     let mut state = scenario.gh_state();

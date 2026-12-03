@@ -14,6 +14,9 @@ pub(super) fn execute_issue_steps(
     prepared: &Prepared,
     issue_run: &mut IssueRun<'_>,
 ) -> Result<String> {
+    if issue_run.child_asks.self_merge_check.is_some() {
+        issue_run.pull_request.observe_start_body()?;
+    }
     if prepared.spec_branch
         && let Some(checkout) = issue_run.checkout.as_mut()
     {
@@ -954,6 +957,10 @@ pub(super) fn run_issue_branch(
             spec_tickets: None,
             child_asks: ChildAsks {
                 sign_off_hold: config.sign_off_hold(&repo).cloned(),
+                self_merge_check: prepared
+                    .security_flags
+                    .merge_check_for(&repo, config)
+                    .cloned(),
                 ..ChildAsks::default()
             },
             failure: None,
@@ -1011,9 +1018,9 @@ pub(super) fn run_issue_branch(
     drop(held);
     if result.is_ok()
         && let Some(delivered) = completed.last_delivery()
-        && let Some(hold) = delivered.sign_off_hold()
+        && let Some(hold) = delivered.review_hold()
     {
-        let line = crate::run_ending::sign_off_ready(delivered.url(), hold);
+        let line = crate::run_ending::held_ready(delivered.url(), hold);
         progress::step(&line);
         logs::ended(&line);
         logs::complete(Goal::ReadyForReview.outcome(), Some(&hold.to_string()));

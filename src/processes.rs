@@ -689,6 +689,7 @@ fn run(command: &ProcessRun) -> Result<String> {
         security_fix: command.security_fix,
         security_close: command.security_close,
         security_review: command.security_review,
+        self_merge_check: command.self_merge_check,
         ..Flags::default()
     };
     file.security_fix = file.security_flags.security_fix_allowed(&config);
@@ -701,6 +702,15 @@ fn run(command: &ProcessRun) -> Result<String> {
         Ok(issue) => issue,
         Err(error) => return Err(failed_before_steps(notification, error)),
     };
+    if command.self_merge_check == Some(true) {
+        let validation = issue
+            .as_ref()
+            .map_or_else(launch::repo, |issue| Ok(issue.repo()))
+            .and_then(|repo| file.security_flags.validate_merge_check(&repo, &config));
+        if let Err(error) = validation {
+            return Err(failed_before_steps(notification, error));
+        }
+    }
     if let Some(issue) = &issue {
         // Issue validation, branch selection and Claim creation all use
         // GitHub before the first Step. They share the Command's wait budget
@@ -857,14 +867,14 @@ fn notify(
             .all(|resolution| resolution.goal() == Some(Goal::Merged));
     let not_reproduced = completed.unreproduced_bug.as_ref();
     let delivered = completed.last_delivery();
-    let sign_off_hold = delivered
-        .and_then(crate::run::Resolution::sign_off_hold)
+    let review_hold = delivered
+        .and_then(crate::run::Resolution::review_hold)
         .filter(|_| outcome == "succeeded");
     let account_outcome = if outcome == "succeeded" && not_reproduced.is_some() {
         "bug not reproduced"
     } else if merged {
         Goal::Merged.outcome()
-    } else if sign_off_hold.is_some() {
+    } else if review_hold.is_some() {
         Goal::ReadyForReview.outcome()
     } else {
         outcome
@@ -901,7 +911,7 @@ fn notify(
             .as_deref()
             .map(crate::run_ending::Review::OutcomeLine),
         failed_reproduction: None,
-        sign_off_hold,
+        review_hold,
         pre_audit_failure: None,
         security_findings: completed.security_findings.as_deref(),
         security_findings_waiting: false,
@@ -1165,6 +1175,12 @@ fn execute_groups(
         }
         if let Some((name, error)) = group_error {
             return Err(skip_remaining(&prepared.steps[range.end..], name, error));
+        }
+        if let Some(run) = issue_run.as_deref_mut()
+            && run.child_asks.self_merge_check.is_some()
+            && !run.delivered
+        {
+            run.pull_request.observe_start_body()?;
         }
         let completed = prepared.completed.lock().expect("completed Runs");
         let early_end = completed
@@ -1439,6 +1455,7 @@ fn run_land_tickets(
             crate::security::FixAsk::Forbid
         }),
         security_close: prepared.security_flags.security_close,
+        self_merge_check: prepared.security_flags.self_merge_check,
         ..Flags::default()
     };
     let mut asks = Asks::of_run(run.issue, &flags, &config);
@@ -1680,6 +1697,7 @@ fn run_published(
             crate::security::FixAsk::Forbid
         }),
         security_close: run.security_flags.security_close,
+        self_merge_check: run.security_flags.self_merge_check,
         ..Flags::default()
     };
     let mut asks = Asks::of_run(&issue, &flags, &config);

@@ -50,6 +50,7 @@ pub struct ProcessRun {
     pub email: Option<NotificationAsk>,
     /// `merge` or `no-merge`. Absent leaves the choice to the User config.
     pub goal: Option<Goal>,
+    pub self_merge_check: Option<bool>,
     /// Whether this Process's Security review Step is requested.
     pub security_review: Option<crate::security::review::Ask>,
     /// Whether Security finding Steps are allowed to fix findings.
@@ -351,6 +352,7 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
     let flags = Flags {
         goal: asks.merge_label_from.is_empty().then_some(asks.goal),
+        self_merge_check: asks.self_merge_check_override,
         trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
@@ -406,6 +408,16 @@ pub(crate) fn public_flag_words(flags: &Flags, words: &mut Vec<String>) {
         Some(Goal::Merged) => words.push("merge".into()),
         Some(Goal::ReadyForReview) => words.push("--no-merge".into()),
         None => {}
+    }
+    if let Some(enabled) = flags.self_merge_check {
+        words.push(
+            if enabled {
+                "--self-merge-check"
+            } else {
+                "--no-self-merge-check"
+            }
+            .into(),
+        );
     }
     match &flags.email {
         Some(NotificationAsk::Send(to)) => {
@@ -1323,7 +1335,7 @@ fn parse_remote_details(args: &[String]) -> Result<Command> {
     Ok(Command::RemoteDetails { machine, route })
 }
 
-const PROCESS_USAGE: &str = "usage: thirdshift process list | show <name> | [check] <name> [issue <issue> | pull-request <PR URL>] [harness <name>] [model <model>] [effort <level>] [email [address] | email-unless-merged [address] | no-email] [merge | no-merge] [security-review | no-security-review] [security-fix | no-security-fix] [security-close | no-security-close] [--plan-only]";
+const PROCESS_USAGE: &str = "usage: thirdshift process list | show <name> | [check] <name> [issue <issue> | pull-request <PR URL>] [harness <name>] [model <model>] [effort <level>] [email [address] | email-unless-merged [address] | no-email] [merge | no-merge] [self-merge-check | no-self-merge-check] [security-review | no-security-review] [security-fix | no-security-fix] [security-close | no-security-close] [--plan-only]";
 
 fn parse_review(args: &[String]) -> Result<ReviewArgs> {
     let mut pull_request = None;
@@ -1345,6 +1357,7 @@ fn parse_review(args: &[String]) -> Result<ReviewArgs> {
             || take_email_flag(&mut flags.email, arg, &mut words)?
             || take_security_review_flag(&mut flags, arg)?
             || take_merge_flag(&mut flags.goal, arg)?
+            || take_self_merge_check_flag(&mut flags.self_merge_check, arg)?
         {
         } else if pull_request.is_none() {
             pull_request = Some(crate::review::PullRequestUrl::parse(arg)?);
@@ -1488,6 +1501,9 @@ fn parse_process(args: &[String]) -> Result<ProcessAction> {
         if take_merge_flag(&mut goal, arg)? {
             continue;
         }
+        if take_self_merge_check_flag(&mut review_flags.self_merge_check, arg)? {
+            continue;
+        }
         if matches!(
             arg.as_str(),
             "security-review"
@@ -1548,6 +1564,7 @@ fn parse_process(args: &[String]) -> Result<ProcessAction> {
     if expect_issue
         || ((email.is_some()
             || goal.is_some()
+            || review_flags.self_merge_check.is_some()
             || review_flags.security_review.is_some()
             || review_flags.security_fix.is_some()
             || review_flags.security_close.is_some()
@@ -1566,6 +1583,7 @@ fn parse_process(args: &[String]) -> Result<ProcessAction> {
         asked,
         email,
         goal,
+        self_merge_check: review_flags.self_merge_check,
         security_review: review_flags.security_review,
         security_fix: review_flags.security_fix,
         security_close: review_flags.security_close,
@@ -1586,6 +1604,21 @@ fn take_merge_flag(goal: &mut Option<Goal>, arg: &str) -> Result<bool> {
         _ => return Ok(false),
     };
     ask_once(goal, asked, arg, MERGE_FLAGS)?;
+    Ok(true)
+}
+
+fn take_self_merge_check_flag(flag: &mut Option<bool>, arg: &str) -> Result<bool> {
+    let enabled = match arg {
+        "self-merge-check" | "--self-merge-check" => true,
+        "no-self-merge-check" | "--no-self-merge-check" => false,
+        _ => return Ok(false),
+    };
+    ask_once(
+        flag,
+        enabled,
+        arg,
+        "self-merge-check and no-self-merge-check",
+    )?;
     Ok(true)
 }
 
@@ -1902,7 +1935,9 @@ fn take_flag<'a>(
     if take_email_flag(&mut flags.email, arg, rest)? {
         return Ok(true);
     }
-    if take_merge_flag(&mut flags.goal, arg)? {
+    if take_merge_flag(&mut flags.goal, arg)?
+        || take_self_merge_check_flag(&mut flags.self_merge_check, arg)?
+    {
         return Ok(true);
     }
     if take_security_review_flag(flags, arg)? {
@@ -2127,6 +2162,8 @@ mod tests {
                         merge_label_from: Vec::new(),
                         delivery_limits: crate::delivery::Limits::default(),
                         sign_off_hold: None,
+                        self_merge_check: None,
+                        self_merge_check_override: None,
                         security_review_harness: None,
                         security_review_default: None,
                         goal,
@@ -2215,6 +2252,7 @@ mod tests {
             Flags {
                 trust_authors: vec![],
                 goal: Some(Goal::Merged),
+                self_merge_check: None,
                 email: Some(NotificationAsk::Send(Some("day@example.com".into()))),
                 parallel: NonZeroUsize::new(2),
                 base_fix: Some(BaseFixAsk::Forbid),
@@ -2900,6 +2938,7 @@ mod tests {
                 security_close: None,
                 security_review: None,
                 goal: Some(Goal::Merged),
+                self_merge_check: None,
                 email: Some(NotificationAsk::Send(Some("me@example.com".to_string()))),
                 parallel: NonZeroUsize::new(2),
                 base_fix: Some(BaseFixAsk::Allow),
@@ -2960,6 +2999,7 @@ mod tests {
                 security_close: None,
                 security_review: None,
                 goal: Some(Goal::ReadyForReview),
+                self_merge_check: None,
                 email: Some(NotificationAsk::Skip),
                 parallel: None,
                 base_fix: Some(BaseFixAsk::Forbid),

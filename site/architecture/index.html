@@ -514,7 +514,7 @@
 <path class="ar ink" d="M932 232V298" marker-end="url(#fig-merge-ink)"/>
 </svg></div>
         <ul class="arch-key"><li class="k-new">new in this workflow</li></ul>
-        <figcaption><b>Figure 3</b> A Ticket run that Self-merges. thirdshift merges code an agent wrote or reviewed, and leaves a pull request ready for review when CI confirms a Sign-off hold.</figcaption>
+        <figcaption><b>Figure 3</b> A Ticket run that Self-merges. CI can identify a Sign-off hold. Before the merge request, thirdshift runs any configured <a href="/docs/#user-config">Self-merge check</a> from the Base branch or host, then rechecks the PR and its body. A hold leaves the PR ready for review.</figcaption>
       </figure>
     </div>
   </section>

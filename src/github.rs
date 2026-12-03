@@ -910,6 +910,7 @@ impl GitHub {
         };
         Ok(Some(PrSnapshot {
             pr: PullRequest::from_json(&json)?,
+            body: json["body"].as_str().map(String::from),
             mergeable,
             has_required_label,
             head_commit: json["headRefOid"]
@@ -1940,12 +1941,13 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
 const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,isDraft";
 
 const SNAPSHOT_FIELDS: &str =
-    "number,url,state,headRefName,baseRefName,isDraft,mergeable,headRefOid,isCrossRepository";
+    "number,url,state,headRefName,baseRefName,isDraft,mergeable,headRefOid,isCrossRepository,body";
 
 /// The fields needed for one pull request observation, read together.
 #[derive(Debug, Clone)]
 pub struct PrSnapshot {
     pub pr: PullRequest,
+    pub body: Option<String>,
     pub mergeable: Mergeable,
     pub head_commit: String,
     pub from_fork: bool,

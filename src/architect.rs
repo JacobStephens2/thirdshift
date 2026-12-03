@@ -308,6 +308,12 @@ pub fn run(
     config: &UserConfig,
     harness: &mut Choice,
 ) -> Outcome {
+    if flags.self_merge_check == Some(true)
+        && let Err(error) =
+            launch::repo().and_then(|repo| flags.validate_merge_check(&repo, config))
+    {
+        return failed(error.into());
+    }
     let started = Utc::now();
     let Launch {
         directory,

@@ -41,6 +41,11 @@ pub(crate) fn run(
     started: &mut crate::command::Started,
 ) -> crate::command::Ending {
     let result = (|| -> anyhow::Result<_> {
+        if command.flags.self_merge_check == Some(true) {
+            command
+                .flags
+                .validate_merge_check(&crate::launch::repo()?, config)?;
+        }
         if let Target::Pass { base, author } = &command.target {
             let launch = match crate::launch::start(
                 base.as_deref(),
@@ -78,6 +83,9 @@ pub(crate) fn run(
                 author.as_deref(),
                 behind,
                 sign_off_hold,
+                config
+                    .self_merge_check(&launch.repo)
+                    .map(|_| config.logs_dir.as_path()),
                 &mut passed_over,
             )? {
                 let selected = FixArgs {
@@ -209,8 +217,8 @@ fn targeted_at(
             return Err(anyhow::anyhow!("origin mismatch: {} is not in {origin}", pr.url).into());
         }
         let github = GitHub::new();
-        let snapshot = github.fix_pull_request(&pr)?;
-        started_command.pull_request(&pr, &snapshot.title);
+        let initial = github.fix_pull_request(&pr)?;
+        started_command.pull_request(&pr, &initial.title);
         let pass = reservation.is_some();
         let _reservation = match reservation {
             Some(held) => held,
@@ -258,6 +266,7 @@ fn targeted_at(
             asks.goal != Goal::Merged || github.authored_or_reviewed_head(&pr, &adopted_head)?;
         let mut target =
             PullRequest::on_pull_request(&pr, &snapshot.branch, &snapshot.base, github);
+        target.remember_body(pr.issue.number, &initial.body);
         if !reviewed {
             let reason = format!(
                 "PR {} stays ready for review: adopted head {} has no recorded agent review; run thirdshift review {} before retrying Self-merge",

@@ -60,6 +60,40 @@ sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "needs-s
 const SIGN_OFF_LABEL: &str = "gh fake labels 1 '[\"Needs-Sign-Off\"]'\n";
 const SIGN_OFF_RED: &str = r#"[{"name":"Visual sign-off","conclusion":"failure"}]"#;
 
+#[test]
+fn a_self_merge_check_and_sign_off_hold_apply_independently() {
+    for (checks, reason) in [
+        (SIGN_OFF_RED, "Sign-off hold for"),
+        (GREEN, "repository policy holds"),
+    ] {
+        let scenario = Scenario::new();
+        let check = scenario.path("check");
+        support::write_executable(&check, "#!/bin/sh\necho repository policy holds\nexit 1\n");
+        scenario.user_config_is(&format!(
+            "{SIGN_OFF_CONFIG}\n[merge]\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+            check.to_str().unwrap()
+        ));
+        scenario.agent_does(&format!(
+            "{AGENT_OPENS_PR}{SIGN_OFF_LABEL}{}",
+            checks_on_head(checks)
+        ));
+
+        let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert!(result.stderr.contains(reason), "{}", result.stderr);
+        assert_eq!(
+            result.stderr.contains("repository policy holds"),
+            checks == GREEN,
+            "{}",
+            result.stderr
+        );
+        assert_eq!(scenario.claude_calls().len(), 1);
+        assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+        assert!(rerun_requests(&scenario).is_empty());
+    }
+}
+
 fn install_sign_off_gh_wrapper(scenario: &Scenario, body: &str) {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

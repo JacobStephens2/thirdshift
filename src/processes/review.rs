@@ -26,6 +26,7 @@ pub(crate) fn run(command: ReviewArgs) -> Result<String> {
             let repo =
                 crate::issue::Repo::of_origin(&launch.run(&["config", "remote.origin.url"])?)
                     .context("review --author needs a GitHub origin")?;
+            command.flags.validate_merge_check(&repo, &config)?;
             logs::pass_fired(&repo);
             let skip = |reason: &dyn std::fmt::Display| {
                 logs::skipped(logs::Pass::Review, &repo, reason);
@@ -109,6 +110,7 @@ pub(super) fn custom(command: &ProcessRun, checking: bool) -> Result<String> {
             email: command.email.clone(),
             security_review: command.security_review,
             goal: command.goal,
+            self_merge_check: command.self_merge_check,
             ..Flags::default()
         },
         Mode::Address,
@@ -176,6 +178,8 @@ impl ReviewProcess {
             pr.url
         );
         let repo = pr.issue.repo();
+        flags.validate_merge_check(&repo, &config)?;
+        let check = flags.merge_check_for(&repo, &config);
         let mut command = CommandChoice::of(&flags.harness, &config);
         if checking {
             let snapshot = GitHub::new().review_pull_request(pr)?;
@@ -250,6 +254,7 @@ impl ReviewProcess {
         let mut last_log = None;
         let mut delivered = false;
         let mut merged = false;
+        let mut review_hold = None;
         let mut recovery = None;
         let pass = reservation.is_some();
         let run_started = Utc::now() - crate::run::STARTED_MARGIN;
@@ -257,8 +262,8 @@ impl ReviewProcess {
             let github = GitHub::new();
             // Validate before reserving, so an ineligible explicit PR changes
             // no label. Capture again after reservation for the actual run.
-            let snapshot = github.review_pull_request(pr)?;
-            notification.pull_request(pr, &snapshot.title);
+            let initial = github.review_pull_request(pr)?;
+            notification.pull_request(pr, &initial.title);
             let _reservation = match reservation {
                 Some(held) => held,
                 None => Reservation::take(&launch, &github, pr)?
@@ -622,6 +627,8 @@ impl ReviewProcess {
                                 match (self_merge::SelfMerge {
                                     pr,
                                     snapshot: &snapshot,
+                                    start_body: &initial.body,
+                                    check,
                                     closing_issues: &closing_issues,
                                     choice: &step.choice,
                                     logs: &logs,
@@ -633,7 +640,15 @@ impl ReviewProcess {
                                 {
                                     Ok(reached) => {
                                         last_log = reached.log.or(last_log.take());
-                                        merged = true;
+                                        merged = reached.resolution.goal() == Some(Goal::Merged);
+                                        if let crate::run::Resolution::Held { hold, .. } =
+                                            reached.resolution
+                                        {
+                                            progress::step(crate::run_ending::held_ready(
+                                                &pr.url, &hold,
+                                            ));
+                                            review_hold = Some(hold);
+                                        }
                                         pr.url.clone()
                                     }
                                     Err(failed) => {
@@ -702,7 +717,7 @@ impl ReviewProcess {
             review: None,
             triage: None,
             failed_reproduction: None,
-            sign_off_hold: None,
+            review_hold: review_hold.as_deref(),
             pre_audit_failure: None,
             security_findings: None,
             security_findings_waiting: false,

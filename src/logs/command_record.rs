@@ -499,7 +499,7 @@ impl CommandRecord {
                     .err()
                     .map(|cause| cause.full().to_owned())
             })
-            .or_else(|| account.sign_off_hold.map(ToString::to_string));
+            .or_else(|| account.review_hold.map(ToString::to_string));
         // A plan limit pauses work; it is not a failure to attribute.
         let failure = account
             .ended

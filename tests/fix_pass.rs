@@ -18,6 +18,55 @@ sign_off_hold = { "Acme/Widgets" = { check = "Visual sign-off", label = "needs-s
 "#;
 
 #[test]
+fn fix_pass_skips_a_self_merge_check_hold_until_the_pr_has_red_ci() {
+    let scenario = Scenario::new();
+    let check = scenario.path("hold-check");
+    support::write_executable(&check, "#!/bin/sh\necho Day shift decides\nexit 1\n");
+    scenario.user_config_is(&format!(
+        "[merge]\nalways = true\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+        check.to_str().unwrap()
+    ));
+    scenario.agent_does(
+        "echo feature > feature.txt; git add feature.txt; git commit -qm 'Add feature'",
+    );
+    let held = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(held.code, Some(0), "{}", held.stderr);
+    assert!(held.stderr.contains("Day shift decides"), "{}", held.stderr);
+    advance_base(&scenario, 2);
+    let head = scenario.origin_git(&["rev-parse", "issue-7"]);
+    let base = scenario.origin_git(&["rev-parse", "main"]);
+    let mut state = scenario.gh_state();
+    record_behind(&mut state, head.trim(), base.trim(), 2);
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+
+    let skipped = fix_pass(&scenario, &["behind", "2"]);
+
+    assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
+    assert!(
+        skipped.stderr.contains("no eligible pull request"),
+        "{}",
+        skipped.stderr
+    );
+    assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), head);
+    assert_eq!(scenario.claude_calls().len(), 1);
+
+    state = scenario.gh_state();
+    state["checks"][head.trim()] = json!([{"name": "test", "conclusion": "failure"}]);
+    scenario.write_gh_state(&state);
+    let repaired = fix_pass(&scenario, &["behind", "2"]);
+
+    assert_eq!(repaired.code, Some(0), "{}", repaired.stderr);
+    assert_eq!(
+        scenario.origin_file("issue-7", "ci-fix.txt").as_deref(),
+        Some("repaired\n"),
+        "{}",
+        repaired.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 2);
+}
+
+#[test]
 fn pass_skips_a_sign_off_hold_and_repairs_the_next_pull_request() {
     let scenario = Scenario::new();
     scenario.user_config_is(SIGN_OFF_CONFIG);

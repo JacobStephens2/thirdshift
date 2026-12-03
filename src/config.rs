@@ -41,6 +41,8 @@ pub struct UserConfig {
     pub merge_always: bool,
     /// `merge.label_from`: logins allowed to request Self-merge per repository.
     pub merge_label_from: BTreeMap<String, Vec<String>>,
+    /// `merge.self_merge_check` keyed by lowercase owner/repo.
+    pub self_merge_checks: BTreeMap<String, crate::self_merge_check::Check>,
     /// `base.fix`: every Run may start a Base fix unless told `no-base-fix`.
     pub base_fix: bool,
     /// `delivery.sign_off_hold` keyed by lowercase owner/repo.
@@ -189,6 +191,11 @@ impl UserConfig {
         self.sign_off_holds.get(&repo.slug().to_ascii_lowercase())
     }
 
+    pub(crate) fn self_merge_check(&self, repo: &Repo) -> Option<&crate::self_merge_check::Check> {
+        self.self_merge_checks
+            .get(&repo.slug().to_ascii_lowercase())
+    }
+
     pub(crate) fn fix_behind(&self, repo: &Repo) -> Option<u64> {
         self.fix_behind
             .get(&repo.slug().to_ascii_lowercase())
@@ -249,6 +256,7 @@ impl UserConfig {
             console: ConsoleSettings::default(),
             merge_always: false,
             merge_label_from: BTreeMap::new(),
+            self_merge_checks: BTreeMap::new(),
             base_fix: false,
             sign_off_holds: BTreeMap::new(),
             launch_pull: false,
@@ -392,6 +400,14 @@ impl UserConfig {
                     }
                     ("merge", "label_from", value) => {
                         config.merge_label_from = merge_label_logins(value, &file)?;
+                    }
+                    ("merge", "self_merge_check", value) => {
+                        let checks: BTreeMap<String, crate::self_merge_check::Check> = value
+                            .clone()
+                            .try_into()
+                            .with_context(|| format!("invalid merge.self_merge_check in {file}"))?;
+                        config.self_merge_checks =
+                            repository_keys(checks, "merge.self_merge_check")?;
                     }
                     ("triage", "allow_ready_for_agent", Value::Boolean(allow)) => {
                         config.triage_allow_ready_for_agent = *allow
@@ -1316,6 +1332,7 @@ pub const DEFAULTS: &str = r#"launch_directories = []  # additional known Launch
 [merge]
 always = false   # every Ticket run Self-merges, without the merge word; default false
 label_from = {}  # GitHub logins allowed to request Self-merge with an issue label, keyed by "owner/repo"; default empty
+self_merge_check = {}  # command before Self-merge, keyed by "owner/repo"; default empty
 
 [base]
 fix = false      # every Ticket run may start a Base fix, without the base-fix word; default false
@@ -1738,6 +1755,7 @@ mod tests {
                 "launch_directories",
                 "merge.always",
                 "merge.label_from",
+                "merge.self_merge_check",
                 "base.fix",
                 "delivery.sign_off_hold",
                 "launch.pull",
@@ -2692,7 +2710,7 @@ mod tests {
                 assert!(
                     rendered.lines().any(|line| {
                         line.starts_with("merge = { always = true")
-                            && line.ends_with("label_from = {} }")
+                            && line.ends_with("label_from = {}, self_merge_check = {} }")
                     }),
                     "{rendered}"
                 );

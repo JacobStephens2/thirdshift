@@ -2880,6 +2880,37 @@ Repositories with a missing or empty list ignore the label.</p>
 label_from = { &quot;owner/repo&quot; = [&quot;maintainer-login&quot;] }
 </code></pre>
 <p>Configure one <strong>Sign-off hold</strong> per repository with <code>delivery.sign_off_hold</code>. Repository keys and label names match without regard to case. Check names match exactly. Config validation rejects blank checks or labels, repository keys that differ only in case, and the factory&#39;s <code>in-progress</code> reservation label. Add the entry on each machine that runs on the repository.</p>
+<p>Configure a <strong>Self-merge check</strong> with <code>merge.self_merge_check</code>. Add the entry
+on every host that runs on the repository. Repository keys match without regard
+to case. The same repository can also have a Sign-off hold. CI watch handles
+the named red check and label first. The Self-merge check runs only when the
+pull request is otherwise ready to Self-merge.</p>
+<pre><code class="language-toml">[merge]
+self_merge_check = { &quot;owner/repo&quot; = &quot;scripts/self-merge-check &#39;release policy&#39;&quot; }
+</code></pre>
+<p>The first word is the executable and the remaining words are its arguments.
+Use shell quoting to group words. A repository path is read from the current
+Base branch on <code>origin</code> and copied to Command scratch before execution. An
+absolute path names a host executable outside Git worktrees. Both run from
+Command scratch with <code>PR_NUMBER</code>, <code>PR_BODY</code>, <code>PR_BODY_AT_START</code>, <code>REPOSITORY</code>
+(<code>owner/repo</code>) and <code>BASE_BRANCH</code> in their environment. The current body comes
+from the readiness observation for the head about to merge. The start body is
+the first body observed by the Command, or the opening body when thirdshift
+creates the pull request. The command can use both bodies to enforce its own
+review policy.</p>
+<p>Exit <code>0</code> allows Self-merge. Any other exit, a missing or unstartable executable,
+or a one-minute timeout leaves the pull request ready for review. The first
+nonempty stdout line, trimmed and capped at 240 characters, becomes the
+reason. Without a line, thirdshift reports the exit status, timeout, or start
+failure. The reason appears on stderr, in the Command log, in the Run
+notification and in the Inbox. The Run releases its Claim, keeps its open PR
+and exits successfully. If the body changes during the check, the Run leaves
+the pull request ready for review.</p>
+<p>Use <code>no-self-merge-check</code> or <code>--no-self-merge-check</code> to turn the check off for
+one Command. Use <code>self-merge-check</code> or <code>--self-merge-check</code> to require a
+configured command for that run. Repositories with no entry have no check.
+The check applies to each requested Self-merge, including the Spec PR into
+the Base branch. Tickets land into the Spec branch without running the check.</p>
 <p>After saving the User config and any entered Credentials, <code>thirdshift setup</code>
 checks the host tools for pull request <strong>Visual evidence</strong>: <code>gh &gt;= 2.103.2</code>,
 <code>ffmpeg</code> on <code>PATH</code>, and an installed Playwright Chromium executable. It checks
@@ -3667,7 +3698,9 @@ CI occurs.</p>
 behind threshold, and continues to the next candidate. A Merge conflict or
 other settled CI red keeps the PR eligible, with the held check left out of
 the Repair&#39;s failure list. An explicit Fix run on a PR held only by a Sign-off
-hold succeeds ready for review and names the check and label it is waiting on.</p>
+hold succeeds ready for review and names the check and label it is waiting on.
+A Fix Pass also passes over a PR whose latest Run on the machine ended at a
+Self-merge check, unless the PR has a Merge conflict or settled CI red.</p>
 <p>The Pass skips <code>in-progress</code> PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the

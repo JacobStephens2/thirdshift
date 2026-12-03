@@ -28,6 +28,9 @@ pub(crate) fn run_custom(
     });
     file.security_review = delivery.security_review;
     file.security_fix = delivery.child_asks.security_fix;
+    if delivery.child_asks.self_merge_check.is_none() {
+        file.security_flags.self_merge_check = Some(false);
+    }
     file.security_flags.security_fix = Some(if file.security_fix {
         crate::security::FixAsk::Allow
     } else {

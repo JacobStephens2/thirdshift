@@ -153,6 +153,9 @@ pub fn run(
     order: PickupOrder,
     skip_authors: &crate::skip_authors::SkipAuthors,
 ) -> Result<Outcome> {
+    if flags.self_merge_check == Some(true) {
+        flags.validate_merge_check(&launch::repo()?, config)?;
+    }
     let Launch {
         directory,
         repo,

@@ -47,6 +47,28 @@ fn prepare_spec(source: &str) -> Scenario {
 }
 
 #[test]
+fn the_self_merge_check_runs_on_the_spec_pr_but_not_its_tickets() {
+    let scenario = prepare_spec(SPEC_DELIVERY);
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho spec hold\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+
+    let result = scenario.run(&["process", "complete-spec", "issue", "7", "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(result.stderr.contains("spec hold"), "{}", result.stderr);
+    assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
+    let spec = pr_from(&scenario, "issue-7");
+    assert_eq!(spec["state"], "OPEN");
+    assert_eq!(spec["isDraft"], false);
+    assert_eq!(scenario.gh_calls_of("pr", "merge").len(), 1);
+}
+
+#[test]
 fn spec_self_merge_obeys_command_and_user_config_gates() {
     for (always, flag, merged) in [
         (false, Some("merge"), true),

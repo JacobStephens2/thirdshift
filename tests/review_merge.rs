@@ -14,6 +14,39 @@ fn pull_request(scenario: &Scenario) -> String {
 }
 
 #[test]
+fn a_review_self_merge_check_keeps_the_review_ready_for_review() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho review hold\nexit 1\n",
+        "Add check",
+    );
+    let url = pull_request(&scenario);
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    scenario.agent_does(NO_FINDINGS);
+
+    let result = scenario.run(&["review", &url, "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert!(
+        !scenario
+            .issue_labels(1)
+            .iter()
+            .any(|label| label == "in-progress")
+    );
+    let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/review");
+    assert_eq!(record["outcome"], "ready for review", "{record}");
+    assert_eq!(
+        record["cause"], "Self-merge check held: review hold",
+        "{record}"
+    );
+}
+
+#[test]
 fn review_merge_requires_a_complete_clean_security_review() {
     for pass in [false, true] {
         for security in [
