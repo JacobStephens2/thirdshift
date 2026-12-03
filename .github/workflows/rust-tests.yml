@@ -52,15 +52,28 @@ jobs:
           rustc --version
       - name: Install sandbox dependencies
         if: ${{ inputs.probe == 'none' }}
+        timeout-minutes: 5
         run: |
           # These packages come from Ubuntu. Scope APT to the runner's Ubuntu
           # sources so an unavailable third-party repository cannot block setup.
-          ubuntu_sources=(
-            -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources
+          ubuntu_source=/etc/apt/sources.list.d/ubuntu.sources
+          if [ "$(dpkg --print-architecture)" = amd64 ]; then
+            # APT can stall while falling back from the runner's Azure mirror.
+            public_source=$(mktemp --suffix=.sources)
+            trap 'rm -f "$public_source"' EXIT
+            sed 's|^URIs:.*|URIs: https://archive.ubuntu.com/ubuntu/|' \
+              "$ubuntu_source" > "$public_source"
+            ubuntu_source=$public_source
+          fi
+          ubuntu_apt=(
+            -o "Dir::Etc::sourcelist=$ubuntu_source"
             -o Dir::Etc::sourceparts=-
+            -o Acquire::http::Timeout=30
+            -o Acquire::https::Timeout=30
+            -o Acquire::Retries=2
           )
-          sudo apt-get "${ubuntu_sources[@]}" -o APT::Get::List-Cleanup=false update
-          sudo apt-get "${ubuntu_sources[@]}" install --yes apparmor bubblewrap socat
+          sudo apt-get "${ubuntu_apt[@]}" -o APT::Get::List-Cleanup=false --error-on=any update
+          sudo apt-get "${ubuntu_apt[@]}" install --yes apparmor bubblewrap socat
           # Ubuntu restricts unprivileged user namespaces. Allow bwrap alone
           # to create the namespaces used by the real sandbox tests.
           sudo tee /etc/apparmor.d/bwrap >/dev/null <<'PROFILE'
