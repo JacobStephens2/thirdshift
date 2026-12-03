@@ -346,6 +346,55 @@ fn retained_conflict_inspection_does_not_run_repository_hooks() {
     );
 }
 
+#[test]
+fn retained_review_clean_does_not_run_repository_fsmonitor() {
+    let (temp, launch) = super::tests::launch_directory();
+    let start = launch.run(&["rev-parse", "HEAD"]).unwrap();
+    let owner = SkillWorktree::on_pull_request(&launch, "feature", &start).unwrap();
+    let path = owner.path().to_path_buf();
+    let git = Git::new(&path);
+    fs::write(path.join("fix.txt"), "preserved repair\n").unwrap();
+    git.run(&["add", "fix.txt"]).unwrap();
+    git.run(&["commit", "-m", "Retained repair"]).unwrap();
+    drop(owner);
+    let marker = temp.path().join("fsmonitor-ran");
+    let marker_path = marker.to_str().unwrap();
+    assert!(
+        !marker_path.contains('\''),
+        "fixture path must be shell-safe"
+    );
+    let monitor = temp.path().join("hooks").join("fsmonitor");
+    crate::test_support::write_executable(
+        &monitor,
+        &format!("#!/bin/sh\nprintf ran > '{marker_path}'\n"),
+    );
+    git.run(&["config", "core.fsmonitor", monitor.to_str().unwrap()])
+        .unwrap();
+    let disposable = path.join("validation.log");
+    fs::write(&disposable, "disposable output\n").unwrap();
+
+    let outcome = SkillWorktree::on_pull_request(&launch, "feature", &start);
+    let adopted = outcome.is_ok();
+    // Disposal repeats its own commands after recovery returns. Judge the
+    // recovery commands, then publish so disposal can remove the checkout.
+    let ran = marker.exists();
+    let cleaned = !disposable.exists();
+    if let Ok(recovered) = outcome {
+        git.run(&["push", "origin", "feature"]).unwrap();
+        drop(recovered);
+    }
+
+    assert!(
+        adopted && cleaned,
+        "recovery did not adopt and clean the retained checkout \
+         (adopted: {adopted}, cleaned: {cleaned})"
+    );
+    assert!(
+        !ran,
+        "retained clean executed the repository fsmonitor program"
+    );
+}
+
 struct StaleReview {
     _temp: tempfile::TempDir,
     launch: Git,

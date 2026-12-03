@@ -338,7 +338,10 @@ impl RetainedReview {
             self.evidence.verify(checkout)
         };
         let git = Git::new(checkout.path());
-        git.run_checked(&["clean", "-fdx", "-e", TOKEN, "-e", RECORD], verify)?;
+        git.run_checked(
+            &without_repository_programs(&["clean", "-fdx", "-e", TOKEN, "-e", RECORD]),
+            verify,
+        )?;
         verify()?;
         Ok(self.checkout)
     }
