@@ -4521,6 +4521,46 @@ printf '%s\\n' \"$url\" > \"$FAKE_CLAUDE_FINAL_MESSAGE\"
     }
 }
 
+#[test]
+fn a_pass_dispatch_preserves_its_explicit_check_if_config_changes() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho original check held the merge\nexit 1\n",
+        "Add check",
+    );
+    let config =
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    write_process(&scenario, "publish", PUBLISH_THEN_RUN);
+    scenario.agent_does_in_session(
+        1,
+        &format!(
+            r#"
+printf '[merge]\n' > '{}'
+url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+            config.display()
+        ),
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+
+    let result = scenario.run(&["process", "publish", "merge", "self-merge-check"]);
+
+    assert_eq!(
+        pr_from(&scenario, "issue-8")["state"],
+        "OPEN",
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("original check held the merge"),
+        "{}",
+        result.stderr
+    );
+}
+
 fn agent_lands_ticket(issue: u32, base: &str) -> String {
     format!(
         r#"
