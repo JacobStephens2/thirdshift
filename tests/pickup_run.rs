@@ -4266,6 +4266,27 @@ fn independent_activity_does_not_block_pickup() {
 }
 
 #[test]
+fn closed_spec_standing_reads_branch_history_once() {
+    let scenario = spec_with_every_ticket_closed();
+    scenario.origin_has_branch("issue-7", "main", &["Landed Tickets"]);
+    scenario.github_has_pr("issue-7", "main", "OPEN");
+    hand_back_spec(&scenario);
+
+    let result = scenario.run(&["architect"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(activity_log(&scenario).contains("Architect run skipped: Ready issue #7"));
+    let calls = scenario.gh_calls_of("pr", "list");
+    let reads = calls
+        .iter()
+        .filter(|call| {
+            call.windows(2)
+                .any(|pair| pair == ["--search", "head:issue-7"])
+        })
+        .count();
+    assert_eq!(reads, 1, "{calls:?}");
+}
+
+#[test]
 fn a_recent_hand_back_on_a_later_history_page_waits_for_settling() {
     let scenario = Scenario::new();
     ready_issue(&scenario, 7, &[]);

@@ -19,6 +19,7 @@ use crate::git::Git;
 use crate::github::{Candidate, GitHub, ListedIssue, Shaping, Ticket};
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::{Label, READY_FOR_AGENT};
+use crate::logs::{self, PullRequestAttribution};
 use crate::progress;
 use crate::spec_run::{self, Unstartable};
 use crate::trust::{self, UntrustedIssue};
@@ -218,14 +219,18 @@ trait Reads {
     fn candidate(&self, issue: &IssueUrl) -> Result<Candidate>;
     /// What shows `issue` was ever started, if it was.
     fn started(&self, issue: &IssueUrl) -> Result<Option<Started>>;
-    /// The open pull request waiting on a recorded Self-merge check hold.
-    fn held_pull_request(&self, issue: &IssueUrl) -> Result<Option<String>>;
-    /// Whether the latest Issue branch can be continued under ADR-0002.
-    fn can_continue(&self, issue: &IssueUrl) -> Result<bool>;
+    /// Whether handed-back work can continue or its PR is already held.
+    fn continuation(&self, issue: &IssueUrl) -> Result<Continuation>;
     /// The Tickets of `spec`, an issue with sub-issues, as a Spec run reads
     /// them.
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>>;
     fn issue_trust(&self, issue: &IssueUrl) -> Result<Option<UntrustedIssue>>;
+}
+
+enum Continuation {
+    Available,
+    Unavailable,
+    Held(String),
 }
 
 /// The reads of GitHub and of the Launch directory `launch`'s origin.
@@ -235,6 +240,7 @@ struct GitHubAndOrigin<'a> {
     authors: &'a [String],
     logs_dir: &'a Path,
     first_pr_bodies: RefCell<&'a mut FirstPrBodies>,
+    holds: RefCell<Option<PullRequestAttribution>>,
 }
 
 impl<'a> GitHubAndOrigin<'a> {
@@ -250,6 +256,7 @@ impl<'a> GitHubAndOrigin<'a> {
             authors,
             logs_dir,
             first_pr_bodies: RefCell::new(first_pr_bodies),
+            holds: RefCell::new(None),
         }
     }
 
@@ -257,6 +264,16 @@ impl<'a> GitHubAndOrigin<'a> {
         let history = branch::history(self.launch, &self.github, issue)?;
         history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
         Ok(history)
+    }
+
+    fn has_hold(&self, issue: &IssueUrl, pr: &str) -> Result<bool> {
+        let mut holds = self.holds.borrow_mut();
+        if holds.is_none() {
+            *holds = Some(logs::self_merge_check_holds(self.logs_dir, &issue.repo())?);
+        }
+        Ok(holds
+            .as_ref()
+            .is_some_and(|holds| holds.self_merge_check_held(pr)))
     }
 }
 
@@ -276,16 +293,20 @@ impl Reads for GitHubAndOrigin<'_> {
         Ok(self.branch_history(issue)?.started(issue))
     }
 
-    fn held_pull_request(&self, issue: &IssueUrl) -> Result<Option<String>> {
-        let Some(pr) = self.branch_history(issue)?.open_pull_request() else {
-            return Ok(None);
+    fn continuation(&self, issue: &IssueUrl) -> Result<Continuation> {
+        let Some(branch) = self.branch_history(issue)?.continuation() else {
+            return Ok(Continuation::Unavailable);
         };
-        let holds = crate::logs::self_merge_check_holds(self.logs_dir, &issue.repo())?;
-        Ok(holds.self_merge_check_held(&pr.url).then_some(pr.url))
-    }
-
-    fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
-        Ok(self.branch_history(issue)?.can_continue())
+        if let Some(pr) = branch.open_pull_request
+            && self.has_hold(issue, &pr.url)?
+        {
+            return Ok(Continuation::Held(pr.url));
+        }
+        Ok(if branch.can_continue {
+            Continuation::Available
+        } else {
+            Continuation::Unavailable
+        })
     }
 
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {
@@ -630,19 +651,18 @@ fn standing_of(
     if read.claimed {
         return passed_over(Reason::Claimed);
     }
-    if read.handed_back
-        && let Some(pr) = reads.held_pull_request(&candidate.issue)?
-    {
-        return passed_over(Reason::HeldBySelfMergeCheck(pr));
-    }
-    let continuing_closed_spec = if spec_run::all_closed(read.sub_issue_is_open.iter().copied()) {
-        if !reads.can_continue(&candidate.issue)? {
-            return passed_over(Reason::TicketsClosed);
+    let can_continue = if read.handed_back {
+        match reads.continuation(&candidate.issue)? {
+            Continuation::Available => true,
+            Continuation::Unavailable => false,
+            Continuation::Held(pr) => return passed_over(Reason::HeldBySelfMergeCheck(pr)),
         }
-        true
     } else {
         false
     };
+    if !can_continue && spec_run::all_closed(read.sub_issue_is_open.iter().copied()) {
+        return passed_over(Reason::TicketsClosed);
+    }
     let unsettled = read
         .last_shaped
         .filter(|shaped| wait > TimeDelta::zero() && now - shaped.at < wait);
@@ -659,9 +679,7 @@ fn standing_of(
         let tickets = reads.tickets(&candidate.issue)?;
         // Read after the candidate: its Tickets may have closed since.
         if !tickets.iter().any(|ticket| ticket.is_open) {
-            if tickets.is_empty()
-                || !(continuing_closed_spec || reads.can_continue(&candidate.issue)?)
-            {
+            if tickets.is_empty() || !can_continue {
                 return passed_over(Reason::TicketsClosed);
             }
         } else if tickets
@@ -771,12 +789,8 @@ mod tests {
             Ok(self.facts(issue).and_then(|facts| facts.started.clone()))
         }
 
-        fn held_pull_request(&self, _issue: &IssueUrl) -> Result<Option<String>> {
-            Ok(None)
-        }
-
-        fn can_continue(&self, _issue: &IssueUrl) -> Result<bool> {
-            Ok(false)
+        fn continuation(&self, _issue: &IssueUrl) -> Result<Continuation> {
+            Ok(Continuation::Unavailable)
         }
 
         fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {

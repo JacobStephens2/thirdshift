@@ -1,6 +1,6 @@
 //! Fix Pass ordering and adoption under the pull request reservation.
 
-use std::{cmp::Reverse, num::NonZeroU64};
+use std::{cmp::Reverse, num::NonZeroU64, path::Path};
 
 use anyhow::Result;
 
@@ -18,7 +18,7 @@ pub(super) fn take(
     author: Option<&str>,
     behind: Option<NonZeroU64>,
     sign_off_hold: Option<&SignOffHold>,
-    hold_logs: Option<&std::path::Path>,
+    hold_logs: Option<&Path>,
     passed_over: &mut Vec<String>,
 ) -> Result<Option<(ListedPullRequest, Reservation)>> {
     let mut pass = Pass {
@@ -26,17 +26,16 @@ pub(super) fn take(
         github,
         author,
         sign_off_hold,
-        self_merge_check_holds: hold_logs
-            .map(|logs_dir| logs::self_merge_check_holds(logs_dir, &launch.repo))
-            .transpose()?,
+        hold_logs,
         passed_over,
     };
 
+    let holds = pass.read_holds()?;
     let mut without_repairs = Vec::new();
     let base = launch.base.name();
     for listed in github.fix_candidates(&launch.repo, base, author)? {
         let pr = &listed.pr;
-        let Some(candidate) = pass.observe(pr, false)? else {
+        let Some(candidate) = pass.observe(pr, false, holds.as_ref())? else {
             continue;
         };
         if candidate.needs_repair {
@@ -77,7 +76,7 @@ struct Pass<'a> {
     github: &'a GitHub,
     author: Option<&'a str>,
     sign_off_hold: Option<&'a SignOffHold>,
-    self_merge_check_holds: Option<PullRequestAttribution>,
+    hold_logs: Option<&'a Path>,
     passed_over: &'a mut Vec<String>,
 }
 
@@ -88,16 +87,25 @@ enum Recheck {
 }
 
 impl Pass<'_> {
-    fn observe(&self, pr: &PullRequestUrl, reserved: bool) -> Result<Option<FixCandidate>> {
+    fn read_holds(&self) -> Result<Option<PullRequestAttribution>> {
+        self.hold_logs
+            .map(|logs_dir| logs::self_merge_check_holds(logs_dir, &self.launch.repo))
+            .transpose()
+    }
+
+    fn observe(
+        &self,
+        pr: &PullRequestUrl,
+        reserved: bool,
+        holds: Option<&PullRequestAttribution>,
+    ) -> Result<Option<FixCandidate>> {
         self.github.observe_fix_candidate(
             pr,
             self.launch.base.name(),
             self.author,
             reserved,
             self.sign_off_hold,
-            self.self_merge_check_holds
-                .as_ref()
-                .is_some_and(|holds| holds.self_merge_check_held(&pr.url)),
+            holds.is_some_and(|holds| holds.self_merge_check_held(&pr.url)),
         )
     }
 
@@ -130,7 +138,8 @@ impl Pass<'_> {
         let Some(held) = Reservation::take(git, self.github, pr)? else {
             return Ok(Recheck::Unavailable);
         };
-        let Some(current) = self.observe(pr, true)? else {
+        let holds = self.read_holds()?;
+        let Some(current) = self.observe(pr, true, holds.as_ref())? else {
             return Ok(Recheck::Unavailable);
         };
         if current.branch != branch {

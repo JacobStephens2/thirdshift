@@ -239,6 +239,11 @@ pub(crate) struct History {
     prs: Vec<(u64, PullRequest)>,
 }
 
+pub(crate) struct Continuation {
+    pub can_continue: bool,
+    pub open_pull_request: Option<PullRequest>,
+}
+
 impl History {
     fn latest(self) -> Option<Latest> {
         let Self { on_origin, prs } = self;
@@ -272,18 +277,18 @@ impl History {
             .or(pr.map(|pr| Started::PullRequest(pr.url)))
     }
 
-    /// Whether ADR-0002 allows continuing the latest Issue branch.
-    pub(crate) fn can_continue(self) -> bool {
-        self.latest().is_some_and(|latest| {
-            latest.origin_sha.is_some() && latest.pr.is_none_or(|pr| pr.state == PrState::Open)
+    /// See whether ADR-0002 allows continuing the latest Issue branch and
+    /// whether its pull request is open, from the same observation.
+    pub(crate) fn continuation(self) -> Option<Continuation> {
+        let latest = self.latest()?;
+        Some(Continuation {
+            can_continue: latest.origin_sha.is_some()
+                && latest
+                    .pr
+                    .as_ref()
+                    .is_none_or(|pr| pr.state == PrState::Open),
+            open_pull_request: latest.pr.filter(|pr| pr.state == PrState::Open),
         })
-    }
-
-    /// The open pull request on the latest Issue branch, if it has one.
-    pub(crate) fn open_pull_request(self) -> Option<PullRequest> {
-        self.latest()
-            .and_then(|latest| latest.pr)
-            .filter(|pr| pr.state == PrState::Open)
     }
 
     pub(crate) fn remember_bodies(&self, bodies: &mut FirstPrBodies) {
