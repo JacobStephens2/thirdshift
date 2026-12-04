@@ -125,6 +125,7 @@ mod scoring;
 mod scratch;
 #[cfg(target_os = "linux")]
 mod security;
+#[cfg(target_os = "linux")]
 mod self_merge_check;
 #[cfg(target_os = "linux")]
 mod session;
@@ -239,8 +240,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
 Start from the issue's clone. The Base branch is the branch checked out; positive issue numbers use origin, even in nested directories.
 An issue with sub-issues starts a Spec run: its Tickets merge into a Spec branch; merge on a Spec merges the Spec PR. <focus> is one quoted free-text argument.
 Shared options (before or after the Issue URL or number, or after a Pass command; -- prefixes accepted, once each, without opposites):
-  merge / no-merge                    Merge the pull request / leave it for review
-  self-merge-check / no-self-merge-check  Enable / disable the repository's Self-merge check for this Command
+  merge / no-merge                    Merge the pull request / leave it for review (self-merge-check / no-self-merge-check: use the repository's check)
   email [<address>] / no-email        Send a Run notification / skip it (email-unless-merged [<address>]: unless merged)
   base-fix / no-base-fix              Allow / forbid fixing inherited CI failures
   parallel <n>                       Run up to <n> Tickets at once (Spec runs; default 3)

@@ -162,7 +162,7 @@ if [[ "${1-} ${2-}" == "pr view" && "$*" == *",headRefOid,isCrossRepository"* ]]
     if [[ -f "$marker" && ! -f "$marker.removed" ]]; then
         "$delegate" fake labels 1 '[]'
         : > "$marker.removed"
-    elif [[ " $* " == *",headRefOid,isCrossRepository,labels "* ]]; then
+    elif [[ " $* " == *",headRefOid,isCrossRepository,body,labels "* ]]; then
         : > "$marker"
     fi
 fi
