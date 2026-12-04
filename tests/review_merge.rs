@@ -67,6 +67,105 @@ exit 0
 }
 
 #[test]
+fn author_review_pass_keeps_required_self_merge_check() {
+    let scenario = Scenario::new();
+    pull_request(&scenario);
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho original check held the merge\nexit 1\n",
+        "Add check",
+    );
+    let config =
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    scenario.agent_does(NO_FINDINGS);
+    let original = scenario.path("original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(scenario.path("bin/gh"), &original).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+original='{}'
+if [ "${{1-}}" = api ] && [ "${{5-}}" = 'repos/acme/widgets/pulls?state=open&per_page=100' ]; then
+    printf '[merge]\n' > '{}'
+fi
+exec "$original" "$@"
+"#,
+            original.display(),
+            config.display()
+        ),
+    );
+    let result = scenario.run(&[
+        "review",
+        "--author",
+        "colleague",
+        "merge",
+        "self-merge-check",
+        "no-email",
+    ]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("original check held the merge"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+}
+
+#[test]
+fn an_author_pass_keeps_the_startup_required_check() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "hold",
+        "#!/bin/sh\necho review held\nexit 1\n",
+        "Add hold",
+    );
+    scenario.origin_has_commit("main", "allow", "#!/bin/sh\nexit 0\n", "Add allow");
+    pull_request(&scenario);
+    scenario.agent_does(NO_FINDINGS);
+    let config =
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"hold\" }\n");
+    let original = scenario.path("original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(scenario.path("bin/gh"), &original).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ "${{1-}}" = api ] && [ "${{2-}}" = repos/acme/widgets/pulls/1 ]; then
+    printf '%s\n' '[merge]' 'self_merge_check = {{ "acme/widgets" = "allow" }}' > '{}'
+fi
+exec '{}' "$@"
+"#,
+            config.display(),
+            original.display(),
+        ),
+    );
+
+    let result = scenario.run(&[
+        "review",
+        "--author",
+        "colleague",
+        "merge",
+        "no-email",
+        "self-merge-check",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "OPEN",
+        "{}",
+        result.stderr
+    );
+    assert!(result.stderr.contains("review held"), "{}", result.stderr);
+}
+
+#[test]
 fn a_review_self_merge_check_keeps_the_review_ready_for_review() {
     let scenario = Scenario::new();
     scenario.origin_has_commit(

@@ -15,8 +15,8 @@ mod delivery;
 mod self_merge;
 
 pub(crate) fn run(command: ReviewArgs) -> Result<String> {
-    let (pr, reservation) = match command.target {
-        crate::review::Target::PullRequest(pr) => (pr, None),
+    let (pr, reservation, required_check) = match command.target {
+        crate::review::Target::PullRequest(pr) => (pr, None, None),
         crate::review::Target::Author(author) => {
             interrupt::install()?;
             let config = UserConfig::load()?;
@@ -24,7 +24,7 @@ pub(crate) fn run(command: ReviewArgs) -> Result<String> {
             let repo =
                 crate::issue::Repo::of_origin(&launch.run(&["config", "remote.origin.url"])?)
                     .context("review --author needs a GitHub origin")?;
-            command.flags.required_merge_check(&repo, &config)?;
+            let required_check = command.flags.required_merge_check(&repo, &config)?.cloned();
             logs::begin(Begin::ReviewRun { pass: true });
             logs::configured(&config);
             logs::pass_fired(&repo);
@@ -66,14 +66,21 @@ pub(crate) fn run(command: ReviewArgs) -> Result<String> {
                     break;
                 }
             }
-            let Some(selected) = selected else {
+            let Some((pr, reservation)) = selected else {
                 let reason = format!("no waiting pull request by {author} on {}", repo.slug());
                 return Ok(skip(&reason));
             };
-            selected
+            (pr, reservation, required_check)
         }
     };
-    ReviewProcess::built_in()?.execute(&pr, &command.flags, command.mode, false, reservation)
+    ReviewProcess::built_in()?.execute(
+        &pr,
+        &command.flags,
+        command.mode,
+        false,
+        reservation,
+        required_check.as_ref(),
+    )
 }
 
 pub(super) fn custom(command: &ProcessRun, checking: bool) -> Result<String> {
@@ -118,6 +125,7 @@ pub(super) fn custom(command: &ProcessRun, checking: bool) -> Result<String> {
         Mode::Address,
         checking,
         None,
+        None,
     )
 }
 
@@ -156,6 +164,7 @@ impl ReviewProcess {
         mode: Mode,
         checking: bool,
         reservation: Option<(Reservation, String)>,
+        required_check: Option<&crate::self_merge_check::Check>,
     ) -> Result<String> {
         interrupt::install()?;
         let config = UserConfig::load()?;
@@ -180,9 +189,12 @@ impl ReviewProcess {
             pr.url
         );
         let repo = pr.issue.repo();
-        let check = flags
-            .required_merge_check(&repo, &config)?
-            .or_else(|| flags.merge_check_for(&repo, &config));
+        let check = match required_check {
+            Some(check) => Some(check),
+            None => flags
+                .required_merge_check(&repo, &config)?
+                .or_else(|| flags.merge_check_for(&repo, &config)),
+        };
         let mut command = CommandChoice::of(&flags.harness, &config);
         if checking {
             let snapshot = GitHub::new().review_pull_request(pr)?;

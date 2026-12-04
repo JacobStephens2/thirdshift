@@ -100,6 +100,55 @@ gh pr create --base main --head issue-{issue} --title Fix --body 'Closes #{issue
 }
 
 #[test]
+fn fixing_a_reproduced_finding_keeps_the_required_check() {
+    let scenario = findings();
+    let mut state = scenario.gh_state();
+    state["advisories"].as_array_mut().unwrap().truncate(1);
+    scenario.write_gh_state(&state);
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho original check held the merge\nexit 1\n",
+        "Add check",
+    );
+    let config =
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    let edit = format!("printf '[merge]\\n' > '{}'", config.display());
+    write_process(
+        &scenario,
+        "findings",
+        &format!(
+            "version = 1\ndescription = 'Fix a recorded finding'\n\
+             [[steps]]\nname = 'update-config'\ncommand = {edit:?}\n\
+             [[steps]]\nname = 'fix'\ncatalogue = 'fix-findings'\n"
+        ),
+    );
+    scenario.agent_does_in_session(1, &stage_fix(0));
+    scenario.agent_does_for(8, &implement(8));
+
+    let result = scenario.run(&[
+        "process",
+        "findings",
+        "security-fix",
+        "merge",
+        "self-merge-check",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        pr_from(&scenario, "issue-8")["state"],
+        "OPEN",
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("original check held the merge"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn selected_ticket_finding_steps_inherit_command_fix_permission() {
     for (config, flag, allowed) in [
         ("[security]\nfix = false\n", "security-fix", true),

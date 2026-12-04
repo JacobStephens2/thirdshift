@@ -71,7 +71,7 @@ pub(super) fn fix(run: &StepRun<'_>, process: &str) -> Result<String> {
             &record,
             &finding,
             |outside, issue, size| {
-                let mut asks = Asks::of_run(issue, &flags, &config);
+                let mut asks = run.asks_for_dispatch(issue, &flags, &config);
                 asks.notification = NotificationAsk::Skip;
                 asks.harness = outside.harness.clone();
                 asks.security_review_harness = outside.security_review_harness.clone();
