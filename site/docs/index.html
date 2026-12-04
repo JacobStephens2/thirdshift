@@ -2889,11 +2889,18 @@ pull request is otherwise ready to Self-merge.</p>
 self_merge_check = { &quot;owner/repo&quot; = &quot;scripts/self-merge-check &#39;release policy&#39;&quot; }
 </code></pre>
 <p>The first word is the executable and the remaining words are its arguments.
-Use shell quoting to group words. A repository path is read from the current
-Base branch on <code>origin</code> and copied to Command scratch before execution. An
-absolute path names a host executable outside Git worktrees. Both run from
-Command scratch with <code>PR_NUMBER</code>, <code>PR_BODY</code>, <code>PR_BODY_AT_START</code>, <code>REPOSITORY</code>
-(<code>owner/repo</code>) and <code>BASE_BRANCH</code> in their environment. The current body comes
+Use shell quoting to group words. A relative path names a repository script.
+Immediately before the check, thirdshift reads the committed script at the tip
+of the Base branch on <code>origin</code>, copies it to Command scratch and runs that copy.
+A symbolic link must resolve to a file in that same commit.
+To change the rule, merge a pull request that updates the script. Edits on the
+Issue branch have no effect on the check judging that branch. If the script is
+absent from the Base branch, the hold reason reports the missing path.</p>
+<p>An absolute path such as <code>/usr/local/bin/self-merge-check</code> names a host
+executable outside Git worktrees.</p>
+<p>Both forms run from Command scratch with <code>PR_NUMBER</code>, <code>PR_BODY</code>,
+<code>PR_BODY_AT_START</code>, <code>REPOSITORY</code> (<code>owner/repo</code>) and <code>BASE_BRANCH</code> in their
+environment. The current body comes
 from the readiness observation for the head about to merge. The start body is
 the first body observed by the Command, or the opening body when thirdshift
 creates the pull request. The command can use both bodies to enforce its own
@@ -2901,9 +2908,9 @@ review policy.</p>
 <p>Exit <code>0</code> allows Self-merge. Any other exit, a missing or unstartable executable,
 or a one-minute timeout leaves the pull request ready for review. The first
 nonempty stdout line, trimmed and capped at 240 characters, becomes the
-reason. Without a line, thirdshift reports the exit status, timeout, or start
-failure. The reason appears on stderr, in the Command log, in the Run
-notification and in the Inbox. The Run releases its Claim or PR reservation
+reason. Without a line, thirdshift reports the exit status, timeout, missing
+path or start failure. The reason appears on stderr, in the Command log, in
+the Run notification and in the Inbox. The Run releases its Claim or PR reservation
 and keeps the open PR. A targeted Review that asked to Self-merge exits with
 status <code>1</code> when held. Ticket, Spec and Fix runs and author Review Passes
 exit successfully. If the body changes during the check, the Run leaves the

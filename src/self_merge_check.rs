@@ -1,5 +1,6 @@
 //! Run the repository's last decision before a guarded Self-merge request.
 
+use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path};
@@ -87,10 +88,15 @@ impl Check {
             Err(error) if error.is::<process::TimedOut>() => {
                 ("timed out".into(), "Self-merge check timed out".into())
             }
-            Err(error) => (
-                format!("could not start: {error:#}"),
-                "Self-merge check could not start".into(),
-            ),
+            Err(error) => {
+                let fallback = error
+                    .downcast_ref::<RepositoryScriptReadFailed>()
+                    .map_or_else(
+                        || "Self-merge check could not start".into(),
+                        ToString::to_string,
+                    );
+                (format!("could not start: {error:#}"), fallback)
+            }
         };
         let reason = printed.unwrap_or(fallback);
         crate::progress::step(format!(
@@ -142,7 +148,12 @@ impl Check {
                 })
                 .collect::<Vec<_>>()
                 .join("/");
-            let blob = git.run_bytes(&["cat-file", "blob", &format!("{commit}:{path}")])?;
+            let blob =
+                git.committed_file(&commit, &path)
+                    .with_context(|| RepositoryScriptReadFailed {
+                        path,
+                        base: base.into(),
+                    })?;
             let mut file = tempfile::Builder::new()
                 .prefix("self-merge-check-")
                 .tempfile_in(&scratch)?;
@@ -168,6 +179,22 @@ impl Check {
             "Self-merge check",
             Instant::now() + TIMEOUT,
             move |stdout| read_reason(stdout, &reason),
+        )
+    }
+}
+
+#[derive(Debug)]
+struct RepositoryScriptReadFailed {
+    path: String,
+    base: String,
+}
+
+impl fmt::Display for RepositoryScriptReadFailed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Could not read repository script {:?} from origin/{}",
+            self.path, self.base
         )
     }
 }
