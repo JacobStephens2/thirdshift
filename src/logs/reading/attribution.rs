@@ -40,13 +40,18 @@ pub(crate) struct PullRequestAttribution {
 
 impl PullRequestAttribution {
     pub(in crate::logs) fn new(snapshot: &Snapshot) -> Self {
+        Self::from_commands(snapshot.entries().iter().filter_map(|entry| match entry {
+            Entry::Record(command) => Some(command.as_ref()),
+            Entry::History(_) => None,
+        }))
+    }
+
+    pub(super) fn from_commands<'a>(commands: impl IntoIterator<Item = &'a Command>) -> Self {
         let mut attribution = Self {
             candidates: BTreeMap::new(),
         };
-        for entry in snapshot.entries() {
-            if let Entry::Record(command) = entry {
-                attribution.collect(command);
-            }
+        for command in commands {
+            attribution.collect(command);
         }
         attribution
     }

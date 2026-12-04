@@ -26,7 +26,9 @@ pub(super) fn take(
         github,
         author,
         sign_off_hold,
-        self_merge_check_holds: hold_logs.map(logs::self_merge_check_holds).transpose()?,
+        self_merge_check_holds: hold_logs
+            .map(|logs_dir| logs::self_merge_check_holds(logs_dir, &launch.repo))
+            .transpose()?,
         passed_over,
     };
 

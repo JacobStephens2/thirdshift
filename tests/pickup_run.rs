@@ -4252,6 +4252,20 @@ fn pickup_reports_the_hold_as_the_reason_no_issue_was_taken() {
 }
 
 #[test]
+fn independent_activity_does_not_block_pickup() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    ready_issue(&scenario, 8, &[]);
+    scenario.agent_does_for(8, &agent_opens_pr(8, "main"));
+    std::fs::create_dir_all(scenario.path("home/.thirdshift/logs/other/repo/activity.log"))
+        .unwrap();
+
+    let result = scenario.run(&["pickup", "no-merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-8"), "ready for review");
+}
+
+#[test]
 fn a_recent_hand_back_on_a_later_history_page_waits_for_settling() {
     let scenario = Scenario::new();
     ready_issue(&scenario, 7, &[]);

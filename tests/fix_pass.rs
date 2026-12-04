@@ -205,6 +205,30 @@ fn removing_check_config_does_not_release_a_recorded_hold() {
 }
 
 #[test]
+fn independent_activity_does_not_block_a_fix_pass() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    scenario.github_has_pr("feature", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let mut state = scenario.gh_state();
+    state["checks"][head.trim()] = json!([{"name": "test", "conclusion": "failure"}]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+    std::fs::create_dir_all(scenario.path("home/.thirdshift/logs/other/repo/activity.log"))
+        .unwrap();
+
+    let result = fix_pass(&scenario, &[]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.origin_file("feature", "ci-fix.txt").as_deref(),
+        Some("repaired\n"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn fix_pass_repairs_a_conflict_after_mergeability_settles_on_a_self_merge_check_hold() {
     let scenario = pull_request_held_by_self_merge_check();
     scenario.origin_has_commit("main", "feature.txt", "base", "Add base feature");

@@ -260,7 +260,7 @@ impl Reads for GitHubAndOrigin<'_> {
         let Some(pr) = branch::open_pull_request(self.launch, &self.github, issue)? else {
             return Ok(None);
         };
-        let holds = crate::logs::self_merge_check_holds(self.logs_dir)?;
+        let holds = crate::logs::self_merge_check_holds(self.logs_dir, &issue.repo())?;
         Ok(holds.self_merge_check_held(&pr.url).then_some(pr.url))
     }
 
