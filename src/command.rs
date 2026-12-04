@@ -122,19 +122,18 @@ pub fn start_with_merge_check(
     flags: Option<&Flags>,
 ) -> Result<(UserConfig, Started), ExitCode> {
     let started = (!matches!(begin, Begin::ChildRun(..))).then(Instant::now);
-    let preflight_config =
-        if let Some(flags) = flags.filter(|flags| flags.self_merge_check == Some(true)) {
-            let config = UserConfig::load().map_err(|error| failure(&error))?;
-            if let About::Issue(issue) = &about {
-                flags.validate_merge_check(&issue.repo(), &config)
-            } else {
-                flags.validate_launch_merge_check(&config)
-            }
-            .map_err(|error| failure(&error))?;
-            Some(config)
+    let preflight_config = if let Some(flags) = flags.filter(|flags| flags.requires_merge_check()) {
+        let config = UserConfig::load().map_err(|error| failure(&error))?;
+        if let About::Issue(issue) = &about {
+            flags.required_merge_check(&issue.repo(), &config)
         } else {
-            None
-        };
+            flags.required_launch_merge_check(&config)
+        }
+        .map_err(|error| failure(&error))?;
+        Some(config)
+    } else {
+        None
+    };
     logs::begin(begin);
     let config = match preflight_config {
         Some(config) => config,

@@ -8,7 +8,7 @@ use std::num::NonZeroUsize;
 
 use anyhow::{Context, Result, bail, ensure};
 
-use crate::asks::Flags;
+use crate::asks::{Flags, SelfMergeCheckAsk};
 use crate::base_fix::BaseFixAsk;
 use crate::child_run::{self, Given};
 use crate::harness::{self, Harness};
@@ -50,7 +50,7 @@ pub struct ProcessRun {
     pub email: Option<NotificationAsk>,
     /// `merge` or `no-merge`. Absent leaves the choice to the User config.
     pub goal: Option<Goal>,
-    pub self_merge_check: Option<bool>,
+    pub self_merge_check: Option<SelfMergeCheckAsk>,
     /// Whether this Process's Security review Step is requested.
     pub security_review: Option<crate::security::review::Ask>,
     /// Whether Security finding Steps are allowed to fix findings.
@@ -409,12 +409,11 @@ pub(crate) fn public_flag_words(flags: &Flags, words: &mut Vec<String>) {
         Some(Goal::ReadyForReview) => words.push("--no-merge".into()),
         None => {}
     }
-    if let Some(enabled) = flags.self_merge_check {
+    if let Some(check) = flags.self_merge_check {
         words.push(
-            if enabled {
-                "--self-merge-check"
-            } else {
-                "--no-self-merge-check"
+            match check {
+                SelfMergeCheckAsk::Require => "--self-merge-check",
+                SelfMergeCheckAsk::Skip => "--no-self-merge-check",
             }
             .into(),
         );
@@ -1607,17 +1606,13 @@ fn take_merge_flag(goal: &mut Option<Goal>, arg: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn take_self_merge_check_flag(flag: &mut Option<bool>, arg: &str) -> Result<bool> {
-    let enabled = match arg {
-        "self-merge-check" | "--self-merge-check" => true,
-        "no-self-merge-check" | "--no-self-merge-check" => false,
+fn take_self_merge_check_flag(flag: &mut Option<SelfMergeCheckAsk>, arg: &str) -> Result<bool> {
+    let check = match arg {
+        "self-merge-check" | "--self-merge-check" => SelfMergeCheckAsk::Require,
+        "no-self-merge-check" | "--no-self-merge-check" => SelfMergeCheckAsk::Skip,
         _ => return Ok(false),
     };
-    match *flag {
-        None => *flag = Some(enabled),
-        Some(given) if given == enabled => bail!("repeated argument: {arg}"),
-        Some(_) => bail!("self-merge-check and no-self-merge-check can't be used together"),
-    }
+    ask_once(flag, check, arg, "self-merge-check and no-self-merge-check")?;
     Ok(true)
 }
 

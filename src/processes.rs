@@ -99,6 +99,8 @@ struct ProcessFile {
     goal: Goal,
     /// The merge choice inherited by a published issue, if already decided.
     dispatched_goal: Option<Goal>,
+    /// The Self-merge check explicitly required when this Command started.
+    required_merge_check: Option<crate::self_merge_check::Check>,
     security_review: bool,
     run_flags: Flags,
     security_fix: bool,
@@ -441,6 +443,7 @@ struct Prepared {
     /// `Merged` only when this run was asked to Self-merge.
     goal: Goal,
     dispatched_goal: Option<Goal>,
+    required_merge_check: Option<crate::self_merge_check::Check>,
     security_review: bool,
     run_flags: Flags,
     security_fix: bool,
@@ -511,6 +514,7 @@ struct StepRun<'a> {
     security_fix: bool,
     goal: Goal,
     dispatched_goal: Option<Goal>,
+    required_merge_check: Option<&'a crate::self_merge_check::Check>,
     limits: &'a Limits,
     completed: &'a Mutex<CompletedRuns>,
     killed_work: &'a Mutex<BTreeMap<usize, Vec<String>>>,
@@ -554,6 +558,7 @@ impl Prepared {
             security_fix: self.security_fix,
             goal: self.goal,
             dispatched_goal: self.dispatched_goal,
+            required_merge_check: self.required_merge_check.as_ref(),
             limits: &self.limits,
             completed: &self.completed,
             killed_work: &self.killed_work,
@@ -654,7 +659,7 @@ fn run(command: &ProcessRun) -> Result<String> {
         self_merge_check: command.self_merge_check,
         ..Flags::default()
     };
-    run_flags.validate_launch_merge_check(&config)?;
+    let required_merge_check = run_flags.required_launch_merge_check(&config)?.cloned();
     // The same check as a Ticket run, before any worktree or Step: a missing
     // address or Resend key fails the Process before it starts. As for the
     // other Passes, the check is before a skip, so a Process that would be
@@ -687,6 +692,7 @@ fn run(command: &ProcessRun) -> Result<String> {
     }
     file.goal = goal;
     file.dispatched_goal = command.goal.or((goal == Goal::Merged).then_some(goal));
+    file.required_merge_check = required_merge_check;
     file.plan_only = command.plan_only;
     file.security_review = run_flags.security_review(&config);
     file.run_flags = run_flags;
@@ -1690,6 +1696,9 @@ fn run_published(
         ..Flags::default()
     };
     let mut asks = Asks::of_run(&issue, &flags, &config);
+    if let Some(check) = run.required_merge_check {
+        asks.self_merge_check = Some(check.clone());
+    }
     asks.delivery_limits = delivery::Limits {
         repair_cap: run.limits.repair_cap,
         protected_paths: run.limits.protected_paths.clone(),
@@ -2111,6 +2120,7 @@ fn prepare_from(
         limits: file.limits,
         goal: file.goal,
         dispatched_goal: file.dispatched_goal,
+        required_merge_check: file.required_merge_check,
         security_review: file.security_review,
         run_flags: file.run_flags,
         security_fix: file.security_fix,
@@ -2752,6 +2762,7 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         limits,
         goal: Goal::ReadyForReview,
         dispatched_goal: None,
+        required_merge_check: None,
         security_review: false,
         security_fix: false,
         plan_only: false,

@@ -24,7 +24,7 @@ pub(crate) fn run(command: ReviewArgs) -> Result<String> {
             let repo =
                 crate::issue::Repo::of_origin(&launch.run(&["config", "remote.origin.url"])?)
                     .context("review --author needs a GitHub origin")?;
-            command.flags.validate_merge_check(&repo, &config)?;
+            command.flags.required_merge_check(&repo, &config)?;
             logs::begin(Begin::ReviewRun { pass: true });
             logs::configured(&config);
             logs::pass_fired(&repo);
@@ -180,8 +180,9 @@ impl ReviewProcess {
             pr.url
         );
         let repo = pr.issue.repo();
-        flags.validate_merge_check(&repo, &config)?;
-        let check = flags.merge_check_for(&repo, &config);
+        let check = flags
+            .required_merge_check(&repo, &config)?
+            .or_else(|| flags.merge_check_for(&repo, &config));
         let mut command = CommandChoice::of(&flags.harness, &config);
         if checking {
             let snapshot = GitHub::new().review_pull_request(pr)?;

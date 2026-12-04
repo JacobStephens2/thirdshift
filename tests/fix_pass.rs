@@ -125,25 +125,8 @@ exec "$delegate" "$@"
 
 #[test]
 fn fix_pass_skips_a_self_merge_check_hold_until_the_pr_has_red_ci() {
-    let scenario = Scenario::new();
-    let check = scenario.path("hold-check");
-    support::write_executable(&check, "#!/bin/sh\necho Day shift decides\nexit 1\n");
-    scenario.user_config_is(&format!(
-        "[merge]\nalways = true\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
-        check.to_str().unwrap()
-    ));
-    scenario.agent_does(
-        "echo feature > feature.txt; git add feature.txt; git commit -qm 'Add feature'",
-    );
-    let held = scenario.run(&[&scenario.issue_url(7)]);
-    assert_eq!(held.code, Some(0), "{}", held.stderr);
-    assert!(held.stderr.contains("Day shift decides"), "{}", held.stderr);
-    advance_base(&scenario, 2);
+    let scenario = pull_request_held_by_self_merge_check();
     let head = scenario.origin_git(&["rev-parse", "issue-7"]);
-    let base = scenario.origin_git(&["rev-parse", "main"]);
-    let mut state = scenario.gh_state();
-    record_behind(&mut state, head.trim(), base.trim(), 2);
-    scenario.write_gh_state(&state);
     scenario.agent_does(REPAIR_CI);
 
     let skipped = fix_pass(&scenario, &["behind", "2"]);
@@ -157,7 +140,7 @@ fn fix_pass_skips_a_self_merge_check_hold_until_the_pr_has_red_ci() {
     assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), head);
     assert_eq!(scenario.claude_calls().len(), 1);
 
-    state = scenario.gh_state();
+    let mut state = scenario.gh_state();
     state["checks"][head.trim()] = json!([{"name": "test", "conclusion": "failure"}]);
     state["on_ci_read"] = json!({
         "times": 20,
@@ -183,8 +166,7 @@ esac
     assert_eq!(scenario.claude_calls().len(), 2);
 }
 
-#[test]
-fn a_fix_pass_can_self_merge_after_a_previous_self_merge_check_hold() {
+fn pull_request_held_by_self_merge_check() -> Scenario {
     let scenario = Scenario::new();
     let check = scenario.path("hold-check");
     support::write_executable(&check, "#!/bin/sh\necho Day shift decides\nexit 1\n");
@@ -204,6 +186,12 @@ fn a_fix_pass_can_self_merge_after_a_previous_self_merge_check_hold() {
     let mut state = scenario.gh_state();
     record_behind(&mut state, head.trim(), base.trim(), 2);
     scenario.write_gh_state(&state);
+    scenario
+}
+
+#[test]
+fn a_fix_pass_can_self_merge_after_a_previous_self_merge_check_hold() {
+    let scenario = pull_request_held_by_self_merge_check();
 
     let result = scenario.run(&[
         "fix",
