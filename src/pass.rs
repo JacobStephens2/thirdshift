@@ -403,6 +403,12 @@ impl Outside for LaunchAndGitHub<'_> {
             Dispatch::SecurityFix { finding, .. } => std::slice::from_ref(*finding),
             Dispatch::ArchitectPlan { .. } | Dispatch::ReadyIssue { .. } => &[],
         };
+        let harness = match &dispatch {
+            Dispatch::SecurityFix { .. } => self
+                .flags
+                .security_fix_harness(self.config, self.harness.clone()),
+            Dispatch::ArchitectPlan { .. } | Dispatch::ReadyIssue { .. } => self.harness.clone(),
+        };
         let (issue, asks, base, is_spec) = match dispatch {
             Dispatch::SecurityFix {
                 issue,
@@ -429,7 +435,7 @@ impl Outside for LaunchAndGitHub<'_> {
             ),
         };
         let mut asks = Asks {
-            harness: self.harness.clone(),
+            harness,
             security_review_harness: self.security_review_harness.clone(),
             ..asks
         };
@@ -439,7 +445,7 @@ impl Outside for LaunchAndGitHub<'_> {
             } else {
                 Work::Run(issue)
             },
-            self.harness,
+            &asks.harness,
             security_fix_findings,
         );
         let started_by = if let Some(claim_generation) = pickup_claim_generation {

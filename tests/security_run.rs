@@ -478,6 +478,285 @@ printf 'Proposed public issue:\nTitle: Bound accepted input\nBody:\nReject overs
 }
 
 #[test]
+fn a_security_fix_ticket_uses_the_security_route_when_its_primary_is_in_cooldown() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is(
+        "[security]\nharness = 'muse'\nroutes = ['grok']\n\
+         [harness]\nroutes = ['codex']\n",
+    );
+    scenario.plan_usage_is(json!({"muse": {
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"}
+    }}));
+    scenario.agent_does_in_session(1, &stage_fix("GHSA-finding-0"));
+    scenario.agent_does_for(8, implement_fix());
+
+    let result = scenario.run(&["secure", "security-fix"]);
+
+    assert_eq!(
+        result.stdout, "https://github.com/acme/widgets/pull/1\n",
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-8")
+    );
+    assert!(scenario.codex_calls().is_empty());
+}
+
+#[test]
+fn a_paused_security_fix_ticket_retries_on_a_security_route_and_keeps_only_command_pins() {
+    for pinned in [false, true] {
+        let scenario = with_reproduced_findings(&["high"]);
+        scenario.user_config_is(
+            "[security]\nharness = 'muse'\nroutes = ['grok']\n\
+             [harness]\nroutes = ['codex']\n\
+             [harness.muse]\nmodel = 'muse-wonder-full-1.0'\neffort = 'max'\n",
+        );
+        let cooldown = json!({
+            "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"}
+        });
+        let mut exhausted = json!({"muse": cooldown});
+        if !pinned {
+            exhausted["grok"] = cooldown.clone();
+        }
+        scenario.agent_does_in_session(
+            1,
+            &format!(
+                "{}\ncat > \"$HOME/.thirdshift/plan-usage.json\" <<'PLAN_USAGE'\n{}\nPLAN_USAGE\n",
+                stage_fix("GHSA-finding-0"),
+                json!({"harnesses": exhausted}),
+            ),
+        );
+        scenario.agent_does_for(8, implement_fix());
+
+        let mut args = vec!["secure", "security-fix"];
+        if pinned {
+            args.extend([
+                "harness",
+                "muse",
+                "model",
+                "muse-wonder-full-1.0",
+                "effort",
+                "max",
+            ]);
+        }
+        let paused = scenario.run(&args);
+        assert_eq!(paused.code, Some(75), "{}", paused.stderr);
+        assert!(
+            paused.stderr.contains("implement: not started:"),
+            "{}",
+            paused.stderr
+        );
+        assert_eq!(
+            scenario.gh_state()["labels"]["8"],
+            json!(["security-fix", "agent-failed"])
+        );
+        assert!(scenario.codex_calls().is_empty());
+        assert!(
+            !scenario
+                .grok_calls()
+                .iter()
+                .any(|call| call["branch"] == "issue-8")
+        );
+
+        let recovery = paused
+            .stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("thirdshift: Recovery: "))
+            .expect("the paused fix should print its Recovery command");
+        let issue = scenario.issue_url(8);
+        let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/secure");
+        assert_eq!(record["resume_command"], recovery);
+
+        if pinned {
+            assert!(
+                recovery.ends_with("harness muse model muse-wonder-full-1.0 effort max"),
+                "{recovery}"
+            );
+        } else {
+            let mut retry = recovery.split_ascii_whitespace();
+            assert_eq!(retry.next(), Some("thirdshift"));
+            let args: Vec<_> = retry.collect();
+            assert_eq!(args.first(), Some(&issue.as_str()));
+            assert!(
+                !args
+                    .iter()
+                    .any(|word| matches!(*word, "harness" | "model" | "effort")),
+                "{recovery}"
+            );
+
+            scenario.plan_usage_is(json!({"muse": cooldown}));
+            let failed_probe = scenario.path("muse-quota-exhausted.sh");
+            fs::write(
+                &failed_probe,
+                "echo 'Subscription quota exhausted' >&2\nexit 1\n",
+            )
+            .unwrap();
+            let resumed = scenario.run_with_env(
+                &args,
+                &[("FAKE_MUSE_CHECK_SCRIPT", failed_probe.to_str().unwrap())],
+            );
+            assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+            assert_eq!(resumed.stdout, "https://github.com/acme/widgets/pull/1\n");
+            assert!(
+                scenario
+                    .grok_calls()
+                    .iter()
+                    .any(|call| call["branch"] == "issue-8")
+            );
+            assert!(scenario.codex_calls().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_security_fix_issue_url_skips_an_uninstalled_primary() {
+    let scenario = Scenario::new();
+    scenario.agent_does(
+        "echo fixture > fixture.txt\ngit add fixture.txt\ngit commit -qm 'Update fixture'",
+    );
+    let result = retry_security_fix_without_muse(&scenario);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-7")
+    );
+}
+
+#[test]
+fn only_explicit_security_fix_settings_appear_in_recovery() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is(
+        "[security]\nharness = 'muse'\nroutes = ['grok']\n\
+         [harness.muse]\neffort = 'max'\n",
+    );
+    scenario.agent_does_in_session(
+        1,
+        &format!(
+            "{}\ncat > \"$HOME/.thirdshift/plan-usage.json\" <<'PLAN_USAGE'\n{}\nPLAN_USAGE\n",
+            stage_fix("GHSA-finding-0"),
+            json!({"harnesses": {"muse": {"cooldown": {
+                "since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"
+            }}}}),
+        ),
+    );
+
+    let paused = scenario.run(&["secure", "security-fix", "model", "muse-wonder-full-1.0"]);
+    assert_eq!(paused.code, Some(75), "{}", paused.stderr);
+    let recovery = paused
+        .stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("thirdshift: Recovery: "))
+        .unwrap();
+    let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/secure");
+    assert_eq!(record["resume_command"], recovery);
+    assert!(
+        recovery.contains(" model muse-wonder-full-1.0"),
+        "{recovery}"
+    );
+    assert!(
+        !recovery.contains(" harness ") && !recovery.contains(" effort "),
+        "{recovery}"
+    );
+}
+
+#[test]
+fn a_security_fix_issue_url_pauses_when_its_installed_fallback_is_held() {
+    let scenario = Scenario::new();
+    scenario.plan_usage_is(json!({"grok": {"cooldown": {
+        "since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"
+    }}}));
+    let result = retry_security_fix_without_muse(&scenario);
+    assert_eq!(result.code, Some(75), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("implement: not started:"),
+        "{}",
+        result.stderr
+    );
+}
+
+fn retry_security_fix_without_muse(scenario: &Scenario) -> support::RunResult {
+    scenario.issue_labelled(7, &["security-fix"]);
+    scenario.user_config_is("[security]\nharness = 'muse'\nroutes = ['grok']\n");
+    fs::remove_file(scenario.path("bin/muse")).unwrap();
+    let host_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(scenario.path("bin"))
+            .chain(std::env::split_paths(&host_path).filter(|dir| !dir.join("muse").exists())),
+    )
+    .unwrap();
+    scenario.run_with_env(
+        &[&scenario.issue_url(7)],
+        &[("PATH", path.to_str().unwrap())],
+    )
+}
+
+#[test]
+fn a_security_fix_uses_the_default_after_a_pre_turn_primary_failure() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is("[security]\nharness = 'muse'\n[harness]\ndefault = 'grok'\n");
+    scenario.agent_does_in_session(1, &stage_fix("GHSA-finding-0"));
+    scenario.agent_does_for(8, implement_fix());
+
+    let muse = scenario.path("bin/muse");
+    let fake = muse.canonicalize().unwrap();
+    fs::remove_file(&muse).unwrap();
+    write_executable(
+        &muse,
+        r#"#!/bin/bash
+if [[ "$1" == exec && $(git branch --show-current) == issue-8 ]]; then
+    echo '{"stream":{"kind":"session","id":"fake-startup"},"payload_type":"run.terminal.failed","payload":{"reason":"The fake session could not start"}}'
+    exit 1
+fi
+exec -a muse "$FAKE_2431_MUSE" "$@"
+"#,
+    );
+
+    let result = scenario.run_with_env(
+        &["secure", "security-fix"],
+        &[("FAKE_2431_MUSE", fake.to_str().unwrap())],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-8")
+    );
+}
+
+#[test]
+fn a_security_fix_ticket_does_not_reroute_a_pre_turn_safeguard_refusal() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is("[security]\nharness = 'codex'\n[harness]\ndefault = 'grok'\n");
+    scenario.agent_does_in_session(1, &stage_fix("GHSA-finding-0"));
+    scenario.agent_does_for(
+        8,
+        &format!(
+            "if [ -n \"${{FAKE_CODEX_ERROR:-}}\" ]; then\n{}\nfi\n{}",
+            safeguard_refusals()[1].1,
+            implement_fix(),
+        ),
+    );
+
+    let result = scenario.run(&["secure", "security-fix"]);
+    assert!(
+        scenario.grok_calls().is_empty(),
+        "a safeguard refusal triggered a fallback: {}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+}
+
+#[test]
 fn status_tracks_security_stages_and_nests_the_dispatched_fix() {
     for (held_session, stage) in [
         (1, "Security audit"),
@@ -782,6 +1061,13 @@ grep -q 'authentication required' denied.txt
 #[test]
 fn a_bigger_public_fix_publishes_tickets_and_ends_as_the_spec_run() {
     let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is(
+        "[security]\nharness = 'muse'\nroutes = ['claude']\n\
+         [harness]\nroutes = ['codex']\n",
+    );
+    scenario.plan_usage_is(json!({"muse": {
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"}
+    }}));
     let mut state = scenario.gh_state();
     state["advisories"][0]["description"] = json!(
         state["advisories"][0]["description"]
@@ -842,6 +1128,7 @@ fn a_bigger_public_fix_publishes_tickets_and_ends_as_the_spec_run() {
     assert!(spec_body.contains("storage and transport"), "{spec_body}");
     assert!(!spec_body.contains("Private candidate write-up"));
     let calls = scenario.claude_calls();
+    assert!(scenario.codex_calls().is_empty());
     assert!(
         calls[0]["prompt"]
             .as_str()

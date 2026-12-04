@@ -387,8 +387,11 @@ impl std::fmt::Display for Source {
 
 fn source_from(chosen_by: ChosenBy) -> Source {
     match chosen_by {
-        ChosenBy::Command => Source::Command,
-        ChosenBy::UserConfig | ChosenBy::Routes | ChosenBy::SecurityConfig => Source::UserConfig,
+        ChosenBy::Command | ChosenBy::SecurityFixOverride { .. } => Source::Command,
+        ChosenBy::UserConfig
+        | ChosenBy::Routes
+        | ChosenBy::SecurityConfig
+        | ChosenBy::SecurityFix => Source::UserConfig,
         ChosenBy::Default => Source::Default,
         ChosenBy::Step => Source::Step,
     }

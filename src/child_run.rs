@@ -161,8 +161,14 @@ const SESSIONS_HARNESS: &str = "--sessions-harness";
 
 /// The hidden argument saying the child Run's sessions run on the first of
 /// the User config's `harness.routes`, which Plan usage may route each
-/// session Step away from. Without it, the child's Harness is pinned.
+/// session Step away from.
 const SESSIONS_ROUTED: &str = "--sessions-routed";
+
+/// The hidden argument carrying the Security fix route policy to a Spec's Ticket.
+const SESSIONS_SECURITY_FIX: &str = "--sessions-security-fix";
+
+/// The comma-separated settings explicitly pinned by a Security fix command.
+const SESSIONS_SECURITY_OVERRIDE: &str = "--sessions-security-override";
 
 /// The hidden argument followed by the Model the child Run's sessions run
 /// on. Without it, the Model is left to the Harness.
@@ -217,8 +223,35 @@ impl Given {
             append_choice(&mut args, default, DEFAULT_FLAGS);
         }
         append_choice(&mut args, &self.asks.harness, SESSION_FLAGS);
-        if self.asks.harness.chosen_by == ChosenBy::Routes {
-            args.push(SESSIONS_ROUTED);
+        let explicit;
+        match self.asks.harness.chosen_by {
+            ChosenBy::Routes => args.push(SESSIONS_ROUTED),
+            ChosenBy::SecurityFix if matches!(self.kind, Kind::Ticket { .. }) => {
+                args.push(SESSIONS_SECURITY_FIX);
+            }
+            ChosenBy::SecurityFixOverride {
+                harness,
+                model,
+                effort,
+            } if matches!(self.kind, Kind::Ticket { .. }) => {
+                explicit = [
+                    harness.then_some("harness"),
+                    model.then_some("model"),
+                    effort.then_some("effort"),
+                ]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(",");
+                args.extend([SESSIONS_SECURITY_OVERRIDE, explicit.as_str()]);
+            }
+            ChosenBy::Command
+            | ChosenBy::UserConfig
+            | ChosenBy::SecurityConfig
+            | ChosenBy::SecurityFix
+            | ChosenBy::SecurityFixOverride { .. }
+            | ChosenBy::Default
+            | ChosenBy::Step => {}
         }
         if let Some(security) = &self.asks.security_review_harness {
             append_choice(&mut args, security, REVIEW_FLAGS);
@@ -343,7 +376,7 @@ pub struct Reader {
     security_close: bool,
     suppress_otlp: bool,
     sessions: PendingChoice,
-    sessions_routed: bool,
+    session_routing: Option<ChosenBy>,
     review: PendingChoice,
     review_default: PendingChoice,
 }
@@ -407,11 +440,32 @@ impl Reader {
                 }
                 self.security_close = true;
             }
-            SESSIONS_ROUTED => {
-                if self.sessions_routed {
-                    bail!("repeated argument: {arg}");
+            SESSIONS_ROUTED | SESSIONS_SECURITY_FIX => {
+                not_yet_given(&self.session_routing, arg)?;
+                self.session_routing = Some(if arg == SESSIONS_ROUTED {
+                    ChosenBy::Routes
+                } else {
+                    ChosenBy::SecurityFix
+                });
+            }
+            SESSIONS_SECURITY_OVERRIDE => {
+                not_yet_given(&self.session_routing, arg)?;
+                let fields: Vec<_> = rest
+                    .next()
+                    .context("missing Security fix overrides")?
+                    .split(',')
+                    .collect();
+                if fields
+                    .iter()
+                    .any(|field| !matches!(*field, "harness" | "model" | "effort"))
+                {
+                    bail!("{arg} requires a comma-separated list of harness, model or effort");
                 }
-                self.sessions_routed = true;
+                self.session_routing = Some(ChosenBy::SecurityFixOverride {
+                    harness: fields.contains(&"harness"),
+                    model: fields.contains(&"model"),
+                    effort: fields.contains(&"effort"),
+                });
             }
             SUPPRESS_OTLP => {
                 if self.suppress_otlp {
@@ -511,13 +565,14 @@ impl Reader {
                 || self.security_close
                 || self.suppress_otlp
                 || self.sessions.is_given()
-                || self.sessions_routed
+                || self.session_routing.is_some()
                 || self.review.is_given()
                 || self.review_default.is_given()
             {
                 bail!(
                     "only a child Ticket run is given {STAMP}, {ALLOW_BASE_FIX}, {OFFER_BASE_FIX}, \
                      {SESSIONS_HARNESS}, {SESSIONS_MODEL}, {SESSIONS_EFFORT}, {SESSIONS_ROUTED}, \
+                     {SESSIONS_SECURITY_FIX}, {SESSIONS_SECURITY_OVERRIDE}, \
                      {SECURITY_REVIEW_HARNESS}, {SECURITY_REVIEW_MODEL}, \
                      {SECURITY_REVIEW_EFFORT}, {SECURITY_REVIEW_DEFAULT}, \
                      {SECURITY_REVIEW_DEFAULT_MODEL}, {SECURITY_REVIEW_DEFAULT_EFFORT}, {LOGS_COMMAND} or \
@@ -535,11 +590,7 @@ impl Reader {
             .sessions
             .finish(
                 SESSION_FLAGS,
-                if self.sessions_routed {
-                    ChosenBy::Routes
-                } else {
-                    ChosenBy::Command
-                },
+                self.session_routing.unwrap_or(ChosenBy::Command),
             )?
             .with_context(|| format!("missing {SESSIONS_HARNESS}"))?;
         Ok(Some(Given {
@@ -1132,6 +1183,18 @@ mod tests {
             chosen_by: ChosenBy::Routes,
             ..on_opus.clone()
         };
+        let security_routed = Choice {
+            chosen_by: ChosenBy::SecurityFix,
+            ..routed.clone()
+        };
+        let security_pinned = Choice {
+            chosen_by: ChosenBy::SecurityFixOverride {
+                harness: false,
+                model: true,
+                effort: false,
+            },
+            ..on_opus.clone()
+        };
         let reviewed_on_codex = Choice {
             harness: Harness::Codex,
             model: Some("gpt-6.1-sol".to_string()),
@@ -1160,6 +1223,10 @@ mod tests {
         ]
         .into_iter()
         .zip(harnesses.iter().cycle())
+        .chain([
+            (ticket(), &security_routed),
+            (ticket_with_its_spec_pr(), &security_pinned),
+        ])
         .flat_map(|kind| reviews.clone().map(|review| (kind.clone(), review)))
         {
             for (base_fix, (security_fix, security_close, security_review)) in
@@ -1214,7 +1281,8 @@ mod tests {
     /// a kind, is rejected with.
     const ONLY_A_CHILD_RUN: &str = "only a child Ticket run is given --stamp, --allow-base-fix, \
         --offer-base-fix, --sessions-harness, --sessions-model, --sessions-effort, \
-        --sessions-routed, --security-review-harness, --security-review-model, --security-review-effort, \
+        --sessions-routed, --sessions-security-fix, --sessions-security-override, \
+        --security-review-harness, --security-review-model, --security-review-effort, \
         --security-review-default, --security-review-default-model, --security-review-default-effort, \
         --logs-command or --suppress-otlp";
 

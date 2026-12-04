@@ -349,23 +349,31 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
 /// Re-run the original issue with the effective public choices. Spec parallelism
 /// is valid only on a Spec; Launch directory/Base branch are stated separately.
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
+    let (harness, model, effort) = match asks.harness.chosen_by {
+        // Re-resolve the routing policy from the issue and config on retry.
+        harness::ChosenBy::Routes | harness::ChosenBy::SecurityFix => (false, false, false),
+        harness::ChosenBy::SecurityFixOverride {
+            harness,
+            model,
+            effort,
+        } => (harness, model, effort),
+        harness::ChosenBy::Command
+        | harness::ChosenBy::UserConfig
+        | harness::ChosenBy::SecurityConfig
+        | harness::ChosenBy::Default
+        | harness::ChosenBy::Step => (true, true, true),
+    };
     let flags = Flags {
         goal: asks.merge_label_from.is_empty().then_some(asks.goal),
         trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
-        // A Command routed by `harness.routes` continues routed, not pinned
-        // to the route its first Step happened to take.
-        harness: if asks.harness.chosen_by == harness::ChosenBy::Routes {
-            harness::Asked::default()
-        } else {
-            harness::Asked {
-                harness: Some(asks.harness.harness),
-                model_and_effort: crate::harness::ModelAndEffort {
-                    model: asks.harness.model.clone(),
-                    effort: asks.harness.effort.clone(),
-                },
-            }
+        harness: harness::Asked {
+            harness: harness.then_some(asks.harness.harness),
+            model_and_effort: crate::harness::ModelAndEffort {
+                model: asks.harness.model.as_ref().filter(|_| model).cloned(),
+                effort: asks.harness.effort.as_ref().filter(|_| effort).cloned(),
+            },
         },
         security_fix: Some(if asks.security_fix {
             crate::security::FixAsk::Allow

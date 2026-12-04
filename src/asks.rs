@@ -302,6 +302,30 @@ impl Flags {
         }
         choice
     }
+
+    /// The starting choice for a Security fix's ordinary sessions. Explicit
+    /// command settings pin the choice. Otherwise each Step uses the
+    /// Security routing settings when configured.
+    pub fn security_fix_harness(&self, config: &UserConfig, mut choice: Choice) -> Choice {
+        if config.security_harness.is_none() && config.routing.security_routes.is_empty() {
+            return choice;
+        }
+        if self.harness != harness::Asked::default() {
+            choice.chosen_by = harness::ChosenBy::SecurityFixOverride {
+                harness: self.harness.harness.is_some(),
+                model: self.harness.model_and_effort.model.is_some(),
+                effort: self.harness.model_and_effort.effort.is_some(),
+            };
+            return choice;
+        }
+        if config.security_harness.is_none()
+            && let Some(first) = config.routing.security_routes.first()
+        {
+            return first.choice(&config.harness, harness::ChosenBy::SecurityFix);
+        }
+        choice.chosen_by = harness::ChosenBy::SecurityFix;
+        choice
+    }
 }
 
 /// What a factory Command that `asked` for its Harness, Model and Effort
