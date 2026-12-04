@@ -362,7 +362,7 @@ fn run(
             StartedBy::Pickup {
                 first_pr_bodies, ..
             } => Some(first_pr_bodies),
-            _ => None,
+            StartedBy::Command(_) | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => None,
         },
         goal: asks.goal,
         merge_label_from: &asks.merge_label_from,
