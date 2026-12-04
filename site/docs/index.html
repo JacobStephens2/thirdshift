@@ -2922,9 +2922,11 @@ exit successfully. If the body changes during the check, the Run leaves the
 pull request ready for review.</p>
 <p>Use <code>no-self-merge-check</code> or <code>--no-self-merge-check</code> to turn the check off for
 one Command. Use <code>self-merge-check</code> or <code>--self-merge-check</code> to require a
-configured command for that run. Repositories with no entry have no check.
-The check applies to each requested Self-merge, including the Spec PR into
-the Base branch. Tickets land into the Spec branch without running the check.</p>
+configured command. If the repository has no entry, this is a usage error
+before work starts. Give at most one of these options per Command. The
+choice carries through to Runs dispatched by a Pass and to Base fixes. It
+applies to requested Self-merges into the Base branch, including the Spec PR.
+Tickets land into the Spec branch without running the check.</p>
 <p>After saving the User config and any entered Credentials, <code>thirdshift setup</code>
 checks the host tools for pull request <strong>Visual evidence</strong>: <code>gh &gt;= 2.103.2</code>,
 <code>ffmpeg</code> on <code>PATH</code>, and an installed Playwright Chromium executable. It checks
@@ -3686,8 +3688,9 @@ The word applies only to a Fix Pass: targeted Fix runs and other commands reject
 it. An existing <code>fix-&lt;base&gt;-&lt;sha&gt;</code> PR selected later gets no merge permission
 from its branch name or this word; use a targeted <code>thirdshift fix &lt;PR&gt; merge</code>
 to request its Self-merge explicitly. <code>--author</code> still skips Base branch CI
-maintenance. A Ticket run&#39;s own <code>base-fix</code> still always merges, as
-<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0008-inherited-failures-fail-the-run.md">ADR 0008</a> requires.</p>
+maintenance. A Ticket run&#39;s own <code>base-fix</code> still requests Self-merge under
+<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0008-inherited-failures-fail-the-run.md">ADR 0008</a>. A configured Self-merge
+check can hold the Base fix for review.</p>
 <p>For a crontab line that repairs the Base branch unattended while leaving feature
 PRs for review, whatever the User config&#39;s merge default:</p>
 <pre><code class="language-cron">*/10 * * * * cd ~/repos/widgets &amp;&amp; thirdshift fix base master no-merge merge-base-fix
@@ -3714,7 +3717,9 @@ other settled CI red keeps the PR eligible, with the held check left out of
 the Repair&#39;s failure list. An explicit Fix run on a PR held only by a Sign-off
 hold succeeds ready for review and names the check and label it is waiting on.
 A Fix Pass also passes over a PR whose latest Run on the machine ended at a
-Self-merge check, unless the PR has a Merge conflict or settled CI red.</p>
+Self-merge check, unless the PR has a Merge conflict or settled CI red. Use
+<code>no-self-merge-check</code> to let a Fix Pass consider such a PR under its usual
+eligibility rules and skip the check if it Self-merges.</p>
 <p>The Pass skips <code>in-progress</code> PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the

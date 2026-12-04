@@ -553,15 +553,15 @@ fn main() -> ExitCode {
         None => Asks::of_run(&issue, &flags, config),
     };
     let ask = |config: &UserConfig| asks_of(config).notification;
-    let (config, mut started) = match command::start(begin, ask, About::Issue(&issue)) {
+    let (config, mut started) = match command::start_with_merge_check(
+        begin,
+        ask,
+        About::Issue(&issue),
+        given.is_none().then_some(&flags),
+    ) {
         Ok(started) => started,
         Err(failure) => return failure,
     };
-    if given.is_none()
-        && let Err(error) = flags.validate_merge_check(&issue.repo(), &config)
-    {
-        return argument_error(format_args!("{error}"));
-    }
     let mut asks = asks_of(&config);
     let authors = config.implementation_authors(&issue.repo(), &flags.trust_authors);
     let started_by = given
@@ -581,12 +581,13 @@ fn main() -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn fix(args: args::FixArgs) -> ExitCode {
-    let (config, mut started) = match command::start(
+    let (config, mut started) = match command::start_with_merge_check(
         Begin::FixRun {
             pass: matches!(args.target, fix::Target::Pass { .. }),
         },
         |config| args.flags.notification(config),
         About::FixRun,
+        Some(&args.flags),
     ) {
         Ok(started) => started,
         Err(failure) => return failure,
@@ -622,8 +623,12 @@ fn fix(args: args::FixArgs) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn architect(args: ArchitectArgs) -> ExitCode {
     let ask = |config: &UserConfig| args.flags.notification(config);
-    let (config, mut started) = match command::start(Begin::ArchitectRun, ask, About::ArchitectRun)
-    {
+    let (config, mut started) = match command::start_with_merge_check(
+        Begin::ArchitectRun,
+        ask,
+        About::ArchitectRun,
+        Some(&args.flags),
+    ) {
         Ok(started) => started,
         Err(failure) => return failure,
     };
@@ -776,7 +781,12 @@ fn triage(args: args::TriageArgs) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn pickup(args: PassArgs) -> ExitCode {
     let ask = |config: &UserConfig| args.flags.notification(config);
-    let (config, mut started) = match command::start(Begin::PickupRun, ask, About::PickupRun) {
+    let (config, mut started) = match command::start_with_merge_check(
+        Begin::PickupRun,
+        ask,
+        About::PickupRun,
+        Some(&args.flags),
+    ) {
         Ok(started) => started,
         Err(failure) => return failure,
     };
@@ -809,10 +819,11 @@ fn pickup(args: PassArgs) -> ExitCode {
 /// A Security run, with one notification when asked, unless skipped.
 #[cfg(target_os = "linux")]
 fn secure(args: PassArgs) -> ExitCode {
-    let (config, mut started) = match command::start(
+    let (config, mut started) = match command::start_with_merge_check(
         Begin::SecurityRun,
         |config| args.flags.notification(config),
         About::SecurityRun,
+        Some(&args.flags),
     ) {
         Ok(started) => started,
         Err(failure) => return failure,

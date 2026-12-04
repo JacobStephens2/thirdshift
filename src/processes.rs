@@ -99,6 +99,8 @@ struct ProcessFile {
     goal: Goal,
     /// The merge choice inherited by a published issue, if already decided.
     dispatched_goal: Option<Goal>,
+    /// The resolved Self-merge check to carry into dispatched Runs.
+    dispatch_merge_check: Option<crate::self_merge_check::Check>,
     security_review: bool,
     run_flags: Flags,
     security_fix: bool,
@@ -441,6 +443,7 @@ struct Prepared {
     /// `Merged` only when this run was asked to Self-merge.
     goal: Goal,
     dispatched_goal: Option<Goal>,
+    dispatch_merge_check: Option<crate::self_merge_check::Check>,
     security_review: bool,
     run_flags: Flags,
     security_fix: bool,
@@ -511,6 +514,7 @@ struct StepRun<'a> {
     security_fix: bool,
     goal: Goal,
     dispatched_goal: Option<Goal>,
+    dispatch_merge_check: Option<&'a crate::self_merge_check::Check>,
     limits: &'a Limits,
     completed: &'a Mutex<CompletedRuns>,
     killed_work: &'a Mutex<BTreeMap<usize, Vec<String>>>,
@@ -528,6 +532,16 @@ struct StepRun<'a> {
     base: &'a str,
     scope: prompt::TicketScope,
     steps: &'a [ResolvedStep],
+}
+
+impl StepRun<'_> {
+    fn asks_for_dispatch(&self, issue: &IssueUrl, flags: &Flags, config: &UserConfig) -> Asks {
+        let mut asks = Asks::of_run(issue, flags, config);
+        if let Some(check) = self.dispatch_merge_check {
+            asks.self_merge_check = Some(check.clone());
+        }
+        asks
+    }
 }
 
 impl Prepared {
@@ -554,6 +568,7 @@ impl Prepared {
             security_fix: self.security_fix,
             goal: self.goal,
             dispatched_goal: self.dispatched_goal,
+            dispatch_merge_check: self.dispatch_merge_check.as_ref(),
             limits: &self.limits,
             completed: &self.completed,
             killed_work: &self.killed_work,
@@ -647,6 +662,14 @@ fn run(command: &ProcessRun) -> Result<String> {
     let name = &command.name;
     interrupt::install()?;
     let config = UserConfig::load()?;
+    let run_flags = Flags {
+        security_fix: command.security_fix,
+        security_close: command.security_close,
+        security_review: command.security_review,
+        self_merge_check: command.self_merge_check,
+        ..Flags::default()
+    };
+    let required_merge_check = run_flags.required_launch_merge_check(&config)?.cloned();
     // The same check as a Ticket run, before any worktree or Step: a missing
     // address or Resend key fails the Process before it starts. As for the
     // other Passes, the check is before a skip, so a Process that would be
@@ -679,19 +702,10 @@ fn run(command: &ProcessRun) -> Result<String> {
     }
     file.goal = goal;
     file.dispatched_goal = command.goal.or((goal == Goal::Merged).then_some(goal));
+    file.dispatch_merge_check = required_merge_check;
     file.plan_only = command.plan_only;
-    file.security_review = Flags {
-        security_review: command.security_review,
-        ..Flags::default()
-    }
-    .security_review(&config);
-    file.run_flags = Flags {
-        security_fix: command.security_fix,
-        security_close: command.security_close,
-        security_review: command.security_review,
-        self_merge_check: command.self_merge_check,
-        ..Flags::default()
-    };
+    file.security_review = run_flags.security_review(&config);
+    file.run_flags = run_flags;
     file.security_fix = file.run_flags.security_fix_allowed(&config);
     // Before any worktree: a foreign Issue URL is an origin mismatch, and a
     // number that cannot be resolved stops the same way. An Issue-branch
@@ -702,15 +716,6 @@ fn run(command: &ProcessRun) -> Result<String> {
         Ok(issue) => issue,
         Err(error) => return Err(failed_before_steps(notification, error)),
     };
-    if command.self_merge_check == Some(true) {
-        let validation = issue
-            .as_ref()
-            .map_or_else(launch::repo, |issue| Ok(issue.repo()))
-            .and_then(|repo| file.run_flags.validate_merge_check(&repo, &config));
-        if let Err(error) = validation {
-            return Err(failed_before_steps(notification, error));
-        }
-    }
     if let Some(issue) = &issue {
         // Issue validation, branch selection and Claim creation all use
         // GitHub before the first Step. They share the Command's wait budget
@@ -1700,7 +1705,7 @@ fn run_published(
         self_merge_check: run.run_flags.self_merge_check,
         ..Flags::default()
     };
-    let mut asks = Asks::of_run(&issue, &flags, &config);
+    let mut asks = run.asks_for_dispatch(&issue, &flags, &config);
     asks.delivery_limits = delivery::Limits {
         repair_cap: run.limits.repair_cap,
         protected_paths: run.limits.protected_paths.clone(),
@@ -2122,6 +2127,7 @@ fn prepare_from(
         limits: file.limits,
         goal: file.goal,
         dispatched_goal: file.dispatched_goal,
+        dispatch_merge_check: file.dispatch_merge_check,
         security_review: file.security_review,
         run_flags: file.run_flags,
         security_fix: file.security_fix,
@@ -2763,6 +2769,7 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         limits,
         goal: Goal::ReadyForReview,
         dispatched_goal: None,
+        dispatch_merge_check: None,
         security_review: false,
         security_fix: false,
         plan_only: false,

@@ -14,13 +14,20 @@ use crate::issue::IssueUrl;
 use crate::notification::NotificationAsk;
 use crate::run::Goal;
 
+/// An explicit Command choice about the repository's Self-merge check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfMergeCheckAsk {
+    Require,
+    Skip,
+}
+
 /// The flags a Run and a Pass share, as the command
 /// gave them: each is none if the command said nothing about it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Flags {
     /// The goal `merge` or `no-merge` asked for.
     pub goal: Option<Goal>,
-    pub self_merge_check: Option<bool>,
+    pub self_merge_check: Option<SelfMergeCheckAsk>,
     /// What `email`, `email-unless-merged` or `no-email` asked for.
     pub email: Option<NotificationAsk>,
     /// How many Tickets a Spec run runs at once, as `parallel <n>` gave it.
@@ -47,7 +54,7 @@ pub struct Asks {
     pub trust_authors: Vec<String>,
     pub sign_off_hold: Option<crate::config::SignOffHold>,
     pub self_merge_check: Option<crate::self_merge_check::Check>,
-    pub self_merge_check_override: Option<bool>,
+    pub self_merge_check_override: Option<SelfMergeCheckAsk>,
     /// Whether it is a Merge run.
     pub goal: Goal,
     /// The logins that may supply a merge request when none was given.
@@ -217,22 +224,53 @@ impl Flags {
     ) -> Option<&'a crate::self_merge_check::Check> {
         config
             .self_merge_check(repo)
-            .filter(|_| self.self_merge_check != Some(false))
+            .filter(|_| self.self_merge_check != Some(SelfMergeCheckAsk::Skip))
     }
 
-    pub(crate) fn validate_merge_check(
+    pub(crate) fn requires_merge_check(&self) -> bool {
+        self.self_merge_check == Some(SelfMergeCheckAsk::Require)
+    }
+
+    pub(crate) fn required_merge_check<'a>(
         &self,
         repo: &crate::issue::Repo,
-        config: &UserConfig,
-    ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.self_merge_check != Some(true) || self.merge_check_for(repo, config).is_some(),
-            "self-merge-check requires merge.self_merge_check for {}",
-            repo.slug(),
-        );
-        Ok(())
+        config: &'a UserConfig,
+    ) -> anyhow::Result<Option<&'a crate::self_merge_check::Check>> {
+        if !self.requires_merge_check() {
+            return Ok(None);
+        }
+        config
+            .self_merge_check(repo)
+            .map(Some)
+            .ok_or_else(|| MissingSelfMergeCheck(repo.slug()).into())
+    }
+
+    pub(crate) fn required_launch_merge_check<'a>(
+        &self,
+        config: &'a UserConfig,
+    ) -> anyhow::Result<Option<&'a crate::self_merge_check::Check>> {
+        if self.requires_merge_check() {
+            self.required_merge_check(&crate::launch::repo()?, config)
+        } else {
+            Ok(None)
+        }
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct MissingSelfMergeCheck(String);
+
+impl std::fmt::Display for MissingSelfMergeCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "self-merge-check requires merge.self_merge_check for {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for MissingSelfMergeCheck {}
 
 impl Flags {
     /// Whether a Run with these flags runs a Security review: as
