@@ -520,11 +520,10 @@ impl<'a> Sessions<'a> {
             };
             let plan_usage = failure.plan_usage_exhausted;
             let harness_error = is_routable_harness_error(&error, configured_routes);
-            // A Security session that could not start on `security.harness`
-            // falls back as a Security review always has.
+            // Steps using the Security route chain can fall back if its
+            // primary could not start.
             let started = !failure.before_first_turn;
-            let unstarted_security = security
-                && routes[current].chosen_by == ChosenBy::SecurityConfig
+            let unstarted_security = routes[current].chosen_by == ChosenBy::SecurityConfig
                 && current == 0
                 && !started
                 && failure

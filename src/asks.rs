@@ -311,13 +311,17 @@ impl Flags {
             return choice;
         }
         if self.harness != harness::Asked::default() {
-            choice.chosen_by = harness::ChosenBy::Command;
+            choice.chosen_by = harness::ChosenBy::SecurityFixOverride {
+                harness: self.harness.harness.is_some(),
+                model: self.harness.model_and_effort.model.is_some(),
+                effort: self.harness.model_and_effort.effort.is_some(),
+            };
             return choice;
         }
         if config.security_harness.is_none()
             && let Some(first) = config.routing.security_routes.first()
         {
-            choice = first.choice(&config.harness, harness::ChosenBy::SecurityFix);
+            return first.choice(&config.harness, harness::ChosenBy::SecurityFix);
         }
         choice.chosen_by = harness::ChosenBy::SecurityFix;
         choice

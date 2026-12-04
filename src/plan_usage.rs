@@ -133,7 +133,9 @@ pub(crate) fn credits_allowed(choice: &Choice) -> bool {
 /// machine's Plan usage, else `harness`. A choice the routes did not make
 /// stays as it is.
 pub fn settled_route(harness: &Choice) -> Choice {
-    if harness.chosen_by != crate::harness::ChosenBy::Routes {
+    use crate::harness::ChosenBy;
+
+    if !matches!(harness.chosen_by, ChosenBy::Routes | ChosenBy::SecurityFix) {
         return harness.clone();
     }
     let Ok(config) = UserConfig::load() else {

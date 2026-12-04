@@ -123,9 +123,11 @@ impl Router {
             ChosenBy::SecurityFix => ordinary.clone(),
             // Pinned: a Security review keeps only its own fallback to
             // `harness.default` when it can't start.
-            ChosenBy::Command | ChosenBy::UserConfig | ChosenBy::Default | ChosenBy::Step => {
-                Vec::new()
-            }
+            ChosenBy::Command
+            | ChosenBy::SecurityFixOverride { .. }
+            | ChosenBy::UserConfig
+            | ChosenBy::Default
+            | ChosenBy::Step => Vec::new(),
         };
         Self {
             ordinary,
@@ -394,11 +396,15 @@ mod tests {
     }
 
     fn config(harness: Settings, routing: Routing) -> UserConfig {
-        UserConfig {
-            harness,
-            routing,
-            ..UserConfig::default()
-        }
+        let mut config = UserConfig::parse(
+            "",
+            std::path::Path::new("config.toml"),
+            std::path::Path::new("/home/test"),
+        )
+        .unwrap();
+        config.harness = harness;
+        config.routing = routing;
+        config
     }
 
     #[test]

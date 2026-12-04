@@ -614,6 +614,126 @@ fn a_paused_security_fix_ticket_retries_on_a_security_route_and_keeps_only_comma
 }
 
 #[test]
+fn a_security_fix_issue_url_skips_an_uninstalled_primary() {
+    let scenario = Scenario::new();
+    scenario.issue_labelled(7, &["security-fix"]);
+    scenario.user_config_is("[security]\nharness = 'muse'\nroutes = ['grok']\n");
+    scenario.agent_does(
+        "echo fixture > fixture.txt\ngit add fixture.txt\ngit commit -qm 'Update fixture'",
+    );
+    fs::remove_file(scenario.path("bin/muse")).unwrap();
+    let host_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(scenario.path("bin"))
+            .chain(std::env::split_paths(&host_path).filter(|dir| !dir.join("muse").exists())),
+    )
+    .unwrap();
+    let issue = scenario.issue_url(7);
+    let result = scenario.run_with_env(&[&issue], &[("PATH", path.to_str().unwrap())]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-7")
+    );
+}
+
+#[test]
+fn only_explicit_security_fix_settings_appear_in_recovery() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is(
+        "[security]\nharness = 'muse'\nroutes = ['grok']\n\
+         [harness.muse]\neffort = 'max'\n",
+    );
+    scenario.agent_does_in_session(
+        1,
+        &format!(
+            "{}\ncat > \"$HOME/.thirdshift/plan-usage.json\" <<'PLAN_USAGE'\n{}\nPLAN_USAGE\n",
+            stage_fix("GHSA-finding-0"),
+            json!({"harnesses": {"muse": {"cooldown": {
+                "since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"
+            }}}}),
+        ),
+    );
+
+    let paused = scenario.run(&["secure", "security-fix", "model", "muse-wonder-full-1.0"]);
+    assert_eq!(paused.code, Some(75), "{}", paused.stderr);
+    let recovery = paused
+        .stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("thirdshift: Recovery: "))
+        .unwrap();
+    let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/secure");
+    assert_eq!(record["resume_command"], recovery);
+    assert!(
+        recovery.contains(" model muse-wonder-full-1.0"),
+        "{recovery}"
+    );
+    assert!(
+        !recovery.contains(" harness ") && !recovery.contains(" effort "),
+        "{recovery}"
+    );
+}
+
+#[test]
+fn a_security_fix_retry_uses_the_fallback_if_its_primary_is_uninstalled() {
+    let scenario = Scenario::new();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["security-fix"]);
+    scenario.user_config_is("[security]\nharness = 'muse'\nroutes = ['grok']\n");
+    scenario.agent_does_for(8, implement_fix());
+
+    // Include the fixture binaries and system utilities only. Muse is absent.
+    fs::remove_file(scenario.path("bin/muse")).unwrap();
+    let path = format!("{}:/usr/bin:/bin", scenario.path("bin").display());
+    let result = scenario.run_with_env(&[&scenario.issue_url(8)], &[("PATH", &path)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-8")
+    );
+}
+
+#[test]
+fn a_security_fix_uses_the_default_after_a_pre_turn_primary_failure() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is("[security]\nharness = 'muse'\n[harness]\ndefault = 'grok'\n");
+    scenario.agent_does_in_session(1, &stage_fix("GHSA-finding-0"));
+    scenario.agent_does_for(8, implement_fix());
+
+    let muse = scenario.path("bin/muse");
+    let fake = muse.canonicalize().unwrap();
+    fs::remove_file(&muse).unwrap();
+    write_executable(
+        &muse,
+        r#"#!/bin/bash
+if [[ "$1" == exec && $(git branch --show-current) == issue-8 ]]; then
+    echo '{"stream":{"kind":"session","id":"fake-startup"},"payload_type":"run.terminal.failed","payload":{"reason":"The fake session could not start"}}'
+    exit 1
+fi
+exec -a muse "$FAKE_2431_MUSE" "$@"
+"#,
+    );
+
+    let result = scenario.run_with_env(
+        &["secure", "security-fix"],
+        &[("FAKE_2431_MUSE", fake.to_str().unwrap())],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-8")
+    );
+}
+
+#[test]
 fn status_tracks_security_stages_and_nests_the_dispatched_fix() {
     for (held_session, stage) in [
         (1, "Security audit"),
