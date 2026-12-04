@@ -1386,8 +1386,15 @@ fn a_spec_pr_whose_red_check_also_fails_on_the_base_branch_commit_gets_no_repair
 }
 
 #[test]
-fn with_base_fix_the_spec_prs_inherited_failure_gets_a_base_fix_into_the_base_branch() {
+fn a_specs_base_fix_inherits_the_command_to_skip_the_self_merge_check() {
     let scenario = linear_spec();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Base fix needs sign-off\nexit 1\n",
+        "Add Self-merge check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
     scenario.agent_does_for(
         SPEC,
         &format!("{}{}", checks_on_head(RED), checks_on_origin("main", RED)),
@@ -1406,7 +1413,7 @@ gh pr create --base main --head issue-24 --title "Fix CI on main" --body "Closes
         ),
     );
 
-    let result = scenario.run(&[&spec_url(&scenario), "base-fix"]);
+    let result = scenario.run(&[&spec_url(&scenario), "base-fix", "no-self-merge-check"]);
 
     assert_eq!(result.code, Some(0), "stderr: {}", result.stderr);
     assert_contains(

@@ -225,14 +225,34 @@ impl Flags {
         repo: &crate::issue::Repo,
         config: &UserConfig,
     ) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.self_merge_check != Some(true) || self.merge_check_for(repo, config).is_some(),
-            "self-merge-check requires merge.self_merge_check for {}",
-            repo.slug(),
-        );
+        if self.self_merge_check == Some(true) && self.merge_check_for(repo, config).is_none() {
+            return Err(MissingSelfMergeCheck(repo.slug()).into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate_launch_merge_check(&self, config: &UserConfig) -> anyhow::Result<()> {
+        if self.self_merge_check == Some(true) {
+            self.validate_merge_check(&crate::launch::repo()?, config)?;
+        }
         Ok(())
     }
 }
+
+#[derive(Debug)]
+pub(crate) struct MissingSelfMergeCheck(String);
+
+impl std::fmt::Display for MissingSelfMergeCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "self-merge-check requires merge.self_merge_check for {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for MissingSelfMergeCheck {}
 
 impl Flags {
     /// Whether a Run with these flags runs a Security review: as

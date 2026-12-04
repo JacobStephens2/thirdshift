@@ -2951,9 +2951,11 @@ pull request ready for review.
 
 Use `no-self-merge-check` or `--no-self-merge-check` to turn the check off for
 one Command. Use `self-merge-check` or `--self-merge-check` to require a
-configured command for that run. Repositories with no entry have no check.
-The check applies to each requested Self-merge, including the Spec PR into
-the Base branch. Tickets land into the Spec branch without running the check.
+configured command. If the repository has no entry, this is a usage error
+before work starts. Give at most one of these options per Command. The
+choice carries through to Runs dispatched by a Pass and to Base fixes. It
+applies to requested Self-merges into the Base branch, including the Spec PR.
+Tickets land into the Spec branch without running the check.
 
 After saving the User config and any entered Credentials, `thirdshift setup`
 checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
@@ -3915,7 +3917,9 @@ other settled CI red keeps the PR eligible, with the held check left out of
 the Repair's failure list. An explicit Fix run on a PR held only by a Sign-off
 hold succeeds ready for review and names the check and label it is waiting on.
 A Fix Pass also passes over a PR whose latest Run on the machine ended at a
-Self-merge check, unless the PR has a Merge conflict or settled CI red.
+Self-merge check, unless the PR has a Merge conflict or settled CI red. Use
+`no-self-merge-check` to let a Fix Pass consider such a PR under its usual
+eligibility rules and skip the check if it Self-merges.
 
 The Pass skips `in-progress` PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.

@@ -111,6 +111,39 @@ fn help_explains_both_self_merge_check_overrides() {
 }
 
 #[test]
+fn requiring_a_missing_self_merge_check_is_a_usage_error_before_work() {
+    let scenario = Scenario::new();
+    let issue = scenario.issue_url(7);
+    let pull_request = "https://github.com/acme/widgets/pull/7";
+
+    for args in [
+        vec![issue.as_str(), "self-merge-check"],
+        vec!["pickup", "--self-merge-check"],
+        vec!["architect", "self-merge-check"],
+        vec!["secure", "self-merge-check"],
+        vec!["fix", "self-merge-check"],
+        vec!["fix", "7", "self-merge-check"],
+        vec!["review", "--author", "colleague", "self-merge-check"],
+        vec!["review", pull_request, "self-merge-check"],
+        vec!["process", "ticket-run", "issue", "7", "self-merge-check"],
+        vec!["process", "ticket-run", "self-merge-check"],
+    ] {
+        let result = scenario.run(&args);
+
+        assert_argument_error(
+            &scenario,
+            &result,
+            "self-merge-check requires merge.self_merge_check for acme/widgets",
+        );
+        assert!(scenario.gh_calls().is_empty(), "{args:?} contacted GitHub");
+        assert!(
+            scenario.claude_calls().is_empty(),
+            "{args:?} started a session"
+        );
+    }
+}
+
+#[test]
 fn help_is_a_compact_reference_with_a_link_to_the_details() {
     let scenario = Scenario::new();
 
@@ -238,6 +271,18 @@ fn pickup_with_arguments_it_cant_use_prints_an_error_and_the_help_to_stderr() {
         (
             vec!["pickup", "merge", "no-merge"],
             "merge and no-merge can't be used together",
+        ),
+        (
+            vec!["pickup", "self-merge-check", "--self-merge-check"],
+            "repeated argument: --self-merge-check",
+        ),
+        (
+            vec!["pickup", "no-self-merge-check", "--no-self-merge-check"],
+            "repeated argument: --no-self-merge-check",
+        ),
+        (
+            vec!["pickup", "no-self-merge-check", "--self-merge-check"],
+            "self-merge-check and no-self-merge-check can't be used together",
         ),
         (
             vec!["pickup", "base-fix", "--no-base-fix"],

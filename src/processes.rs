@@ -647,6 +647,14 @@ fn run(command: &ProcessRun) -> Result<String> {
     let name = &command.name;
     interrupt::install()?;
     let config = UserConfig::load()?;
+    let run_flags = Flags {
+        security_fix: command.security_fix,
+        security_close: command.security_close,
+        security_review: command.security_review,
+        self_merge_check: command.self_merge_check,
+        ..Flags::default()
+    };
+    run_flags.validate_launch_merge_check(&config)?;
     // The same check as a Ticket run, before any worktree or Step: a missing
     // address or Resend key fails the Process before it starts. As for the
     // other Passes, the check is before a skip, so a Process that would be
@@ -680,18 +688,8 @@ fn run(command: &ProcessRun) -> Result<String> {
     file.goal = goal;
     file.dispatched_goal = command.goal.or((goal == Goal::Merged).then_some(goal));
     file.plan_only = command.plan_only;
-    file.security_review = Flags {
-        security_review: command.security_review,
-        ..Flags::default()
-    }
-    .security_review(&config);
-    file.run_flags = Flags {
-        security_fix: command.security_fix,
-        security_close: command.security_close,
-        security_review: command.security_review,
-        self_merge_check: command.self_merge_check,
-        ..Flags::default()
-    };
+    file.security_review = run_flags.security_review(&config);
+    file.run_flags = run_flags;
     file.security_fix = file.run_flags.security_fix_allowed(&config);
     // Before any worktree: a foreign Issue URL is an origin mismatch, and a
     // number that cannot be resolved stops the same way. An Issue-branch
@@ -702,15 +700,6 @@ fn run(command: &ProcessRun) -> Result<String> {
         Ok(issue) => issue,
         Err(error) => return Err(failed_before_steps(notification, error)),
     };
-    if command.self_merge_check == Some(true) {
-        let validation = issue
-            .as_ref()
-            .map_or_else(launch::repo, |issue| Ok(issue.repo()))
-            .and_then(|repo| file.run_flags.validate_merge_check(&repo, &config));
-        if let Err(error) = validation {
-            return Err(failed_before_steps(notification, error));
-        }
-    }
     if let Some(issue) = &issue {
         // Issue validation, branch selection and Claim creation all use
         // GitHub before the first Step. They share the Command's wait budget

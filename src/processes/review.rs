@@ -20,13 +20,13 @@ pub(crate) fn run(command: ReviewArgs) -> Result<String> {
         crate::review::Target::Author(author) => {
             interrupt::install()?;
             let config = UserConfig::load()?;
-            logs::begin(Begin::ReviewRun { pass: true });
-            logs::configured(&config);
             let launch = Git::new(std::env::current_dir()?);
             let repo =
                 crate::issue::Repo::of_origin(&launch.run(&["config", "remote.origin.url"])?)
                     .context("review --author needs a GitHub origin")?;
             command.flags.validate_merge_check(&repo, &config)?;
+            logs::begin(Begin::ReviewRun { pass: true });
+            logs::configured(&config);
             logs::pass_fired(&repo);
             let skip = |reason: &dyn std::fmt::Display| {
                 logs::skipped(logs::Pass::Review, &repo, reason);

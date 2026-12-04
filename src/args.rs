@@ -1613,12 +1613,11 @@ fn take_self_merge_check_flag(flag: &mut Option<bool>, arg: &str) -> Result<bool
         "no-self-merge-check" | "--no-self-merge-check" => false,
         _ => return Ok(false),
     };
-    ask_once(
-        flag,
-        enabled,
-        arg,
-        "self-merge-check and no-self-merge-check",
-    )?;
+    match *flag {
+        None => *flag = Some(enabled),
+        Some(given) if given == enabled => bail!("repeated argument: {arg}"),
+        Some(_) => bail!("self-merge-check and no-self-merge-check can't be used together"),
+    }
     Ok(true)
 }
 

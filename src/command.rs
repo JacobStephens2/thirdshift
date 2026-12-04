@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use crate::architect::{self, Reviewed};
+use crate::asks::{Flags, MissingSelfMergeCheck};
 use crate::config::UserConfig;
 use crate::failed_run::FailedRun;
 use crate::harness::Choice;
@@ -109,11 +110,38 @@ pub fn start(
     ask: impl FnOnce(&UserConfig) -> NotificationAsk,
     about: About,
 ) -> Result<(UserConfig, Started), ExitCode> {
+    start_with_merge_check(begin, ask, about, None)
+}
+
+/// Validate an explicitly required Self-merge check before announcing work
+/// or gathering the Run notification's GitHub context.
+pub fn start_with_merge_check(
+    begin: Begin,
+    ask: impl FnOnce(&UserConfig) -> NotificationAsk,
+    about: About,
+    flags: Option<&Flags>,
+) -> Result<(UserConfig, Started), ExitCode> {
     let started = (!matches!(begin, Begin::ChildRun(..))).then(Instant::now);
+    let preflight_config =
+        if let Some(flags) = flags.filter(|flags| flags.self_merge_check == Some(true)) {
+            let config = UserConfig::load().map_err(|error| failure(&error))?;
+            if let About::Issue(issue) = &about {
+                flags.validate_merge_check(&issue.repo(), &config)
+            } else {
+                flags.validate_launch_merge_check(&config)
+            }
+            .map_err(|error| failure(&error))?;
+            Some(config)
+        } else {
+            None
+        };
     logs::begin(begin);
-    let config = setup::offer()
-        .and_then(|()| UserConfig::load())
-        .map_err(|error| failure(&error))?;
+    let config = match preflight_config {
+        Some(config) => config,
+        None => setup::offer()
+            .and_then(|()| UserConfig::load())
+            .map_err(|error| failure(&error))?,
+    };
     logs::configured(&config);
     // First, so no interrupt can end the command once its notification is
     // checked.
@@ -229,6 +257,9 @@ impl Started {
 /// what to do when the host running out of disk space caused it, and the exit
 /// code of a failure.
 pub fn failure(error: &anyhow::Error) -> ExitCode {
+    if let Some(error) = error.downcast_ref::<MissingSelfMergeCheck>() {
+        return crate::argument_error(format_args!("{error}"));
+    }
     logs::show_held();
     progress::step(format_args!("{error:#}"));
     if crate::failed_run::out_of_disk(error) {
