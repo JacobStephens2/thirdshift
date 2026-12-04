@@ -190,6 +190,35 @@ fn pull_request_held_by_self_merge_check() -> Scenario {
 }
 
 #[test]
+fn fix_pass_repairs_a_conflict_after_mergeability_settles_on_a_self_merge_check_hold() {
+    let scenario = pull_request_held_by_self_merge_check();
+    scenario.origin_has_commit("main", "feature.txt", "base", "Add base feature");
+    let mut state = scenario.gh_state();
+    state["prs"][0]["mergeable"] = "CONFLICTING".into();
+    state["prs"][0]["unknown_polls"] = 1.into();
+    scenario.write_gh_state(&state);
+    scenario.agent_does(
+        r#"
+echo resolved > feature.txt
+git add feature.txt
+git commit -qm 'Resolve base conflict'
+gh fake pr issue-7 mergeable '"MERGEABLE"'
+"#,
+    );
+
+    let result = fix_pass(&scenario, &[]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.origin_file("issue-7", "feature.txt").as_deref(),
+        Some("resolved\n"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 2);
+}
+
+#[test]
 fn a_fix_pass_can_self_merge_after_a_previous_self_merge_check_hold() {
     let scenario = pull_request_held_by_self_merge_check();
 

@@ -135,9 +135,9 @@ enum Readiness<'h> {
     Review { head: &'h str },
 }
 
-/// Settle mergeability while the same eligible head still carries the hold
-/// label. The caller validates its own eligibility on every observation.
-pub(crate) fn settled_sign_off_snapshot(
+/// Settle mergeability on the same eligible head. When the caller requests a
+/// hold label, stop waiting if it disappears.
+pub(crate) fn settled_hold_snapshot(
     head: &str,
     mut observe: impl FnMut() -> Result<Option<PrSnapshot>>,
 ) -> Result<Option<PrSnapshot>> {
@@ -469,8 +469,7 @@ impl<A: Adapter> PullRequest<A> {
 
     /// Mergeability of the ready, watched head while it still has the label.
     pub fn sign_off_mergeability(&mut self, head: &str, label: &str) -> Result<Option<Mergeable>> {
-        let snapshot =
-            settled_sign_off_snapshot(head, || self.observe_ready(Some(label)).map(Some))?;
+        let snapshot = settled_hold_snapshot(head, || self.observe_ready(Some(label)).map(Some))?;
         Ok(snapshot
             .filter(|snapshot| snapshot.has_required_label)
             .map(|snapshot| snapshot.mergeable))

@@ -105,6 +105,17 @@ pub fn can_continue(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<b
     )
 }
 
+/// The open pull request on the latest Issue branch, if it has one.
+pub(crate) fn open_pull_request(
+    launch: &Git,
+    github: &GitHub,
+    issue: &IssueUrl,
+) -> Result<Option<PullRequest>> {
+    Ok(latest(&GitHubAndOrigin { launch, github }, issue)?
+        .and_then(|latest| latest.pr)
+        .filter(|pr| pr.state == PrState::Open))
+}
+
 /// What selection reads of origin, GitHub and the Launch directory. Each
 /// listing is by prefix, as git and GitHub answer it, so it can hold another
 /// issue's Issue branches.

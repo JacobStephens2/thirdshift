@@ -191,10 +191,23 @@ pub fn run(
             let Some(reservation) = Reservation::take(directory.git(), &ready.listed.issue)? else {
                 return Ok(None);
             };
-            Ok(
-                crate::ready::refresh(directory.git(), ready, config.pickup_wait, &authors)?
-                    .map(|ready| (ready, reservation)),
-            )
+            let git = directory.git();
+            let Some(ready) = crate::ready::refresh(git, ready, config.pickup_wait, &authors)?
+            else {
+                return Ok(None);
+            };
+            let issue = &ready.listed.issue;
+            if ready.claim_generation > 0
+                && let Some(pr) = crate::branch::open_pull_request(git, &GitHub::new(), issue)?
+                && logs::self_merge_check_holds(&config.logs_dir)?.self_merge_check_held(&pr.url)
+            {
+                crate::progress::step(format!(
+                    "#{} passed over: PR {} is held by the Self-merge check",
+                    issue.number, pr.url
+                ));
+                return Ok(None);
+            }
+            Ok(Some((ready, reservation)))
         },
     )
 }

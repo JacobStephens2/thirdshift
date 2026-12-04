@@ -4486,6 +4486,9 @@ thirdshift pickup trust-author 'intake[bot]'  # approve this author for one Pass
 
 Pickup has no Built-in process file. It selects and reserves the Ready issue,
 then starts `ticket-run` or `spec-run` as a command on that Issue URL would.
+If its pull request is still open and the latest locally recorded Run on it
+ended at a **Self-merge check** hold, Pickup leaves it for the Day shift and
+looks for the next Ready issue, even after a hand-back.
 
 Which end of the issue numbers the pass takes is its order: `lowest-first` by default, `highest-first` with `pickup.order = "highest-first"` in the [User config](#user-config), or for one pass with `lowest-first` or `highest-first` on the command, which wins over the User config. Two schedules working through the same queue from opposite ends, one with each order, collide less often; the reservation below still protects either choice.
 

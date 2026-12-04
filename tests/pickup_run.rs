@@ -4158,6 +4158,54 @@ fn a_handed_back_open_pr_is_continued_using_its_base() {
 }
 
 #[test]
+fn pickup_leaves_an_open_pull_request_held_by_the_self_merge_check() {
+    let scenario = Scenario::new();
+    let check = scenario.path("hold-check");
+    support::write_executable(&check, "#!/bin/sh\necho Day shift decides\nexit 1\n");
+    scenario.user_config_is(&format!(
+        "[merge]\nalways = true\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+        check.to_str().unwrap()
+    ));
+    ready_issue(&scenario, 7, &[]);
+    scenario.agent_does_for(7, &agent_opens_pr(7, "main"));
+    let held = scenario.run(&["pickup"]);
+    let pr = pr_from(&scenario, "issue-7");
+    assert_ended_with_pr(
+        &held,
+        &pr,
+        "ready for review waiting for Self-merge check held: Day shift decides",
+    );
+
+    // Even an issue back in the Ready search should leave this open PR waiting.
+    scenario.issue_labelled(7, &[READY_FOR_AGENT]);
+    scenario.issue_timeline(
+        7,
+        &[
+            (TimelineEvent::Labelled(IN_PROGRESS), 90),
+            (TimelineEvent::Unlabelled(IN_PROGRESS), 70),
+            (TimelineEvent::Labelled(READY_FOR_AGENT), 60),
+        ],
+    );
+    ready_issue(&scenario, 8, &[]);
+    scenario.agent_does_for(8, &agent_opens_pr(8, "main"));
+
+    let next = scenario.run(&["pickup", "no-merge"]);
+
+    assert_eq!(next.code, Some(0), "{}", next.stderr);
+    assert!(
+        next.stderr.contains(&format!(
+            "{} is held by the Self-merge check",
+            pr["url"].as_str().unwrap()
+        )),
+        "{}",
+        next.stderr
+    );
+    assert_ended_with_pr(&next, &pr_from(&scenario, "issue-8"), "ready for review");
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+}
+
+#[test]
 fn a_recent_hand_back_on_a_later_history_page_waits_for_settling() {
     let scenario = Scenario::new();
     ready_issue(&scenario, 7, &[]);
