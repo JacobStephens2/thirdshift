@@ -86,6 +86,7 @@ pub fn unstartable(spec: &IssueUrl, ticket: &Ticket) -> Option<Unstartable> {
 pub fn run(
     tickets: Vec<Ticket>,
     worktree: Worktree,
+    selection: &crate::branch::Selection,
     delivery: Delivery,
     parallel: NonZeroUsize,
     skip_authors: &crate::skip_authors::SkipAuthors,
@@ -93,8 +94,7 @@ pub fn run(
 ) -> Result<Reached, FailedRun> {
     let sequence = crate::processes::spec::sequence()?;
     let (spec, base) = (delivery.issue.issue(), delivery.base);
-    let branch = worktree.branch().to_string();
-    let mut spec_pr = PullRequest::new(spec, &branch, base, GitHub::new());
+    let mut spec_pr = PullRequest::for_selection(spec, selection, base, GitHub::new());
     spec_pr.resume_spec()?;
     let mut held = Some(worktree);
     let mut outside = ChildRunsAndGitHub::new(
@@ -109,7 +109,7 @@ pub fn run(
         &mut outside,
         spec,
         base,
-        &branch,
+        selection.branch(),
         tickets,
         parallel,
         sequence.delivery,

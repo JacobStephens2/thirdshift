@@ -190,6 +190,7 @@ pub enum StartedBy<'a> {
         authors: &'a [String],
         /// The Claim count observed when Pickup refreshed its Ready issue.
         claim_generation: usize,
+        first_pr_bodies: &'a branch::FirstPrBodies,
     },
     /// Another thirdshift, as this child Run, a Ticket's Run in a Spec run or
     /// a Base fix: the Base branch is the one the child Run was given.
@@ -357,6 +358,12 @@ fn run(
         authors: started_by.authors(),
         author,
         directory: &directory,
+        first_pr_bodies: match started_by {
+            StartedBy::Pickup {
+                first_pr_bodies, ..
+            } => Some(first_pr_bodies),
+            StartedBy::Command(_) | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => None,
+        },
         goal: asks.goal,
         merge_label_from: &asks.merge_label_from,
         merge_label: None,
@@ -536,7 +543,7 @@ fn start_in_worktree<O: Outside>(
     let opening = crate::implement::opening(issue, base, selection, scope);
     let worktree = outside.worktree(checkout, branch, base)?;
     if !tickets.is_empty() {
-        return outside.spec_run(tickets, worktree, base, parallel);
+        return outside.spec_run(tickets, worktree, selection, base, parallel);
     }
     outside.deliver(worktree, base, opening, selection)
 }
@@ -586,6 +593,7 @@ trait Outside {
         &mut self,
         tickets: Vec<Ticket>,
         worktree: Self::Worktree,
+        selection: &Selection,
         base: &str,
         parallel: NonZeroUsize,
     ) -> Result<Reached, FailedRun>;
@@ -613,6 +621,7 @@ struct LaunchAndGitHub<'a> {
     authors: &'a [String],
     author: trust::IssueAuthor<'a>,
     directory: &'a LaunchDirectory,
+    first_pr_bodies: Option<&'a branch::FirstPrBodies>,
     goal: Goal,
     merge_label_from: &'a [String],
     merge_label: Option<MergeLabel>,
@@ -709,12 +718,15 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn select(&mut self) -> Result<Selection> {
-        let selection = branch::select(
+        let mut selection = branch::select(
             self.directory.git(),
             &GitHub::new(),
             self.author.issue(),
             self.retry,
         )?;
+        if let Some(first_pr_bodies) = self.first_pr_bodies {
+            selection.retain_earlier_bodies(first_pr_bodies);
+        }
         self.issue_branch = Some(selection.branch().into());
         logs::issue_branch(Some(selection.branch()));
         Ok(selection)
@@ -773,6 +785,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
         &mut self,
         tickets: Vec<Ticket>,
         worktree: Worktree,
+        selection: &Selection,
         base: &str,
         parallel: NonZeroUsize,
     ) -> Result<Reached, FailedRun> {
@@ -781,6 +794,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
         spec_run::run(
             tickets,
             worktree,
+            selection,
             self.delivery(base),
             parallel,
             skip_authors,
@@ -813,7 +827,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
             .transpose()?;
         let opening = crate::implement::prepare(issue, base, &worktree, opening, labels.as_ref())?;
         let mut pull_request =
-            crate::pull_request::PullRequest::new(issue, worktree.branch(), base, GitHub::new());
+            crate::pull_request::PullRequest::for_selection(issue, selection, base, GitHub::new());
         if let Some(spec_pr) = self.spec_pr.clone() {
             pull_request.gate_self_merge_on(spec_pr);
         }
@@ -1021,6 +1035,7 @@ mod tests {
             &mut self,
             tickets: Vec<Ticket>,
             worktree: Checkout,
+            _selection: &Selection,
             base: &str,
             parallel: NonZeroUsize,
         ) -> Result<Reached, FailedRun> {
@@ -1090,7 +1105,9 @@ mod tests {
                 head: "issue-7".to_string(),
                 base: base.to_string(),
                 is_draft: false,
+                body: None,
             }),
+            first_bodies: Default::default(),
         }
     }
 
