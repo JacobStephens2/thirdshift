@@ -2898,13 +2898,17 @@ Issue branch have no effect on the check judging that branch. If the script is
 absent from the Base branch, the hold reason reports the missing path.</p>
 <p>An absolute path such as <code>/usr/local/bin/self-merge-check</code> names a host
 executable outside Git worktrees.</p>
-<p>Both forms run from Command scratch with <code>PR_NUMBER</code>, <code>PR_BODY</code>,
-<code>PR_BODY_AT_START</code>, <code>REPOSITORY</code> (<code>owner/repo</code>) and <code>BASE_BRANCH</code> in their
-environment. The current body comes
-from the readiness observation for the head about to merge. The start body is
-the first body observed by the Command, or the opening body when thirdshift
-creates the pull request. The command can use both bodies to enforce its own
-review policy.</p>
+<p>Both forms run from Command scratch with <code>PR_NUMBER</code>, <code>REPOSITORY</code>
+(<code>owner/repo</code>), <code>BASE_BRANCH</code> and two pull request bodies in their environment.</p>
+<ul>
+<li><code>PR_BODY</code> comes from the readiness observation of the head about to merge.</li>
+<li><code>PR_BODY_AT_START</code> contains the opening body for a pull request created by
+the Command. For an existing pull request, including a Fix run or
+Continuation, it contains the body at the Command&#39;s first observation.</li>
+</ul>
+<p>A Repair can change <code>PR_BODY</code> while <code>PR_BODY_AT_START</code> keeps the starting text.
+The repository&#39;s check can allow a declaration where the starting body had
+none and hold a Repair that changes an existing declaration.</p>
 <p>Exit <code>0</code> allows Self-merge. Any other exit, a missing or unstartable executable,
 or a one-minute timeout leaves the pull request ready for review. The first
 nonempty stdout line, trimmed and capped at 240 characters, becomes the

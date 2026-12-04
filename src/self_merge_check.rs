@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 
 use crate::git::Git;
-use crate::github::PrSnapshot;
+use crate::github::PullRequest;
 use crate::process;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -62,7 +62,7 @@ impl Check {
         git: &Git,
         repo: &str,
         base: &str,
-        pr: &PrSnapshot,
+        pr: &PullRequest,
         start_body: &str,
     ) -> Result<Option<String>> {
         let reason = Arc::new(Mutex::new(None));
@@ -111,7 +111,7 @@ impl Check {
         git: &Git,
         repo: &str,
         base: &str,
-        pr: &PrSnapshot,
+        pr: &PullRequest,
         start_body: &str,
         reason: Arc<Mutex<Option<String>>>,
     ) -> Result<ExitStatus> {
@@ -168,7 +168,7 @@ impl Check {
             Command::new(executable)
                 .args(&self.words[1..])
                 .current_dir(scratch)
-                .env("PR_NUMBER", pr.pr.number.to_string())
+                .env("PR_NUMBER", pr.number.to_string())
                 .env(
                     "PR_BODY",
                     pr.body.as_deref().context("PR body is unavailable")?,

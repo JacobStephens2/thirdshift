@@ -2930,13 +2930,17 @@ absent from the Base branch, the hold reason reports the missing path.
 An absolute path such as `/usr/local/bin/self-merge-check` names a host
 executable outside Git worktrees.
 
-Both forms run from Command scratch with `PR_NUMBER`, `PR_BODY`,
-`PR_BODY_AT_START`, `REPOSITORY` (`owner/repo`) and `BASE_BRANCH` in their
-environment. The current body comes
-from the readiness observation for the head about to merge. The start body is
-the first body observed by the Command, or the opening body when thirdshift
-creates the pull request. The command can use both bodies to enforce its own
-review policy.
+Both forms run from Command scratch with `PR_NUMBER`, `REPOSITORY`
+(`owner/repo`), `BASE_BRANCH` and two pull request bodies in their environment.
+
+- `PR_BODY` comes from the readiness observation of the head about to merge.
+- `PR_BODY_AT_START` contains the opening body for a pull request created by
+  the Command. For an existing pull request, including a Fix run or
+  Continuation, it contains the body at the Command's first observation.
+
+A Repair can change `PR_BODY` while `PR_BODY_AT_START` keeps the starting text.
+The repository's check can allow a declaration where the starting body had
+none and hold a Repair that changes an existing declaration.
 
 Exit `0` allows Self-merge. Any other exit, a missing or unstartable executable,
 or a one-minute timeout leaves the pull request ready for review. The first

@@ -377,6 +377,7 @@ mod tests {
                     head: pr.head.to_string(),
                     base: pr.base.to_string(),
                     is_draft: false,
+                    body: None,
                 })
                 .collect())
         }

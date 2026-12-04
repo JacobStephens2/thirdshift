@@ -952,7 +952,7 @@ pub(super) fn run_issue_branch(
             process: name,
             delivered: false,
             merged: false,
-            pull_request: PullRequest::new(&issue, &branch, &base, GitHub::new()),
+            pull_request: PullRequest::for_selection(&issue, &selection, &base, GitHub::new()),
             reviews: Vec::new(),
             spec_tickets: None,
             child_asks: ChildAsks {

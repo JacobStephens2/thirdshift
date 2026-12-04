@@ -187,6 +187,23 @@ impl<A: Adapter> PullRequest<A> {
         }
     }
 
+    /// Retain the body read during branch selection. Delivery still captures
+    /// the PR identity at its normal observation.
+    pub(crate) fn for_selection(
+        issue: &IssueUrl,
+        selection: &crate::branch::Selection,
+        base: &str,
+        adapter: A,
+    ) -> Self {
+        let mut target = Self::new(issue, selection.branch(), base, adapter);
+        if let crate::branch::Selection::Continuation { pr: Some(pr), .. } = selection
+            && let Some(body) = &pr.body
+        {
+            target.remember_body(pr.number, body);
+        }
+        target
+    }
+
     /// Capture an explicit pull request before any publication or Repair.
     pub fn on_pull_request(
         pr: &crate::review::PullRequestUrl,
@@ -222,7 +239,7 @@ impl<A: Adapter> PullRequest<A> {
         let selector = self.selector();
         if let Some(snapshot) = self.adapter.observe(&self.issue, &selector, false, None)?
             && snapshot.pr.is_open()
-            && let Some(body) = &snapshot.body
+            && let Some(body) = &snapshot.pr.body
         {
             self.check_ownership(
                 &snapshot,
@@ -835,9 +852,13 @@ impl<A: Adapter> PullRequest<A> {
                             Some(MergeAttempt::Held("PR body at start is unavailable".into()));
                         return Ok(false);
                     };
-                    if let Some(reason) =
-                        check.run(git, &issue.repo_slug(), &self.base, &snapshot, start_body)?
-                    {
+                    if let Some(reason) = check.run(
+                        git,
+                        &issue.repo_slug(),
+                        &self.base,
+                        &snapshot.pr,
+                        start_body,
+                    )? {
                         stopped = Some(MergeAttempt::Held(reason));
                         return Ok(false);
                     }
@@ -854,7 +875,7 @@ impl<A: Adapter> PullRequest<A> {
                         )));
                         return Ok(false);
                     }
-                    if rechecked.body != snapshot.body {
+                    if rechecked.pr.body != snapshot.pr.body {
                         stopped = Some(MergeAttempt::Held(
                             "PR body changed during the Self-merge check".into(),
                         ));
@@ -973,7 +994,7 @@ impl<A: Adapter> PullRequest<A> {
     fn capture(&mut self, snapshot: &PrSnapshot) -> Result<()> {
         let number = self.identified.as_ref().map(|pr| pr.number);
         self.check_ownership(snapshot, &self.branch, number)?;
-        if let Some(body) = &snapshot.body {
+        if let Some(body) = &snapshot.pr.body {
             self.remember_body(snapshot.pr.number, body);
         }
         if self.identified.is_none() {
@@ -1272,7 +1293,6 @@ mod tests {
 
     fn snapshot() -> PrSnapshot {
         PrSnapshot {
-            body: Some(String::new()),
             pr: Record {
                 number: 12,
                 url: URL.to_string(),
@@ -1280,6 +1300,7 @@ mod tests {
                 head: "issue-7".to_string(),
                 base: "main".to_string(),
                 is_draft: false,
+                body: Some(String::new()),
             },
             mergeable: Mergeable::Yes,
             head_commit: "watched".to_string(),

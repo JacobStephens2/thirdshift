@@ -910,7 +910,6 @@ impl GitHub {
         };
         Ok(Some(PrSnapshot {
             pr: PullRequest::from_json(&json)?,
-            body: json["body"].as_str().map(String::from),
             mergeable,
             has_required_label,
             head_commit: json["headRefOid"]
@@ -1938,7 +1937,7 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
   }
 }";
 
-const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,isDraft";
+const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,isDraft,body";
 
 const SNAPSHOT_FIELDS: &str =
     "number,url,state,headRefName,baseRefName,isDraft,mergeable,headRefOid,isCrossRepository,body";
@@ -1947,7 +1946,6 @@ const SNAPSHOT_FIELDS: &str =
 #[derive(Debug, Clone)]
 pub struct PrSnapshot {
     pub pr: PullRequest,
-    pub body: Option<String>,
     pub mergeable: Mergeable,
     pub head_commit: String,
     pub from_fork: bool,
@@ -2014,6 +2012,7 @@ pub struct PullRequest {
     pub head: String,
     pub base: String,
     pub is_draft: bool,
+    pub body: Option<String>,
 }
 
 impl PullRequest {
@@ -2050,6 +2049,7 @@ impl PullRequest {
                 .context(CommandFailure::InvalidResponse(
                     "gh output has no isDraft".into(),
                 ))?,
+            body: json["body"].as_str().map(String::from),
         })
     }
 }

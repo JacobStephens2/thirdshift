@@ -6,7 +6,17 @@ const OPEN_PR: &str = r#"
 echo feature > feature.txt
 git add feature.txt
 git commit -qm 'Add feature'
-gh pr create --base main --head issue-7 --title 'Add feature' --body 'Closes #7'
+gh pr create --base main --head issue-7 --title 'Add feature' --body "${OPENING_PR_BODY:-Closes #7}"
+"#;
+
+const RELEASE_POLICY: &str = r#"#!/bin/sh
+set -eu
+start_lane=$(printf '%s\n' "$PR_BODY_AT_START" | sed -n '/^Release Lane: /p')
+current_lane=$(printf '%s\n' "$PR_BODY" | sed -n '/^Release Lane: /p')
+if [ -n "$start_lane" ] && [ "$start_lane" != "$current_lane" ]; then
+    echo 'Release Lane changed during this Command'
+    exit 1
+fi
 "#;
 
 fn configure(scenario: &Scenario, command: &str) {
@@ -108,38 +118,92 @@ case "$PR_BODY" in *'Closes #7'*'Built with'*) exit 0 ;; *) exit 5 ;; esac
 }
 
 #[test]
-fn a_repair_can_change_the_current_body_without_replacing_the_opening_body() {
-    let scenario = Scenario::new();
-    host_check(
-        &scenario,
-        r#"#!/bin/sh
-test "$PR_BODY_AT_START" = 'Closes #7' || exit 2
-case "$PR_BODY" in *'Updated by Repair'*) echo observed both bodies; exit 1 ;; *) exit 3 ;; esac
-"#,
-    );
-    scenario.agent_does(&format!(
-        r#"{OPEN_PR}
+fn a_base_branch_policy_checks_release_lanes_after_a_repair() {
+    let review = "Release Lane: stakeholder-review";
+    let ship = "Release Lane: auto-ship";
+    for (opening_lane, repaired_lane, held) in [
+        (review, ship, true),
+        (review, review, false),
+        ("", ship, false),
+    ] {
+        let scenario = Scenario::new();
+        configure(&scenario, "check");
+        scenario.origin_has_commit("main", "check", RELEASE_POLICY, "Add policy");
+        scenario.agent_does(&format!(
+            r#"OPENING_PR_BODY='Closes #7
+
+{opening_lane}'
+{OPEN_PR}
 gh fake checks "$(git rev-parse HEAD)" '[{{"name":"test","conclusion":"failure"}}]'
 "#
-    ));
-    scenario.agent_does_in_session(
-        2,
-        r#"
+        ));
+        scenario.agent_does_in_session(
+            2,
+            &format!(
+                r#"
 git commit --allow-empty -qm Repair
-gh fake pr issue-7 body '"Updated by Repair"'
-gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]'
-"#,
-    );
+gh pr edit 1 --body 'Closes #7
+
+{repaired_lane}'
+gh fake checks "$(git rev-parse HEAD)" '[{{"name":"test","conclusion":"success"}}]'
+"#
+            ),
+        );
+
+        let result = scenario.run(&[&scenario.issue_url(7)]);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert_eq!(scenario.claude_calls().len(), 2, "{}", result.stderr);
+        assert_eq!(
+            result
+                .stderr
+                .contains("Release Lane changed during this Command"),
+            held,
+            "{opening_lane:?} to {repaired_lane:?}: {}",
+            result.stderr
+        );
+        assert_eq!(
+            scenario.gh_state()["prs"][0]["state"],
+            if held { "OPEN" } else { "MERGED" },
+            "{}",
+            result.stderr
+        );
+        assert_eq!(
+            scenario.gh_calls_of("pr", "merge").len(),
+            usize::from(!held)
+        );
+    }
+}
+
+#[test]
+fn a_continuation_keeps_the_body_from_branch_selection() {
+    let scenario = Scenario::new();
+    configure(&scenario, "check");
+    scenario.origin_has_commit("main", "check", RELEASE_POLICY, "Add policy");
+    scenario.origin_has_branch("issue-7", "main", &["Earlier work"]);
+    scenario.github_has_pr("issue-7", "main", "OPEN");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    let mut state = scenario.gh_state();
+    state["prs"][0]["body"] = "Release Lane: stakeholder-review".into();
+    // The Claim reads labels after the Continuation has selected the open PR.
+    state["on_issue_view"]["7"] = serde_json::json!({
+        "fields": "labels",
+        "script": "gh fake pr issue-7 body '\"Release Lane: auto-ship\"'"
+    });
+    scenario.write_gh_state(&state);
+    scenario.agent_does("");
 
     let result = scenario.run(&[&scenario.issue_url(7)]);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(
-        result.stderr.contains("observed both bodies"),
+        result
+            .stderr
+            .contains("Release Lane changed during this Command"),
         "{}",
         result.stderr
     );
-    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
     assert!(scenario.gh_calls_of("pr", "merge").is_empty());
 }
 

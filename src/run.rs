@@ -536,7 +536,7 @@ fn start_in_worktree<O: Outside>(
     let opening = crate::implement::opening(issue, base, selection, scope);
     let worktree = outside.worktree(checkout, branch, base)?;
     if !tickets.is_empty() {
-        return outside.spec_run(tickets, worktree, base, parallel);
+        return outside.spec_run(tickets, worktree, selection, base, parallel);
     }
     outside.deliver(worktree, base, opening, selection)
 }
@@ -586,6 +586,7 @@ trait Outside {
         &mut self,
         tickets: Vec<Ticket>,
         worktree: Self::Worktree,
+        selection: &Selection,
         base: &str,
         parallel: NonZeroUsize,
     ) -> Result<Reached, FailedRun>;
@@ -773,6 +774,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
         &mut self,
         tickets: Vec<Ticket>,
         worktree: Worktree,
+        selection: &Selection,
         base: &str,
         parallel: NonZeroUsize,
     ) -> Result<Reached, FailedRun> {
@@ -781,6 +783,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
         spec_run::run(
             tickets,
             worktree,
+            selection,
             self.delivery(base),
             parallel,
             skip_authors,
@@ -813,7 +816,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
             .transpose()?;
         let opening = crate::implement::prepare(issue, base, &worktree, opening, labels.as_ref())?;
         let mut pull_request =
-            crate::pull_request::PullRequest::new(issue, worktree.branch(), base, GitHub::new());
+            crate::pull_request::PullRequest::for_selection(issue, selection, base, GitHub::new());
         if let Some(spec_pr) = self.spec_pr.clone() {
             pull_request.gate_self_merge_on(spec_pr);
         }
@@ -1021,6 +1024,7 @@ mod tests {
             &mut self,
             tickets: Vec<Ticket>,
             worktree: Checkout,
+            _selection: &Selection,
             base: &str,
             parallel: NonZeroUsize,
         ) -> Result<Reached, FailedRun> {
@@ -1090,6 +1094,7 @@ mod tests {
                 head: "issue-7".to_string(),
                 base: base.to_string(),
                 is_draft: false,
+                body: None,
             }),
         }
     }

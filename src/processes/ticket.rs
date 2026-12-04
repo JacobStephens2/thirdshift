@@ -93,9 +93,9 @@ pub(crate) fn run_custom(
         delivered: false,
         merged: false,
         pull_request: {
-            let mut pull_request = PullRequest::new(
+            let mut pull_request = PullRequest::for_selection(
                 delivery.issue.issue(),
-                &branch,
+                selection,
                 delivery.base,
                 GitHub::new(),
             );
