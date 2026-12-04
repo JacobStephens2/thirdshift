@@ -157,12 +157,23 @@ fn removing_the_sign_off_label_before_final_readiness_restores_ci_repair() {
     install_sign_off_gh_wrapper(
         &scenario,
         r#"
-if [[ "${1-} ${2-}" == "pr view" && "$*" == *",headRefOid,isCrossRepository"* ]]; then
+fields=''
+if [[ "${1-} ${2-}" == "pr view" ]]; then
+    previous=''
+    for arg in "$@"; do
+        if [[ "$previous" == --json ]]; then
+            fields=",$arg,"
+            break
+        fi
+        previous="$arg"
+    done
+fi
+if [[ "$fields" == *,headRefOid,* && "$fields" == *,isCrossRepository,* ]]; then
     marker="${FAKE_GH_STATE}.sign-off-observed"
     if [[ -f "$marker" && ! -f "$marker.removed" ]]; then
         "$delegate" fake labels 1 '[]'
         : > "$marker.removed"
-    elif [[ " $* " == *",headRefOid,isCrossRepository,body,labels "* ]]; then
+    elif [[ "$fields" == *,labels,* ]]; then
         : > "$marker"
     fi
 fi

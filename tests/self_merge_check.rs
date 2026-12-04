@@ -172,6 +172,58 @@ exit 1
 }
 
 #[test]
+fn a_relative_policy_symlink_runs_the_script_committed_on_base() {
+    let scenario = Scenario::new();
+    configure(&scenario, "policy/check");
+    scenario.origin_has_commit(
+        "main",
+        "policy/real-check",
+        "#!/bin/sh\nexit 0\n",
+        "Add policy",
+    );
+    scenario.launch_git(&["fetch", "origin", "main"]);
+    scenario.launch_git(&["merge", "--ff-only", "origin/main"]);
+    std::os::unix::fs::symlink("real-check", scenario.launch_dir().join("policy/check")).unwrap();
+    scenario.launch_git(&["add", "policy/check"]);
+    scenario.launch_git(&["commit", "-qm", "Add policy link"]);
+    scenario.launch_git(&["push", "origin", "main"]);
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "MERGED",
+        "{}",
+        result.stderr,
+    );
+}
+
+#[test]
+fn a_repository_check_link_outside_the_commit_holds_with_its_path() {
+    let scenario = Scenario::new();
+    configure(&scenario, "check-link");
+    write_executable(&scenario.path("work/host-check"), "#!/bin/sh\nexit 0\n");
+    std::os::unix::fs::symlink("../host-check", scenario.launch_dir().join("check-link")).unwrap();
+    scenario.launch_git(&["add", "check-link"]);
+    scenario.launch_git(&["commit", "-qm", "Add policy link"]);
+    scenario.launch_git(&["push", "origin", "main"]);
+    scenario.agent_does(OPEN_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains(
+            "Self-merge check held: Could not read repository script \"check-link\" from origin/main"
+        ),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
 fn a_missing_repository_check_names_the_path_in_the_hold() {
     let scenario = Scenario::new();
     configure(&scenario, "policy/check");

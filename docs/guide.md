@@ -2922,6 +2922,7 @@ The first word is the executable and the remaining words are its arguments.
 Use shell quoting to group words. A relative path names a repository script.
 Immediately before the check, thirdshift reads the committed script at the tip
 of the Base branch on `origin`, copies it to Command scratch and runs that copy.
+A symbolic link must resolve to a file in that same commit.
 To change the rule, merge a pull request that updates the script. Edits on the
 Issue branch have no effect on the check judging that branch. If the script is
 absent from the Base branch, the hold reason reports the missing path.

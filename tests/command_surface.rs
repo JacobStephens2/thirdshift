@@ -96,6 +96,21 @@ fn help_does_not_mention_the_flag_aliases() {
 }
 
 #[test]
+fn help_explains_both_self_merge_check_overrides() {
+    let scenario = Scenario::new();
+
+    let help = scenario.run(&["help"]);
+
+    assert!(
+        help.stdout.contains(
+            "self-merge-check / no-self-merge-check: require / skip the configured check"
+        ),
+        "help should explain how to require or skip a configured check: {}",
+        help.stdout
+    );
+}
+
+#[test]
 fn help_is_a_compact_reference_with_a_link_to_the_details() {
     let scenario = Scenario::new();
 

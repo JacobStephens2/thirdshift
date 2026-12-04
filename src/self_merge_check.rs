@@ -148,12 +148,12 @@ impl Check {
                 })
                 .collect::<Vec<_>>()
                 .join("/");
-            let blob = git
-                .run_bytes(&["cat-file", "blob", &format!("{commit}:{path}")])
-                .with_context(|| RepositoryScriptReadFailed {
-                    path,
-                    base: base.into(),
-                })?;
+            let blob =
+                git.committed_file(&commit, &path)
+                    .with_context(|| RepositoryScriptReadFailed {
+                        path,
+                        base: base.into(),
+                    })?;
             let mut file = tempfile::Builder::new()
                 .prefix("self-merge-check-")
                 .tempfile_in(&scratch)?;
