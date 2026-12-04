@@ -4157,8 +4157,7 @@ fn a_handed_back_open_pr_is_continued_using_its_base() {
     );
 }
 
-#[test]
-fn pickup_leaves_an_open_pull_request_held_by_the_self_merge_check() {
+fn pickup_with_a_handed_back_self_merge_check_hold() -> Scenario {
     let scenario = Scenario::new();
     let check = scenario.path("hold-check");
     support::write_executable(&check, "#!/bin/sh\necho Day shift decides\nexit 1\n");
@@ -4186,6 +4185,24 @@ fn pickup_leaves_an_open_pull_request_held_by_the_self_merge_check() {
             (TimelineEvent::Labelled(READY_FOR_AGENT), 60),
         ],
     );
+    scenario
+}
+
+#[test]
+fn pickup_leaves_an_open_pull_request_held_by_the_self_merge_check() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    let pr = pr_from(&scenario, "issue-7");
+    let architect = scenario.run(&["architect"]);
+    let security = scenario.run(&["secure"]);
+    let activity = activity_log(&scenario);
+    assert!(
+        !activity.contains("Architect run skipped: Ready issue #7")
+            && !activity.contains("Security run skipped: Ready issue #7"),
+        "{activity}\nArchitect: {}\nSecurity: {}",
+        architect.stderr,
+        security.stderr
+    );
+    let agent_calls = scenario.claude_calls().len();
     ready_issue(&scenario, 8, &[]);
     scenario.agent_does_for(8, &agent_opens_pr(8, "main"));
 
@@ -4201,8 +4218,37 @@ fn pickup_leaves_an_open_pull_request_held_by_the_self_merge_check() {
         next.stderr
     );
     assert_ended_with_pr(&next, &pr_from(&scenario, "issue-8"), "ready for review");
-    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(scenario.claude_calls().len(), agent_calls + 1);
     assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+}
+
+#[test]
+fn pickup_reports_the_hold_as_the_reason_no_issue_was_taken() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    let waiting = scenario.run(&["pickup", "no-merge"]);
+    assert_eq!(waiting.code, Some(0), "{}", waiting.stderr);
+    assert!(waiting.stdout.is_empty(), "{}", waiting.stdout);
+    assert!(
+        waiting.stderr.contains("is held by the Self-merge check"),
+        "{}",
+        waiting.stderr
+    );
+    assert!(
+        !waiting
+            .stderr
+            .contains("is reserved by another run or is no longer Ready"),
+        "{}",
+        waiting.stderr
+    );
+    assert!(
+        !waiting
+            .stderr
+            .contains("check refs/heads/thirdshift/pickup/7"),
+        "{}",
+        waiting.stderr
+    );
+    let activity = activity_log(&scenario);
+    assert!(!activity.contains("it can reserve"), "{activity}");
 }
 
 #[test]

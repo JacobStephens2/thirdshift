@@ -250,6 +250,7 @@ impl Outside for LaunchAndGitHub<'_> {
             order,
             past,
             self.authors,
+            &self.config.logs_dir,
         )? {
             if let Some(reason) = self
                 .skip_authors
@@ -273,6 +274,7 @@ impl Outside for LaunchAndGitHub<'_> {
             self.repo,
             self.config.pickup_wait,
             self.authors,
+            &self.config.logs_dir,
         )
     }
 

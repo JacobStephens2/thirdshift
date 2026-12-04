@@ -6,7 +6,7 @@ use anyhow::Context;
 use chrono::Utc;
 
 use crate::args::{self, FixArgs};
-use crate::asks::{Asks, Flags};
+use crate::asks::{Asks, Flags, SelfMergeCheckAsk};
 use crate::base_fix::{BaseFix, BaseFixAsk};
 use crate::child_run::ChildAsks;
 use crate::config::UserConfig;
@@ -78,10 +78,8 @@ pub(crate) fn run(
                 author.as_deref(),
                 behind,
                 sign_off_hold,
-                command
-                    .flags
-                    .merge_check_for(&launch.repo, config)
-                    .map(|_| config.logs_dir.as_path()),
+                (command.flags.self_merge_check != Some(SelfMergeCheckAsk::Skip))
+                    .then_some(config.logs_dir.as_path()),
                 &mut passed_over,
             )? {
                 let selected = FixArgs {

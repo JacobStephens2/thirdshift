@@ -5,6 +5,8 @@
 //! definition. An Architect run also waits for an issue that meets every
 //! Ready issue condition except settling.
 
+use std::path::Path;
+
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 
@@ -104,9 +106,17 @@ pub fn first(
     order: PickupOrder,
     past: Option<u64>,
     authors: &[String],
+    logs_dir: &Path,
 ) -> Result<Option<ReadyIssue>> {
     Ok(
-        match search(launch, repo, wait, Settling::Wait, order, past, authors)? {
+        match search(
+            &GitHubAndOrigin::new(launch, authors, logs_dir),
+            repo,
+            wait,
+            Settling::Wait,
+            order,
+            past,
+        )? {
             Some(PriorityIssue::Ready(ready)) => Some(ready),
             _ => None,
         },
@@ -120,38 +130,32 @@ pub fn before_architect(
     repo: &Repo,
     wait: TimeDelta,
     authors: &[String],
+    logs_dir: &Path,
 ) -> Result<Option<PriorityIssue>> {
     search(
-        launch,
+        &GitHubAndOrigin::new(launch, authors, logs_dir),
         repo,
         wait,
         Settling::Include,
         PickupOrder::LowestFirst,
         None,
-        authors,
     )
 }
 
 fn search(
-    launch: &Git,
+    reads: &GitHubAndOrigin<'_>,
     repo: &Repo,
     wait: TimeDelta,
     settling: Settling,
     order: PickupOrder,
     past: Option<u64>,
-    authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
-    let reads = GitHubAndOrigin {
-        launch,
-        github: GitHub::new(),
-        authors,
-    };
     let listed = reads
         .github
         .open_candidate_issues(&repo.slug(), READY_FOR_AGENT)?;
     crate::logs::listing_disagreement(repo, &listed);
     Search::new(
-        &reads,
+        reads,
         listed.issues,
         Utc::now(),
         wait,
@@ -173,12 +177,9 @@ pub fn refresh(
     selected: ReadyIssue,
     wait: TimeDelta,
     authors: &[String],
+    logs_dir: &Path,
 ) -> Result<Option<ReadyIssue>> {
-    let reads = GitHubAndOrigin {
-        launch,
-        github: GitHub::new(),
-        authors,
-    };
+    let reads = GitHubAndOrigin::new(launch, authors, logs_dir);
     let issue = selected.listed.issue;
     let current = reads.github.issue(&issue)?;
     if !current.is_open || !current.labels.has(READY_FOR_AGENT) {
@@ -210,6 +211,8 @@ trait Reads {
     fn candidate(&self, issue: &IssueUrl) -> Result<Candidate>;
     /// What shows `issue` was ever started, if it was.
     fn started(&self, issue: &IssueUrl) -> Result<Option<Started>>;
+    /// The open pull request waiting on a recorded Self-merge check hold.
+    fn held_pull_request(&self, issue: &IssueUrl) -> Result<Option<String>>;
     /// Whether the latest Issue branch can be continued under ADR-0002.
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool>;
     /// The Tickets of `spec`, an issue with sub-issues, as a Spec run reads
@@ -223,6 +226,18 @@ struct GitHubAndOrigin<'a> {
     launch: &'a Git,
     github: GitHub,
     authors: &'a [String],
+    logs_dir: &'a Path,
+}
+
+impl<'a> GitHubAndOrigin<'a> {
+    fn new(launch: &'a Git, authors: &'a [String], logs_dir: &'a Path) -> Self {
+        Self {
+            launch,
+            github: GitHub::new(),
+            authors,
+            logs_dir,
+        }
+    }
 }
 
 impl Reads for GitHubAndOrigin<'_> {
@@ -239,6 +254,14 @@ impl Reads for GitHubAndOrigin<'_> {
 
     fn started(&self, issue: &IssueUrl) -> Result<Option<Started>> {
         branch::started(self.launch, &self.github, issue)
+    }
+
+    fn held_pull_request(&self, issue: &IssueUrl) -> Result<Option<String>> {
+        let Some(pr) = branch::open_pull_request(self.launch, &self.github, issue)? else {
+            return Ok(None);
+        };
+        let holds = crate::logs::self_merge_check_holds(self.logs_dir)?;
+        Ok(holds.self_merge_check_held(&pr.url).then_some(pr.url))
     }
 
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
@@ -284,6 +307,7 @@ enum Reason {
         evidence: Started,
         never_claimed: bool,
     },
+    HeldBySelfMergeCheck(String),
     /// It is a Spec whose Tickets are all closed: the Spec run it would be
     /// dispatched as refuses it, having nothing to do.
     TicketsClosed,
@@ -462,6 +486,9 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
                     )
                 }
             }
+            Reason::HeldBySelfMergeCheck(pr) => {
+                format!("passed over: PR {pr} is held by the Self-merge check")
+            }
             Reason::TicketsClosed => "every Ticket is closed".to_string(),
             Reason::NoStartableTicket(tickets) => {
                 let spec = &self.candidates[at].issue;
@@ -572,8 +599,8 @@ fn standing_of(
     if let Some(check) = reads.issue_trust(&candidate.issue)? {
         return passed_over(Reason::Untrusted(check));
     }
-    if let Some(started) = reads.started(&candidate.issue)?
-        && !read.handed_back
+    if !read.handed_back
+        && let Some(started) = reads.started(&candidate.issue)?
     {
         return passed_over(Reason::Started {
             evidence: started,
@@ -582,6 +609,11 @@ fn standing_of(
     }
     if read.claimed {
         return passed_over(Reason::Claimed);
+    }
+    if read.handed_back
+        && let Some(pr) = reads.held_pull_request(&candidate.issue)?
+    {
+        return passed_over(Reason::HeldBySelfMergeCheck(pr));
     }
     let continuing_closed_spec = if spec_run::all_closed(read.sub_issue_is_open.iter().copied()) {
         if !reads.can_continue(&candidate.issue)? {
@@ -717,6 +749,10 @@ mod tests {
                 .borrow_mut()
                 .push(Seen::StartedCheck(issue.number));
             Ok(self.facts(issue).and_then(|facts| facts.started.clone()))
+        }
+
+        fn held_pull_request(&self, _issue: &IssueUrl) -> Result<Option<String>> {
+            Ok(None)
         }
 
         fn can_continue(&self, _issue: &IssueUrl) -> Result<bool> {

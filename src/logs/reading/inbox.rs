@@ -334,6 +334,27 @@ impl<'a> Captured<'a> {
         }
     }
 
+    /// A held Base fix needs its own pull request row even when the Run
+    /// waiting for that fix is itself in Needs you.
+    fn collect_held_base_fixes(
+        command: &'a Command,
+        local: &mut BTreeMap<&'a Path, LocalFacts>,
+        rows: &mut Vec<Self>,
+    ) {
+        for child in &command.children {
+            if child.record.kind == "Base fix"
+                && child.record.pull_request.is_some()
+                && child.record.held_by_self_merge_check()
+            {
+                rows.push(Self::new(Observation::Record(child), local));
+            }
+            Self::collect_held_base_fixes(child, local, rows);
+        }
+        for child in &command.dispatched {
+            Self::collect_held_base_fixes(child, local, rows);
+        }
+    }
+
     /// A failed Pass is answered by its failed dispatched work; a Finding
     /// waits for its own private records rather than a successful fix.
     fn github_records(&self) -> Vec<&'a crate::logs::command_record::CommandRecord> {
@@ -473,16 +494,18 @@ pub(super) fn evaluate<'a>(
     // representable timestamp is inside the requested retention period.
     let cutoff = now.checked_sub_signed(chrono::Duration::days(days));
     let mut local = BTreeMap::new();
+    let mut held_base_fixes = Vec::new();
     let captured: Vec<_> = entries
         .iter()
         .map(|entry| {
-            Captured::new(
-                match entry {
-                    Entry::Record(command) => Observation::Record(command),
-                    Entry::History(command) => Observation::History(command),
-                },
-                &mut local,
-            )
+            let observation = match entry {
+                Entry::Record(command) => {
+                    Captured::collect_held_base_fixes(command, &mut local, &mut held_base_fixes);
+                    Observation::Record(command)
+                }
+                Entry::History(command) => Observation::History(command),
+            };
+            Captured::new(observation, &mut local)
         })
         .collect();
     let observations: Vec<_> = captured
@@ -501,6 +524,7 @@ pub(super) fn evaluate<'a>(
                     && (carried.is_none() || record_pull_request(&run.command) != carried)
             }))
         })
+        .chain(&held_base_fixes)
         .collect();
     let starts: Vec<_> = observations
         .iter()

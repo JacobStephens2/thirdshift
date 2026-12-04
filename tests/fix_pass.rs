@@ -190,6 +190,21 @@ fn pull_request_held_by_self_merge_check() -> Scenario {
 }
 
 #[test]
+fn removing_check_config_does_not_release_a_recorded_hold() {
+    let scenario = pull_request_held_by_self_merge_check();
+    let head = scenario.origin_git(&["rev-parse", "issue-7"]);
+    scenario.user_config_is("");
+    let result = fix_pass(&scenario, &["behind", "2"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("no eligible pull request"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), head);
+}
+
+#[test]
 fn fix_pass_repairs_a_conflict_after_mergeability_settles_on_a_self_merge_check_hold() {
     let scenario = pull_request_held_by_self_merge_check();
     scenario.origin_has_commit("main", "feature.txt", "base", "Add base feature");

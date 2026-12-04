@@ -93,11 +93,7 @@ impl PullRequestAttribution {
                 .push(Candidate {
                     identity: CommandIdentity::of(command),
                     started_at: DateTime::parse_from_rfc3339(&command.record.started_at).ok(),
-                    held_by_self_merge_check: command.record.outcome.as_deref()
-                        == Some("ready for review")
-                        && command.record.cause.as_deref().is_some_and(|cause| {
-                            cause.starts_with(crate::self_merge_check::HOLD_PREFIX)
-                        }),
+                    held_by_self_merge_check: command.record.held_by_self_merge_check(),
                 });
         }
         // Snapshot has already excluded orphaned and unmatched child records.
