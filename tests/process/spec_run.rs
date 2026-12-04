@@ -26,14 +26,15 @@ fn the_built_in_spec_run_checks_its_final_self_merge_only() {
     scenario.agent_does_for(8, &agent_lands_ticket(8, "issue-7"));
     scenario.agent_does_for(9, &agent_lands_ticket(9, "issue-7"));
     scenario.agent_does_for(7, "true");
-    let calls = scenario.path("check-calls");
+    let calls = scenario.path("home/check-calls");
     scenario.origin_has_commit(
         "main",
         "check",
-        &format!(
-            "#!/bin/sh\nprintf '%s %s\\n' \"$PR_NUMBER\" \"$BASE_BRANCH\" >> '{}'\necho built-in spec hold\nexit 1\n",
-            calls.display()
-        ),
+        r#"#!/bin/sh
+printf '%s %s\n' "$PR_NUMBER" "$BASE_BRANCH" >> "$HOME/check-calls"
+echo built-in spec hold
+exit 1
+"#,
         "Add check",
     );
     scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
