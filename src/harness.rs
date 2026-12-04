@@ -173,6 +173,8 @@ pub enum ChosenBy {
     Routes,
     /// The User config's `security.harness`.
     SecurityConfig,
+    /// The User config's Security routes for a fix run's ordinary sessions.
+    SecurityFix,
     /// Neither: Claude Code, the default.
     Default,
     /// A Process Step named its Harness.
@@ -299,7 +301,13 @@ impl Choice {
             .as_ref()
             .filter(|review| review.runs_as(self))
             .map(|review| review.chosen_by);
-        self.check()?;
+        if self.chosen_by == ChosenBy::SecurityFix {
+            // The primary may be in cooldown. Let Plan usage choose the Step's
+            // Harness before any call that would use its subscription.
+            self.check_without_probe()?;
+        } else {
+            self.check()?;
+        }
         if let Some(chosen_by) = shared {
             *security_review = Some(Self {
                 chosen_by,
@@ -404,6 +412,7 @@ impl fmt::Display for ChosenBy {
             ChosenBy::UserConfig => "harness.default in the User config",
             ChosenBy::Routes => "harness.routes in the User config",
             ChosenBy::SecurityConfig => "security.harness in the User config",
+            ChosenBy::SecurityFix => "the Security fix routing settings in the User config",
             ChosenBy::Default => {
                 "the default, as neither the harness flag nor harness.default in the User \
                  config names one"

@@ -354,9 +354,11 @@ pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -
         trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
-        // A Command routed by `harness.routes` continues routed, not pinned
-        // to the route its first Step happened to take.
-        harness: if asks.harness.chosen_by == harness::ChosenBy::Routes {
+        // Let the retry resolve the routing policy again from the issue and config.
+        harness: if matches!(
+            asks.harness.chosen_by,
+            harness::ChosenBy::Routes | harness::ChosenBy::SecurityFix
+        ) {
             harness::Asked::default()
         } else {
             harness::Asked {

@@ -139,7 +139,7 @@ pub fn settled_route(harness: &Choice) -> Choice {
     let Ok(config) = UserConfig::load() else {
         return harness.clone();
     };
-    let router = Router::of(&config.harness, &config.routing, harness, None, None);
+    let router = Router::of(&config, harness, None, None);
     router
         .pick(false, &[])
         .and_then(|picked| router.candidates(false).get(picked.index))
@@ -323,8 +323,7 @@ pub fn pass_exhaustion(
 /// The routes a Pass on `harness` may take, in order.
 fn allowed_routes(config: &UserConfig, harness: &Choice, security: bool) -> Vec<route::Route> {
     let router = Router::of(
-        &config.harness,
-        &config.routing,
+        config,
         harness,
         Choice::of_security_review(config.security_harness, &config.harness).as_ref(),
         Some(&Choice::of(

@@ -557,12 +557,17 @@ fn main() -> ExitCode {
     };
     let mut asks = asks_of(&config);
     let authors = config.implementation_authors(&issue.repo(), &flags.trust_authors);
-    let started_by = given
-        .as_ref()
-        .map_or(StartedBy::Command(&authors), |given| StartedBy::Child {
+    let security_fix_harness = flags.security_fix_harness(&config, flags.security_harness(&config));
+    let started_by = given.as_ref().map_or(
+        StartedBy::Command {
+            authors: &authors,
+            security_fix_harness: Some(&security_fix_harness),
+        },
+        |given| StartedBy::Child {
             kind: &given.kind,
             named_author: given.named_author.as_deref(),
-        });
+        },
+    );
     let process = given
         .as_ref()
         .and_then(|given| given.process.as_deref())

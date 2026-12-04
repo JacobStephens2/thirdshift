@@ -164,6 +164,9 @@ const SESSIONS_HARNESS: &str = "--sessions-harness";
 /// session Step away from. Without it, the child's Harness is pinned.
 const SESSIONS_ROUTED: &str = "--sessions-routed";
 
+/// The hidden argument carrying the Security fix route policy to a Spec's Ticket.
+const SESSIONS_SECURITY_FIX: &str = "--sessions-security-fix";
+
 /// The hidden argument followed by the Model the child Run's sessions run
 /// on. Without it, the Model is left to the Harness.
 const SESSIONS_MODEL: &str = "--sessions-model";
@@ -217,8 +220,12 @@ impl Given {
             append_choice(&mut args, default, DEFAULT_FLAGS);
         }
         append_choice(&mut args, &self.asks.harness, SESSION_FLAGS);
-        if self.asks.harness.chosen_by == ChosenBy::Routes {
-            args.push(SESSIONS_ROUTED);
+        match self.asks.harness.chosen_by {
+            ChosenBy::Routes => args.push(SESSIONS_ROUTED),
+            ChosenBy::SecurityFix if matches!(self.kind, Kind::Ticket { .. }) => {
+                args.push(SESSIONS_SECURITY_FIX);
+            }
+            _ => {}
         }
         if let Some(security) = &self.asks.security_review_harness {
             append_choice(&mut args, security, REVIEW_FLAGS);
@@ -343,7 +350,7 @@ pub struct Reader {
     security_close: bool,
     suppress_otlp: bool,
     sessions: PendingChoice,
-    sessions_routed: bool,
+    session_routing: Option<ChosenBy>,
     review: PendingChoice,
     review_default: PendingChoice,
 }
@@ -407,11 +414,13 @@ impl Reader {
                 }
                 self.security_close = true;
             }
-            SESSIONS_ROUTED => {
-                if self.sessions_routed {
-                    bail!("repeated argument: {arg}");
-                }
-                self.sessions_routed = true;
+            SESSIONS_ROUTED | SESSIONS_SECURITY_FIX => {
+                not_yet_given(&self.session_routing, arg)?;
+                self.session_routing = Some(if arg == SESSIONS_ROUTED {
+                    ChosenBy::Routes
+                } else {
+                    ChosenBy::SecurityFix
+                });
             }
             SUPPRESS_OTLP => {
                 if self.suppress_otlp {
@@ -511,13 +520,14 @@ impl Reader {
                 || self.security_close
                 || self.suppress_otlp
                 || self.sessions.is_given()
-                || self.sessions_routed
+                || self.session_routing.is_some()
                 || self.review.is_given()
                 || self.review_default.is_given()
             {
                 bail!(
                     "only a child Ticket run is given {STAMP}, {ALLOW_BASE_FIX}, {OFFER_BASE_FIX}, \
                      {SESSIONS_HARNESS}, {SESSIONS_MODEL}, {SESSIONS_EFFORT}, {SESSIONS_ROUTED}, \
+                     {SESSIONS_SECURITY_FIX}, \
                      {SECURITY_REVIEW_HARNESS}, {SECURITY_REVIEW_MODEL}, \
                      {SECURITY_REVIEW_EFFORT}, {SECURITY_REVIEW_DEFAULT}, \
                      {SECURITY_REVIEW_DEFAULT_MODEL}, {SECURITY_REVIEW_DEFAULT_EFFORT}, {LOGS_COMMAND} or \
@@ -535,11 +545,7 @@ impl Reader {
             .sessions
             .finish(
                 SESSION_FLAGS,
-                if self.sessions_routed {
-                    ChosenBy::Routes
-                } else {
-                    ChosenBy::Command
-                },
+                self.session_routing.unwrap_or(ChosenBy::Command),
             )?
             .with_context(|| format!("missing {SESSIONS_HARNESS}"))?;
         Ok(Some(Given {

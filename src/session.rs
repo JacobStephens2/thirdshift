@@ -929,13 +929,7 @@ fn router(
         return Router::pinned();
     }
     match crate::config::UserConfig::load() {
-        Ok(config) => Router::of(
-            &config.harness,
-            &config.routing,
-            harness,
-            security_review,
-            security_review_default,
-        ),
+        Ok(config) => Router::of(&config, harness, security_review, security_review_default),
         Err(_) => Router::pinned(),
     }
 }

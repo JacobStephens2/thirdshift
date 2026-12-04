@@ -12,6 +12,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use super::route::{Route, Routing};
 use super::store::{State, Store};
 use super::view::Availability;
+use crate::config::UserConfig;
 use crate::harness::{Asked, Choice, ChosenBy, Harness, Settings};
 
 /// How old a snapshot of a Harness whose read reports Plan windows may grow
@@ -60,6 +61,7 @@ impl Candidate {
 #[derive(Debug, Clone, Default)]
 pub struct Router {
     ordinary: Vec<Candidate>,
+    security_fix: bool,
     security: Vec<Candidate>,
     routing: Routing,
 }
@@ -79,58 +81,83 @@ impl Router {
     }
 
     /// The routes for sessions on `harness`, and for Security sessions on
-    /// `security_review`, else `harness`, given the User config's
-    /// `settings` and `routing`. Only a choice the User config's routes made
-    /// routes: a Harness or Model named by a command or a Step stays pinned.
+    /// `security_review`, else `harness`, given the User config.
+    /// Choices pinned by a command or a Step stay pinned.
     /// A Security session walks `security.routes` after `security.harness`,
     /// else `harness.routes`, else `security_default` (`harness.default`).
+    /// A Security fix uses the same chain for its ordinary sessions.
     pub fn of(
-        settings: &Settings,
-        routing: &Routing,
+        config: &UserConfig,
         harness: &Choice,
         security_review: Option<&Choice>,
         security_default: Option<&Choice>,
     ) -> Self {
+        let settings = &config.harness;
+        let routing = &config.routing;
         let routes: Vec<Candidate> = routing
             .routes
             .iter()
             .map(|route| Candidate::of(route, settings, ChosenBy::Routes))
             .collect();
-        let ordinary = if harness.chosen_by == ChosenBy::Routes {
-            routes.clone()
-        } else {
-            Vec::new()
+        let default = Choice::of(&Asked::default(), settings);
+        let security_primary = config.security_harness.map(|_| Choice {
+            chosen_by: ChosenBy::SecurityConfig,
+            ..harness.clone()
+        });
+        let security_fix = harness.chosen_by == ChosenBy::SecurityFix;
+        let ordinary = match harness.chosen_by {
+            ChosenBy::Routes => routes.clone(),
+            ChosenBy::SecurityFix => {
+                Self::security_candidates(config, security_primary.as_ref(), &routes, &default)
+            }
+            _ => Vec::new(),
         };
         let review = security_review.unwrap_or(harness);
-        let default = security_default
-            .cloned()
-            .unwrap_or_else(|| Choice::of(&Asked::default(), settings));
-        let mut security = Vec::new();
-        match review.chosen_by {
-            ChosenBy::SecurityConfig | ChosenBy::Routes => {
-                if review.chosen_by == ChosenBy::SecurityConfig {
-                    security.push(Candidate::chosen(review));
-                }
-                if !routing.security_routes.is_empty() {
-                    security.extend(
-                        routing
-                            .security_routes
-                            .iter()
-                            .map(|route| Candidate::of(route, settings, ChosenBy::SecurityConfig)),
-                    );
-                } else if !routes.is_empty() {
-                    security.extend(routes);
-                } else {
-                    security.push(Candidate::chosen(&default));
-                }
-            }
+        let security = match review.chosen_by {
+            ChosenBy::SecurityConfig | ChosenBy::Routes => Self::security_candidates(
+                config,
+                (review.chosen_by == ChosenBy::SecurityConfig).then_some(review),
+                &routes,
+                security_default.unwrap_or(&default),
+            ),
+            ChosenBy::SecurityFix => ordinary.clone(),
             // Pinned: a Security review keeps only its own fallback to
             // `harness.default` when it can't start.
-            ChosenBy::Command | ChosenBy::UserConfig | ChosenBy::Default | ChosenBy::Step => {}
+            ChosenBy::Command | ChosenBy::UserConfig | ChosenBy::Default | ChosenBy::Step => {
+                Vec::new()
+            }
+        };
+        Self {
+            ordinary,
+            security_fix,
+            security,
+            routing: routing.clone(),
+        }
+    }
+
+    fn security_candidates(
+        config: &UserConfig,
+        primary: Option<&Choice>,
+        ordinary: &[Candidate],
+        default: &Choice,
+    ) -> Vec<Candidate> {
+        let mut candidates: Vec<_> = primary.into_iter().map(Candidate::chosen).collect();
+        if !config.routing.security_routes.is_empty() {
+            candidates.extend(
+                config
+                    .routing
+                    .security_routes
+                    .iter()
+                    .map(|route| Candidate::of(route, &config.harness, ChosenBy::SecurityConfig)),
+            );
+        } else if !ordinary.is_empty() {
+            candidates.extend_from_slice(ordinary);
+        } else {
+            candidates.push(Candidate::chosen(default));
         }
         // A route that runs as an earlier one adds nothing to try.
         let mut distinct: Vec<Candidate> = Vec::new();
-        for candidate in security {
+        for candidate in candidates {
             if !distinct
                 .iter()
                 .any(|kept| kept.choice.runs_as(&candidate.choice))
@@ -138,11 +165,7 @@ impl Router {
                 distinct.push(candidate);
             }
         }
-        Self {
-            ordinary,
-            security: distinct,
-            routing: routing.clone(),
-        }
+        distinct
     }
 
     /// The routes sessions of this kind walk, in order: Security sessions'
@@ -160,7 +183,7 @@ impl Router {
     pub fn has_configured_routes(&self, security: bool) -> bool {
         !self.candidates(security).is_empty()
             && (!self.routing.routes.is_empty()
-                || (security && !self.routing.security_routes.is_empty()))
+                || ((security || self.security_fix) && !self.routing.security_routes.is_empty()))
     }
 
     /// Every Harness a route names, so their Factory skills can be linked
@@ -370,11 +393,19 @@ mod tests {
         .map(|picked| picked.index)
     }
 
+    fn config(harness: Settings, routing: Routing) -> UserConfig {
+        UserConfig {
+            harness,
+            routing,
+            ..UserConfig::default()
+        }
+    }
+
     #[test]
     fn only_a_choice_the_routes_made_routes_ordinary_sessions() {
         let routing = routes(&[Route::named(Harness::Claude), Route::named(Harness::Codex)]);
-        let settings = Settings::default();
-        let router = Router::of(&settings, &routing, &routed(Harness::Claude), None, None);
+        let config = config(Settings::default(), routing);
+        let router = Router::of(&config, &routed(Harness::Claude), None, None);
         assert_eq!(
             harnesses(router.candidates(false)),
             [Harness::Claude, Harness::Codex]
@@ -389,7 +420,7 @@ mod tests {
                 chosen_by,
                 ..routed(Harness::Claude)
             };
-            let router = Router::of(&settings, &routing, &pinned, None, None);
+            let router = Router::of(&config, &pinned, None, None);
             assert!(router.candidates(false).is_empty(), "{chosen_by:?}");
             assert_eq!(router.pick(false, &[]), None, "{chosen_by:?}");
         }
@@ -403,8 +434,7 @@ mod tests {
             ..routes(&[Route::named(Harness::Claude), Route::named(Harness::Codex)])
         };
         let router = Router::of(
-            &Settings::default(),
-            &routing,
+            &config(Settings::default(), routing),
             &routed(Harness::Claude),
             None,
             None,
@@ -453,8 +483,7 @@ mod tests {
                 Route::named(Harness::Claude),
             ]);
             let router = Router::of(
-                &Settings::default(),
-                &routing,
+                &config(Settings::default(), routing),
                 &routed(Harness::Codex),
                 None,
                 None,
@@ -497,14 +526,21 @@ mod tests {
             ),
             (&Routing::default(), vec![Harness::Codex, Harness::Claude]),
         ] {
+            let mut config = config(settings.clone(), routing.clone());
+            config.security_harness = Some(security.harness);
             let router = Router::of(
-                &settings,
-                routing,
+                &config,
                 &routed(Harness::Claude),
                 Some(&security),
                 Some(&default),
             );
             assert_eq!(harnesses(router.candidates(true)), expected);
+            let fix = Choice {
+                chosen_by: ChosenBy::SecurityFix,
+                ..security.clone()
+            };
+            let router = Router::of(&config, &fix, None, None);
+            assert_eq!(harnesses(router.candidates(false)), expected);
         }
         // A pinned Command's Security sessions don't route; a Security
         // review keeps its own fallback to the default.
@@ -512,7 +548,12 @@ mod tests {
             chosen_by: ChosenBy::Command,
             ..routed(Harness::Grok)
         };
-        let router = Router::of(&settings, &only_routes, &pinned, None, Some(&default));
+        let router = Router::of(
+            &config(settings, only_routes),
+            &pinned,
+            None,
+            Some(&default),
+        );
         assert!(router.candidates(true).is_empty());
         assert!(router.candidates(false).is_empty());
     }

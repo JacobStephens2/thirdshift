@@ -478,6 +478,142 @@ printf 'Proposed public issue:\nTitle: Bound accepted input\nBody:\nReject overs
 }
 
 #[test]
+fn a_security_fix_ticket_uses_the_security_route_when_its_primary_is_in_cooldown() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is(
+        "[security]\nharness = 'muse'\nroutes = ['grok']\n\
+         [harness]\nroutes = ['codex']\n",
+    );
+    scenario.plan_usage_is(json!({"muse": {
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"}
+    }}));
+    scenario.agent_does_in_session(1, &stage_fix("GHSA-finding-0"));
+    scenario.agent_does_for(8, implement_fix());
+
+    let result = scenario.run(&["secure", "security-fix"]);
+
+    assert_eq!(
+        result.stdout, "https://github.com/acme/widgets/pull/1\n",
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-8")
+    );
+    assert!(scenario.codex_calls().is_empty());
+}
+
+#[test]
+fn a_paused_security_fix_ticket_retries_on_a_security_route_and_keeps_only_command_pins() {
+    for pinned in [false, true] {
+        let scenario = with_reproduced_findings(&["high"]);
+        scenario.user_config_is(
+            "[security]\nharness = 'muse'\nroutes = ['grok']\n\
+             [harness]\nroutes = ['codex']\n\
+             [harness.muse]\nmodel = 'muse-wonder-full-1.0'\neffort = 'max'\n",
+        );
+        let cooldown = json!({
+            "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"}
+        });
+        let mut exhausted = json!({"muse": cooldown});
+        if !pinned {
+            exhausted["grok"] = cooldown.clone();
+        }
+        scenario.agent_does_in_session(
+            1,
+            &format!(
+                "{}\ncat > \"$HOME/.thirdshift/plan-usage.json\" <<'PLAN_USAGE'\n{}\nPLAN_USAGE\n",
+                stage_fix("GHSA-finding-0"),
+                json!({"harnesses": exhausted}),
+            ),
+        );
+        scenario.agent_does_for(8, implement_fix());
+
+        let mut args = vec!["secure", "security-fix"];
+        if pinned {
+            args.extend([
+                "harness",
+                "muse",
+                "model",
+                "muse-wonder-full-1.0",
+                "effort",
+                "max",
+            ]);
+        }
+        let paused = scenario.run(&args);
+        assert_eq!(paused.code, Some(75), "{}", paused.stderr);
+        assert!(
+            paused.stderr.contains("implement: not started:"),
+            "{}",
+            paused.stderr
+        );
+        assert_eq!(
+            scenario.gh_state()["labels"]["8"],
+            json!(["security-fix", "agent-failed"])
+        );
+        assert!(scenario.codex_calls().is_empty());
+        assert!(
+            !scenario
+                .grok_calls()
+                .iter()
+                .any(|call| call["branch"] == "issue-8")
+        );
+
+        let recovery = paused
+            .stderr
+            .lines()
+            .find_map(|line| line.strip_prefix("thirdshift: Recovery: "))
+            .expect("the paused fix should print its Recovery command");
+        let issue = scenario.issue_url(8);
+        let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/secure");
+        assert_eq!(record["resume_command"], recovery);
+
+        if pinned {
+            assert!(
+                recovery.ends_with("harness muse model muse-wonder-full-1.0 effort max"),
+                "{recovery}"
+            );
+        } else {
+            let mut retry = recovery.split_ascii_whitespace();
+            assert_eq!(retry.next(), Some("thirdshift"));
+            let args: Vec<_> = retry.collect();
+            assert_eq!(args.first(), Some(&issue.as_str()));
+            assert!(
+                !args
+                    .iter()
+                    .any(|word| matches!(*word, "harness" | "model" | "effort")),
+                "{recovery}"
+            );
+
+            scenario.plan_usage_is(json!({"muse": cooldown}));
+            let failed_probe = scenario.path("muse-quota-exhausted.sh");
+            fs::write(
+                &failed_probe,
+                "echo 'Subscription quota exhausted' >&2\nexit 1\n",
+            )
+            .unwrap();
+            let resumed = scenario.run_with_env(
+                &args,
+                &[("FAKE_MUSE_CHECK_SCRIPT", failed_probe.to_str().unwrap())],
+            );
+            assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+            assert_eq!(resumed.stdout, "https://github.com/acme/widgets/pull/1\n");
+            assert!(
+                scenario
+                    .grok_calls()
+                    .iter()
+                    .any(|call| call["branch"] == "issue-8")
+            );
+            assert!(scenario.codex_calls().is_empty());
+        }
+    }
+}
+
+#[test]
 fn status_tracks_security_stages_and_nests_the_dispatched_fix() {
     for (held_session, stage) in [
         (1, "Security audit"),
@@ -782,6 +918,13 @@ grep -q 'authentication required' denied.txt
 #[test]
 fn a_bigger_public_fix_publishes_tickets_and_ends_as_the_spec_run() {
     let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is(
+        "[security]\nharness = 'muse'\nroutes = ['claude']\n\
+         [harness]\nroutes = ['codex']\n",
+    );
+    scenario.plan_usage_is(json!({"muse": {
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"}
+    }}));
     let mut state = scenario.gh_state();
     state["advisories"][0]["description"] = json!(
         state["advisories"][0]["description"]
@@ -842,6 +985,7 @@ fn a_bigger_public_fix_publishes_tickets_and_ends_as_the_spec_run() {
     assert!(spec_body.contains("storage and transport"), "{spec_body}");
     assert!(!spec_body.contains("Private candidate write-up"));
     let calls = scenario.claude_calls();
+    assert!(scenario.codex_calls().is_empty());
     assert!(
         calls[0]["prompt"]
             .as_str()
