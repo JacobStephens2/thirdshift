@@ -1451,6 +1451,25 @@ fn a_specs_base_fix_into_the_base_branch_obeys_the_self_merge_check() {
     assert!(scenario.origin_file("main", "ci-fix.txt").is_none());
 }
 
+#[test]
+fn a_specs_base_fix_inherits_the_command_to_skip_the_self_merge_check() {
+    let scenario = spec_with_a_base_fix_for_inherited_ci();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Base fix needs sign-off\nexit 1\n",
+        "Add Self-merge check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+
+    let result = scenario.run(&[&spec_url(&scenario), "base-fix", "no-self-merge-check"]);
+
+    assert_eq!(result.code, Some(0), "stderr: {}", result.stderr);
+    let fix = pr_from(&scenario, "issue-24").expect("the Base fix's PR");
+    assert_eq!(fix["base"], "main");
+    assert_eq!(fix["state"], "MERGED");
+}
+
 /// The agent for Ticket `ticket` lands `file` with `test` red on its head
 /// and on the Spec branch: an Inherited failure.
 fn agent_lands_with_an_inherited_failure(ticket: u32, file: &str) -> String {
