@@ -1493,6 +1493,9 @@ impl Outside for InWorktree<'_> {
     }
 
     fn session(&mut self, kind: Kind, prompt: &str) -> Result<Option<String>> {
+        if matches!(kind, Kind::SpecReview) && self.child_asks.self_merge_check.is_some() {
+            self.pull_request.before_opening_session()?;
+        }
         let final_message = self.sessions.run(kind, prompt)?;
         self.pull_request.ensure_actionable(false)?;
         Ok(final_message)
@@ -1507,7 +1510,7 @@ impl Outside for InWorktree<'_> {
         let base = self.base;
         let pull_request = &mut *self.pull_request;
         if self.child_asks.self_merge_check.is_some() {
-            pull_request.observe_start_body()?;
+            pull_request.before_opening_session()?;
         }
         let mut continue_with = |committed: bool| {
             crate::implement::continue_with(continuation, committed, base, pull_request)

@@ -15,7 +15,7 @@ pub(super) fn execute_issue_steps(
     issue_run: &mut IssueRun<'_>,
 ) -> Result<String> {
     if issue_run.child_asks.self_merge_check.is_some() {
-        issue_run.pull_request.observe_start_body()?;
+        issue_run.pull_request.before_opening_session()?;
     }
     if prepared.spec_branch
         && let Some(checkout) = issue_run.checkout.as_mut()
@@ -952,7 +952,7 @@ pub(super) fn run_issue_branch(
             process: name,
             delivered: false,
             merged: false,
-            pull_request: PullRequest::new(&issue, &branch, &base, GitHub::new()),
+            pull_request: PullRequest::for_selection(&issue, &selection, &base, GitHub::new()),
             reviews: Vec::new(),
             spec_tickets: None,
             child_asks: ChildAsks {

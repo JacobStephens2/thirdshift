@@ -5,13 +5,13 @@
 //! definition. An Architect run also waits for an issue that meets every
 //! Ready issue condition except settling.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::base_fix;
-use crate::branch::{self, Started};
+use crate::branch::{self, FirstPrBodies, Started};
 use crate::claim;
 use crate::config::UserConfig;
 use crate::git::Git;
@@ -108,9 +108,16 @@ pub fn first(
     order: PickupOrder,
     past: Option<u64>,
     authors: &[String],
+    first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
     Ok(
-        match search(launch, repo, config, Settling::Wait, order, past, authors)? {
+        match search(
+            &GitHubAndOrigin::new(launch, config, authors, first_pr_bodies),
+            repo,
+            Settling::Wait,
+            order,
+            past,
+        )? {
             Some(PriorityIssue::Ready(ready)) => Some(ready),
             _ => None,
         },
@@ -126,41 +133,30 @@ pub fn before_architect(
     authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
     search(
-        launch,
+        &GitHubAndOrigin::new(launch, config, authors, &mut FirstPrBodies::new()),
         repo,
-        config,
         Settling::Include,
         PickupOrder::LowestFirst,
         None,
-        authors,
     )
 }
 
 fn search(
-    launch: &Git,
+    reads: &GitHubAndOrigin<'_>,
     repo: &Repo,
-    config: &UserConfig,
     settling: Settling,
     order: PickupOrder,
     past: Option<u64>,
-    authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
-    let reads = GitHubAndOrigin {
-        launch,
-        github: GitHub::new(),
-        authors,
-        config,
-        holds: OnceCell::new(),
-    };
     let listed = reads
         .github
         .open_candidate_issues(&repo.slug(), READY_FOR_AGENT)?;
     crate::logs::listing_disagreement(repo, &listed);
     Search::new(
-        &reads,
+        reads,
         listed.issues,
         Utc::now(),
-        config.pickup_wait,
+        reads.config.pickup_wait,
         order,
         progress::step,
     )
@@ -179,14 +175,9 @@ pub fn refresh(
     selected: ReadyIssue,
     config: &UserConfig,
     authors: &[String],
+    first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
-    let reads = GitHubAndOrigin {
-        launch,
-        github: GitHub::new(),
-        authors,
-        config,
-        holds: OnceCell::new(),
-    };
+    let reads = GitHubAndOrigin::new(launch, config, authors, first_pr_bodies);
     let issue = selected.listed.issue;
     let current = reads.github.issue(&issue)?;
     if !current.is_open || !current.labels.has(READY_FOR_AGENT) {
@@ -241,6 +232,31 @@ struct GitHubAndOrigin<'a> {
     authors: &'a [String],
     config: &'a UserConfig,
     holds: OnceCell<SelfMergeCheckHolds>,
+    first_pr_bodies: RefCell<&'a mut FirstPrBodies>,
+}
+
+impl<'a> GitHubAndOrigin<'a> {
+    fn new(
+        launch: &'a Git,
+        config: &'a UserConfig,
+        authors: &'a [String],
+        first_pr_bodies: &'a mut FirstPrBodies,
+    ) -> Self {
+        Self {
+            launch,
+            github: GitHub::new(),
+            authors,
+            config,
+            holds: OnceCell::new(),
+            first_pr_bodies: RefCell::new(first_pr_bodies),
+        }
+    }
+
+    fn branch_history(&self, issue: &IssueUrl) -> Result<branch::History> {
+        let history = branch::history(self.launch, &self.github, issue)?;
+        history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
+        Ok(history)
+    }
 }
 
 impl Reads for GitHubAndOrigin<'_> {
@@ -256,7 +272,7 @@ impl Reads for GitHubAndOrigin<'_> {
     }
 
     fn branches(&self, issue: &IssueUrl) -> Result<branch::Readiness> {
-        branch::readiness(self.launch, &self.github, issue)
+        Ok(self.branch_history(issue)?.readiness(issue))
     }
 
     fn self_merge_check_hold(&self, issue: &IssueUrl, pr_url: &str) -> Result<Option<String>> {
@@ -271,7 +287,7 @@ impl Reads for GitHubAndOrigin<'_> {
     }
 
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
-        branch::can_continue(self.launch, &self.github, issue)
+        Ok(self.branch_history(issue)?.can_continue())
     }
 
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {
