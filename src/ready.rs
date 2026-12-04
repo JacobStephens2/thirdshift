@@ -5,14 +5,16 @@
 //! definition. An Architect run also waits for an issue that meets every
 //! Ready issue condition except settling.
 
+use std::cell::RefCell;
 use std::path::Path;
 
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::base_fix;
-use crate::branch::{self, Started};
+use crate::branch::{self, FirstPrBodies, Started};
 use crate::claim;
+use crate::config::UserConfig;
 use crate::git::Git;
 use crate::github::{Candidate, GitHub, ListedIssue, Shaping, Ticket};
 use crate::issue::{IssueUrl, Repo};
@@ -102,17 +104,17 @@ enum Settling {
 pub fn first(
     launch: &Git,
     repo: &Repo,
-    wait: TimeDelta,
+    config: &UserConfig,
     order: PickupOrder,
     past: Option<u64>,
     authors: &[String],
-    logs_dir: &Path,
+    first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
     Ok(
         match search(
-            &GitHubAndOrigin::new(launch, authors, logs_dir),
+            &GitHubAndOrigin::new(launch, authors, &config.logs_dir, first_pr_bodies),
             repo,
-            wait,
+            config.pickup_wait,
             Settling::Wait,
             order,
             past,
@@ -128,14 +130,13 @@ pub fn first(
 pub fn before_architect(
     launch: &Git,
     repo: &Repo,
-    wait: TimeDelta,
+    config: &UserConfig,
     authors: &[String],
-    logs_dir: &Path,
 ) -> Result<Option<PriorityIssue>> {
     search(
-        &GitHubAndOrigin::new(launch, authors, logs_dir),
+        &GitHubAndOrigin::new(launch, authors, &config.logs_dir, &mut FirstPrBodies::new()),
         repo,
-        wait,
+        config.pickup_wait,
         Settling::Include,
         PickupOrder::LowestFirst,
         None,
@@ -175,11 +176,11 @@ fn search(
 pub fn refresh(
     launch: &Git,
     selected: ReadyIssue,
-    wait: TimeDelta,
+    config: &UserConfig,
     authors: &[String],
-    logs_dir: &Path,
+    first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
-    let reads = GitHubAndOrigin::new(launch, authors, logs_dir);
+    let reads = GitHubAndOrigin::new(launch, authors, &config.logs_dir, first_pr_bodies);
     let issue = selected.listed.issue;
     let current = reads.github.issue(&issue)?;
     if !current.is_open || !current.labels.has(READY_FOR_AGENT) {
@@ -190,7 +191,13 @@ pub fn refresh(
         title: current.title.unwrap_or_default(),
         labels: current.labels,
     };
-    match standing_of(&reads, &listed, Utc::now(), wait, Settling::Wait)? {
+    match standing_of(
+        &reads,
+        &listed,
+        Utc::now(),
+        config.pickup_wait,
+        Settling::Wait,
+    )? {
         Standing::Ready {
             is_spec,
             claim_generation,
@@ -227,16 +234,29 @@ struct GitHubAndOrigin<'a> {
     github: GitHub,
     authors: &'a [String],
     logs_dir: &'a Path,
+    first_pr_bodies: RefCell<&'a mut FirstPrBodies>,
 }
 
 impl<'a> GitHubAndOrigin<'a> {
-    fn new(launch: &'a Git, authors: &'a [String], logs_dir: &'a Path) -> Self {
+    fn new(
+        launch: &'a Git,
+        authors: &'a [String],
+        logs_dir: &'a Path,
+        first_pr_bodies: &'a mut FirstPrBodies,
+    ) -> Self {
         Self {
             launch,
             github: GitHub::new(),
             authors,
             logs_dir,
+            first_pr_bodies: RefCell::new(first_pr_bodies),
         }
+    }
+
+    fn branch_history(&self, issue: &IssueUrl) -> Result<branch::History> {
+        let history = branch::history(self.launch, &self.github, issue)?;
+        history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
+        Ok(history)
     }
 }
 
@@ -253,11 +273,11 @@ impl Reads for GitHubAndOrigin<'_> {
     }
 
     fn started(&self, issue: &IssueUrl) -> Result<Option<Started>> {
-        branch::started(self.launch, &self.github, issue)
+        Ok(self.branch_history(issue)?.started(issue))
     }
 
     fn held_pull_request(&self, issue: &IssueUrl) -> Result<Option<String>> {
-        let Some(pr) = branch::open_pull_request(self.launch, &self.github, issue)? else {
+        let Some(pr) = self.branch_history(issue)?.open_pull_request() else {
             return Ok(None);
         };
         let holds = crate::logs::self_merge_check_holds(self.logs_dir, &issue.repo())?;
@@ -265,7 +285,7 @@ impl Reads for GitHubAndOrigin<'_> {
     }
 
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
-        branch::can_continue(self.launch, &self.github, issue)
+        Ok(self.branch_history(issue)?.can_continue())
     }
 
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {

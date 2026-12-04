@@ -1,6 +1,52 @@
 use super::*;
 
 #[test]
+fn a_spec_review_replacement_keeps_its_opening_body() {
+    let scenario = Scenario::new();
+    scenario.spec_has_tickets(7, &[(8, &[])]);
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "issue-7"));
+    scenario.agent_does_for(
+        7,
+        r#"
+set -e
+gh fake pr issue-7 state '"CLOSED"'
+gh pr create --base main --head issue-7 --title Replacement --body 'Closes #7
+
+Release Lane: stakeholder-review'
+gh pr edit issue-7 --body 'Closes #7
+
+Release Lane: auto-ship'
+"#,
+    );
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        r#"#!/bin/sh
+set -eu
+start_lane=$(printf '%s\n' "$PR_BODY_AT_START" | sed -n '/^Release Lane: /p')
+current_lane=$(printf '%s\n' "$PR_BODY" | sed -n '/^Release Lane: /p')
+if [ -n "$start_lane" ] && [ "$start_lane" != "$current_lane" ]; then
+    echo 'Release Lane changed during the Spec review'
+    exit 1
+fi
+"#,
+        "Add policy",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+
+    let result = scenario.run(&["merge", &scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Release Lane changed during the Spec review"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
+}
+
+#[test]
 fn the_compiled_spec_run_is_listed_shown_and_passes_check() {
     let scenario = Scenario::new();
     scenario.spec_has_tickets(7, &[(8, &[])]);

@@ -19,6 +19,7 @@ use crate::security::reproduction::Reproduction;
 use anyhow::Result;
 
 use crate::asks::{Asks, Flags};
+use crate::branch::FirstPrBodies;
 use crate::command_limit::PassKind;
 use crate::config::UserConfig;
 use crate::git::Git;
@@ -54,6 +55,7 @@ pub enum Dispatch<'a> {
         is_spec: bool,
         base: &'a str,
         claim_generation: usize,
+        first_pr_bodies: &'a FirstPrBodies,
     },
 }
 
@@ -85,7 +87,12 @@ pub trait Outside {
     /// if it has one, by the Ready issue search, with its lines on the
     /// issues passed over. With `past`, an issue already tried, only the
     /// issues after it in `order` are searched.
-    fn ready_issue(&mut self, order: PickupOrder, past: Option<u64>) -> Result<Option<ReadyIssue>>;
+    fn ready_issue(
+        &mut self,
+        order: PickupOrder,
+        past: Option<u64>,
+        first_pr_bodies: &mut FirstPrBodies,
+    ) -> Result<Option<ReadyIssue>>;
     /// The lowest-numbered issue that goes before an Architect run: Ready
     /// or meeting every Ready issue condition except settling.
     fn before_architect(&mut self) -> Result<Option<PriorityIssue>>;
@@ -241,16 +248,21 @@ impl Outside for LaunchAndGitHub<'_> {
         interrupt::requested()
     }
 
-    fn ready_issue(&mut self, order: PickupOrder, past: Option<u64>) -> Result<Option<ReadyIssue>> {
+    fn ready_issue(
+        &mut self,
+        order: PickupOrder,
+        past: Option<u64>,
+        first_pr_bodies: &mut FirstPrBodies,
+    ) -> Result<Option<ReadyIssue>> {
         let mut past = past;
         while let Some(ready) = ready::first(
             self.launch,
             self.repo,
-            self.config.pickup_wait,
+            self.config,
             order,
             past,
             self.authors,
-            &self.config.logs_dir,
+            first_pr_bodies,
         )? {
             if let Some(reason) = self
                 .skip_authors
@@ -269,13 +281,7 @@ impl Outside for LaunchAndGitHub<'_> {
     }
 
     fn before_architect(&mut self) -> Result<Option<PriorityIssue>> {
-        ready::before_architect(
-            self.launch,
-            self.repo,
-            self.config.pickup_wait,
-            self.authors,
-            &self.config.logs_dir,
-        )
+        ready::before_architect(self.launch, self.repo, self.config, self.authors)
     }
 
     fn step(&mut self, line: String) {
@@ -395,10 +401,12 @@ impl Outside for LaunchAndGitHub<'_> {
     /// The run's asks are the Architect plan's or the Ready issue's, from
     /// the command's flags and the User config, on the checked Harness.
     fn dispatch(&mut self, dispatch: Dispatch) -> Ended {
-        let pickup_claim_generation = match &dispatch {
+        let pickup = match &dispatch {
             Dispatch::ReadyIssue {
-                claim_generation, ..
-            } => Some(*claim_generation),
+                claim_generation,
+                first_pr_bodies,
+                ..
+            } => Some((*claim_generation, *first_pr_bodies)),
             Dispatch::SecurityFix { .. } | Dispatch::ArchitectPlan { .. } => None,
         };
         let security_fix_findings = match &dispatch {
@@ -444,12 +452,13 @@ impl Outside for LaunchAndGitHub<'_> {
             self.harness,
             security_fix_findings,
         );
-        let started_by = if let Some(claim_generation) = pickup_claim_generation {
+        let started_by = if let Some((claim_generation, first_pr_bodies)) = pickup {
             StartedBy::Pickup {
                 base,
                 skip_authors: self.skip_authors,
                 authors: self.authors,
                 claim_generation,
+                first_pr_bodies,
             }
         } else {
             StartedBy::Dispatch {
@@ -529,7 +538,7 @@ mod in_memory {
 
     use anyhow::{Result, anyhow, bail};
 
-    use super::{Dispatch, Outside};
+    use super::{Dispatch, FirstPrBodies, Outside};
     use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
     use crate::github::{Issue, ListedIssue};
     use crate::issue::{IssueUrl, Repo};
@@ -956,6 +965,7 @@ mod in_memory {
             &mut self,
             order: PickupOrder,
             past: Option<u64>,
+            _first_pr_bodies: &mut FirstPrBodies,
         ) -> Result<Option<ReadyIssue>> {
             self.calls.push(match past {
                 None => Call::ReadySearch,
@@ -979,7 +989,7 @@ mod in_memory {
 
         fn before_architect(&mut self) -> Result<Option<super::PriorityIssue>> {
             Ok(self
-                .ready_issue(PickupOrder::LowestFirst, None)?
+                .ready_issue(PickupOrder::LowestFirst, None, &mut FirstPrBodies::new())?
                 .map(super::PriorityIssue::Ready))
         }
 
