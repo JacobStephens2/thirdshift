@@ -357,7 +357,11 @@ pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -
             model,
             effort,
         } => (harness, model, effort),
-        _ => (true, true, true),
+        harness::ChosenBy::Command
+        | harness::ChosenBy::UserConfig
+        | harness::ChosenBy::SecurityConfig
+        | harness::ChosenBy::Default
+        | harness::ChosenBy::Step => (true, true, true),
     };
     let flags = Flags {
         goal: asks.merge_label_from.is_empty().then_some(asks.goal),

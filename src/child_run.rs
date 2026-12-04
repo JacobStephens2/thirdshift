@@ -245,7 +245,13 @@ impl Given {
                 .join(",");
                 args.extend([SESSIONS_SECURITY_OVERRIDE, explicit.as_str()]);
             }
-            _ => {}
+            ChosenBy::Command
+            | ChosenBy::UserConfig
+            | ChosenBy::SecurityConfig
+            | ChosenBy::SecurityFix
+            | ChosenBy::SecurityFixOverride { .. }
+            | ChosenBy::Default
+            | ChosenBy::Step => {}
         }
         if let Some(security) = &self.asks.security_review_harness {
             append_choice(&mut args, security, REVIEW_FLAGS);

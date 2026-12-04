@@ -110,7 +110,12 @@ impl Router {
             ChosenBy::SecurityFix => {
                 Self::security_candidates(config, security_primary.as_ref(), &routes, &default)
             }
-            _ => Vec::new(),
+            ChosenBy::Command
+            | ChosenBy::UserConfig
+            | ChosenBy::SecurityConfig
+            | ChosenBy::SecurityFixOverride { .. }
+            | ChosenBy::Default
+            | ChosenBy::Step => Vec::new(),
         };
         let review = security_review.unwrap_or(harness);
         let security = match review.chosen_by {
