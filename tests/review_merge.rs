@@ -100,6 +100,28 @@ fn a_review_self_merge_check_keeps_the_review_ready_for_review() {
 }
 
 #[test]
+fn a_review_self_merges_after_the_check_passes() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit("main", "check", "#!/bin/sh\nexit 0\n", "Add check");
+    let url = pull_request(&scenario);
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    scenario.agent_does(NO_FINDINGS);
+
+    let result = scenario.run(&["review", &url, "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Self-merge check \"check\" exited 0"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "MERGED");
+    assert_eq!(scenario.gh_calls_of("pr", "merge").len(), 1);
+}
+
+#[test]
 fn review_merge_requires_a_complete_clean_security_review() {
     for pass in [false, true] {
         for security in [

@@ -1385,8 +1385,7 @@ fn a_spec_pr_whose_red_check_also_fails_on_the_base_branch_commit_gets_no_repair
     assert_eq!(spec["isDraft"], true);
 }
 
-#[test]
-fn with_base_fix_the_spec_prs_inherited_failure_gets_a_base_fix_into_the_base_branch() {
+fn spec_with_a_base_fix_for_inherited_ci() -> Scenario {
     let scenario = linear_spec();
     scenario.agent_does_for(
         SPEC,
@@ -1405,7 +1404,12 @@ gh pr create --base main --head issue-24 --title "Fix CI on main" --body "Closes
             checks_on_head(GREEN)
         ),
     );
+    scenario
+}
 
+#[test]
+fn with_base_fix_the_spec_prs_inherited_failure_gets_a_base_fix_into_the_base_branch() {
+    let scenario = spec_with_a_base_fix_for_inherited_ci();
     let result = scenario.run(&[&spec_url(&scenario), "base-fix"]);
 
     assert_eq!(result.code, Some(0), "stderr: {}", result.stderr);
@@ -1422,6 +1426,29 @@ gh pr create --base main --head issue-24 --title "Fix CI on main" --body "Closes
     assert_eq!(spec["state"], "OPEN");
     assert_eq!(spec["isDraft"], false);
     assert!(scenario.origin_file("issue-20", "ci-fix.txt").is_some());
+}
+
+#[test]
+fn a_specs_base_fix_into_the_base_branch_obeys_the_self_merge_check() {
+    let scenario = spec_with_a_base_fix_for_inherited_ci();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Spec Base fix hold\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+
+    let result = scenario.run(&["merge", &spec_url(&scenario), "base-fix"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_contains(&result.stderr, "Self-merge check held: Spec Base fix hold");
+    let fix = pr_from(&scenario, "issue-24").expect("the Base fix's PR");
+    assert_eq!(fix["base"], "main");
+    assert_eq!(fix["state"], "OPEN", "{}", result.stderr);
+    assert_eq!(fix["isDraft"], false);
+    assert_eq!(spec_pr(&scenario)["state"], "OPEN");
+    assert!(scenario.origin_file("main", "ci-fix.txt").is_none());
 }
 
 /// The agent for Ticket `ticket` lands `file` with `test` red on its head
