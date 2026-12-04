@@ -225,7 +225,11 @@ fn run_through(
     closing: bool,
     offer_command: Option<&str>,
 ) -> Outcome {
-    match outside.ready_issue(crate::ready::PickupOrder::LowestFirst, None) {
+    match outside.ready_issue(
+        crate::ready::PickupOrder::LowestFirst,
+        None,
+        &mut crate::branch::FirstPrBodies::new(),
+    ) {
         Ok(Some(ready)) => {
             let skipped = Skipped::ReadyIssue(ready.listed);
             outside.skipped(Pass::Security, &skipped);

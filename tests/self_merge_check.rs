@@ -337,6 +337,136 @@ exec "$delegate" "$@"
 }
 
 #[test]
+fn a_pickup_keeps_a_specs_first_body_when_an_earlier_reservation_loses() {
+    use support::TimelineEvent;
+
+    let scenario = Scenario::new();
+    configure(&scenario, "check");
+    scenario.origin_has_commit("main", "check", RELEASE_POLICY, "Add policy");
+    scenario.origin_has_branch("issue-20", "main", &["Earlier work"]);
+    scenario.origin_has_branch("thirdshift/pickup/8", "main", &[]);
+    scenario.github_has_pr("issue-20", "main", "OPEN");
+    scenario.spec_has_tickets(20, &[(7, &[])]);
+    for number in [7, 8, 20] {
+        scenario.issue_is(number, "OPEN");
+        scenario.issue_labelled(number, &["ready-for-agent"]);
+    }
+    scenario.issue_timeline(
+        20,
+        &[
+            (TimelineEvent::Labelled("in-progress"), 62),
+            (TimelineEvent::Unlabelled("in-progress"), 61),
+            (TimelineEvent::Labelled("ready-for-agent"), 60),
+        ],
+    );
+    let mut state = scenario.gh_state();
+    state["prs"][0]["body"] = "Release Lane: stakeholder-review".into();
+    scenario.write_gh_state(&state);
+    scenario.agent_does_for(
+        7,
+        r#"
+set -e
+echo ticket > ticket.txt
+git add ticket.txt
+git commit -qm 'Finish Ticket'
+gh pr create --base issue-20 --head issue-7 --title 'Finish Ticket' --body 'Closes #7'
+"#,
+    );
+    scenario.agent_does_for(20, "true");
+    let wrapper = scenario.path("bin/gh");
+    let original = scenario.path("bin/original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(&wrapper, original).unwrap();
+    write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+delegate="$(dirname "$0")/original/gh"
+marker="${FAKE_GH_STATE%/*}/body-edited"
+case " $* " in
+    ' pr list '*" --search head:issue-20 "*)
+        if [ ! -e "$marker" ]; then
+            "$delegate" "$@"
+            "$delegate" pr edit 1 --body 'Release Lane: auto-ship' >&2
+            touch "$marker"
+            exit 0
+        fi
+        ;;
+esac
+exec "$delegate" "$@"
+"#,
+    );
+
+    let result = scenario.run(&["pickup", "lowest-first"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.path("body-edited").exists(), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("#8 is reserved by another run"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("taking Ready issue #20"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result
+            .stderr
+            .contains("Release Lane changed during this Command"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert_eq!(scenario.gh_state()["prs"][1]["state"], "MERGED");
+}
+
+#[test]
+fn a_continuation_uses_first_observation_for_another_actions_pr() {
+    let scenario = Scenario::new();
+    configure(&scenario, "check");
+    scenario.origin_has_commit("main", "check", RELEASE_POLICY, "Add policy");
+    scenario.origin_has_branch("issue-7", "main", &["Earlier work"]);
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does("");
+    let wrapper = scenario.path("bin/gh");
+    let original = scenario.path("bin/original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(&wrapper, original).unwrap();
+    write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+delegate="$(dirname "$0")/original/gh"
+marker="${FAKE_GH_STATE%/*}/other-pr-created"
+if [ "${1-} ${2-} ${3-}" = 'pr view issue-7' ] && [ ! -e "$marker" ]; then
+    status=0
+    "$delegate" "$@" || status=$?
+    test "$status" -ne 0
+    "$delegate" pr create --base main --head issue-7 --title 'Other work' --body 'Release Lane: stakeholder-review' >/dev/null
+    "$delegate" pr edit 1 --body 'Release Lane: auto-ship' >&2
+    touch "$marker"
+    exit "$status"
+fi
+exec "$delegate" "$@"
+"#,
+    );
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario.path("other-pr-created").exists(),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "MERGED",
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn a_check_from_origin_base_receives_arguments_and_ignores_the_issue_branch_copy() {
     let scenario = Scenario::new();
     configure(&scenario, "./check 'release policy' review");

@@ -233,17 +233,15 @@ impl<A: Adapter> PullRequest<A> {
             .or_insert_with(|| Some(body.to_owned()));
     }
 
-    /// Record a PR already present before an agent session, without binding
-    /// Delivery's identity before it normally takes ownership.
-    pub(crate) fn observe_start_body(&mut self) -> Result<()> {
+    /// Record a PR already present without binding Delivery's identity.
+    pub(crate) fn observe_start_body(&mut self) -> Result<bool> {
         let selector = self.selector();
         let Some(snapshot) = self
             .adapter
             .observe(&self.issue, &selector, false, None)?
             .filter(|snapshot| snapshot.pr.is_open())
         else {
-            self.look_up_opening_body = true;
-            return Ok(());
+            return Ok(false);
         };
         self.check_ownership(
             &snapshot,
@@ -251,6 +249,17 @@ impl<A: Adapter> PullRequest<A> {
             self.identified.as_ref().map(|pr| pr.number),
         )?;
         self.remember_observed_body(&snapshot.pr);
+        Ok(true)
+    }
+
+    pub(crate) fn before_opening_session(&mut self) -> Result<()> {
+        // Recheck absence immediately before launching. A PR that appeared
+        // during preflight belongs to the first observation, even if the
+        // same GitHub account published it through another action.
+        if !self.observe_start_body()? {
+            self.observe_start_body()?;
+        }
+        self.look_up_opening_body = true;
         Ok(())
     }
 

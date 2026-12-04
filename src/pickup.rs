@@ -18,6 +18,7 @@ use std::num::NonZeroUsize;
 use anyhow::Result;
 
 use crate::asks::Flags;
+use crate::branch::FirstPrBodies;
 use crate::claim;
 use crate::command_limit::{NotAdmitted, Sharing};
 use crate::config::UserConfig;
@@ -190,14 +191,18 @@ pub fn run(
         base.name(),
         config.pickup_failure_limit,
         order,
-        |ready| {
+        |ready, first_pr_bodies| {
             let Some(reservation) = Reservation::take(directory.git(), &ready.listed.issue)? else {
                 return Ok(None);
             };
-            Ok(
-                crate::ready::refresh(directory.git(), ready, config.pickup_wait, &authors)?
-                    .map(|ready| (ready, reservation)),
-            )
+            Ok(crate::ready::refresh(
+                directory.git(),
+                ready,
+                config.pickup_wait,
+                &authors,
+                first_pr_bodies,
+            )?
+            .map(|ready| (ready, reservation)))
         },
     )
 }
@@ -240,9 +245,10 @@ fn run_through<R>(
     base: &str,
     limit: NonZeroUsize,
     order: PickupOrder,
-    mut reserve: impl FnMut(ReadyIssue) -> Result<Option<(ReadyIssue, R)>>,
+    mut reserve: impl FnMut(ReadyIssue, &mut FirstPrBodies) -> Result<Option<(ReadyIssue, R)>>,
 ) -> Result<Outcome> {
-    let mut ready = match gates(outside, repo, limit, order)? {
+    let mut first_pr_bodies = FirstPrBodies::new();
+    let mut ready = match gates(outside, repo, limit, order, &mut first_pr_bodies)? {
         Decision::Take(ready) => ready,
         Decision::Skip(skipped) => {
             outside.skipped(Pass::Pickup, &skipped);
@@ -258,17 +264,16 @@ fn run_through<R>(
             listed,
             is_spec,
             claim_generation,
-            first_pr_bodies,
         },
         _reservation,
     ) = loop {
         let number = ready.listed.issue.number;
-        if let Some(taken) = reserve(ready)? {
+        if let Some(taken) = reserve(ready, &mut first_pr_bodies)? {
             break taken;
         }
         outside.step(unreservable(number));
         tried.push(number);
-        match outside.ready_issue(order, Some(number))? {
+        match outside.ready_issue(order, Some(number), &mut first_pr_bodies)? {
             Some(next) => ready = next,
             None => {
                 let skipped = Skipped::NoneReservable {
@@ -320,6 +325,7 @@ fn gates(
     repo: &Repo,
     limit: NonZeroUsize,
     order: PickupOrder,
+    first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Decision> {
     let failed = failures(outside)?;
     if failed.len() >= limit.get() {
@@ -329,7 +335,7 @@ fn gates(
             limit,
         }));
     }
-    Ok(match outside.ready_issue(order, None)? {
+    Ok(match outside.ready_issue(order, None, first_pr_bodies)? {
         Some(ready) => Decision::Take(ready),
         None => Decision::Skip(Skipped::NoReadyIssue(repo.clone())),
     })
@@ -442,7 +448,15 @@ mod tests {
     /// issue it takes and whether it is a Spec, and what the gates did.
     fn decide(mut repo: InMemory, limit: usize) -> (Result<(u64, bool), String>, Vec<Call>) {
         let limit = NonZeroUsize::new(limit).unwrap();
-        let decided = match gates(&mut repo, &widgets(), limit, PickupOrder::LowestFirst).unwrap() {
+        let decided = match gates(
+            &mut repo,
+            &widgets(),
+            limit,
+            PickupOrder::LowestFirst,
+            &mut FirstPrBodies::new(),
+        )
+        .unwrap()
+        {
             Decision::Take(ready) => Ok((ready.listed.issue.number, ready.is_spec)),
             Decision::Skip(skipped) => Err(skipped.to_string()),
         };
@@ -873,7 +887,7 @@ mod tests {
             "main",
             limit,
             PickupOrder::LowestFirst,
-            |ready| Ok(Some((ready, ()))),
+            |ready, _| Ok(Some((ready, ()))),
         );
         (outcome, repo.calls)
     }
@@ -883,11 +897,13 @@ mod tests {
     fn pickup_reserving(
         repo: InMemory,
         order: PickupOrder,
-        reserve: impl FnMut(ReadyIssue) -> Result<Option<(ReadyIssue, ())>>,
+        mut reserve: impl FnMut(ReadyIssue) -> Result<Option<(ReadyIssue, ())>>,
     ) -> (Result<Outcome>, Vec<Call>) {
         let mut repo = repo.dispatched_ending(ready_for_review());
         let limit = NonZeroUsize::new(3).unwrap();
-        let outcome = run_through(&mut repo, &widgets(), "main", limit, order, reserve);
+        let outcome = run_through(&mut repo, &widgets(), "main", limit, order, |ready, _| {
+            reserve(ready)
+        });
         (outcome, repo.calls)
     }
 

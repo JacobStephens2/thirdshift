@@ -75,8 +75,6 @@ pub struct ReadyIssue {
     pub is_spec: bool,
     /// The Claim generation seen by this search, before reserving the issue.
     pub claim_generation: usize,
-    /// PR bodies already seen by this Command before dispatch.
-    pub(crate) first_pr_bodies: FirstPrBodies,
 }
 
 /// An issue that goes before an Architect run, lowest number first.
@@ -108,9 +106,17 @@ pub fn first(
     order: PickupOrder,
     past: Option<u64>,
     authors: &[String],
+    first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
     Ok(
-        match search(launch, repo, wait, Settling::Wait, order, past, authors)? {
+        match search(
+            &GitHubAndOrigin::new(launch, authors, first_pr_bodies),
+            repo,
+            wait,
+            Settling::Wait,
+            order,
+            past,
+        )? {
             Some(PriorityIssue::Ready(ready)) => Some(ready),
             _ => None,
         },
@@ -126,37 +132,29 @@ pub fn before_architect(
     authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
     search(
-        launch,
+        &GitHubAndOrigin::new(launch, authors, &mut FirstPrBodies::new()),
         repo,
         wait,
         Settling::Include,
         PickupOrder::LowestFirst,
         None,
-        authors,
     )
 }
 
 fn search(
-    launch: &Git,
+    reads: &GitHubAndOrigin<'_>,
     repo: &Repo,
     wait: TimeDelta,
     settling: Settling,
     order: PickupOrder,
     past: Option<u64>,
-    authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
-    let reads = GitHubAndOrigin {
-        launch,
-        github: GitHub::new(),
-        authors,
-        first_pr_bodies: RefCell::default(),
-    };
     let listed = reads
         .github
         .open_candidate_issues(&repo.slug(), READY_FOR_AGENT)?;
     crate::logs::listing_disagreement(repo, &listed);
-    let mut found = Search::new(
-        &reads,
+    Search::new(
+        reads,
         listed.issues,
         Utc::now(),
         wait,
@@ -164,11 +162,7 @@ fn search(
         progress::step,
     )
     .past(past)
-    .first_priority(settling)?;
-    if let Some(PriorityIssue::Ready(ready)) = &mut found {
-        ready.first_pr_bodies = reads.first_pr_bodies.into_inner();
-    }
-    Ok(found)
+    .first_priority(settling)
 }
 
 /// Recheck only the selected issue after Pickup reserves it on origin. A
@@ -182,13 +176,9 @@ pub fn refresh(
     selected: ReadyIssue,
     wait: TimeDelta,
     authors: &[String],
+    first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
-    let reads = GitHubAndOrigin {
-        launch,
-        github: GitHub::new(),
-        authors,
-        first_pr_bodies: RefCell::new(selected.first_pr_bodies),
-    };
+    let reads = GitHubAndOrigin::new(launch, authors, first_pr_bodies);
     let issue = selected.listed.issue;
     let current = reads.github.issue(&issue)?;
     if !current.is_open || !current.labels.has(READY_FOR_AGENT) {
@@ -207,7 +197,6 @@ pub fn refresh(
             listed,
             is_spec,
             claim_generation,
-            first_pr_bodies: reads.first_pr_bodies.into_inner(),
         })),
         Standing::Ready { .. } | Standing::PassedOver(_) => Ok(None),
     }
@@ -234,7 +223,24 @@ struct GitHubAndOrigin<'a> {
     launch: &'a Git,
     github: GitHub,
     authors: &'a [String],
-    first_pr_bodies: RefCell<FirstPrBodies>,
+    first_pr_bodies: RefCell<&'a mut FirstPrBodies>,
+}
+
+impl<'a> GitHubAndOrigin<'a> {
+    fn new(launch: &'a Git, authors: &'a [String], first_pr_bodies: &'a mut FirstPrBodies) -> Self {
+        Self {
+            launch,
+            github: GitHub::new(),
+            authors,
+            first_pr_bodies: RefCell::new(first_pr_bodies),
+        }
+    }
+
+    fn branch_history(&self, issue: &IssueUrl) -> Result<branch::History> {
+        let history = branch::history(self.launch, &self.github, issue)?;
+        history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
+        Ok(history)
+    }
 }
 
 impl Reads for GitHubAndOrigin<'_> {
@@ -250,15 +256,11 @@ impl Reads for GitHubAndOrigin<'_> {
     }
 
     fn started(&self, issue: &IssueUrl) -> Result<Option<Started>> {
-        let history = branch::history(self.launch, &self.github, issue)?;
-        history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
-        Ok(history.started(issue))
+        Ok(self.branch_history(issue)?.started(issue))
     }
 
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
-        let history = branch::history(self.launch, &self.github, issue)?;
-        history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
-        Ok(history.can_continue())
+        Ok(self.branch_history(issue)?.can_continue())
     }
 
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {
@@ -390,7 +392,6 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
                         listed,
                         is_spec,
                         claim_generation,
-                        first_pr_bodies: FirstPrBodies::new(),
                     })));
                 }
                 Standing::PassedOver(Reason::Unsettled(_)) if settling == Settling::Include => {
