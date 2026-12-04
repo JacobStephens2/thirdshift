@@ -530,7 +530,10 @@ impl<'a> Sessions<'a> {
                     .diagnostic
                     .as_deref()
                     .is_some_and(|text| !text.trim().is_empty());
-            if failure.safeguard_refused || !(plan_usage || harness_error || unstarted_security) {
+            if failure.safeguard_refused
+                || error.is::<SafeguardRefusal>()
+                || !(plan_usage || harness_error || unstarted_security)
+            {
                 return Err(error);
             }
             let from = &routes[current];
