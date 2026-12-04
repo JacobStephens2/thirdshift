@@ -329,13 +329,21 @@ fn a_base_fix_obeys_the_self_merge_check() {
             result.stderr
         );
         if check_exit == 1 {
-            let status = scenario.run(&["status"]);
+            let status = scenario.run(&["status", "--group", "ready-for-review"]);
+            assert_eq!(status.code, Some(0), "{}", status.stderr);
+            let fix_url = fix["url"].as_str().unwrap();
+            assert!(
+                status.stdout.lines().any(|line| {
+                    line.contains("Base fix acme/widgets#8") && line.contains(fix_url)
+                }),
+                "{}",
+                status.stdout
+            );
             assert!(
                 status
                     .stdout
-                    .split("Ready for review")
-                    .nth(1)
-                    .is_some_and(|ready| ready.contains("Self-merge check held: base fix hold")),
+                    .lines()
+                    .any(|line| { line.trim() == "Self-merge check held: base fix hold" }),
                 "{}",
                 status.stdout
             );
