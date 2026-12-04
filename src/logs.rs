@@ -714,9 +714,11 @@ pub(crate) fn record_for_pull_request(root: &Path, url: &str) -> anyhow::Result<
     Ok(run_for_pull_request(root, url)?.map(|(path, _)| path))
 }
 
-pub(crate) fn self_merge_check_holds(logs_dir: &Path) -> anyhow::Result<SelfMergeCheckHolds> {
-    let snapshot = reading::Snapshot::load(logs_dir, chrono::Local::now())?;
-    Ok(reading::PullRequestAttribution::new(&snapshot).self_merge_check_holds())
+pub(crate) fn self_merge_check_holds(
+    logs_dir: &Path,
+    repo: &Repo,
+) -> anyhow::Result<SelfMergeCheckHolds> {
+    reading::self_merge_check_holds(logs_dir, repo)
 }
 
 /// Where this command and all its child Runs keep Session traces on `repo`.

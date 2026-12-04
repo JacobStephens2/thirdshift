@@ -329,6 +329,16 @@ fn a_base_fix_obeys_the_self_merge_check() {
             result.stderr
         );
         if check_exit == 1 {
+            let status = scenario.run(&["status"]);
+            assert!(
+                status
+                    .stdout
+                    .split("Ready for review")
+                    .nth(1)
+                    .is_some_and(|ready| ready.contains("Self-merge check held: base fix hold")),
+                "{}",
+                status.stdout
+            );
             assert!(result.stderr.contains("base fix hold"), "{}", result.stderr);
             assert!(scenario.gh_calls_of("pr", "merge").is_empty());
         } else {

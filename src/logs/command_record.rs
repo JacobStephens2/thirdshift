@@ -474,6 +474,13 @@ impl CommandRecord {
             .chain(self.session_log.as_ref())
     }
 
+    pub(super) fn self_merge_check_hold(&self) -> Option<&str> {
+        self.cause.as_deref().filter(|cause| {
+            self.outcome.as_deref() == Some("ready for review")
+                && cause.starts_with(crate::self_merge_check::HOLD_PREFIX)
+        })
+    }
+
     pub fn finish(
         &mut self,
         account: &crate::run_ending::Account<'_>,

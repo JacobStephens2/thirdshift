@@ -37,10 +37,6 @@ struct Candidate {
 pub(crate) struct SelfMergeCheckHolds(BTreeMap<String, String>);
 
 impl SelfMergeCheckHolds {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     pub(crate) fn reason(&self, url: &str) -> Option<&str> {
         self.0.get(&identity(url)).map(String::as_str)
     }
@@ -53,13 +49,18 @@ pub(crate) struct PullRequestAttribution {
 
 impl PullRequestAttribution {
     pub(in crate::logs) fn new(snapshot: &Snapshot) -> Self {
+        Self::from_commands(snapshot.entries().iter().filter_map(|entry| match entry {
+            Entry::Record(command) => Some(command.as_ref()),
+            Entry::History(_) => None,
+        }))
+    }
+
+    pub(super) fn from_commands<'a>(commands: impl IntoIterator<Item = &'a Command>) -> Self {
         let mut attribution = Self {
             candidates: BTreeMap::new(),
         };
-        for entry in snapshot.entries() {
-            if let Entry::Record(command) = entry {
-                attribution.collect(command);
-            }
+        for command in commands {
+            attribution.collect(command);
         }
         attribution
     }
@@ -115,13 +116,8 @@ impl PullRequestAttribution {
                     started_at: DateTime::parse_from_rfc3339(&command.record.started_at).ok(),
                     self_merge_check_hold: command
                         .record
-                        .cause
-                        .as_ref()
-                        .filter(|cause| {
-                            command.record.outcome.as_deref() == Some("ready for review")
-                                && cause.starts_with(crate::self_merge_check::HOLD_PREFIX)
-                        })
-                        .cloned(),
+                        .self_merge_check_hold()
+                        .map(str::to_owned),
                 });
         }
         // Snapshot has already excluded orphaned and unmatched child records.

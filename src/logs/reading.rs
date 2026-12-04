@@ -538,11 +538,43 @@ impl Command {
 }
 
 pub(super) fn repository_records(root: &Path) -> Result<BTreeMap<PathBuf, CommandTree>> {
-    let inventory = Inventory::on_demand();
+    read_repository_records(&Inventory::on_demand(), root)
+}
+
+pub(super) fn self_merge_check_holds(
+    logs_dir: &Path,
+    repo: &crate::issue::Repo,
+) -> Result<SelfMergeCheckHolds> {
+    let inventory = Arc::new(Inventory::on_demand());
+    let mut records = BTreeMap::new();
+    for owner in inventory.directories(logs_dir)? {
+        if !owner
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(&repo.owner))
+        {
+            continue;
+        }
+        for path in inventory.directories(&owner)? {
+            if path
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(&repo.name))
+            {
+                records.extend(read_repository_records(&inventory, &path)?);
+            }
+        }
+    }
+    let commands = command_trees(&inventory, &mut records, &Local::now());
+    Ok(PullRequestAttribution::from_commands(&commands).self_merge_check_holds())
+}
+
+fn read_repository_records(
+    inventory: &Inventory,
+    root: &Path,
+) -> Result<BTreeMap<PathBuf, CommandTree>> {
     let mut records = BTreeMap::new();
     for folder in inventory.directories(&root.join("commands"))? {
         let folder = inventory.folder(&folder)?;
-        records.extend(read_records(&inventory, &folder, false)?);
+        records.extend(read_records(inventory, &folder, false)?);
     }
     Ok(records)
 }

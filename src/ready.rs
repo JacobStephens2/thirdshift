@@ -222,10 +222,10 @@ trait Reads {
     /// `issue` as the search reads it: its parent, its sub-issues, its
     /// blockers and when it was last shaped.
     fn candidate(&self, issue: &IssueUrl) -> Result<Candidate>;
-    /// What shows `issue` was ever started, if it was.
-    fn started(&self, issue: &IssueUrl) -> Result<Option<Started>>;
-    /// The open PR and its reason when the latest local Run left a Self-merge check hold.
-    fn self_merge_check_hold(&self, issue: &IssueUrl) -> Result<Option<(String, String)>>;
+    /// The issue's started evidence and current open PR from one listing.
+    fn branches(&self, issue: &IssueUrl) -> Result<branch::Readiness>;
+    /// The reason when the latest local Run left a Self-merge check hold on this PR.
+    fn self_merge_check_hold(&self, issue: &IssueUrl, pr_url: &str) -> Result<Option<String>>;
     /// Whether the latest Issue branch can be continued under ADR-0002.
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool>;
     /// The Tickets of `spec`, an issue with sub-issues, as a Spec run reads
@@ -255,27 +255,19 @@ impl Reads for GitHubAndOrigin<'_> {
         self.github.candidate(issue, READY_FOR_AGENT)
     }
 
-    fn started(&self, issue: &IssueUrl) -> Result<Option<Started>> {
-        branch::started(self.launch, &self.github, issue)
+    fn branches(&self, issue: &IssueUrl) -> Result<branch::Readiness> {
+        branch::readiness(self.launch, &self.github, issue)
     }
 
-    fn self_merge_check_hold(&self, issue: &IssueUrl) -> Result<Option<(String, String)>> {
+    fn self_merge_check_hold(&self, issue: &IssueUrl, pr_url: &str) -> Result<Option<String>> {
         let holds = match self.holds.get() {
             Some(holds) => holds,
             None => {
-                let holds = logs::self_merge_check_holds(&self.config.logs_dir)?;
+                let holds = logs::self_merge_check_holds(&self.config.logs_dir, &issue.repo())?;
                 self.holds.get_or_init(|| holds)
             }
         };
-        if holds.is_empty() {
-            return Ok(None);
-        }
-        let Some(pr) = branch::current_open_pr(self.launch, &self.github, issue)? else {
-            return Ok(None);
-        };
-        Ok(holds
-            .reason(&pr.url)
-            .map(|reason| (pr.url, reason.to_owned())))
+        Ok(holds.reason(pr_url).map(str::to_owned))
     }
 
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
@@ -581,7 +573,8 @@ fn why_none_can_start(spec: &IssueUrl, tickets: &[Ticket]) -> String {
 /// Trusted accounts, it has no label that makes an Unready Ticket and no
 /// Claim, is not a sub-issue, has no `base-fix` or `security-fix` label and no
 /// open blocker, was never started or has a recorded ready-for-agent
-/// hand-back after its last Claim ended, is settled: `wait` has passed since
+/// hand-back after its last Claim ended, has no open PR whose latest run on
+/// this machine ended at a Self-merge check hold, is settled: `wait` has passed since
 /// it was last labelled `ready-for-agent` and since a sub-issue or a "blocked by" link of its was
 /// last added or removed, and, if it is a Spec, has a Startable Ticket or
 /// every Ticket closed with a Spec branch that can be continued. Its
@@ -616,19 +609,22 @@ fn standing_of(
     if let Some(check) = reads.issue_trust(&candidate.issue)? {
         return passed_over(Reason::Untrusted(check));
     }
-    if let Some(started) = reads.started(&candidate.issue)? {
-        if !read.handed_back {
-            return passed_over(Reason::Started {
-                evidence: started,
-                never_claimed: read.claim_generation == 0,
-            });
-        }
-        if let Some((pr_url, reason)) = reads.self_merge_check_hold(&candidate.issue)? {
-            return passed_over(Reason::SelfMergeCheckHold { pr_url, reason });
-        }
+    let branches = reads.branches(&candidate.issue)?;
+    if let Some(evidence) = branches.started
+        && !read.handed_back
+    {
+        return passed_over(Reason::Started {
+            evidence,
+            never_claimed: read.claim_generation == 0,
+        });
     }
     if read.claimed {
         return passed_over(Reason::Claimed);
+    }
+    if let Some(pr_url) = branches.open_pr_url
+        && let Some(reason) = reads.self_merge_check_hold(&candidate.issue, &pr_url)?
+    {
+        return passed_over(Reason::SelfMergeCheckHold { pr_url, reason });
     }
     let continuing_closed_spec = if spec_run::all_closed(read.sub_issue_is_open.iter().copied()) {
         if !reads.can_continue(&candidate.issue)? {
@@ -759,14 +755,21 @@ mod tests {
             })
         }
 
-        fn started(&self, issue: &IssueUrl) -> Result<Option<Started>> {
+        fn branches(&self, issue: &IssueUrl) -> Result<branch::Readiness> {
             self.seen
                 .borrow_mut()
                 .push(Seen::StartedCheck(issue.number));
-            Ok(self.facts(issue).and_then(|facts| facts.started.clone()))
+            Ok(branch::Readiness {
+                started: self.facts(issue).and_then(|facts| facts.started.clone()),
+                open_pr_url: None,
+            })
         }
 
-        fn self_merge_check_hold(&self, _issue: &IssueUrl) -> Result<Option<(String, String)>> {
+        fn self_merge_check_hold(
+            &self,
+            _issue: &IssueUrl,
+            _pr_url: &str,
+        ) -> Result<Option<String>> {
             Ok(None)
         }
 

@@ -53,7 +53,7 @@ pub(super) fn take(
     let Some(behind) = behind.filter(|_| !without_repairs.is_empty()) else {
         return Ok(None);
     };
-    let holds = crate::logs::self_merge_check_holds(logs_dir)?;
+    let holds = crate::logs::self_merge_check_holds(logs_dir, &launch.repo)?;
     let mut further_behind = Vec::new();
     for (listed, candidate) in without_repairs {
         if holds.reason(&listed.pr.url).is_some() {

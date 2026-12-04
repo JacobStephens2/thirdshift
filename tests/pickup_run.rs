@@ -2321,6 +2321,16 @@ fn pickup_leaves_an_open_self_merge_check_hold_for_the_day_shift() {
     ready_issue(&scenario, 8, &[]);
     scenario.agent_does_for(8, &agent_opens_pr(8, "main"));
 
+    fs::create_dir_all(scenario.path("home/.thirdshift/logs/acme/unrelated/activity.log")).unwrap();
+    let pr_lists_for_held_issue = || {
+        scenario
+            .gh_calls_of("pr", "list")
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "head:issue-7"))
+            .count()
+    };
+    let prior_pr_lists = pr_lists_for_held_issue();
+
     let later = scenario.run(&["pickup", "no-merge"]);
 
     assert_eq!(later.code, Some(0), "{}", later.stderr);
@@ -2335,6 +2345,7 @@ fn pickup_leaves_an_open_self_merge_check_hold_for_the_day_shift() {
     assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
     assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), held_head);
     assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
+    assert_eq!(pr_lists_for_held_issue() - prior_pr_lists, 1);
 }
 
 const RED: &str = r#"[{"name": "test", "conclusion": "failure"}]"#;

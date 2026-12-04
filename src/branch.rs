@@ -105,15 +105,24 @@ pub fn can_continue(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<b
     )
 }
 
-/// The latest Issue branch's newest PR, if it is still open.
-pub fn current_open_pr(
-    launch: &Git,
-    github: &GitHub,
-    issue: &IssueUrl,
-) -> Result<Option<PullRequest>> {
-    Ok(latest(&GitHubAndOrigin { launch, github }, issue)?
+pub struct Readiness {
+    pub started: Option<Started>,
+    pub open_pr_url: Option<String>,
+}
+
+/// Started evidence and the current open PR from the same branch observation.
+pub fn readiness(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<Readiness> {
+    let used = used(&GitHubAndOrigin { launch, github }, issue)?;
+    let started = used.started(issue);
+    let open_pr_url = used
+        .latest()
         .and_then(|latest| latest.pr)
-        .filter(|pr| pr.state == PrState::Open))
+        .filter(|pr| pr.state == PrState::Open)
+        .map(|pr| pr.url);
+    Ok(Readiness {
+        started,
+        open_pr_url,
+    })
 }
 
 /// What selection reads of origin, GitHub and the Launch directory. Each
@@ -222,36 +231,12 @@ struct Latest {
 }
 
 fn latest(reads: &impl Reads, issue: &IssueUrl) -> Result<Option<Latest>> {
-    let Used { on_origin, prs } = used(reads, issue)?;
-    let Some(highest) = on_origin
-        .iter()
-        .map(|(number, _)| *number)
-        .chain(prs.iter().map(|(number, _)| *number))
-        .max()
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Latest {
-        number: highest,
-        origin_sha: on_origin
-            .into_iter()
-            .find_map(|(number, sha)| (number == highest).then_some(sha)),
-        // A branch can have had several PRs; the newest one decides.
-        pr: prs
-            .into_iter()
-            .filter_map(|(number, pr)| (number == highest).then_some(pr))
-            .max_by_key(|pr| pr.number),
-    }))
+    Ok(used(reads, issue)?.latest())
 }
 
 /// [`started`], reading through `reads`.
 fn started_through(reads: &impl Reads, issue: &IssueUrl) -> Result<Option<Started>> {
-    let Used { on_origin, prs } = used(reads, issue)?;
-    let branch = on_origin.iter().map(|(number, _)| *number).min();
-    let pr = prs.into_iter().map(|(_, pr)| pr).max_by_key(|pr| pr.number);
-    Ok(branch
-        .map(|number| Started::Branch(branch_name(issue, number)))
-        .or(pr.map(|pr| Started::PullRequest(pr.url))))
+    Ok(used(reads, issue)?.started(issue))
 }
 
 /// What has been used of an issue's Issue branches.
@@ -261,6 +246,45 @@ struct Used {
     /// The pull requests from them, in any state, each with its Issue
     /// branch's number.
     prs: Vec<(u64, PullRequest)>,
+}
+
+impl Used {
+    fn started(&self, issue: &IssueUrl) -> Option<Started> {
+        self.on_origin
+            .iter()
+            .map(|(number, _)| *number)
+            .min()
+            .map(|number| Started::Branch(branch_name(issue, number)))
+            .or_else(|| {
+                self.prs
+                    .iter()
+                    .map(|(_, pr)| pr)
+                    .max_by_key(|pr| pr.number)
+                    .map(|pr| Started::PullRequest(pr.url.clone()))
+            })
+    }
+
+    fn latest(self) -> Option<Latest> {
+        let highest = self
+            .on_origin
+            .iter()
+            .map(|(number, _)| *number)
+            .chain(self.prs.iter().map(|(number, _)| *number))
+            .max()?;
+        Some(Latest {
+            number: highest,
+            origin_sha: self
+                .on_origin
+                .into_iter()
+                .find_map(|(number, sha)| (number == highest).then_some(sha)),
+            // A branch can have had several PRs; the newest one decides.
+            pr: self
+                .prs
+                .into_iter()
+                .filter_map(|(number, pr)| (number == highest).then_some(pr))
+                .max_by_key(|pr| pr.number),
+        })
+    }
 }
 
 /// What has been used of `issue`'s Issue branches: those on origin and the
