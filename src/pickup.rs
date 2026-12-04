@@ -195,7 +195,7 @@ pub fn run(
                 return Ok(None);
             };
             Ok(
-                crate::ready::refresh(directory.git(), ready, config.pickup_wait, &authors)?
+                crate::ready::refresh(directory.git(), ready, config, &authors)?
                     .map(|ready| (ready, reservation)),
             )
         },

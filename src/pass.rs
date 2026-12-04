@@ -246,7 +246,7 @@ impl Outside for LaunchAndGitHub<'_> {
         while let Some(ready) = ready::first(
             self.launch,
             self.repo,
-            self.config.pickup_wait,
+            self.config,
             order,
             past,
             self.authors,
@@ -268,12 +268,7 @@ impl Outside for LaunchAndGitHub<'_> {
     }
 
     fn before_architect(&mut self) -> Result<Option<PriorityIssue>> {
-        ready::before_architect(
-            self.launch,
-            self.repo,
-            self.config.pickup_wait,
-            self.authors,
-        )
+        ready::before_architect(self.launch, self.repo, self.config, self.authors)
     }
 
     fn step(&mut self, line: String) {

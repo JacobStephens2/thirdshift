@@ -28,6 +28,7 @@ pub(crate) mod pass_starts;
 mod process_identity;
 mod reading;
 pub(crate) use reading::Framing;
+pub(crate) use reading::SelfMergeCheckHolds;
 pub(crate) use reading::catalog;
 pub(crate) use reading::run_for_pull_request;
 mod recording;
@@ -713,11 +714,9 @@ pub(crate) fn record_for_pull_request(root: &Path, url: &str) -> anyhow::Result<
     Ok(run_for_pull_request(root, url)?.map(|(path, _)| path))
 }
 
-pub(crate) fn self_merge_check_holds(
-    logs_dir: &Path,
-) -> anyhow::Result<reading::PullRequestAttribution> {
+pub(crate) fn self_merge_check_holds(logs_dir: &Path) -> anyhow::Result<SelfMergeCheckHolds> {
     let snapshot = reading::Snapshot::load(logs_dir, chrono::Local::now())?;
-    Ok(reading::PullRequestAttribution::new(&snapshot))
+    Ok(reading::PullRequestAttribution::new(&snapshot).self_merge_check_holds())
 }
 
 /// Where this command and all its child Runs keep Session traces on `repo`.

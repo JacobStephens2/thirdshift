@@ -83,9 +83,7 @@ pub(crate) fn run(
                 author.as_deref(),
                 behind,
                 sign_off_hold,
-                config
-                    .self_merge_check(&launch.repo)
-                    .map(|_| config.logs_dir.as_path()),
+                &config.logs_dir,
                 &mut passed_over,
             )? {
                 let selected = FixArgs {

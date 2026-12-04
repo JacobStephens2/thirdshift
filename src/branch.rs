@@ -105,6 +105,17 @@ pub fn can_continue(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<b
     )
 }
 
+/// The latest Issue branch's newest PR, if it is still open.
+pub fn current_open_pr(
+    launch: &Git,
+    github: &GitHub,
+    issue: &IssueUrl,
+) -> Result<Option<PullRequest>> {
+    Ok(latest(&GitHubAndOrigin { launch, github }, issue)?
+        .and_then(|latest| latest.pr)
+        .filter(|pr| pr.state == PrState::Open))
+}
+
 /// What selection reads of origin, GitHub and the Launch directory. Each
 /// listing is by prefix, as git and GitHub answer it, so it can hold another
 /// issue's Issue branches.
