@@ -145,6 +145,8 @@
 //! own `rateLimit`. An alias for a pull request the state does not know, or
 //! for another repository, answers a null `pullRequest` and a scoped GraphQL
 //! error. Like `gh`, the fake prints the partial data and exits 1.
+//! `PrOpeningBody` returns the creation revision of a PR created by `gh pr create`
+//! when its body has since changed.
 //! `rate_limits` supplies the resources from `gh api rate_limit` (otherwise
 //! 4999 remaining, resetting in an hour). `inbox_rate_limit` overrides the
 //! batched GraphQL response's quota, e.g. when that query spends the reserve.
@@ -481,6 +483,7 @@ fn pr_create(state: &mut Json, flags: &Flags) {
         ),
         ("isDraft", Bool(flags.contains_key("draft"))),
         ("title", string(flag(flags, "title").unwrap_or(""))),
+        ("openingBody", string(&body)),
         ("body", string(body)),
     ]));
     save(state);
@@ -2413,6 +2416,44 @@ fn record_run(state: &mut Json, mut run: Json) {
 fn graphql(state: &Json, args: &[&str]) {
     let mut variables = api_fields(args);
     let query = variables.remove("query").unwrap_or_default();
+    if query.contains("PrOpeningBody") {
+        check_repo_is(
+            state,
+            Some(&format!("{}/{}", variables["owner"], variables["repo"])),
+        );
+        let pr = &prs(state)[selected_pr(state, &variables["number"])];
+        let opening = pr.get("openingBody");
+        let edit = opening.filter(|body| *body != pr.at("body"));
+        let created = "2026-01-01T00:00:00Z";
+        let nodes = edit
+            .map(|body| {
+                object([
+                    ("editedAt", string(created)),
+                    ("deletedAt", Null),
+                    ("diff", body.clone()),
+                ])
+            })
+            .into_iter()
+            .collect();
+        let metadata = object([
+            ("viewerDidAuthor", Bool(opening.is_some())),
+            ("createdAt", string(created)),
+            ("includesCreatedEdit", Bool(edit.is_some())),
+            (
+                "lastEditedAt",
+                edit.map_or(Null, |_| string("2026-01-01T00:01:00Z")),
+            ),
+            ("userContentEdits", object([("nodes", Array(nodes))])),
+        ]);
+        println!(
+            "{}",
+            object([(
+                "data",
+                object([("repository", object([("pullRequest", metadata)]))])
+            )])
+        );
+        return;
+    }
     if query.contains("mergeQueue(branch:") {
         let base = variables.get("base").expect("merge queue query has a base");
         let queue = if state.get("merge_queue_base").and_then(Json::as_str) == Some(base) {

@@ -2,6 +2,8 @@
 //! readiness. Numbered observations, checklist edits, capture transitions,
 //! readiness and merge reconciliation stay behind this interface.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail};
 
 use crate::child_run::SpecPr;
@@ -112,7 +114,8 @@ pub(crate) struct PullRequest<A = GitHub> {
     branch: String,
     base: String,
     identified: Option<Identified>,
-    start_body: Option<(u64, String)>,
+    start_bodies: BTreeMap<u64, Option<String>>,
+    look_up_opening_body: bool,
     scope: CaptureScope,
     security_review_count: Option<usize>,
     /// The Spec PR a Ticket's Self-merge into its Spec branch depends on.
@@ -175,7 +178,8 @@ impl<A: Adapter> PullRequest<A> {
             branch: branch.to_string(),
             base: base.to_string(),
             identified: None,
-            start_body: None,
+            start_bodies: BTreeMap::new(),
+            look_up_opening_body: false,
             scope: CaptureScope::Delivery,
             security_review_count: None,
             spec_pr: None,
@@ -196,10 +200,10 @@ impl<A: Adapter> PullRequest<A> {
         adapter: A,
     ) -> Self {
         let mut target = Self::new(issue, selection.branch(), base, adapter);
-        if let crate::branch::Selection::Continuation { pr: Some(pr), .. } = selection
-            && let Some(body) = &pr.body
-        {
-            target.remember_body(pr.number, body);
+        if let crate::branch::Selection::Continuation { first_bodies, .. } = selection {
+            for (number, body) in first_bodies {
+                target.remember_body(*number, body);
+            }
         }
         target
     }
@@ -224,31 +228,50 @@ impl<A: Adapter> PullRequest<A> {
     }
 
     pub(crate) fn remember_body(&mut self, number: u64, body: &str) {
-        if self
-            .start_body
-            .as_ref()
-            .is_none_or(|(seen, _)| *seen != number)
-        {
-            self.start_body = Some((number, body.to_owned()));
-        }
+        self.start_bodies
+            .entry(number)
+            .or_insert_with(|| Some(body.to_owned()));
     }
 
     /// Record a PR already present before an agent session, without binding
     /// Delivery's identity before it normally takes ownership.
     pub(crate) fn observe_start_body(&mut self) -> Result<()> {
         let selector = self.selector();
-        if let Some(snapshot) = self.adapter.observe(&self.issue, &selector, false, None)?
-            && snapshot.pr.is_open()
-            && let Some(body) = &snapshot.pr.body
-        {
-            self.check_ownership(
-                &snapshot,
-                &self.branch,
-                self.identified.as_ref().map(|pr| pr.number),
-            )?;
-            self.remember_body(snapshot.pr.number, body);
-        }
+        let Some(snapshot) = self
+            .adapter
+            .observe(&self.issue, &selector, false, None)?
+            .filter(|snapshot| snapshot.pr.is_open())
+        else {
+            self.look_up_opening_body = true;
+            return Ok(());
+        };
+        self.check_ownership(
+            &snapshot,
+            &self.branch,
+            self.identified.as_ref().map(|pr| pr.number),
+        )?;
+        self.remember_observed_body(&snapshot.pr);
         Ok(())
+    }
+
+    fn remember_observed_body(&mut self, pr: &Record) {
+        let Some(body) = &pr.body else { return };
+        self.start_bodies.entry(pr.number).or_insert_with(|| {
+            if self.look_up_opening_body && pr.is_open() {
+                match self.adapter.opening_body(&self.issue, pr.number) {
+                    Ok(Some(opening_body)) => return Some(opening_body),
+                    Ok(None) => {}
+                    Err(error) => {
+                        progress::warn(
+                            &error,
+                            format_args!("could not recover the PR's opening body"),
+                        );
+                        return None;
+                    }
+                }
+            }
+            Some(body.clone())
+        });
     }
 
     pub(crate) fn use_merge_label(&mut self, label: Option<crate::merge_label::MergeLabel>) {
@@ -845,9 +868,7 @@ impl<A: Adapter> PullRequest<A> {
                         )));
                         return Ok(false);
                     }
-                    let Some((_, start_body)) =
-                        self.start_body.as_ref().filter(|(seen, _)| *seen == number)
-                    else {
+                    let Some(Some(start_body)) = self.start_bodies.get(&number) else {
                         stopped =
                             Some(MergeAttempt::Held("PR body at start is unavailable".into()));
                         return Ok(false);
@@ -994,9 +1015,7 @@ impl<A: Adapter> PullRequest<A> {
     fn capture(&mut self, snapshot: &PrSnapshot) -> Result<()> {
         let number = self.identified.as_ref().map(|pr| pr.number);
         self.check_ownership(snapshot, &self.branch, number)?;
-        if let Some(body) = &snapshot.pr.body {
-            self.remember_body(snapshot.pr.number, body);
-        }
+        self.remember_observed_body(&snapshot.pr);
         if self.identified.is_none() {
             self.identified = Some(Identified {
                 number: snapshot.pr.number,
@@ -1093,6 +1112,7 @@ pub(crate) trait Adapter: Clone {
         completion: bool,
         label: Option<&str>,
     ) -> Result<Option<PrSnapshot>>;
+    fn opening_body(&mut self, issue: &IssueUrl, number: u64) -> Result<Option<String>>;
     fn body(&mut self, issue: &IssueUrl, number: u64, completion: bool) -> Result<String>;
     fn set_body(
         &mut self,
@@ -1154,6 +1174,9 @@ impl Adapter for GitHub {
         } else {
             self.pr_snapshot_requiring_label(issue, selector, label)
         }
+    }
+    fn opening_body(&mut self, issue: &IssueUrl, number: u64) -> Result<Option<String>> {
+        self.pr_opening_body(issue, number)
     }
     fn body(&mut self, issue: &IssueUrl, number: u64, completion: bool) -> Result<String> {
         if completion {
@@ -1395,6 +1418,9 @@ mod tests {
                 answers.front().expect("no snapshot scripted").clone()
             };
             answer.map_err(anyhow::Error::msg)
+        }
+        fn opening_body(&mut self, _: &IssueUrl, _: u64) -> Result<Option<String>> {
+            Ok(None)
         }
         fn body(&mut self, _: &IssueUrl, number: u64, completion: bool) -> Result<String> {
             if !completion {

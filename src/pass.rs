@@ -54,6 +54,7 @@ pub enum Dispatch<'a> {
         is_spec: bool,
         base: &'a str,
         claim_generation: usize,
+        first_pr_bodies: &'a crate::branch::FirstPrBodies,
     },
 }
 
@@ -393,10 +394,12 @@ impl Outside for LaunchAndGitHub<'_> {
     /// The run's asks are the Architect plan's or the Ready issue's, from
     /// the command's flags and the User config, on the checked Harness.
     fn dispatch(&mut self, dispatch: Dispatch) -> Ended {
-        let pickup_claim_generation = match &dispatch {
+        let pickup = match &dispatch {
             Dispatch::ReadyIssue {
-                claim_generation, ..
-            } => Some(*claim_generation),
+                claim_generation,
+                first_pr_bodies,
+                ..
+            } => Some((*claim_generation, *first_pr_bodies)),
             Dispatch::SecurityFix { .. } | Dispatch::ArchitectPlan { .. } => None,
         };
         let security_fix_findings = match &dispatch {
@@ -442,12 +445,13 @@ impl Outside for LaunchAndGitHub<'_> {
             self.harness,
             security_fix_findings,
         );
-        let started_by = if let Some(claim_generation) = pickup_claim_generation {
+        let started_by = if let Some((claim_generation, first_pr_bodies)) = pickup {
             StartedBy::Pickup {
                 base,
                 skip_authors: self.skip_authors,
                 authors: self.authors,
                 claim_generation,
+                first_pr_bodies,
             }
         } else {
             StartedBy::Dispatch {
@@ -972,6 +976,7 @@ mod in_memory {
                     listed,
                     is_spec,
                     claim_generation: 0,
+                    first_pr_bodies: Default::default(),
                 }))
         }
 

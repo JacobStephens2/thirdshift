@@ -190,6 +190,7 @@ pub enum StartedBy<'a> {
         authors: &'a [String],
         /// The Claim count observed when Pickup refreshed its Ready issue.
         claim_generation: usize,
+        first_pr_bodies: &'a branch::FirstPrBodies,
     },
     /// Another thirdshift, as this child Run, a Ticket's Run in a Spec run or
     /// a Base fix: the Base branch is the one the child Run was given.
@@ -357,6 +358,12 @@ fn run(
         authors: started_by.authors(),
         author,
         directory: &directory,
+        first_pr_bodies: match started_by {
+            StartedBy::Pickup {
+                first_pr_bodies, ..
+            } => Some(first_pr_bodies),
+            _ => None,
+        },
         goal: asks.goal,
         merge_label_from: &asks.merge_label_from,
         merge_label: None,
@@ -614,6 +621,7 @@ struct LaunchAndGitHub<'a> {
     authors: &'a [String],
     author: trust::IssueAuthor<'a>,
     directory: &'a LaunchDirectory,
+    first_pr_bodies: Option<&'a branch::FirstPrBodies>,
     goal: Goal,
     merge_label_from: &'a [String],
     merge_label: Option<MergeLabel>,
@@ -710,12 +718,15 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn select(&mut self) -> Result<Selection> {
-        let selection = branch::select(
+        let mut selection = branch::select(
             self.directory.git(),
             &GitHub::new(),
             self.author.issue(),
             self.retry,
         )?;
+        if let Some(first_pr_bodies) = self.first_pr_bodies {
+            selection.retain_earlier_bodies(first_pr_bodies);
+        }
         self.issue_branch = Some(selection.branch().into());
         logs::issue_branch(Some(selection.branch()));
         Ok(selection)
@@ -1096,6 +1107,7 @@ mod tests {
                 is_draft: false,
                 body: None,
             }),
+            first_bodies: Default::default(),
         }
     }
 

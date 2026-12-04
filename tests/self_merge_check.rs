@@ -208,6 +208,135 @@ fn a_continuation_keeps_the_body_from_branch_selection() {
 }
 
 #[test]
+fn a_pr_body_edit_in_the_opening_session_keeps_the_opening_body() {
+    let scenario = Scenario::new();
+    configure(&scenario, "check");
+    scenario.origin_has_commit("main", "check", RELEASE_POLICY, "Add policy");
+    scenario.agent_does(&format!(
+        r#"OPENING_PR_BODY='Closes #7
+
+Release Lane: stakeholder-review'
+{OPEN_PR}
+gh pr edit 1 --body 'Closes #7
+
+Release Lane: auto-ship'
+"#,
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Release Lane changed during this Command"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn a_continuation_keeps_its_first_body_after_an_intervening_pr() {
+    let scenario = Scenario::new();
+    configure(&scenario, "check");
+    scenario.origin_has_commit("main", "check", RELEASE_POLICY, "Add policy");
+    scenario.origin_has_branch("issue-7", "main", &["Earlier work"]);
+    scenario.github_has_pr("issue-7", "main", "OPEN");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    let mut state = scenario.gh_state();
+    state["prs"][0]["body"] = "Release Lane: stakeholder-review".into();
+    state["on_issue_view"]["7"] = serde_json::json!({
+        "fields": "labels",
+        "script": "gh pr close 1\ngh pr create --base main --head issue-7 --title 'Temporary replacement' --body 'No lane'"
+    });
+    scenario.write_gh_state(&state);
+    scenario.agent_does(
+        r#"
+set -e
+gh pr close 2
+gh fake pr issue-7 head '"old-replacement"'
+gh fake pr issue-7 state '"OPEN"'
+gh pr edit 1 --body 'Release Lane: auto-ship'
+"#,
+    );
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Release Lane changed during this Command"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
+fn a_pickup_continuation_keeps_the_body_from_its_first_read() {
+    use support::TimelineEvent;
+
+    let scenario = Scenario::new();
+    configure(&scenario, "check");
+    scenario.origin_has_commit("main", "check", RELEASE_POLICY, "Add policy");
+    scenario.origin_has_branch("issue-7", "main", &["Earlier work"]);
+    scenario.github_has_pr("issue-7", "main", "OPEN");
+    scenario.issue_is(7, "OPEN");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.issue_timeline(
+        7,
+        &[
+            (TimelineEvent::Labelled("in-progress"), 62),
+            (TimelineEvent::Unlabelled("in-progress"), 61),
+            (TimelineEvent::Labelled("ready-for-agent"), 60),
+        ],
+    );
+    let mut state = scenario.gh_state();
+    state["prs"][0]["body"] = "Release Lane: stakeholder-review".into();
+    scenario.write_gh_state(&state);
+    scenario.agent_does("");
+
+    let wrapper = scenario.path("bin/gh");
+    let original = scenario.path("bin/original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(&wrapper, original).unwrap();
+    write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+delegate="$(dirname "$0")/original/gh"
+marker="${FAKE_GH_STATE%/*}/body-edited"
+case " $* " in
+    ' pr list '*" --search head:issue-7 "*)
+        if [ ! -e "$marker" ]; then
+            "$delegate" "$@"
+            "$delegate" pr edit 1 --body 'Release Lane: auto-ship' >&2
+            touch "$marker"
+            exit 0
+        fi
+        ;;
+esac
+exec "$delegate" "$@"
+"#,
+    );
+
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.path("body-edited").exists(), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Release Lane changed during this Command"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+}
+
+#[test]
 fn a_check_from_origin_base_receives_arguments_and_ignores_the_issue_branch_copy() {
     let scenario = Scenario::new();
     configure(&scenario, "./check 'release policy' review");

@@ -2908,7 +2908,8 @@ Continuation, it contains the body at the Command&#39;s first observation.</li>
 </ul>
 <p>A Repair can change <code>PR_BODY</code> while <code>PR_BODY_AT_START</code> keeps the starting text.
 The repository&#39;s check can allow a declaration where the starting body had
-none and hold a Repair that changes an existing declaration.</p>
+none and hold a Repair that changes an existing declaration.
+If the starting body is unavailable, the Run leaves the PR ready for review.</p>
 <p>Exit <code>0</code> allows Self-merge. Any other exit, a missing or unstartable executable,
 or a one-minute timeout leaves the pull request ready for review. The first
 nonempty stdout line, trimmed and capped at 240 characters, becomes the

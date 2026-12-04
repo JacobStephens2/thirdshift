@@ -5,11 +5,13 @@
 //! definition. An Architect run also waits for an issue that meets every
 //! Ready issue condition except settling.
 
+use std::cell::RefCell;
+
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::base_fix;
-use crate::branch::{self, Started};
+use crate::branch::{self, FirstPrBodies, Started};
 use crate::claim;
 use crate::git::Git;
 use crate::github::{Candidate, GitHub, ListedIssue, Shaping, Ticket};
@@ -73,6 +75,8 @@ pub struct ReadyIssue {
     pub is_spec: bool,
     /// The Claim generation seen by this search, before reserving the issue.
     pub claim_generation: usize,
+    /// PR bodies already seen by this Command before dispatch.
+    pub(crate) first_pr_bodies: FirstPrBodies,
 }
 
 /// An issue that goes before an Architect run, lowest number first.
@@ -145,12 +149,13 @@ fn search(
         launch,
         github: GitHub::new(),
         authors,
+        first_pr_bodies: RefCell::default(),
     };
     let listed = reads
         .github
         .open_candidate_issues(&repo.slug(), READY_FOR_AGENT)?;
     crate::logs::listing_disagreement(repo, &listed);
-    Search::new(
+    let mut found = Search::new(
         &reads,
         listed.issues,
         Utc::now(),
@@ -159,7 +164,11 @@ fn search(
         progress::step,
     )
     .past(past)
-    .first_priority(settling)
+    .first_priority(settling)?;
+    if let Some(PriorityIssue::Ready(ready)) = &mut found {
+        ready.first_pr_bodies = reads.first_pr_bodies.into_inner();
+    }
+    Ok(found)
 }
 
 /// Recheck only the selected issue after Pickup reserves it on origin. A
@@ -178,6 +187,7 @@ pub fn refresh(
         launch,
         github: GitHub::new(),
         authors,
+        first_pr_bodies: RefCell::new(selected.first_pr_bodies),
     };
     let issue = selected.listed.issue;
     let current = reads.github.issue(&issue)?;
@@ -197,6 +207,7 @@ pub fn refresh(
             listed,
             is_spec,
             claim_generation,
+            first_pr_bodies: reads.first_pr_bodies.into_inner(),
         })),
         Standing::Ready { .. } | Standing::PassedOver(_) => Ok(None),
     }
@@ -223,6 +234,7 @@ struct GitHubAndOrigin<'a> {
     launch: &'a Git,
     github: GitHub,
     authors: &'a [String],
+    first_pr_bodies: RefCell<FirstPrBodies>,
 }
 
 impl Reads for GitHubAndOrigin<'_> {
@@ -238,11 +250,15 @@ impl Reads for GitHubAndOrigin<'_> {
     }
 
     fn started(&self, issue: &IssueUrl) -> Result<Option<Started>> {
-        branch::started(self.launch, &self.github, issue)
+        let history = branch::history(self.launch, &self.github, issue)?;
+        history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
+        Ok(history.started(issue))
     }
 
     fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
-        branch::can_continue(self.launch, &self.github, issue)
+        let history = branch::history(self.launch, &self.github, issue)?;
+        history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
+        Ok(history.can_continue())
     }
 
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {
@@ -374,6 +390,7 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
                         listed,
                         is_spec,
                         claim_generation,
+                        first_pr_bodies: FirstPrBodies::new(),
                     })));
                 }
                 Standing::PassedOver(Reason::Unsettled(_)) if settling == Settling::Include => {

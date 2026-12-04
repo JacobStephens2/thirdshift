@@ -252,10 +252,21 @@ impl GitHub {
     /// The answer to `query`, a GraphQL query about `issue` that takes its
     /// `$owner`, `$repo` and `$number`, and an optional label-history cursor.
     fn issue_query(&self, issue: &IssueUrl, query: &str, after: Option<&str>) -> Result<Value> {
+        self.numbered_query(&issue.owner, &issue.repo, issue.number, query, after)
+    }
+
+    fn numbered_query(
+        &self,
+        owner: &str,
+        repo: &str,
+        number: u64,
+        query: &str,
+        after: Option<&str>,
+    ) -> Result<Value> {
         let query = format!("query={query}");
-        let owner = format!("owner={}", issue.owner);
-        let repo = format!("repo={}", issue.repo);
-        let number = format!("number={}", issue.number);
+        let owner = format!("owner={owner}");
+        let repo = format!("repo={repo}");
+        let number = format!("number={number}");
         let mut args = vec![
             "api", "graphql", "-f", &query, "-f", &owner, "-f", &repo, "-F", &number,
         ];
@@ -1082,6 +1093,34 @@ impl GitHub {
                 "gh output has no body".into(),
             ))?
             .to_string())
+    }
+
+    /// Recover the opening body when this account published the PR and it was
+    /// edited before the Command could observe it. For other authors and for
+    /// unedited PRs, the caller's first observation supplies the body.
+    pub(crate) fn pr_opening_body(&self, issue: &IssueUrl, number: u64) -> Result<Option<String>> {
+        let json = self.numbered_query(&issue.owner, &issue.repo, number, PR_OPENING_BODY, None)?;
+        let pr = &json["data"]["repository"]["pullRequest"];
+        let authored = pr["viewerDidAuthor"]
+            .as_bool()
+            .context("GitHub did not return PR authorship")?;
+        if !authored || pr.get("lastEditedAt").is_some_and(Value::is_null) {
+            return Ok(None);
+        }
+        // GitHub lists newest edits first and dates the creation revision at
+        // the PR's creation time. Its diff field contains that body revision.
+        let opening = &pr["userContentEdits"]["nodes"][0];
+        if pr["includesCreatedEdit"] != true
+            || opening["editedAt"].as_str().is_none()
+            || opening["editedAt"] != pr["createdAt"]
+            || !opening["deletedAt"].is_null()
+        {
+            bail!("GitHub did not return the PR's creation revision");
+        }
+        opening["diff"]
+            .as_str()
+            .map(|body| Some(body.to_owned()))
+            .context("GitHub did not return the PR's opening body")
     }
 
     /// Set the body of pull request `number` to `body`, through the REST API:
@@ -1938,6 +1977,15 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
 }";
 
 const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,isDraft,body";
+
+const PR_OPENING_BODY: &str = r#"query PrOpeningBody($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      createdAt viewerDidAuthor lastEditedAt includesCreatedEdit
+      userContentEdits(last: 1) { nodes { editedAt deletedAt diff } }
+    }
+  }
+}"#;
 
 const SNAPSHOT_FIELDS: &str =
     "number,url,state,headRefName,baseRefName,isDraft,mergeable,headRefOid,isCrossRepository,body";

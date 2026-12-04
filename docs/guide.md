@@ -2941,6 +2941,7 @@ Both forms run from Command scratch with `PR_NUMBER`, `REPOSITORY`
 A Repair can change `PR_BODY` while `PR_BODY_AT_START` keeps the starting text.
 The repository's check can allow a declaration where the starting body had
 none and hold a Repair that changes an existing declaration.
+If the starting body is unavailable, the Run leaves the PR ready for review.
 
 Exit `0` allows Self-merge. Any other exit, a missing or unstartable executable,
 or a one-minute timeout leaves the pull request ready for review. The first

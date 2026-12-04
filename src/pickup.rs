@@ -258,6 +258,7 @@ fn run_through<R>(
             listed,
             is_spec,
             claim_generation,
+            first_pr_bodies,
         },
         _reservation,
     ) = loop {
@@ -290,6 +291,7 @@ fn run_through<R>(
         is_spec,
         base,
         claim_generation,
+        first_pr_bodies: &first_pr_bodies,
     });
     Ok(Outcome::Took(Took {
         issue: listed.issue,

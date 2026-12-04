@@ -1,12 +1,16 @@
 //! Issue branch selection: start a fresh Issue branch, or continue the one
 //! already on origin (ADR-0002).
 
+use std::collections::BTreeMap;
+
 use anyhow::{Result, bail};
 
 use crate::git::Git;
 use crate::github::{GitHub, PrState, PullRequest};
 use crate::issue::IssueUrl;
 use crate::worktree;
+
+pub(crate) type FirstPrBodies = BTreeMap<u64, String>;
 
 pub enum Selection {
     /// No Issue branch has been used yet, or the highest-numbered one's PR is
@@ -16,6 +20,7 @@ pub enum Selection {
     Continuation {
         branch: String,
         pr: Option<PullRequest>,
+        first_bodies: FirstPrBodies,
     },
 }
 
@@ -23,6 +28,14 @@ impl Selection {
     pub fn branch(&self) -> &str {
         match self {
             Selection::Fresh { branch } | Selection::Continuation { branch, .. } => branch,
+        }
+    }
+
+    pub(crate) fn retain_earlier_bodies(&mut self, earlier: &FirstPrBodies) {
+        if let Self::Continuation { first_bodies, .. } = self {
+            for (number, body) in earlier {
+                first_bodies.insert(*number, body.clone());
+            }
         }
     }
 
@@ -41,6 +54,7 @@ impl Selection {
         let Selection::Continuation {
             branch,
             pr: Some(pr),
+            ..
         } = self
         else {
             return None;
@@ -94,15 +108,9 @@ pub fn started(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<Option
     started_through(&GitHubAndOrigin { launch, github }, issue)
 }
 
-/// Whether ADR-0002 allows continuing the latest Issue branch: it is on
-/// origin and its newest PR is open, or it has no PR. Unlike `select`, this
-/// readiness read neither checks local branches nor acquires a Worktree.
-pub fn can_continue(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<bool> {
-    Ok(
-        latest(&GitHubAndOrigin { launch, github }, issue)?.is_some_and(|latest| {
-            latest.origin_sha.is_some() && latest.pr.is_none_or(|pr| pr.state == PrState::Open)
-        }),
-    )
+/// Read branch and PR history without checking local branches or acquiring a Worktree.
+pub(crate) fn history(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result<History> {
+    used(&GitHubAndOrigin { launch, github }, issue)
 }
 
 /// What selection reads of origin, GitHub and the Launch directory. Each
@@ -167,11 +175,14 @@ impl Reads for GitHubAndOrigin<'_> {
 /// [`select`], reading through `reads`.
 fn select_through(reads: &impl Reads, issue: &IssueUrl) -> Result<Selection> {
     let first_branch = branch_name(issue, 1);
+    let history = used(reads, issue)?;
+    let mut first_bodies = FirstPrBodies::new();
+    history.remember_bodies(&mut first_bodies);
     let Some(Latest {
         number: highest,
         origin_sha,
         pr,
-    }) = latest(reads, issue)?
+    }) = history.latest()
     else {
         worktree::check_local_branch(
             &first_branch,
@@ -196,7 +207,11 @@ fn select_through(reads: &impl Reads, issue: &IssueUrl) -> Result<Selection> {
                 reads.local_head(&branch)?.as_deref(),
                 Some(&origin_sha),
             )?;
-            Ok(Selection::Continuation { branch, pr })
+            Ok(Selection::Continuation {
+                branch,
+                pr,
+                first_bodies,
+            })
         }
         (None, _) => bail!("{branch} has an open PR but is gone from origin"),
     }
@@ -210,41 +225,13 @@ struct Latest {
     pr: Option<PullRequest>,
 }
 
-fn latest(reads: &impl Reads, issue: &IssueUrl) -> Result<Option<Latest>> {
-    let Used { on_origin, prs } = used(reads, issue)?;
-    let Some(highest) = on_origin
-        .iter()
-        .map(|(number, _)| *number)
-        .chain(prs.iter().map(|(number, _)| *number))
-        .max()
-    else {
-        return Ok(None);
-    };
-    Ok(Some(Latest {
-        number: highest,
-        origin_sha: on_origin
-            .into_iter()
-            .find_map(|(number, sha)| (number == highest).then_some(sha)),
-        // A branch can have had several PRs; the newest one decides.
-        pr: prs
-            .into_iter()
-            .filter_map(|(number, pr)| (number == highest).then_some(pr))
-            .max_by_key(|pr| pr.number),
-    }))
-}
-
 /// [`started`], reading through `reads`.
 fn started_through(reads: &impl Reads, issue: &IssueUrl) -> Result<Option<Started>> {
-    let Used { on_origin, prs } = used(reads, issue)?;
-    let branch = on_origin.iter().map(|(number, _)| *number).min();
-    let pr = prs.into_iter().map(|(_, pr)| pr).max_by_key(|pr| pr.number);
-    Ok(branch
-        .map(|number| Started::Branch(branch_name(issue, number)))
-        .or(pr.map(|pr| Started::PullRequest(pr.url))))
+    Ok(used(reads, issue)?.started(issue))
 }
 
 /// What has been used of an issue's Issue branches.
-struct Used {
+pub(crate) struct History {
     /// Those on origin, each by its number, with its head.
     on_origin: Vec<(u64, String)>,
     /// The pull requests from them, in any state, each with its Issue
@@ -252,10 +239,59 @@ struct Used {
     prs: Vec<(u64, PullRequest)>,
 }
 
+impl History {
+    fn latest(self) -> Option<Latest> {
+        let Self { on_origin, prs } = self;
+        let highest = on_origin
+            .iter()
+            .map(|(number, _)| *number)
+            .chain(prs.iter().map(|(number, _)| *number))
+            .max()?;
+        Some(Latest {
+            number: highest,
+            origin_sha: on_origin
+                .into_iter()
+                .find_map(|(number, sha)| (number == highest).then_some(sha)),
+            // A branch can have had several PRs; the newest one decides.
+            pr: prs
+                .into_iter()
+                .filter_map(|(number, pr)| (number == highest).then_some(pr))
+                .max_by_key(|pr| pr.number),
+        })
+    }
+
+    pub(crate) fn started(self, issue: &IssueUrl) -> Option<Started> {
+        let branch = self.on_origin.into_iter().map(|(number, _)| number).min();
+        let pr = self
+            .prs
+            .into_iter()
+            .map(|(_, pr)| pr)
+            .max_by_key(|pr| pr.number);
+        branch
+            .map(|number| Started::Branch(branch_name(issue, number)))
+            .or(pr.map(|pr| Started::PullRequest(pr.url)))
+    }
+
+    /// Whether ADR-0002 allows continuing the latest Issue branch.
+    pub(crate) fn can_continue(self) -> bool {
+        self.latest().is_some_and(|latest| {
+            latest.origin_sha.is_some() && latest.pr.is_none_or(|pr| pr.state == PrState::Open)
+        })
+    }
+
+    pub(crate) fn remember_bodies(&self, bodies: &mut FirstPrBodies) {
+        for (_, pr) in &self.prs {
+            if let Some(body) = &pr.body {
+                bodies.entry(pr.number).or_insert_with(|| body.clone());
+            }
+        }
+    }
+}
+
 /// What has been used of `issue`'s Issue branches: those on origin and the
 /// pull requests from them, one listing of each, with another issue's that
 /// the listings' prefix lets through dropped.
-fn used(reads: &impl Reads, issue: &IssueUrl) -> Result<Used> {
+fn used(reads: &impl Reads, issue: &IssueUrl) -> Result<History> {
     let first_branch = branch_name(issue, 1);
     let on_origin = reads
         .on_origin(&first_branch)?
@@ -267,7 +303,7 @@ fn used(reads: &impl Reads, issue: &IssueUrl) -> Result<Used> {
         .into_iter()
         .filter_map(|pr| Some((branch_number(issue, &pr.head)?, pr)))
         .collect();
-    Ok(Used { on_origin, prs })
+    Ok(History { on_origin, prs })
 }
 
 /// `issue-<n>` is branch 1, `issue-<n>-branch-<k>` is branch k for k ≥ 2.
@@ -434,7 +470,7 @@ mod tests {
     fn picked(reads: &InMemory) -> Picked {
         match select_through(reads, &issue()).unwrap() {
             Selection::Fresh { branch } => Picked::Fresh(branch),
-            Selection::Continuation { branch, pr } => {
+            Selection::Continuation { branch, pr, .. } => {
                 Picked::Continued(branch, pr.map(|pr| pr.number))
             }
         }
@@ -702,6 +738,7 @@ mod tests {
         let without_pr = Selection::Continuation {
             branch: "issue-5".to_string(),
             pr: None,
+            first_bodies: FirstPrBodies::new(),
         };
 
         for selection in [fresh, without_pr] {
