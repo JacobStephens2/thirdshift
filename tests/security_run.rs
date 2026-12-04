@@ -616,21 +616,12 @@ fn a_paused_security_fix_ticket_retries_on_a_security_route_and_keeps_only_comma
 #[test]
 fn a_security_fix_issue_url_skips_an_uninstalled_primary() {
     let scenario = Scenario::new();
-    scenario.issue_labelled(7, &["security-fix"]);
-    scenario.user_config_is("[security]\nharness = 'muse'\nroutes = ['grok']\n");
     scenario.agent_does(
         "echo fixture > fixture.txt\ngit add fixture.txt\ngit commit -qm 'Update fixture'",
     );
-    fs::remove_file(scenario.path("bin/muse")).unwrap();
-    let host_path = std::env::var_os("PATH").unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(scenario.path("bin"))
-            .chain(std::env::split_paths(&host_path).filter(|dir| !dir.join("muse").exists())),
-    )
-    .unwrap();
-    let issue = scenario.issue_url(7);
-    let result = scenario.run_with_env(&[&issue], &[("PATH", path.to_str().unwrap())]);
+    let result = retry_security_fix_without_muse(&scenario);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
     assert!(
         scenario
             .grok_calls()
@@ -677,25 +668,34 @@ fn only_explicit_security_fix_settings_appear_in_recovery() {
 }
 
 #[test]
-fn a_security_fix_retry_uses_the_fallback_if_its_primary_is_uninstalled() {
+fn a_security_fix_issue_url_pauses_when_its_installed_fallback_is_held() {
     let scenario = Scenario::new();
-    scenario.issue_is(8, "OPEN");
-    scenario.issue_labelled(8, &["security-fix"]);
-    scenario.user_config_is("[security]\nharness = 'muse'\nroutes = ['grok']\n");
-    scenario.agent_does_for(8, implement_fix());
-
-    // Include the fixture binaries and system utilities only. Muse is absent.
-    fs::remove_file(scenario.path("bin/muse")).unwrap();
-    let path = format!("{}:/usr/bin:/bin", scenario.path("bin").display());
-    let result = scenario.run_with_env(&[&scenario.issue_url(8)], &[("PATH", &path)]);
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+    scenario.plan_usage_is(json!({"grok": {"cooldown": {
+        "since": "2026-01-01T00:00:00Z", "until": "2099-01-01T00:00:00Z"
+    }}}));
+    let result = retry_security_fix_without_muse(&scenario);
+    assert_eq!(result.code, Some(75), "{}", result.stderr);
     assert!(
-        scenario
-            .grok_calls()
-            .iter()
-            .any(|call| call["branch"] == "issue-8")
+        result.stderr.contains("implement: not started:"),
+        "{}",
+        result.stderr
     );
+}
+
+fn retry_security_fix_without_muse(scenario: &Scenario) -> support::RunResult {
+    scenario.issue_labelled(7, &["security-fix"]);
+    scenario.user_config_is("[security]\nharness = 'muse'\nroutes = ['grok']\n");
+    fs::remove_file(scenario.path("bin/muse")).unwrap();
+    let host_path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(
+        std::iter::once(scenario.path("bin"))
+            .chain(std::env::split_paths(&host_path).filter(|dir| !dir.join("muse").exists())),
+    )
+    .unwrap();
+    scenario.run_with_env(
+        &[&scenario.issue_url(7)],
+        &[("PATH", path.to_str().unwrap())],
+    )
 }
 
 #[test]
@@ -731,6 +731,29 @@ exec -a muse "$FAKE_2431_MUSE" "$@"
             .iter()
             .any(|call| call["branch"] == "issue-8")
     );
+}
+
+#[test]
+fn a_security_fix_ticket_does_not_reroute_a_pre_turn_safeguard_refusal() {
+    let scenario = with_reproduced_findings(&["high"]);
+    scenario.user_config_is("[security]\nharness = 'codex'\n[harness]\ndefault = 'grok'\n");
+    scenario.agent_does_in_session(1, &stage_fix("GHSA-finding-0"));
+    scenario.agent_does_for(
+        8,
+        &format!(
+            "if [ -n \"${{FAKE_CODEX_ERROR:-}}\" ]; then\n{}\nfi\n{}",
+            safeguard_refusals()[1].1,
+            implement_fix(),
+        ),
+    );
+
+    let result = scenario.run(&["secure", "security-fix"]);
+    assert!(
+        scenario.grok_calls().is_empty(),
+        "a safeguard refusal triggered a fallback: {}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
 }
 
 #[test]

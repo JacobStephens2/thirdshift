@@ -310,12 +310,9 @@ impl Choice {
             .map(|review| review.chosen_by);
         if self.chosen_by == ChosenBy::SecurityFix {
             // The primary may be in cooldown. Let Plan usage choose the Step's
-            // Harness before any call that would use its subscription.
-            if let Err(error) = self.check_without_probe() {
-                crate::interrupt::check()?;
-                if crate::plan_usage::settled_route(self).runs_as(self) {
-                    return Err(error);
-                }
+            // Harness. An uninstalled primary is also handled by the Step.
+            if self.harness.installed() {
+                self.check_without_probe()?;
             }
         } else {
             self.check()?;

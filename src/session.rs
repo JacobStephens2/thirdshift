@@ -530,9 +530,7 @@ impl<'a> Sessions<'a> {
                     .diagnostic
                     .as_deref()
                     .is_some_and(|text| !text.trim().is_empty());
-            if error.is::<SafeguardRefusal>()
-                || !(plan_usage || harness_error || unstarted_security)
-            {
+            if failure.safeguard_refused || !(plan_usage || harness_error || unstarted_security) {
                 return Err(error);
             }
             let from = &routes[current];
@@ -682,7 +680,7 @@ impl<'a> Sessions<'a> {
         }
         let Some(failure) = error
             .downcast_ref::<SessionFailure>()
-            .filter(|failure| failure.plan_usage_exhausted)
+            .filter(|failure| failure.plan_usage_exhausted && !failure.safeguard_refused)
         else {
             return Err(error);
         };

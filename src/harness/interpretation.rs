@@ -196,6 +196,7 @@ enum Failure {
         status: ExitStatus,
         diagnostic: Option<String>,
         refusal: Option<SafeguardRefusal>,
+        safeguard_refused: bool,
         before_first_turn: bool,
         session_id: Option<String>,
         harness_error: bool,
@@ -217,6 +218,8 @@ pub struct SessionFailure {
     pub session_id: Option<String>,
     /// Kernel or manager evidence supplied by the Session's execution owner.
     pub oom_killed: bool,
+    /// Structured refusal evidence blocks routing even on ordinary sessions.
+    pub safeguard_refused: bool,
     /// The Harness's own structured execution error ended the session.
     harness_error: bool,
     /// A structured Harness wire frame, never agent-writable text, said the
@@ -281,6 +284,7 @@ impl SessionFailure {
             before_first_turn: self.before_first_turn,
             session_id: None,
             oom_killed: self.oom_killed,
+            safeguard_refused: self.safeguard_refused,
             harness_error: self.harness_error,
             plan_usage_exhausted: self.plan_usage_exhausted,
             plan_usage_limit: None,
@@ -307,6 +311,7 @@ impl SessionFailure {
             before_first_turn: false,
             session_id: None,
             oom_killed: false,
+            safeguard_refused: false,
             harness_error: false,
             plan_usage_exhausted: false,
             plan_usage_limit: None,
@@ -334,6 +339,7 @@ impl Failure {
                 status,
                 diagnostic,
                 refusal,
+                safeguard_refused,
                 before_first_turn,
                 session_id,
                 harness_error,
@@ -347,6 +353,7 @@ impl Failure {
                     before_first_turn,
                     session_id,
                     oom_killed: false,
+                    safeguard_refused,
                     harness_error,
                     plan_usage_exhausted,
                     plan_usage_limit: plan_usage_limit.map(|limit| *limit),
@@ -549,8 +556,8 @@ impl Interpretation {
         facts.report.events = self.events.unwrap_or_default();
         facts.report.models = self.models.into_names();
         // Security reporting exposes a typed refusal and can fail a
-        // successful result. Elsewhere refusal evidence only prevents the
-        // error from qualifying for Harness-error routing.
+        // successful result. Elsewhere refusal evidence blocks routing of
+        // failed sessions without changing how they are reported.
         let refused = self.safeguard_refusal.is_some();
         let refusal = self.security.and(self.safeguard_refusal);
         if refusal.is_some() {
@@ -571,6 +578,7 @@ impl Interpretation {
                         status,
                         diagnostic: facts.diagnostic,
                         refusal,
+                        safeguard_refused: refused,
                         before_first_turn: !self.work_started
                             && !facts.report.events.iter().any(work_started),
                         session_id: facts.ended.session_id,

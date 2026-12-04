@@ -1275,7 +1275,8 @@ mod tests {
     /// a kind, is rejected with.
     const ONLY_A_CHILD_RUN: &str = "only a child Ticket run is given --stamp, --allow-base-fix, \
         --offer-base-fix, --sessions-harness, --sessions-model, --sessions-effort, \
-        --sessions-routed, --security-review-harness, --security-review-model, --security-review-effort, \
+        --sessions-routed, --sessions-security-fix, --sessions-security-override, \
+        --security-review-harness, --security-review-model, --security-review-effort, \
         --security-review-default, --security-review-default-model, --security-review-default-effort, \
         --logs-command or --suppress-otlp";
 
