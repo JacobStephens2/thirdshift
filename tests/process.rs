@@ -5403,23 +5403,32 @@ fn prepare_ship(body: &str) -> Scenario {
 
 #[test]
 fn a_custom_self_merge_step_obeys_the_self_merge_check() {
-    let scenario = prepare_ship(LAND);
-    scenario.origin_has_commit(
-        "main",
-        "check",
-        "#!/bin/sh\necho process hold\nexit 1\n",
-        "Add check",
-    );
-    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    for check_exit in [1, 0] {
+        let scenario = prepare_ship(LAND);
+        scenario.origin_has_commit(
+            "main",
+            "check",
+            &format!("#!/bin/sh\necho process hold\nexit {check_exit}\n"),
+            "Add check",
+        );
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
 
-    let result = scenario.run(&["process", "ship", "issue", "7", "merge"]);
+        let result = scenario.run(&["process", "ship", "issue", "7", "merge"]);
 
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert!(result.stderr.contains("process hold"), "{}", result.stderr);
-    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
-    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
-    assert!(scenario.issue_labels(7).is_empty());
-    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+        assert!(
+            result
+                .stderr
+                .contains(&format!("Self-merge check \"check\" exited {check_exit}")),
+            "{}",
+            result.stderr
+        );
+        if check_exit == 1 {
+            assert!(result.stderr.contains("process hold"), "{}", result.stderr);
+            assert_left_ready(&scenario, &result);
+        } else {
+            assert_merged(&scenario, &result);
+        }
+    }
 }
 
 #[test]

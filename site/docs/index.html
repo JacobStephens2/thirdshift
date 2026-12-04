@@ -3681,8 +3681,9 @@ The word applies only to a Fix Pass: targeted Fix runs and other commands reject
 it. An existing <code>fix-&lt;base&gt;-&lt;sha&gt;</code> PR selected later gets no merge permission
 from its branch name or this word; use a targeted <code>thirdshift fix &lt;PR&gt; merge</code>
 to request its Self-merge explicitly. <code>--author</code> still skips Base branch CI
-maintenance. A Ticket run&#39;s own <code>base-fix</code> still always merges, as
-<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0008-inherited-failures-fail-the-run.md">ADR 0008</a> requires.</p>
+maintenance. A Ticket run&#39;s own <code>base-fix</code> still requests Self-merge under
+<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0008-inherited-failures-fail-the-run.md">ADR 0008</a>. A configured Self-merge
+check can hold the Base fix for review.</p>
 <p>For a crontab line that repairs the Base branch unattended while leaving feature
 PRs for review, whatever the User config&#39;s merge default:</p>
 <pre><code class="language-cron">*/10 * * * * cd ~/repos/widgets &amp;&amp; thirdshift fix base master no-merge merge-base-fix

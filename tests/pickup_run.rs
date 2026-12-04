@@ -2246,6 +2246,47 @@ fn merge_reaches_the_dispatched_run() {
     assert_eq!(pr["state"], "MERGED");
 }
 
+#[test]
+fn pickup_merge_always_obeys_the_self_merge_check_without_a_merge_label() {
+    for (check_exit, state, outcome) in [
+        (
+            1,
+            "OPEN",
+            "ready for review waiting for Self-merge check held: pickup hold",
+        ),
+        (0, "MERGED", "merged"),
+    ] {
+        let scenario = ready_ticket();
+        scenario.origin_has_commit(
+            "main",
+            "check",
+            &format!("#!/bin/sh\necho pickup hold\nexit {check_exit}\n"),
+            "Add check",
+        );
+        scenario.user_config_is(
+            "[merge]\nalways = true\nself_merge_check = { \"acme/widgets\" = \"check\" }\n",
+        );
+
+        let result = scenario.run(&["pickup"]);
+
+        let pr = pr_from(&scenario, "issue-7");
+        assert_ended_with_pr(&result, &pr, outcome);
+        assert_eq!(pr["state"], state, "{}", result.stderr);
+        assert_eq!(pr["isDraft"], false);
+        assert!(
+            result
+                .stderr
+                .contains(&format!("Self-merge check \"check\" exited {check_exit}")),
+            "{}",
+            result.stderr
+        );
+        assert_eq!(
+            scenario.gh_calls_of("pr", "merge").len(),
+            usize::from(check_exit == 0)
+        );
+    }
+}
+
 const RED: &str = r#"[{"name": "test", "conclusion": "failure"}]"#;
 
 const GREEN: &str = r#"[{"name": "test", "conclusion": "success"}]"#;

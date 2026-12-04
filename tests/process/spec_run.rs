@@ -22,13 +22,18 @@ fn the_compiled_spec_run_is_listed_shown_and_passes_check() {
 #[test]
 fn the_built_in_spec_run_checks_its_final_self_merge_only() {
     let scenario = Scenario::new();
-    scenario.spec_has_tickets(7, &[(8, &[])]);
+    scenario.spec_has_tickets(7, &[(8, &[]), (9, &[8])]);
     scenario.agent_does_for(8, &agent_lands_ticket(8, "issue-7"));
+    scenario.agent_does_for(9, &agent_lands_ticket(9, "issue-7"));
     scenario.agent_does_for(7, "true");
+    let calls = scenario.path("check-calls");
     scenario.origin_has_commit(
         "main",
         "check",
-        "#!/bin/sh\necho built-in spec hold\nexit 1\n",
+        &format!(
+            "#!/bin/sh\nprintf '%s %s\\n' \"$PR_NUMBER\" \"$BASE_BRANCH\" >> '{}'\necho built-in spec hold\nexit 1\n",
+            calls.display()
+        ),
         "Add check",
     );
     scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
@@ -41,9 +46,18 @@ fn the_built_in_spec_run_checks_its_final_self_merge_only() {
         "{}",
         result.stderr
     );
-    assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
-    assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
-    assert_eq!(pr_from(&scenario, "issue-7")["isDraft"], false);
+    for branch in ["issue-8", "issue-9"] {
+        let ticket = pr_from(&scenario, branch);
+        assert_eq!(ticket["base"], "issue-7");
+        assert_eq!(ticket["state"], "MERGED");
+    }
+    let spec = pr_from(&scenario, "issue-7");
+    assert_eq!(spec["state"], "OPEN");
+    assert_eq!(spec["isDraft"], false);
+    assert_eq!(
+        std::fs::read_to_string(calls).unwrap(),
+        format!("{} main\n", spec["number"])
+    );
     assert!(scenario.issue_labels(7).is_empty());
 }
 
