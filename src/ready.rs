@@ -112,8 +112,7 @@ pub fn first(
 ) -> Result<Option<ReadyIssue>> {
     Ok(
         match search(
-            &GitHubAndOrigin::new(launch, config, authors, first_pr_bodies),
-            repo,
+            &GitHubAndOrigin::new(launch, repo, config, authors, first_pr_bodies),
             Settling::Wait,
             order,
             past,
@@ -133,8 +132,7 @@ pub fn before_architect(
     authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
     search(
-        &GitHubAndOrigin::new(launch, config, authors, &mut FirstPrBodies::new()),
-        repo,
+        &GitHubAndOrigin::new(launch, repo, config, authors, &mut FirstPrBodies::new()),
         Settling::Include,
         PickupOrder::LowestFirst,
         None,
@@ -143,15 +141,14 @@ pub fn before_architect(
 
 fn search(
     reads: &GitHubAndOrigin<'_>,
-    repo: &Repo,
     settling: Settling,
     order: PickupOrder,
     past: Option<u64>,
 ) -> Result<Option<PriorityIssue>> {
     let listed = reads
         .github
-        .open_candidate_issues(&repo.slug(), READY_FOR_AGENT)?;
-    crate::logs::listing_disagreement(repo, &listed);
+        .open_candidate_issues(&reads.repo.slug(), READY_FOR_AGENT)?;
+    crate::logs::listing_disagreement(reads.repo, &listed);
     Search::new(
         reads,
         listed.issues,
@@ -177,8 +174,9 @@ pub fn refresh(
     authors: &[String],
     first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
-    let reads = GitHubAndOrigin::new(launch, config, authors, first_pr_bodies);
     let issue = selected.listed.issue;
+    let repo = issue.repo();
+    let reads = GitHubAndOrigin::new(launch, &repo, config, authors, first_pr_bodies);
     let current = reads.github.issue(&issue)?;
     if !current.is_open || !current.labels.has(READY_FOR_AGENT) {
         return Ok(None);
@@ -216,9 +214,7 @@ trait Reads {
     /// The issue's started evidence and current open PR from one listing.
     fn branches(&self, issue: &IssueUrl) -> Result<branch::Readiness>;
     /// The reason when the latest local Run left a Self-merge check hold on this PR.
-    fn self_merge_check_hold(&self, issue: &IssueUrl, pr_url: &str) -> Result<Option<String>>;
-    /// Whether the latest Issue branch can be continued under ADR-0002.
-    fn can_continue(&self, issue: &IssueUrl) -> Result<bool>;
+    fn self_merge_check_hold(&self, pr_url: &str) -> Result<Option<String>>;
     /// The Tickets of `spec`, an issue with sub-issues, as a Spec run reads
     /// them.
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>>;
@@ -229,6 +225,7 @@ trait Reads {
 struct GitHubAndOrigin<'a> {
     launch: &'a Git,
     github: GitHub,
+    repo: &'a Repo,
     authors: &'a [String],
     config: &'a UserConfig,
     holds: OnceCell<SelfMergeCheckHolds>,
@@ -238,6 +235,7 @@ struct GitHubAndOrigin<'a> {
 impl<'a> GitHubAndOrigin<'a> {
     fn new(
         launch: &'a Git,
+        repo: &'a Repo,
         config: &'a UserConfig,
         authors: &'a [String],
         first_pr_bodies: &'a mut FirstPrBodies,
@@ -245,6 +243,7 @@ impl<'a> GitHubAndOrigin<'a> {
         Self {
             launch,
             github: GitHub::new(),
+            repo,
             authors,
             config,
             holds: OnceCell::new(),
@@ -275,19 +274,15 @@ impl Reads for GitHubAndOrigin<'_> {
         Ok(self.branch_history(issue)?.readiness(issue))
     }
 
-    fn self_merge_check_hold(&self, issue: &IssueUrl, pr_url: &str) -> Result<Option<String>> {
+    fn self_merge_check_hold(&self, pr_url: &str) -> Result<Option<String>> {
         let holds = match self.holds.get() {
             Some(holds) => holds,
             None => {
-                let holds = logs::self_merge_check_holds(&self.config.logs_dir, &issue.repo())?;
+                let holds = logs::self_merge_check_holds(&self.config.logs_dir, self.repo)?;
                 self.holds.get_or_init(|| holds)
             }
         };
         Ok(holds.reason(pr_url).map(str::to_owned))
-    }
-
-    fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
-        Ok(self.branch_history(issue)?.can_continue())
     }
 
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {
@@ -638,18 +633,13 @@ fn standing_of(
         return passed_over(Reason::Claimed);
     }
     if let Some(pr_url) = branches.open_pr_url
-        && let Some(reason) = reads.self_merge_check_hold(&candidate.issue, &pr_url)?
+        && let Some(reason) = reads.self_merge_check_hold(&pr_url)?
     {
         return passed_over(Reason::SelfMergeCheckHold { pr_url, reason });
     }
-    let continuing_closed_spec = if spec_run::all_closed(read.sub_issue_is_open.iter().copied()) {
-        if !reads.can_continue(&candidate.issue)? {
-            return passed_over(Reason::TicketsClosed);
-        }
-        true
-    } else {
-        false
-    };
+    if spec_run::all_closed(read.sub_issue_is_open.iter().copied()) && !branches.can_continue {
+        return passed_over(Reason::TicketsClosed);
+    }
     let unsettled = read
         .last_shaped
         .filter(|shaped| wait > TimeDelta::zero() && now - shaped.at < wait);
@@ -666,9 +656,7 @@ fn standing_of(
         let tickets = reads.tickets(&candidate.issue)?;
         // Read after the candidate: its Tickets may have closed since.
         if !tickets.iter().any(|ticket| ticket.is_open) {
-            if tickets.is_empty()
-                || !(continuing_closed_spec || reads.can_continue(&candidate.issue)?)
-            {
+            if tickets.is_empty() || !branches.can_continue {
                 return passed_over(Reason::TicketsClosed);
             }
         } else if tickets
@@ -778,19 +766,12 @@ mod tests {
             Ok(branch::Readiness {
                 started: self.facts(issue).and_then(|facts| facts.started.clone()),
                 open_pr_url: None,
+                can_continue: false,
             })
         }
 
-        fn self_merge_check_hold(
-            &self,
-            _issue: &IssueUrl,
-            _pr_url: &str,
-        ) -> Result<Option<String>> {
+        fn self_merge_check_hold(&self, _pr_url: &str) -> Result<Option<String>> {
             Ok(None)
-        }
-
-        fn can_continue(&self, _issue: &IssueUrl) -> Result<bool> {
-            Ok(false)
         }
 
         fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {

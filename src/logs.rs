@@ -672,6 +672,10 @@ pub fn dispatch_ended(ended: &crate::run::Ended) {
     record().dispatch_ended(&crate::run_ending::Account::of_run(ended));
 }
 
+pub(crate) fn dispatched_self_merge_check_holds() -> std::collections::BTreeMap<String, String> {
+    record().dispatched_self_merge_check_holds()
+}
+
 /// Keep a Pass's dispatch before the Run's fallible launch checks.
 pub fn dispatching(
     work: Work,

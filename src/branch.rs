@@ -116,6 +116,7 @@ pub(crate) fn history(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result
 pub(crate) struct Readiness {
     pub(crate) started: Option<Started>,
     pub(crate) open_pr_url: Option<String>,
+    pub(crate) can_continue: bool,
 }
 
 /// What selection reads of origin, GitHub and the Launch directory. Each
@@ -283,22 +284,24 @@ impl History {
     /// Started evidence and the current open PR from the same observation.
     pub(crate) fn readiness(self, issue: &IssueUrl) -> Readiness {
         let started = self.started(issue);
-        let open_pr_url = self
-            .latest()
+        let latest = self.latest();
+        // ADR-0002 permits proceeding with an existing branch and no closed or merged PR.
+        let can_continue = latest.as_ref().is_some_and(|latest| {
+            latest.origin_sha.is_some()
+                && latest
+                    .pr
+                    .as_ref()
+                    .is_none_or(|pr| pr.state == PrState::Open)
+        });
+        let open_pr_url = latest
             .and_then(|latest| latest.pr)
             .filter(|pr| pr.state == PrState::Open)
             .map(|pr| pr.url);
         Readiness {
             started,
             open_pr_url,
+            can_continue,
         }
-    }
-
-    /// Whether ADR-0002 allows continuing the latest Issue branch.
-    pub(crate) fn can_continue(self) -> bool {
-        self.latest().is_some_and(|latest| {
-            latest.origin_sha.is_some() && latest.pr.is_none_or(|pr| pr.state == PrState::Open)
-        })
     }
 
     pub(crate) fn remember_bodies(&self, bodies: &mut FirstPrBodies) {

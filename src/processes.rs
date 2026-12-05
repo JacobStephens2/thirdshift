@@ -928,7 +928,23 @@ fn notify(
             .map(|resolution| resolution.url())
             .collect(),
     };
-    notification.finish(&account);
+    // Dispatched Runs rely on this notification. Keep a check hold even if a
+    // later Step fails or delivers another PR.
+    let primary_hold_url = delivered
+        .filter(|_| review_hold.is_some())
+        .map(|run| run.url());
+    let mut seen = BTreeSet::new();
+    let additional_holds = completed.resolutions.iter().rev().filter_map(|run| {
+        let url = run.url();
+        if run.goal().is_none() || !seen.insert(url) || primary_hold_url == Some(url) {
+            return None;
+        }
+        match run.review_hold() {
+            Some(hold @ crate::run::ReviewHold::SelfMergeCheck(_)) => Some((url, hold)),
+            _ => None,
+        }
+    });
+    notification.finish_with_additional_holds(&account, additional_holds);
 }
 
 fn finish_run(

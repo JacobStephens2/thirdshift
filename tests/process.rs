@@ -4561,6 +4561,62 @@ printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
     );
 }
 
+#[test]
+fn a_later_process_failure_keeps_the_dispatched_self_merge_hold_in_email() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Day shift decides\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is(
+        "[email]\nunless_merged = true\nto = 'me@example.com'\n\
+         [merge]\nself_merge_check = { 'acme/widgets' = 'check' }\n",
+    );
+    write_process(
+        &scenario,
+        "publish",
+        &format!("{PUBLISH_THEN_RUN}\n[[steps]]\nname = 'after'\ncommand = 'exit 1'\n"),
+    );
+    scenario.agent_does_in_session(
+        1,
+        r#"
+url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+
+    let result = scenario.run_with_env(
+        &["process", "publish", "merge"],
+        &[
+            ("THIRDSHIFT_RESEND_URL", resend.url()),
+            ("RESEND_API_KEY", KEY),
+        ],
+    );
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stderr.contains("step after:"), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Day shift decides"),
+        "{}",
+        result.stderr
+    );
+    let pr = pr_from(&scenario, "issue-8");
+    assert_eq!(pr["state"], "OPEN");
+    assert_eq!(pr["isDraft"], false);
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let email = requests[0].body["text"].as_str().unwrap();
+    assert!(email.contains("Result:       failed"), "{email}");
+    assert!(
+        email.contains("Self-merge check held: Day shift decides"),
+        "{email}"
+    );
+}
+
 fn agent_lands_ticket(issue: u32, base: &str) -> String {
     format!(
         r#"

@@ -1893,6 +1893,14 @@ fn an_all_closed_spec_with_an_empty_later_ticket_read_is_still_passed_over() {
         &no_ready_issue_after(&[EVERY_TICKET_CLOSED]),
     );
     assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+    assert_eq!(
+        scenario
+            .gh_calls_of("pr", "list")
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "head:issue-7"))
+            .count(),
+        1
+    );
 }
 
 #[test]
