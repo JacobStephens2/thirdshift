@@ -1905,8 +1905,12 @@ impl repair_loop::Outside for RunOutside<'_> {
                 watched.ci == WatchedCi::Absent,
             )?;
             let github = GitHub::new();
-            if let RepairContext::Issue(guard) = self.context {
-                guard.check(&github)?;
+            match self.context {
+                RepairContext::Issue(guard) => guard.check(&github)?,
+                RepairContext::PullRequest { closing_issues, .. } if check.is_some() => {
+                    closing_issues.check(&github)?;
+                }
+                RepairContext::PullRequest { .. } | RepairContext::BaseBranch(_) => {}
             }
             let missing_ci = || crate::failed_run::MergeHold {
                 reason: format!(

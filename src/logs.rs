@@ -656,7 +656,15 @@ pub fn complete(outcome: &str, cause: Option<&str>) {
     if outcome == "paused" {
         record.resumable_by_this_command();
     }
-    record.outcome(outcome, cause);
+    record.outcome(outcome, cause, None);
+}
+
+pub(crate) fn complete_held(url: &str, hold: &crate::run::ReviewHold) {
+    record().outcome(
+        "ready for review",
+        Some(&hold.to_string()),
+        Some((url, hold)),
+    );
 }
 
 /// The Stop given to this Command, if interruption is being handled.

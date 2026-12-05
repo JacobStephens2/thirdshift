@@ -14,6 +14,50 @@ fn pull_request(scenario: &Scenario) -> String {
 }
 
 #[test]
+fn a_passing_check_is_followed_by_a_fresh_closing_issue_read() {
+    let scenario = Scenario::new();
+    let url = pull_request(&scenario);
+    scenario.agent_does(NO_FINDINGS);
+    let check = scenario.path("check");
+    support::write_executable(&check, "#!/bin/sh\n: > \"$TMPDIR/check-passed\"\n");
+    scenario.user_config_is(&format!(
+        "[merge]\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+        check.to_str().unwrap()
+    ));
+
+    let wrapper = scenario.path("bin/gh");
+    let delegate = scenario.path("bin/original/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&wrapper, delegate).unwrap();
+    support::write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+if [ -f "$TMPDIR/check-passed" ]; then
+    case "$*" in
+        *'closingIssuesReferences(first:'*)
+            : > "$TMPDIR/closing-issues-rechecked"
+            ;;
+        'pr merge '*)
+            if [ -f "$TMPDIR/closing-issues-rechecked" ]; then
+                : > "$TMPDIR/final-trust-observed"
+            fi
+            ;;
+    esac
+fi
+exec "$(dirname "$0")/original/gh" "$@"
+"#,
+    );
+
+    let result = scenario.run(&["review", &url, "merge"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario.path("tmp/final-trust-observed").exists(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn an_author_pass_keeps_the_first_observed_body() {
     let scenario = Scenario::new();
     pull_request(&scenario);

@@ -65,6 +65,10 @@ fn a_self_merge_check_hold_leaves_the_pull_request_ready() {
     assert!(scenario.origin_log("issue-7").is_some());
 
     let (log, notification) = support::resend::saved_notification(&scenario, "issue");
+    let record_path = log.with_extension("command.json");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(record_path).unwrap()).unwrap();
+    assert_eq!(record["review_hold"], "self_merge_check");
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(

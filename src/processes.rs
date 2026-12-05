@@ -1118,6 +1118,20 @@ fn execute_groups(
                         error,
                     )
                 })?;
+                let completed = prepared.completed.lock().expect("completed Runs");
+                if let Some(hold @ crate::run::ReviewHold::SelfMergeCheck(_)) = completed
+                    .last_delivery()
+                    .and_then(crate::run::Resolution::review_hold)
+                {
+                    for step in &prepared.steps[step_index + 1..] {
+                        progress::step(format_args!(
+                            "step {}: 0s skipped: {hold} ({})",
+                            step.log_name(),
+                            step.log_context(),
+                        ));
+                    }
+                    return Ok(last);
+                }
                 index += 1;
             }
             index += 1;

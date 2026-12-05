@@ -5498,6 +5498,30 @@ fn prepare_ship(body: &str) -> Scenario {
 }
 
 #[test]
+fn a_direct_custom_check_hold_ends_ready() {
+    let process = LAND.replacen(
+        "[[steps]]",
+        "[worktrees.notes]\nkind = 'throwaway'\n\n[[steps]]",
+        1,
+    );
+    let scenario = prepare_ship(&format!(
+        "{process}\n[[steps]]\nname = 'after'\ncommand = 'exit 9'\nworktree = 'notes'\n"
+    ));
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho review by owner\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    let run = scenario.run(&["process", "ship", "issue", "7", "merge"]);
+    assert_left_ready(&scenario, &run);
+    let inbox = scenario.run(&["status", "--local", "--json", "--group", "ready-for-review"]);
+    assert_eq!(inbox.code, Some(0), "{}", inbox.stderr);
+    assert!(inbox.stdout.contains("review by owner"), "{}", inbox.stdout);
+}
+
+#[test]
 fn a_custom_self_merge_step_obeys_the_self_merge_check() {
     for check_exit in [1, 0] {
         let scenario = prepare_ship(LAND);

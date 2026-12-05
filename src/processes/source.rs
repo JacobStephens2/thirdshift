@@ -1020,7 +1020,7 @@ pub(super) fn run_issue_branch(
         let line = crate::run_ending::held_ready(delivered.url(), hold);
         progress::step(&line);
         logs::ended(&line);
-        logs::complete(Goal::ReadyForReview.outcome(), Some(&hold.to_string()));
+        logs::complete_held(delivered.url(), hold);
     } else if let Ok(comment_url) = &result
         && not_reproduced
     {

@@ -413,7 +413,7 @@ fn small_clock_steps_are_ignored_and_suspensions_add_to_the_stage_that_was_live(
     assert!(log.contains("host was suspended 2 min"), "{log}");
     assert!(log.contains("host was suspended 1 min"), "{log}");
     assert!(log.contains("host was suspended 3 min"), "{log}");
-    record.outcome("ready for review", None);
+    record.outcome("ready for review", None, None);
     memory.advance(150, 30);
     record.check_suspension();
     assert_eq!(memory.command_record().stages[1].suspended_seconds, 180);
