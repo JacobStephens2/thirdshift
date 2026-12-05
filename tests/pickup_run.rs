@@ -1929,6 +1929,55 @@ esac
 }
 
 #[test]
+fn pickup_rechecks_the_spec_branch_when_tickets_close_during_refresh() {
+    let scenario = spec_with_every_ticket_closed();
+    scenario.issue_is(5, "OPEN");
+    scenario.origin_has_branch("issue-7", "main", &["Landed Tickets"]);
+    hand_back_spec(&scenario);
+    let wrapper = scenario.path("bin/gh");
+    let delegate = scenario.path("bin/real/gh");
+    fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    fs::rename(&wrapper, &delegate).unwrap();
+    write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+real="$(dirname "$0")/real/gh"
+case "$*" in
+    'api graphql '*"subIssues { totalCount }"*)
+        if [ -e "$TMPDIR/first-ticket-read" ] && [ ! -e "$TMPDIR/closed-on-refresh" ]; then
+            git --git-dir="$PICKUP_TEST_ORIGIN" update-ref -d refs/heads/issue-7
+            "$real" fake issue 5 CLOSED
+            touch "$TMPDIR/closed-on-refresh"
+        else
+            touch "$TMPDIR/first-ticket-read"
+        fi
+        ;;
+esac
+exec "$real" "$@"
+"#,
+    );
+    let origin = scenario.origin_dir();
+    let result = scenario.run_with_env(
+        &["pickup"],
+        &[("PICKUP_TEST_ORIGIN", origin.to_str().unwrap())],
+    );
+    assert!(
+        scenario.path("tmp/closed-on-refresh").exists(),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains(&unreservable(7)),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+}
+
+#[test]
 fn a_spec_whose_tickets_are_all_closed_is_passed_over_and_the_next_ready_issue_is_taken() {
     let scenario = spec_with_every_ticket_closed();
     ready_issue(&scenario, 9, &[]);
@@ -4186,6 +4235,27 @@ fn pickup_with_a_handed_back_self_merge_check_hold() -> Scenario {
         ],
     );
     scenario
+}
+
+#[test]
+fn pickup_leaves_older_held_pr_open_when_a_newer_issue_branch_exists() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    let branch = "issue-7-branch-2";
+    scenario.origin_has_branch(branch, "main", &["Start another continuation"]);
+    let head = scenario.origin_git(&["rev-parse", branch]);
+    let calls = scenario.claude_calls().len();
+    scenario.agent_does_for(
+        7,
+        "touch retried.txt\ngit add retried.txt\ngit commit -qm 'Retry issue'",
+    );
+
+    let result = scenario.run(&["pickup", "no-merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), calls, "{}", result.stderr);
+    assert_eq!(scenario.origin_git(&["rev-parse", branch]), head);
+    assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
+    assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
 }
 
 #[test]

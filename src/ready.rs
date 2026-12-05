@@ -294,15 +294,13 @@ impl Reads for GitHubAndOrigin<'_> {
     }
 
     fn continuation(&self, issue: &IssueUrl) -> Result<Continuation> {
-        let Some(branch) = self.branch_history(issue)?.continuation() else {
-            return Ok(Continuation::Unavailable);
-        };
-        if let Some(pr) = branch.open_pull_request
-            && self.has_hold(issue, &pr.url)?
-        {
-            return Ok(Continuation::Held(pr.url));
+        let history = self.branch_history(issue)?;
+        for pr in history.open_pull_requests() {
+            if self.has_hold(issue, &pr.url)? {
+                return Ok(Continuation::Held(pr.url.clone()));
+            }
         }
-        Ok(if branch.can_continue {
+        Ok(if history.can_continue() {
             Continuation::Available
         } else {
             Continuation::Unavailable
@@ -651,6 +649,18 @@ fn standing_of(
     if read.claimed {
         return passed_over(Reason::Claimed);
     }
+    let is_spec = read.has_sub_issues();
+    let known_closed_spec = spec_run::all_closed(read.sub_issue_is_open.iter().copied());
+    let unsettled = read
+        .last_shaped
+        .filter(|shaped| wait > TimeDelta::zero() && now - shaped.at < wait);
+    let waiting_to_settle = unsettled.as_ref().filter(|_| settling == Settling::Wait);
+    let read_tickets = || reads.tickets(&candidate.issue);
+    // If the last open Ticket closes during this read, confirm the Spec
+    // branch from an observation made after the Tickets closed.
+    let tickets = (is_spec && !known_closed_spec && waiting_to_settle.is_none())
+        .then(read_tickets)
+        .transpose()?;
     let can_continue = if read.handed_back {
         match reads.continuation(&candidate.issue)? {
             Continuation::Available => true,
@@ -660,23 +670,17 @@ fn standing_of(
     } else {
         false
     };
-    if !can_continue && spec_run::all_closed(read.sub_issue_is_open.iter().copied()) {
+    if !can_continue && known_closed_spec {
         return passed_over(Reason::TicketsClosed);
     }
-    let unsettled = read
-        .last_shaped
-        .filter(|shaped| wait > TimeDelta::zero() && now - shaped.at < wait);
     // Pickup keeps its existing short circuit and passed-over reason.
     // Architect must check every other condition before treating settling
     // as the only reason an issue is not Ready.
-    if settling == Settling::Wait
-        && let Some(shaped) = &unsettled
-    {
+    if let Some(shaped) = waiting_to_settle {
         return passed_over(Reason::Unsettled(shaped.by));
     }
-    let is_spec = read.has_sub_issues();
     if is_spec {
-        let tickets = reads.tickets(&candidate.issue)?;
+        let tickets = tickets.map_or_else(read_tickets, Ok)?;
         // Read after the candidate: its Tickets may have closed since.
         if !tickets.iter().any(|ticket| ticket.is_open) {
             if tickets.is_empty() || !can_continue {

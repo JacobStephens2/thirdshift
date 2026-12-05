@@ -229,22 +229,42 @@ fn independent_activity_does_not_block_a_fix_pass() {
 }
 
 #[test]
-fn a_hold_recorded_after_selection_still_stops_the_fix_on_reservation() {
+fn a_hold_recorded_on_reservation_stops_the_fix_pass() {
     let scenario = pull_request_held_by_self_merge_check();
     let head = scenario.origin_git(&["rev-parse", "issue-7"]);
-    let base = scenario.origin_git(&["rev-parse", "main"]);
     let record = held_command_record(&scenario);
     let staged = scenario.path("late-hold.json");
     std::fs::rename(&record, &staged).unwrap();
-    let mut state = scenario.gh_state();
-    state["on_ci_read"] = json!({
-        "times": 1,
-        "seen": [base.trim()],
-        "script": format!("mv '{}' '{}'", staged.display(), record.display())
-    });
-    scenario.write_gh_state(&state);
+    scenario.repo_has_hook(
+        &scenario.origin_dir(),
+        "post-receive",
+        r#"#!/bin/sh
+set -eu
+while read old new reference; do
+    if [ "$reference" = refs/thirdshift/reservations/1 ] &&
+       [ "$new" != 0000000000000000000000000000000000000000 ]; then
+        mv "$STAGED_HOLD" "$HOLD_RECORD"
+    fi
+done
+"#,
+    );
 
-    let result = fix_pass(&scenario, &["behind", "2"]);
+    let result = scenario.run_with_env(
+        &[
+            "fix",
+            "base",
+            "main",
+            "behind",
+            "2",
+            "no-merge",
+            "no-base-fix",
+            "no-email",
+        ],
+        &[
+            ("STAGED_HOLD", staged.to_str().unwrap()),
+            ("HOLD_RECORD", record.to_str().unwrap()),
+        ],
+    );
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(record.exists(), "hold must exist before recheck");
