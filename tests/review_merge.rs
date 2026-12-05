@@ -14,6 +14,257 @@ fn pull_request(scenario: &Scenario) -> String {
 }
 
 #[test]
+fn a_passing_check_is_followed_by_a_fresh_closing_issue_read() {
+    let scenario = Scenario::new();
+    let url = pull_request(&scenario);
+    scenario.agent_does(NO_FINDINGS);
+    let check = scenario.path("check");
+    support::write_executable(&check, "#!/bin/sh\n: > \"$TMPDIR/check-passed\"\n");
+    scenario.user_config_is(&format!(
+        "[merge]\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+        check.to_str().unwrap()
+    ));
+
+    let wrapper = scenario.path("bin/gh");
+    let delegate = scenario.path("bin/original/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&wrapper, delegate).unwrap();
+    support::write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+if [ -f "$TMPDIR/check-passed" ]; then
+    case "$*" in
+        *'closingIssuesReferences(first:'*)
+            : > "$TMPDIR/closing-issues-rechecked"
+            ;;
+        'pr merge '*)
+            if [ -f "$TMPDIR/closing-issues-rechecked" ]; then
+                : > "$TMPDIR/final-trust-observed"
+            fi
+            ;;
+    esac
+fi
+exec "$(dirname "$0")/original/gh" "$@"
+"#,
+    );
+
+    let result = scenario.run(&["review", &url, "merge"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario.path("tmp/final-trust-observed").exists(),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn an_author_pass_keeps_the_first_observed_body() {
+    let scenario = Scenario::new();
+    pull_request(&scenario);
+    let mut state = scenario.gh_state();
+    state["prs"][0]["body"] = "Original policy".into();
+    scenario.write_gh_state(&state);
+    scenario.agent_does(NO_FINDINGS);
+    let original = scenario.path("original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(scenario.path("bin/gh"), &original).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+original='{}'
+marker='{}'
+if [ "${{1-}}" = api ] && [ "${{2-}}" = repos/acme/widgets/pulls/1 ] && [ ! -e "$marker" ]; then
+    "$original" "$@"
+    "$original" fake pr colleague body '"Edited policy"' >&2
+    touch "$marker"
+else
+    exec "$original" "$@"
+fi
+"#,
+            original.display(),
+            scenario.path("edited").display()
+        ),
+    );
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        r#"#!/bin/sh
+if [ "$PR_BODY_AT_START" = 'Original policy' ]; then
+    echo original policy retained
+    exit 1
+fi
+exit 0
+"#,
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    let result = scenario.run(&["review", "--author", "colleague", "merge", "no-email"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("original policy retained"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+}
+
+#[test]
+fn author_review_pass_keeps_required_self_merge_check() {
+    let scenario = Scenario::new();
+    pull_request(&scenario);
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho original check held the merge\nexit 1\n",
+        "Add check",
+    );
+    let config =
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    scenario.agent_does(NO_FINDINGS);
+    let original = scenario.path("original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(scenario.path("bin/gh"), &original).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+original='{}'
+if [ "${{1-}}" = api ] && [ "${{5-}}" = 'repos/acme/widgets/pulls?state=open&per_page=100' ]; then
+    printf '[merge]\n' > '{}'
+fi
+exec "$original" "$@"
+"#,
+            original.display(),
+            config.display()
+        ),
+    );
+    let result = scenario.run(&[
+        "review",
+        "--author",
+        "colleague",
+        "merge",
+        "self-merge-check",
+        "no-email",
+    ]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("original check held the merge"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+}
+
+#[test]
+fn an_author_pass_keeps_the_startup_required_check() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "hold",
+        "#!/bin/sh\necho review held\nexit 1\n",
+        "Add hold",
+    );
+    scenario.origin_has_commit("main", "allow", "#!/bin/sh\nexit 0\n", "Add allow");
+    pull_request(&scenario);
+    scenario.agent_does(NO_FINDINGS);
+    let config =
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"hold\" }\n");
+    let original = scenario.path("original/gh");
+    std::fs::create_dir_all(original.parent().unwrap()).unwrap();
+    std::fs::rename(scenario.path("bin/gh"), &original).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        &format!(
+            r#"#!/bin/sh
+set -eu
+if [ "${{1-}}" = api ] && [ "${{2-}}" = repos/acme/widgets/pulls/1 ]; then
+    printf '%s\n' '[merge]' 'self_merge_check = {{ "acme/widgets" = "allow" }}' > '{}'
+fi
+exec '{}' "$@"
+"#,
+            config.display(),
+            original.display(),
+        ),
+    );
+
+    let result = scenario.run(&[
+        "review",
+        "--author",
+        "colleague",
+        "merge",
+        "no-email",
+        "self-merge-check",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "OPEN",
+        "{}",
+        result.stderr
+    );
+    assert!(result.stderr.contains("review held"), "{}", result.stderr);
+}
+
+#[test]
+fn a_review_self_merge_check_keeps_the_review_ready_for_review() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho review hold\nexit 1\n",
+        "Add check",
+    );
+    let url = pull_request(&scenario);
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    scenario.agent_does(NO_FINDINGS);
+
+    let result = scenario.run(&["review", &url, "merge"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "OPEN");
+    assert_eq!(scenario.gh_state()["prs"][0]["isDraft"], false);
+    assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+    assert!(
+        !scenario
+            .issue_labels(1)
+            .iter()
+            .any(|label| label == "in-progress")
+    );
+    let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/review");
+    assert_eq!(record["outcome"], "ready for review", "{record}");
+    assert_eq!(
+        record["cause"], "Self-merge check held: review hold",
+        "{record}"
+    );
+}
+
+#[test]
+fn a_review_self_merges_after_the_check_passes() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit("main", "check", "#!/bin/sh\nexit 0\n", "Add check");
+    let url = pull_request(&scenario);
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    scenario.agent_does(NO_FINDINGS);
+
+    let result = scenario.run(&["review", &url, "merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Self-merge check \"check\" exited 0"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"][0]["state"], "MERGED");
+    assert_eq!(scenario.gh_calls_of("pr", "merge").len(), 1);
+}
+
+#[test]
 fn review_merge_requires_a_complete_clean_security_review() {
     for pass in [false, true] {
         for security in [

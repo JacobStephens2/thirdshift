@@ -28,12 +28,16 @@ pub(crate) fn run_custom(
     });
     file.security_review = delivery.security_review;
     file.security_fix = delivery.child_asks.security_fix;
-    file.security_flags.security_fix = Some(if file.security_fix {
+    file.dispatch_merge_check = delivery.child_asks.self_merge_check.clone();
+    if file.dispatch_merge_check.is_none() {
+        file.run_flags.self_merge_check = Some(crate::asks::SelfMergeCheckAsk::Skip);
+    }
+    file.run_flags.security_fix = Some(if file.security_fix {
         crate::security::FixAsk::Allow
     } else {
         crate::security::FixAsk::Forbid
     });
-    file.security_flags.security_close = Some(if delivery.child_asks.security_close {
+    file.run_flags.security_close = Some(if delivery.child_asks.security_close {
         crate::security::CloseAsk::Allow
     } else {
         crate::security::CloseAsk::Forbid
@@ -90,9 +94,9 @@ pub(crate) fn run_custom(
         delivered: false,
         merged: false,
         pull_request: {
-            let mut pull_request = PullRequest::new(
+            let mut pull_request = PullRequest::for_selection(
                 delivery.issue.issue(),
-                &branch,
+                selection,
                 delivery.base,
                 GitHub::new(),
             );

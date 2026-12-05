@@ -66,9 +66,9 @@ pub enum Resolution {
         url: String,
         goal: Goal,
     },
-    SignOffHeld {
+    Held {
         url: String,
-        hold: Box<crate::config::SignOffHold>,
+        hold: Box<ReviewHold>,
     },
     NotReproduced {
         comment_url: String,
@@ -84,10 +84,27 @@ pub enum Resolution {
     },
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReviewHold {
+    SignOff(crate::config::SignOffHold),
+    SelfMergeCheck(String),
+}
+
+impl std::fmt::Display for ReviewHold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SignOff(hold) => hold.fmt(f),
+            Self::SelfMergeCheck(reason) => {
+                write!(f, "{}{reason}", crate::self_merge_check::HOLD_PREFIX)
+            }
+        }
+    }
+}
+
 impl Resolution {
-    pub fn delivered(url: String, goal: Goal, hold: Option<crate::config::SignOffHold>) -> Self {
+    pub fn delivered(url: String, goal: Goal, hold: Option<ReviewHold>) -> Self {
         match hold {
-            Some(hold) => Self::SignOffHeld {
+            Some(hold) => Self::Held {
                 url,
                 hold: Box::new(hold),
             },
@@ -98,16 +115,16 @@ impl Resolution {
     pub fn goal(&self) -> Option<Goal> {
         match self {
             Self::PullRequest { goal, .. } => Some(*goal),
-            Self::SignOffHeld { .. } => Some(Goal::ReadyForReview),
+            Self::Held { .. } => Some(Goal::ReadyForReview),
             Self::NotReproduced { .. }
             | Self::ArchitectureReview { .. }
             | Self::BaseCiUnchanged { .. } => None,
         }
     }
 
-    pub fn sign_off_hold(&self) -> Option<&crate::config::SignOffHold> {
+    pub fn review_hold(&self) -> Option<&ReviewHold> {
         match self {
-            Self::SignOffHeld { hold, .. } => Some(hold),
+            Self::Held { hold, .. } => Some(hold),
             Self::PullRequest { .. }
             | Self::NotReproduced { .. }
             | Self::ArchitectureReview { .. }
@@ -118,7 +135,7 @@ impl Resolution {
     /// The PR, triage comment, review issue or unchanged Base branch commit.
     pub fn url(&self) -> &str {
         match self {
-            Self::PullRequest { url, .. } | Self::SignOffHeld { url, .. } => url,
+            Self::PullRequest { url, .. } | Self::Held { url, .. } => url,
             Self::NotReproduced { comment_url } => comment_url,
             Self::ArchitectureReview { url, .. } => url,
             Self::BaseCiUnchanged { url, .. } => url,
@@ -176,6 +193,7 @@ pub enum StartedBy<'a> {
         authors: &'a [String],
         /// The Claim count observed when Pickup refreshed its Ready issue.
         claim_generation: usize,
+        first_pr_bodies: &'a branch::FirstPrBodies,
     },
     /// Another thirdshift, as this child Run, a Ticket's Run in a Spec run or
     /// a Base fix: the Base branch is the one the child Run was given.
@@ -356,6 +374,14 @@ fn run(
         authors: started_by.authors(),
         author,
         directory: &directory,
+        first_pr_bodies: match started_by {
+            StartedBy::Pickup {
+                first_pr_bodies, ..
+            } => Some(first_pr_bodies),
+            StartedBy::Command { .. } | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => {
+                None
+            }
+        },
         goal: asks.goal,
         merge_label_from: &asks.merge_label_from,
         merge_label: None,
@@ -503,7 +529,7 @@ fn claim_ending(outcome: &Result<Reached, FailedRun>) -> claim::Ending {
     match outcome {
         Ok(reached) => match &reached.resolution {
             Resolution::PullRequest { goal, .. } => claim::Ending::Reached(*goal),
-            Resolution::SignOffHeld { .. } => claim::Ending::Reached(Goal::ReadyForReview),
+            Resolution::Held { .. } => claim::Ending::Reached(Goal::ReadyForReview),
             Resolution::NotReproduced { .. } => claim::Ending::NotReproduced,
             Resolution::ArchitectureReview { .. } | Resolution::BaseCiUnchanged { .. } => {
                 claim::Ending::BeforeDelivery
@@ -535,7 +561,7 @@ fn start_in_worktree<O: Outside>(
     let opening = crate::implement::opening(issue, base, selection, scope);
     let worktree = outside.worktree(checkout, branch, base)?;
     if !tickets.is_empty() {
-        return outside.spec_run(tickets, worktree, base, parallel);
+        return outside.spec_run(tickets, worktree, selection, base, parallel);
     }
     outside.deliver(worktree, base, opening, selection)
 }
@@ -585,6 +611,7 @@ trait Outside {
         &mut self,
         tickets: Vec<Ticket>,
         worktree: Self::Worktree,
+        selection: &Selection,
         base: &str,
         parallel: NonZeroUsize,
     ) -> Result<Reached, FailedRun>;
@@ -612,6 +639,7 @@ struct LaunchAndGitHub<'a> {
     authors: &'a [String],
     author: trust::IssueAuthor<'a>,
     directory: &'a LaunchDirectory,
+    first_pr_bodies: Option<&'a branch::FirstPrBodies>,
     goal: Goal,
     merge_label_from: &'a [String],
     merge_label: Option<MergeLabel>,
@@ -708,12 +736,15 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
     }
 
     fn select(&mut self) -> Result<Selection> {
-        let selection = branch::select(
+        let mut selection = branch::select(
             self.directory.git(),
             &GitHub::new(),
             self.author.issue(),
             self.retry,
         )?;
+        if let Some(first_pr_bodies) = self.first_pr_bodies {
+            selection.retain_earlier_bodies(first_pr_bodies);
+        }
         self.issue_branch = Some(selection.branch().into());
         logs::issue_branch(Some(selection.branch()));
         Ok(selection)
@@ -772,6 +803,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
         &mut self,
         tickets: Vec<Ticket>,
         worktree: Worktree,
+        selection: &Selection,
         base: &str,
         parallel: NonZeroUsize,
     ) -> Result<Reached, FailedRun> {
@@ -780,6 +812,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
         spec_run::run(
             tickets,
             worktree,
+            selection,
             self.delivery(base),
             parallel,
             skip_authors,
@@ -812,7 +845,7 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
             .transpose()?;
         let opening = crate::implement::prepare(issue, base, &worktree, opening, labels.as_ref())?;
         let mut pull_request =
-            crate::pull_request::PullRequest::new(issue, worktree.branch(), base, GitHub::new());
+            crate::pull_request::PullRequest::for_selection(issue, selection, base, GitHub::new());
         if let Some(spec_pr) = self.spec_pr.clone() {
             pull_request.gate_self_merge_on(spec_pr);
         }
@@ -1020,6 +1053,7 @@ mod tests {
             &mut self,
             tickets: Vec<Ticket>,
             worktree: Checkout,
+            _selection: &Selection,
             base: &str,
             parallel: NonZeroUsize,
         ) -> Result<Reached, FailedRun> {
@@ -1089,7 +1123,9 @@ mod tests {
                 head: "issue-7".to_string(),
                 base: base.to_string(),
                 is_draft: false,
+                body: None,
             }),
+            first_bodies: Default::default(),
         }
     }
 
@@ -1100,6 +1136,8 @@ mod tests {
             merge_label_from: Vec::new(),
             delivery_limits: crate::delivery::Limits::default(),
             sign_off_hold: None,
+            self_merge_check: None,
+            self_merge_check_override: None,
             security_review_harness: None,
             security_review_default: None,
             security_fix: false,

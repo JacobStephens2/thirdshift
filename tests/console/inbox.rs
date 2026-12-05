@@ -4,6 +4,23 @@ use std::path::Path;
 use std::{fs, process::Command};
 
 #[test]
+fn a_self_merge_check_reason_appears_in_the_ready_for_review_row() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let mut command = record(home.path(), 7, Some("ready for review"), 0);
+    command["cause"] = "Self-merge check held: Day shift decides".into();
+    super::write_record(home.path(), 7, &command);
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+
+    let page = console.get("/").error_for_status().unwrap().text().unwrap();
+
+    assert!(
+        section(&page, "ready for review").contains("Self-merge check held: Day shift decides")
+    );
+    assert!(!section(&page, "needs you").contains("Self-merge check held: Day shift decides"));
+}
+
+#[test]
 fn link_only_fleet_entry_has_no_copyable_status_command() {
     let home = tempfile::tempdir().unwrap();
     configure(home.path());

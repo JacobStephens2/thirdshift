@@ -15,17 +15,18 @@ mod delivery;
 mod self_merge;
 
 pub(crate) fn run(command: ReviewArgs) -> Result<String> {
-    let (pr, reservation) = match command.target {
-        crate::review::Target::PullRequest(pr) => (pr, None),
+    let (pr, reservation, required_check) = match command.target {
+        crate::review::Target::PullRequest(pr) => (pr, None, None),
         crate::review::Target::Author(author) => {
             interrupt::install()?;
             let config = UserConfig::load()?;
-            logs::begin(Begin::ReviewRun { pass: true });
-            logs::configured(&config);
             let launch = Git::new(std::env::current_dir()?);
             let repo =
                 crate::issue::Repo::of_origin(&launch.run(&["config", "remote.origin.url"])?)
                     .context("review --author needs a GitHub origin")?;
+            let required_check = command.flags.required_merge_check(&repo, &config)?.cloned();
+            logs::begin(Begin::ReviewRun { pass: true });
+            logs::configured(&config);
             logs::pass_fired(&repo);
             let skip = |reason: &dyn std::fmt::Display| {
                 logs::skipped(logs::Pass::Review, &repo, reason);
@@ -48,29 +49,38 @@ pub(crate) fn run(command: ReviewArgs) -> Result<String> {
             crate::reservation::recover(&launch, &repo);
             let github = GitHub::new();
             let mut selected = None;
-            for pr in github.waiting_review_pull_requests(&repo, &author, None)? {
-                if !admission::eligible(&launch, &github, &pr)? {
+            for listed in github.waiting_review_pull_requests(&repo, &author, None)? {
+                let pr = &listed.pr;
+                if !admission::eligible(&launch, &github, pr)? {
                     continue;
                 }
-                if let Some(held) = Reservation::take(&launch, &github, &pr)?
+                if let Some(held) = Reservation::take(&launch, &github, pr)?
                     && github
                         .waiting_review_pull_requests(&repo, &author, Some(pr.issue.number))?
-                        .contains(&pr)
-                    && admission::eligible(&launch, &github, &pr)?
-                    && conflicts::eligible(&launch, &github, &pr, &command.flags, &config)?
+                        .iter()
+                        .any(|candidate| candidate.pr == *pr)
+                    && admission::eligible(&launch, &github, pr)?
+                    && conflicts::eligible(&launch, &github, pr, &command.flags, &config)?
                 {
-                    selected = Some((pr, Some(held)));
+                    selected = Some((listed.pr, Some((held, listed.body))));
                     break;
                 }
             }
-            let Some(selected) = selected else {
+            let Some((pr, reservation)) = selected else {
                 let reason = format!("no waiting pull request by {author} on {}", repo.slug());
                 return Ok(skip(&reason));
             };
-            selected
+            (pr, reservation, required_check)
         }
     };
-    ReviewProcess::built_in()?.execute(&pr, &command.flags, command.mode, false, reservation)
+    ReviewProcess::built_in()?.execute(
+        &pr,
+        &command.flags,
+        command.mode,
+        false,
+        reservation,
+        required_check.as_ref(),
+    )
 }
 
 pub(super) fn custom(command: &ProcessRun, checking: bool) -> Result<String> {
@@ -109,10 +119,12 @@ pub(super) fn custom(command: &ProcessRun, checking: bool) -> Result<String> {
             email: command.email.clone(),
             security_review: command.security_review,
             goal: command.goal,
+            self_merge_check: command.self_merge_check,
             ..Flags::default()
         },
         Mode::Address,
         checking,
+        None,
         None,
     )
 }
@@ -151,7 +163,8 @@ impl ReviewProcess {
         flags: &Flags,
         mode: Mode,
         checking: bool,
-        reservation: Option<Reservation>,
+        reservation: Option<(Reservation, String)>,
+        required_check: Option<&crate::self_merge_check::Check>,
     ) -> Result<String> {
         interrupt::install()?;
         let config = UserConfig::load()?;
@@ -176,6 +189,12 @@ impl ReviewProcess {
             pr.url
         );
         let repo = pr.issue.repo();
+        let check = match required_check {
+            Some(check) => Some(check),
+            None => flags
+                .required_merge_check(&repo, &config)?
+                .or_else(|| flags.merge_check_for(&repo, &config)),
+        };
         let mut command = CommandChoice::of(&flags.harness, &config);
         if checking {
             let snapshot = GitHub::new().review_pull_request(pr)?;
@@ -250,6 +269,7 @@ impl ReviewProcess {
         let mut last_log = None;
         let mut delivered = false;
         let mut merged = false;
+        let mut review_hold = None;
         let mut recovery = None;
         let pass = reservation.is_some();
         let run_started = Utc::now() - crate::run::STARTED_MARGIN;
@@ -257,12 +277,15 @@ impl ReviewProcess {
             let github = GitHub::new();
             // Validate before reserving, so an ineligible explicit PR changes
             // no label. Capture again after reservation for the actual run.
-            let snapshot = github.review_pull_request(pr)?;
-            notification.pull_request(pr, &snapshot.title);
-            let _reservation = match reservation {
-                Some(held) => held,
-                None => Reservation::take(&launch, &github, pr)?
-                    .context("pull request is already reserved or labelled in-progress")?,
+            let initial = github.review_pull_request(pr)?;
+            notification.pull_request(pr, &initial.title);
+            let (_reservation, start_body) = match reservation {
+                Some((held, body)) => (held, body),
+                None => (
+                    Reservation::take(&launch, &github, pr)?
+                        .context("pull request is already reserved or labelled in-progress")?,
+                    initial.body,
+                ),
             };
             let snapshot = github.review_pull_request(pr)?;
             notification.pull_request(pr, &snapshot.title);
@@ -622,6 +645,8 @@ impl ReviewProcess {
                                 match (self_merge::SelfMerge {
                                     pr,
                                     snapshot: &snapshot,
+                                    start_body: &start_body,
+                                    check,
                                     closing_issues: &closing_issues,
                                     choice: &step.choice,
                                     logs: &logs,
@@ -633,7 +658,15 @@ impl ReviewProcess {
                                 {
                                     Ok(reached) => {
                                         last_log = reached.log.or(last_log.take());
-                                        merged = true;
+                                        merged = reached.resolution.goal() == Some(Goal::Merged);
+                                        if let crate::run::Resolution::Held { hold, .. } =
+                                            reached.resolution
+                                        {
+                                            progress::step(crate::run_ending::held_ready(
+                                                &pr.url, &hold,
+                                            ));
+                                            review_hold = Some(hold);
+                                        }
                                         pr.url.clone()
                                     }
                                     Err(failed) => {
@@ -702,7 +735,7 @@ impl ReviewProcess {
             review: None,
             triage: None,
             failed_reproduction: None,
-            sign_off_hold: None,
+            review_hold: review_hold.as_deref(),
             pre_audit_failure: None,
             security_findings: None,
             security_findings_waiting: false,
@@ -713,6 +746,12 @@ impl ReviewProcess {
         logs::finished(&account);
         logs::ended(outcome);
         notification.finish(&account);
+        if !pass && let Some(hold) = &review_hold {
+            return Err(crate::failed_run::MergeHold {
+                reason: hold.to_string(),
+            }
+            .into());
+        }
         if result.is_err() && !held && resumable {
             progress::step(format_args!("Recovery: {retry}"));
         }

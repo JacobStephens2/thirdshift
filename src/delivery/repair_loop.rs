@@ -120,7 +120,7 @@ pub(super) fn take_to_goal(
     base: &str,
     goal: Goal,
     repair_cap: usize,
-) -> Result<Option<crate::config::SignOffHold>> {
+) -> Result<Option<crate::run::ReviewHold>> {
     let mut repair_loop = RepairLoop {
         outside,
         base,
@@ -150,7 +150,7 @@ pub(super) fn take_to_goal(
             if goal == Goal::Merged {
                 outside.progress(format!("{hold} holds the Self-merge"));
             }
-            return Ok(Some(hold));
+            return Ok(Some(crate::run::ReviewHold::SignOff(hold)));
         }
         outside.stage(if goal == Goal::Merged {
             Stage::SelfMerge
@@ -171,6 +171,9 @@ pub(super) fn take_to_goal(
         outside.stage(Stage::SelfMerge);
         let error = match outside.merge(&watched)? {
             MergeAttempt::Merged => return Ok(None),
+            MergeAttempt::Held(reason) => {
+                return Ok(Some(crate::run::ReviewHold::SelfMergeCheck(reason)));
+            }
             MergeAttempt::BaseMoved => {
                 repair_loop.count_base_move("before Self-merge")?;
                 watched = repair_loop.rounds()?;

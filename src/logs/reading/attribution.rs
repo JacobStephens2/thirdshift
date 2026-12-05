@@ -30,33 +30,64 @@ impl CommandIdentity {
 struct Candidate {
     identity: CommandIdentity,
     started_at: Option<DateTime<FixedOffset>>,
+    self_merge_check_hold: Option<String>,
+}
+
+/// Self-merge check reasons from the latest retained Command for each PR.
+pub(crate) struct SelfMergeCheckHolds(BTreeMap<String, String>);
+
+impl SelfMergeCheckHolds {
+    pub(crate) fn reason(&self, url: &str) -> Option<&str> {
+        self.0.get(&identity(url)).map(String::as_str)
+    }
 }
 
 /// One matching and ordering rule for Scoring, Bug origins and Run metrics.
-pub(in crate::logs) struct PullRequestAttribution {
+pub(crate) struct PullRequestAttribution {
     candidates: BTreeMap<String, Vec<Candidate>>,
 }
 
 impl PullRequestAttribution {
     pub(in crate::logs) fn new(snapshot: &Snapshot) -> Self {
+        Self::from_commands(snapshot.entries().iter().filter_map(|entry| match entry {
+            Entry::Record(command) => Some(command.as_ref()),
+            Entry::History(_) => None,
+        }))
+    }
+
+    pub(super) fn from_commands<'a>(commands: impl IntoIterator<Item = &'a Command>) -> Self {
         let mut attribution = Self {
             candidates: BTreeMap::new(),
         };
-        for entry in snapshot.entries() {
-            if let Entry::Record(command) = entry {
-                attribution.collect(command);
-            }
+        for command in commands {
+            attribution.collect(command);
         }
         attribution
     }
 
     /// Invalid starts precede valid instants; lexical path/name break ties.
     pub(in crate::logs) fn latest(&self, url: &str) -> Option<&CommandIdentity> {
+        self.latest_candidate(url)
+            .map(|candidate| &candidate.identity)
+    }
+
+    fn latest_candidate(&self, url: &str) -> Option<&Candidate> {
         self.candidates
             .get(&identity(url))?
             .iter()
             .max_by_key(|candidate| (candidate.started_at, &candidate.identity))
-            .map(|candidate| &candidate.identity)
+    }
+
+    pub(in crate::logs) fn self_merge_check_holds(&self) -> SelfMergeCheckHolds {
+        SelfMergeCheckHolds(
+            self.candidates
+                .keys()
+                .filter_map(|url| {
+                    let reason = self.latest_candidate(url)?.self_merge_check_hold.as_ref()?;
+                    Some((url.clone(), reason.clone()))
+                })
+                .collect(),
+        )
     }
 
     /// A saved local identity is authoritative, including its PR membership.
@@ -83,6 +114,10 @@ impl PullRequestAttribution {
                 .push(Candidate {
                     identity: CommandIdentity::of(command),
                     started_at: DateTime::parse_from_rfc3339(&command.record.started_at).ok(),
+                    self_merge_check_hold: command
+                        .record
+                        .self_merge_check_hold()
+                        .map(str::to_owned),
                 });
         }
         // Snapshot has already excluded orphaned and unmatched child records.

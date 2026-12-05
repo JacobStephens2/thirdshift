@@ -27,9 +27,8 @@ use super::effects::OnMachine;
 use super::pass_starts::{self, PassStart};
 pub(super) use super::usual_range::UsualRange;
 use super::{Pass, activity};
-pub(super) use attribution::{
-    CommandIdentity, PullRequestAttribution, identity as pull_request_key,
-};
+pub(super) use attribution::{CommandIdentity, identity as pull_request_key};
+pub(crate) use attribution::{PullRequestAttribution, SelfMergeCheckHolds};
 pub(super) use health::Health;
 pub(super) use history::Command as HistoricalCommand;
 pub(super) use inbox::{Departure, Group, InboxItem, NeedsYouKind, RowOrder};
@@ -541,11 +540,27 @@ impl Command {
 pub(super) fn repository_records(root: &Path) -> Result<BTreeMap<PathBuf, CommandTree>> {
     let inventory = Inventory::on_demand();
     let mut records = BTreeMap::new();
-    for folder in inventory.directories(&root.join("commands"))? {
-        let folder = inventory.folder(&folder)?;
+    for folder in inventory.command_folders(root)? {
         records.extend(read_records(&inventory, &folder, false)?);
     }
     Ok(records)
+}
+
+pub(super) fn self_merge_check_holds(
+    logs_dir: &Path,
+    repo: &crate::issue::Repo,
+) -> Result<SelfMergeCheckHolds> {
+    let inventory = Arc::new(Inventory::capture_repository(logs_dir, repo)?);
+    let mut records = BTreeMap::new();
+    for folder in inventory
+        .repositories()
+        .iter()
+        .flat_map(|repo| &repo.folders)
+    {
+        records.extend(read_records(&inventory, folder, false)?);
+    }
+    let commands = command_trees(&inventory, &mut records, &Local::now());
+    Ok(PullRequestAttribution::from_commands(&commands).self_merge_check_holds())
 }
 
 fn read_records(

@@ -6,7 +6,7 @@ use super::{GitHub, Mergeable, PrSnapshot, PrState};
 use crate::ci;
 use crate::config::SignOffHold;
 use crate::issue::IssueUrl;
-use crate::pull_request::settled_sign_off_snapshot;
+use crate::pull_request::settled_hold_snapshot;
 use crate::review::PullRequestUrl;
 
 #[derive(Clone)]
@@ -33,6 +33,12 @@ pub(crate) struct FixCandidate {
     base: Option<String>,
 }
 
+/// The pull request and its body when a Pass first lists it.
+pub(crate) struct ListedPullRequest {
+    pub pr: PullRequestUrl,
+    pub body: String,
+}
+
 #[derive(serde::Deserialize)]
 struct ReviewMarker {
     reviewed_head: Option<String>,
@@ -54,7 +60,7 @@ impl GitHub {
         repo: &crate::issue::Repo,
         base: &str,
         author: Option<&str>,
-    ) -> Result<Vec<PullRequestUrl>> {
+    ) -> Result<Vec<ListedPullRequest>> {
         if let Some(author) = author {
             ensure!(
                 self.trusted_login(repo, author)?,
@@ -74,10 +80,13 @@ impl GitHub {
                     .context("pull request has no URL")?,
             )?;
             if fix_candidate(self, &pr, &node, base, author, false)? {
-                candidates.push(pr);
+                candidates.push(ListedPullRequest {
+                    pr,
+                    body: node["body"].as_str().unwrap_or_default().into(),
+                });
             }
         }
-        candidates.sort_by_key(|pr| pr.issue.number);
+        candidates.sort_by_key(|candidate| candidate.pr.issue.number);
         Ok(candidates)
     }
 
@@ -90,6 +99,7 @@ impl GitHub {
         author: Option<&str>,
         reserved: bool,
         sign_off_hold: Option<&SignOffHold>,
+        self_merge_check_held: bool,
     ) -> Result<Option<FixCandidate>> {
         let node = self.gh_json(&[
             "api",
@@ -114,7 +124,7 @@ impl GitHub {
         let Some(snapshot) = observe(None)? else {
             return Ok(None);
         };
-        let needs_repair = if snapshot.mergeable == Mergeable::No {
+        let mut needs_repair = if snapshot.mergeable == Mergeable::No {
             true
         } else {
             let checks = self.checks_on(&pr.issue, &snapshot.head_commit)?;
@@ -122,7 +132,7 @@ impl GitHub {
             {
                 // Confirm the label after reading CI, on the same head. A
                 // conflict still needs Repair, so let GitHub settle Unknown.
-                let current = settled_sign_off_snapshot(&snapshot.head_commit, || {
+                let current = settled_hold_snapshot(&snapshot.head_commit, || {
                     observe(Some(hold.label.as_str()))
                 })?;
                 if current.is_none_or(|current| {
@@ -133,6 +143,16 @@ impl GitHub {
             }
             ci::needs_repair(&checks)
         };
+        if self_merge_check_held && !needs_repair {
+            // The recorded hold only rules out updates without a Repair.
+            // An unknown mergeability result can still settle as a conflict.
+            needs_repair = snapshot.mergeable == Mergeable::Unknown
+                && settled_hold_snapshot(&snapshot.head_commit, || observe(None))?
+                    .is_some_and(|current| current.mergeable == Mergeable::No);
+            if !needs_repair {
+                return Ok(None);
+            }
+        }
         Ok(Some(FixCandidate {
             branch: snapshot.pr.head,
             needs_repair,
@@ -182,7 +202,7 @@ impl GitHub {
         repo: &crate::issue::Repo,
         author: &str,
         reserved: Option<u64>,
-    ) -> Result<Vec<PullRequestUrl>> {
+    ) -> Result<Vec<ListedPullRequest>> {
         let nodes = self.gh_api_items(
             &format!("repos/{}/pulls?state=open&per_page=100", repo.slug()),
             "",
@@ -237,9 +257,12 @@ impl GitHub {
             if base_waiting {
                 continue;
             }
-            candidates.push(pr);
+            candidates.push(ListedPullRequest {
+                pr,
+                body: node["body"].as_str().unwrap_or_default().into(),
+            });
         }
-        candidates.sort_by_key(|pr| pr.issue.number);
+        candidates.sort_by_key(|candidate| candidate.pr.issue.number);
         Ok(candidates)
     }
 

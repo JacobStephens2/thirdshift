@@ -99,8 +99,10 @@ struct ProcessFile {
     goal: Goal,
     /// The merge choice inherited by a published issue, if already decided.
     dispatched_goal: Option<Goal>,
+    /// The resolved Self-merge check to carry into dispatched Runs.
+    dispatch_merge_check: Option<crate::self_merge_check::Check>,
     security_review: bool,
-    security_flags: Flags,
+    run_flags: Flags,
     security_fix: bool,
     plan_only: bool,
 }
@@ -444,8 +446,9 @@ struct Prepared {
     /// `Merged` only when this run was asked to Self-merge.
     goal: Goal,
     dispatched_goal: Option<Goal>,
+    dispatch_merge_check: Option<crate::self_merge_check::Check>,
     security_review: bool,
-    security_flags: Flags,
+    run_flags: Flags,
     security_fix: bool,
     security_findings: Mutex<Option<crate::security::findings::Findings>>,
     plan_only: bool,
@@ -510,10 +513,11 @@ struct StepRun<'a> {
     source: &'a source::TicketSource,
     process: &'a str,
     plan_only: bool,
-    security_flags: &'a Flags,
+    run_flags: &'a Flags,
     security_fix: bool,
     goal: Goal,
     dispatched_goal: Option<Goal>,
+    dispatch_merge_check: Option<&'a crate::self_merge_check::Check>,
     limits: &'a Limits,
     completed: &'a Mutex<CompletedRuns>,
     killed_work: &'a Mutex<BTreeMap<usize, Vec<String>>>,
@@ -531,6 +535,16 @@ struct StepRun<'a> {
     base: &'a str,
     scope: prompt::TicketScope,
     steps: &'a [ResolvedStep],
+}
+
+impl StepRun<'_> {
+    fn asks_for_dispatch(&self, issue: &IssueUrl, flags: &Flags, config: &UserConfig) -> Asks {
+        let mut asks = Asks::of_run(issue, flags, config);
+        if let Some(check) = self.dispatch_merge_check {
+            asks.self_merge_check = Some(check.clone());
+        }
+        asks
+    }
 }
 
 impl Prepared {
@@ -553,10 +567,11 @@ impl Prepared {
             source: &self.source,
             process,
             plan_only: self.plan_only,
-            security_flags: &self.security_flags,
+            run_flags: &self.run_flags,
             security_fix: self.security_fix,
             goal: self.goal,
             dispatched_goal: self.dispatched_goal,
+            dispatch_merge_check: self.dispatch_merge_check.as_ref(),
             limits: &self.limits,
             completed: &self.completed,
             killed_work: &self.killed_work,
@@ -650,6 +665,14 @@ fn run(command: &ProcessRun) -> Result<String> {
     let name = &command.name;
     interrupt::install()?;
     let config = UserConfig::load()?;
+    let run_flags = Flags {
+        security_fix: command.security_fix,
+        security_close: command.security_close,
+        security_review: command.security_review,
+        self_merge_check: command.self_merge_check,
+        ..Flags::default()
+    };
+    let required_merge_check = run_flags.required_launch_merge_check(&config)?.cloned();
     // The same check as a Ticket run, before any worktree or Step: a missing
     // address or Resend key fails the Process before it starts. As for the
     // other Passes, the check is before a skip, so a Process that would be
@@ -682,19 +705,11 @@ fn run(command: &ProcessRun) -> Result<String> {
     }
     file.goal = goal;
     file.dispatched_goal = command.goal.or((goal == Goal::Merged).then_some(goal));
+    file.dispatch_merge_check = required_merge_check;
     file.plan_only = command.plan_only;
-    file.security_review = Flags {
-        security_review: command.security_review,
-        ..Flags::default()
-    }
-    .security_review(&config);
-    file.security_flags = Flags {
-        security_fix: command.security_fix,
-        security_close: command.security_close,
-        security_review: command.security_review,
-        ..Flags::default()
-    };
-    file.security_fix = file.security_flags.security_fix_allowed(&config);
+    file.security_review = run_flags.security_review(&config);
+    file.run_flags = run_flags;
+    file.security_fix = file.run_flags.security_fix_allowed(&config);
     // Before any worktree: a foreign Issue URL is an origin mismatch, and a
     // number that cannot be resolved stops the same way. An Issue-branch
     // worktree with no issue is refused before the Pass log. A failure here
@@ -860,14 +875,14 @@ fn notify(
             .all(|resolution| resolution.goal() == Some(Goal::Merged));
     let not_reproduced = completed.unreproduced_bug.as_ref();
     let delivered = completed.last_delivery();
-    let sign_off_hold = delivered
-        .and_then(crate::run::Resolution::sign_off_hold)
+    let review_hold = delivered
+        .and_then(crate::run::Resolution::review_hold)
         .filter(|_| outcome == "succeeded");
     let account_outcome = if outcome == "succeeded" && not_reproduced.is_some() {
         "bug not reproduced"
     } else if merged {
         Goal::Merged.outcome()
-    } else if sign_off_hold.is_some() {
+    } else if review_hold.is_some() {
         Goal::ReadyForReview.outcome()
     } else {
         outcome
@@ -904,7 +919,7 @@ fn notify(
             .as_deref()
             .map(crate::run_ending::Review::OutcomeLine),
         failed_reproduction: None,
-        sign_off_hold,
+        review_hold,
         pre_audit_failure: None,
         security_findings: completed.security_findings.as_deref(),
         security_findings_waiting: false,
@@ -916,7 +931,23 @@ fn notify(
             .map(|resolution| resolution.url())
             .collect(),
     };
-    notification.finish(&account);
+    // Dispatched Runs rely on this notification. Keep a check hold even if a
+    // later Step fails or delivers another PR.
+    let primary_hold_url = delivered
+        .filter(|_| review_hold.is_some())
+        .map(|run| run.url());
+    let mut seen = BTreeSet::new();
+    let additional_holds = completed.resolutions.iter().rev().filter_map(|run| {
+        let url = run.url();
+        if run.goal().is_none() || !seen.insert(url) || primary_hold_url == Some(url) {
+            return None;
+        }
+        match run.review_hold() {
+            Some(hold @ crate::run::ReviewHold::SelfMergeCheck(_)) => Some((url, hold)),
+            _ => None,
+        }
+    });
+    notification.finish_with_additional_holds(&account, additional_holds);
 }
 
 fn finish_run(
@@ -1090,6 +1121,20 @@ fn execute_groups(
                         error,
                     )
                 })?;
+                let completed = prepared.completed.lock().expect("completed Runs");
+                if let Some(hold @ crate::run::ReviewHold::SelfMergeCheck(_)) = completed
+                    .last_delivery()
+                    .and_then(crate::run::Resolution::review_hold)
+                {
+                    for step in &prepared.steps[step_index + 1..] {
+                        progress::step(format_args!(
+                            "step {}: 0s skipped: {hold} ({})",
+                            step.log_name(),
+                            step.log_context(),
+                        ));
+                    }
+                    return Ok(last);
+                }
                 index += 1;
             }
             index += 1;
@@ -1168,6 +1213,12 @@ fn execute_groups(
         }
         if let Some((name, error)) = group_error {
             return Err(skip_remaining(&prepared.steps[range.end..], name, error));
+        }
+        if let Some(run) = issue_run.as_deref_mut()
+            && run.child_asks.self_merge_check.is_some()
+            && !run.delivered
+        {
+            run.pull_request.observe_start_body()?;
         }
         let completed = prepared.completed.lock().expect("completed Runs");
         let early_end = completed
@@ -1441,7 +1492,8 @@ fn run_land_tickets(
         } else {
             crate::security::FixAsk::Forbid
         }),
-        security_close: prepared.security_flags.security_close,
+        security_close: prepared.run_flags.security_close,
+        self_merge_check: prepared.run_flags.self_merge_check,
         ..Flags::default()
     };
     let mut asks = Asks::of_run(run.issue, &flags, &config);
@@ -1682,10 +1734,11 @@ fn run_published(
         } else {
             crate::security::FixAsk::Forbid
         }),
-        security_close: run.security_flags.security_close,
+        security_close: run.run_flags.security_close,
+        self_merge_check: run.run_flags.self_merge_check,
         ..Flags::default()
     };
-    let mut asks = Asks::of_run(&issue, &flags, &config);
+    let mut asks = run.asks_for_dispatch(&issue, &flags, &config);
     asks.delivery_limits = delivery::Limits {
         repair_cap: run.limits.repair_cap,
         protected_paths: run.limits.protected_paths.clone(),
@@ -2107,8 +2160,9 @@ fn prepare_from(
         limits: file.limits,
         goal: file.goal,
         dispatched_goal: file.dispatched_goal,
+        dispatch_merge_check: file.dispatch_merge_check,
         security_review: file.security_review,
-        security_flags: file.security_flags,
+        run_flags: file.run_flags,
         security_fix: file.security_fix,
         security_findings: Mutex::default(),
         plan_only: file.plan_only,
@@ -2748,10 +2802,11 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         limits,
         goal: Goal::ReadyForReview,
         dispatched_goal: None,
+        dispatch_merge_check: None,
         security_review: false,
         security_fix: false,
         plan_only: false,
-        security_flags: Flags::default(),
+        run_flags: Flags::default(),
     })
 }
 

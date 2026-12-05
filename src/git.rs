@@ -63,6 +63,29 @@ impl Git {
         command_result(args, &output).map(|_| output.stdout)
     }
 
+    /// Read a file from a commit tree, resolving symlinks within that tree.
+    pub(crate) fn committed_file(&self, commit: &str, path: &str) -> Result<Vec<u8>> {
+        let args = [
+            "cat-file",
+            "--batch=%(objecttype)",
+            "--follow-symlinks",
+            "-z",
+        ];
+        let object = format!("{commit}:{path}\0");
+        let output = self.output_with_input(&args, Some(object.as_bytes()))?;
+        if !output.status.success() {
+            command_result(&args, &output)?;
+        }
+        // For our single request, only a resolved blob has this header.
+        // Missing objects and links outside the tree have separate records.
+        let contents = output
+            .stdout
+            .strip_prefix(b"blob\n")
+            .and_then(|record| record.strip_suffix(b"\n"))
+            .context("path does not resolve to a file in the commit")?;
+        Ok(contents.to_vec())
+    }
+
     /// Keep a caller's authority check around every subprocess, including
     /// retries. A completed helper cannot authorize its next command attempt.
     pub(crate) fn run_checked(
@@ -312,13 +335,17 @@ impl Git {
     }
 
     fn output(&self, args: &[&str]) -> Result<Output> {
+        self.output_with_input(args, None)
+    }
+
+    fn output_with_input(&self, args: &[&str], input: Option<&[u8]>) -> Result<Output> {
         #[cfg(not(test))]
         let mut command = std::process::Command::new("git");
         #[cfg(test)]
         let mut command = crate::test_support::git_command();
         process::output(
             command.args(args).current_dir(&self.dir),
-            None,
+            input,
             Control {
                 name: &format!("git {}", args.join(" ")),
                 interruption: self.interruption,

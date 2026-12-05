@@ -2907,6 +2907,61 @@ label_from = { "owner/repo" = ["maintainer-login"] }
 
 Configure one **Sign-off hold** per repository with `delivery.sign_off_hold`. Repository keys and label names match without regard to case. Check names match exactly. Config validation rejects blank checks or labels, repository keys that differ only in case, and the factory's `in-progress` reservation label. Add the entry on each machine that runs on the repository.
 
+Configure a **Self-merge check** with `merge.self_merge_check`. Add the entry
+on every host that runs on the repository. Repository keys match without regard
+to case. The same repository can also have a Sign-off hold. CI watch handles
+the named red check and label first. The Self-merge check runs only when the
+pull request is otherwise ready to Self-merge.
+
+```toml
+[merge]
+self_merge_check = { "owner/repo" = "scripts/self-merge-check 'release policy'" }
+```
+
+The first word is the executable and the remaining words are its arguments.
+Use shell quoting to group words. A relative path names a repository script.
+Immediately before the check, thirdshift reads the committed script at the tip
+of the Base branch on `origin`, copies it to Command scratch and runs that copy.
+A symbolic link must resolve to a file in that same commit.
+To change the rule, merge a pull request that updates the script. Edits on the
+Issue branch have no effect on the check judging that branch. If the script is
+absent from the Base branch, the hold reason reports the missing path.
+
+An absolute path such as `/usr/local/bin/self-merge-check` names a host
+executable outside Git worktrees.
+
+Both forms run from Command scratch with `PR_NUMBER`, `REPOSITORY`
+(`owner/repo`), `BASE_BRANCH` and two pull request bodies in their environment.
+
+- `PR_BODY` comes from the readiness observation of the head about to merge.
+- `PR_BODY_AT_START` contains the opening body for a pull request created by
+  the Command. For an existing pull request, including a Fix run or
+  Continuation, it contains the body at the Command's first observation.
+
+A Repair can change `PR_BODY` while `PR_BODY_AT_START` keeps the starting text.
+The repository's check can allow a declaration where the starting body had
+none and hold a Repair that changes an existing declaration.
+If the starting body is unavailable, the Run leaves the PR ready for review.
+
+Exit `0` allows Self-merge. Any other exit, a missing or unstartable executable,
+or a one-minute timeout leaves the pull request ready for review. The first
+nonempty stdout line, trimmed and capped at 240 characters, becomes the
+reason. Without a line, thirdshift reports the exit status, timeout, missing
+path or start failure. The reason appears on stderr, in the Command log, in
+the Run notification and in the Inbox. The Run releases its Claim or PR reservation
+and keeps the open PR. A targeted Review that asked to Self-merge exits with
+status `1` when held. Ticket, Spec and Fix runs and author Review Passes
+exit successfully. If the body changes during the check, the Run leaves the
+pull request ready for review.
+
+Use `no-self-merge-check` or `--no-self-merge-check` to turn the check off for
+one Command. Use `self-merge-check` or `--self-merge-check` to require a
+configured command. If the repository has no entry, this is a usage error
+before work starts. Give at most one of these options per Command. The
+choice carries through to Runs dispatched by a Pass and to Base fixes. It
+applies to requested Self-merges into the Base branch, including the Spec PR.
+Tickets land into the Spec branch without running the check.
+
 After saving the User config and any entered Credentials, `thirdshift setup`
 checks the host tools for pull request **Visual evidence**: `gh >= 2.103.2`,
 `ffmpeg` on `PATH`, and an installed Playwright Chromium executable. It checks
@@ -3834,8 +3889,9 @@ The word applies only to a Fix Pass: targeted Fix runs and other commands reject
 it. An existing `fix-<base>-<sha>` PR selected later gets no merge permission
 from its branch name or this word; use a targeted `thirdshift fix <PR> merge`
 to request its Self-merge explicitly. `--author` still skips Base branch CI
-maintenance. A Ticket run's own `base-fix` still always merges, as
-[ADR 0008](adr/0008-inherited-failures-fail-the-run.md) requires.
+maintenance. A Ticket run's own `base-fix` still requests Self-merge under
+[ADR 0008](adr/0008-inherited-failures-fail-the-run.md). A configured Self-merge
+check can hold the Base fix for review.
 
 For a crontab line that repairs the Base branch unattended while leaving feature
 PRs for review, whatever the User config's merge default:
@@ -3866,6 +3922,10 @@ behind threshold, and continues to the next candidate. A Merge conflict or
 other settled CI red keeps the PR eligible, with the held check left out of
 the Repair's failure list. An explicit Fix run on a PR held only by a Sign-off
 hold succeeds ready for review and names the check and label it is waiting on.
+A Fix Pass also passes over a PR whose latest Run on the machine ended at a
+Self-merge check, unless the PR has a Merge conflict or settled CI red. Use
+`no-self-merge-check` to let a Fix Pass consider such a PR under its usual
+eligibility rules and skip the check if it Self-merges.
 
 The Pass skips `in-progress` PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
@@ -4432,6 +4492,8 @@ thirdshift pickup trust-author 'intake[bot]'  # approve this author for one Pass
 Pickup has no Built-in process file. It selects and reserves the Ready issue,
 then starts `ticket-run` or `spec-run` as a command on that Issue URL would.
 
+Pickup passes over an open pull request whose latest run on this machine ended at a Self-merge check hold, even if the issue has been handed back. It prints the hold reason and looks for the next Ready issue.
+
 Which end of the issue numbers the pass takes is its order: `lowest-first` by default, `highest-first` with `pickup.order = "highest-first"` in the [User config](#user-config), or for one pass with `lowest-first` or `highest-first` on the command, which wins over the User config. Two schedules working through the same queue from opposite ends, one with each order, collide less often; the reservation below still protects either choice.
 
 Add `skip-author <login>` (or `--skip-author <login>`) on each cron line to pass over issues written by that account, even a **Trusted account**. Repeat it for several accounts; logins match case-insensitively. The Pass logs `#947 passed over: written by alice, whom this Pass skips` and searches for the next Ready issue. A skipped Spec author excludes the whole Spec. A Spec run dispatched by this Pass also stops before a Ticket written by a skipped account, with the same failure handling as an untrusted Ticket author. These choices belong to this Pass, with no User config setting; explicitly running `thirdshift <Issue URL>` still runs the named issue under the usual trust checks. The word never makes an untrusted author eligible.
@@ -4449,6 +4511,7 @@ A Ready issue is an open issue that:
 - is not a sub-issue. A sub-issue is a **Ticket** of a **Spec**, and is never run on its own, whatever the Spec's labels: it is reached through its Spec, when the Spec is itself a Ready issue, so its work always goes through the **Spec branch**. Labelling one Ticket never promotes its Spec, either;
 - is not labelled `base-fix` or `security-fix`: the Ticket run that opened a [Base fix](#base-fix)'s issue, or the Security run that dispatched a fix, owns it. A failed Security fix is still passed over if GitHub prevented its Claim from being made;
 - has no open blocker, by GitHub's "blocked by" links, never the text of its body. Once every blocker is closed, it can be taken;
+- has no open pull request whose latest locally recorded Run ended at a **Self-merge check** hold. The hold keeps the issue with the Day shift even after a hand-back. Pickup looks for the next Ready issue. Architect and Security use the same readiness rule when deciding whether to defer to Ready work;
 - either was never started (no **Issue branch** on `origin` and no pull request from one, open, merged or closed), or you handed it back by applying `ready-for-agent` at or after its last [Claim](#the-claim) ended. A Spec whose Spec run ended only waiting is handed back by thirdshift the same way, unless someone other than a Trusted account or the Spec's authorized author edited its title or body after its last Trusted Ready labelling. For started work, the full label history must show an earlier `in-progress` application and its removal, with `ready-for-agent` applied at that removal's timestamp or later. A swap made in one edit counts in either listed order; a new Claim applied at the same timestamp leaves the issue Claimed. Work never Claimed, or without that hand-back, stays with you. An eligible branch with no PR or an open PR follows the existing [Continuation](#continuation) rule; merged or closed PRs follow ADR 0002 and start a fresh numbered branch. This is deliberate hand-back, not automatic retries;
 - if it is a **Spec** whose **Tickets** are all closed, its Spec run can continue its Spec branch on `origin` under [ADR-0002](adr/0002-existing-issue-branch-means-continue.md): the latest numbered branch is present, with no PR or an open PR. The dispatched Spec run goes straight to the Spec review and the Spec PR's Delivery and Repair loop, without running a Ticket again. A PR without its branch, or a retained branch whose latest PR is closed or merged, does not qualify. Without a resumable branch, waiting never makes it a Ready issue: close it, or take its `ready-for-agent` off;
 - is settled: by default, five minutes have passed since the latest of `ready-for-agent` being applied to it, a sub-issue being added to it or removed, and a "blocked by" link being added to it or removed. So a Spec is not taken while its Tickets are still being attached. These are read from the issue's timeline, since adding a sub-issue does not change the issue's update time, and `pickup.wait_minutes` in the [User config](#user-config) sets the window in whole minutes from 0 up, within the supported duration range; 0 disables waiting. An Architect run also waits for an issue that meets every other Ready issue condition while it is settling. A later pass takes the issue once it has settled;

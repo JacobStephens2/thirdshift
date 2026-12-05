@@ -28,6 +28,7 @@ pub(crate) mod pass_starts;
 mod process_identity;
 mod reading;
 pub(crate) use reading::Framing;
+pub(crate) use reading::SelfMergeCheckHolds;
 pub(crate) use reading::catalog;
 pub(crate) use reading::run_for_pull_request;
 mod recording;
@@ -655,7 +656,15 @@ pub fn complete(outcome: &str, cause: Option<&str>) {
     if outcome == "paused" {
         record.resumable_by_this_command();
     }
-    record.outcome(outcome, cause);
+    record.outcome(outcome, cause, None);
+}
+
+pub(crate) fn complete_held(url: &str, hold: &crate::run::ReviewHold) {
+    record().outcome(
+        "ready for review",
+        Some(&hold.to_string()),
+        Some((url, hold)),
+    );
 }
 
 /// The Stop given to this Command, if interruption is being handled.
@@ -669,6 +678,10 @@ pub fn stop_requested() -> Option<stop::Request> {
 /// Finish a Pass's dispatched Run without ending its owning Command.
 pub fn dispatch_ended(ended: &crate::run::Ended) {
     record().dispatch_ended(&crate::run_ending::Account::of_run(ended));
+}
+
+pub(crate) fn dispatched_self_merge_check_holds() -> std::collections::BTreeMap<String, String> {
+    record().dispatched_self_merge_check_holds()
 }
 
 /// Keep a Pass's dispatch before the Run's fallible launch checks.
@@ -711,6 +724,13 @@ pub fn command_kind() -> CommandKind {
 /// Resolve a locally retained Run by its pull request, including child Runs.
 pub(crate) fn record_for_pull_request(root: &Path, url: &str) -> anyhow::Result<Option<PathBuf>> {
     Ok(run_for_pull_request(root, url)?.map(|(path, _)| path))
+}
+
+pub(crate) fn self_merge_check_holds(
+    logs_dir: &Path,
+    repo: &Repo,
+) -> anyhow::Result<SelfMergeCheckHolds> {
+    reading::self_merge_check_holds(logs_dir, repo)
 }
 
 /// Where this command and all its child Runs keep Session traces on `repo`.

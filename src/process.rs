@@ -141,6 +141,31 @@ pub(crate) fn one_shot(
     stdout: Stdout,
     deadline: Instant,
 ) -> Result<OneShot> {
+    let output = one_shot_with(command, name, stdout, deadline, |pipe| read(pipe))?;
+    Ok(OneShot {
+        status: output.status,
+        stdout: output.stdout.unwrap_or_default(),
+    })
+}
+
+/// Consume a command's stdout as it arrives, so the reader can keep useful
+/// output even when execution is stopped before stdout reaches EOF.
+pub(crate) fn one_shot_reading(
+    command: &mut Command,
+    name: &str,
+    deadline: Instant,
+    consume: impl FnOnce(&mut dyn Read) -> io::Result<()> + Send + 'static,
+) -> Result<ExitStatus> {
+    Ok(one_shot_with(command, name, Stdout::Capture, deadline, consume)?.status)
+}
+
+fn one_shot_with<T: Send + 'static>(
+    command: &mut Command,
+    name: &str,
+    stdout: Stdout,
+    deadline: Instant,
+    consume: impl FnOnce(&mut dyn Read) -> io::Result<T> + Send + 'static,
+) -> Result<ExecutionOutput<T>> {
     let limit = pipe::Limit::new(deadline);
     let reader_limit = limit.clone();
     let cli = name.to_owned();
@@ -155,15 +180,11 @@ pub(crate) fn one_shot(
         &|| Ok(()),
         move |pipe| {
             pipe::Cancellable::new(pipe, reader_limit)
-                .and_then(read)
+                .and_then(|mut stdout| consume(&mut stdout))
                 .with_context(|| format!("could not read {cli}'s stdout"))
         },
     );
-    let output = execution?;
-    Ok(OneShot {
-        status: output.status,
-        stdout: output.stdout.unwrap_or_default(),
-    })
+    execution
 }
 
 /// Send input and keep stdin open until the stdout consumer returns or the

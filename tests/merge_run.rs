@@ -49,6 +49,27 @@ fn a_merge_label_from_a_listed_login_requests_self_merge() {
     assert!(saved.contains(attribution), "{saved}");
 }
 
+#[test]
+fn a_merge_label_still_obeys_the_self_merge_check() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(&format!(
+        "{MERGE_LABEL_CONFIG}self_merge_check = {{ \"acme/widgets\" = \"check\" }}\n"
+    ));
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho label hold\nexit 1\n",
+        "Add check",
+    );
+    label_issue_for_merge(&scenario);
+    scenario.agent_does(AGENT_OPENS_PR);
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_merge_label_leaves_pr_ready(&scenario, &result);
+    assert!(result.stderr.contains("label hold"), "{}", result.stderr);
+}
+
 fn assert_merge_label_leaves_pr_ready(scenario: &Scenario, result: &support::RunResult) {
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(

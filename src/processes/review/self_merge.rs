@@ -8,6 +8,8 @@ use crate::worktree::Worktree;
 pub(super) struct SelfMerge<'a> {
     pub pr: &'a PullRequestUrl,
     pub snapshot: &'a ReviewPullRequest,
+    pub start_body: &'a str,
+    pub check: Option<&'a crate::self_merge_check::Check>,
     pub closing_issues: &'a crate::delivery::ClosingIssues,
     pub choice: &'a Choice,
     pub logs: &'a session::Logs,
@@ -22,6 +24,8 @@ impl SelfMerge<'_> {
         let Self {
             pr,
             snapshot,
+            start_body,
+            check,
             closing_issues,
             choice,
             logs,
@@ -31,11 +35,13 @@ impl SelfMerge<'_> {
         } = *self;
         let child_asks = ChildAsks {
             harness: choice.clone(),
+            self_merge_check: check.cloned(),
             ..ChildAsks::default()
         };
         let mut base_fix = BaseFix::new(None, crate::base_fix::BaseFixAsk::Forbid);
         let mut target =
             PullRequest::on_pull_request(pr, &snapshot.branch, &snapshot.base, GitHub::new());
+        target.remember_body(pr.issue.number, start_body);
         target.require_unstacked_base();
         crate::delivery::Delivery {
             security_review: false,

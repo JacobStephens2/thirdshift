@@ -709,6 +709,98 @@ printf 'parent skills retained' > "$FAKE_CLAUDE_FINAL_MESSAGE"
 }
 
 #[test]
+fn a_nested_published_ticket_hold_reaches_its_owning_process_email() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        r#"#!/bin/sh
+case "$PR_BODY" in
+  *'Closes #9'*) echo Day shift decides nested Ticket; exit 1 ;;
+esac
+"#,
+        "Add check",
+    );
+    scenario.user_config_is(
+        "[email]\nunless_merged = true\nto = 'me@example.com'\n\
+         [merge]\nself_merge_check = { 'acme/widgets' = 'check' }\n",
+    );
+    write_process(
+        &scenario,
+        "publish",
+        &format!("{PUBLISH_THEN_RUN}process = \"contractor\"\n"),
+    );
+    write_process(
+        &scenario,
+        "contractor",
+        r#"version = 1
+description = "Dispatch a nested Ticket and deliver the outer Ticket"
+[worktrees.ticket]
+kind = "issue-branch"
+[[steps]]
+name = "publish-nested"
+skill = "to-spec"
+worktree = "ticket"
+[[steps]]
+name = "run-nested"
+catalogue = "run-published-issue"
+worktree = "ticket"
+[[steps]]
+name = "change"
+worktree = "ticket"
+command = """
+echo contractor > contractor.txt
+git add contractor.txt
+git commit -qm contractor
+gh pr create --base main --head issue-8 --title Contractor --body 'Closes #8'
+"""
+[[steps]]
+name = "deliver"
+catalogue = "delivery"
+worktree = "ticket"
+[[steps]]
+name = "merge"
+catalogue = "self-merge"
+worktree = "ticket"
+"#,
+    );
+    let publish = r#"url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#;
+    scenario.agent_does_in_session(1, publish);
+    scenario.agent_does_in_session(2, publish);
+    scenario.agent_does_for(9, &agent_lands_ticket(9, "main"));
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+
+    let result = scenario.run_with_env(
+        &["process", "publish", "merge"],
+        &[
+            ("THIRDSHIFT_RESEND_URL", resend.url()),
+            ("RESEND_API_KEY", KEY),
+        ],
+    );
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Day shift decides nested Ticket"),
+        "{}",
+        result.stderr
+    );
+    let nested = pr_from(&scenario, "issue-9");
+    assert_eq!(nested["state"], "OPEN");
+    assert_eq!(nested["isDraft"], false);
+    assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let email = requests[0].body["text"].as_str().unwrap();
+    assert!(
+        email.contains("Self-merge check held: Day shift decides nested Ticket"),
+        "{email}"
+    );
+    assert!(email.contains(nested["url"].as_str().unwrap()), "{email}");
+}
+
+#[test]
 fn a_base_fix_after_nested_dispatch_keeps_its_outer_ticket_parent() {
     let scenario = Scenario::new();
     scenario.user_config_is("[base]\nfix = true\n");

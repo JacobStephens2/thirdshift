@@ -126,6 +126,8 @@ mod scratch;
 #[cfg(target_os = "linux")]
 mod security;
 #[cfg(target_os = "linux")]
+mod self_merge_check;
+#[cfg(target_os = "linux")]
 mod session;
 #[cfg(target_os = "linux")]
 mod setup;
@@ -238,7 +240,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
 Start from the issue's clone. The Base branch is the branch checked out; positive issue numbers use origin, even in nested directories.
 An issue with sub-issues starts a Spec run: its Tickets merge into a Spec branch; merge on a Spec merges the Spec PR. <focus> is one quoted free-text argument.
 Shared options (before or after the Issue URL or number, or after a Pass command; -- prefixes accepted, once each, without opposites):
-  merge / no-merge                    Merge the pull request / leave it for review
+  merge / no-merge                    Merge / leave for review (self-merge-check / no-self-merge-check: require / skip the configured check)
   email [<address>] / no-email        Send a Run notification / skip it (email-unless-merged [<address>]: unless merged)
   base-fix / no-base-fix              Allow / forbid fixing inherited CI failures
   parallel <n>                       Run up to <n> Tickets at once (Spec runs; default 3)
@@ -551,7 +553,12 @@ fn main() -> ExitCode {
         None => Asks::of_run(&issue, &flags, config),
     };
     let ask = |config: &UserConfig| asks_of(config).notification;
-    let (config, mut started) = match command::start(begin, ask, About::Issue(&issue)) {
+    let (config, mut started) = match command::start_with_merge_check(
+        begin,
+        ask,
+        About::Issue(&issue),
+        given.is_none().then_some(&flags),
+    ) {
         Ok(started) => started,
         Err(failure) => return failure,
     };
@@ -579,12 +586,13 @@ fn main() -> ExitCode {
 
 #[cfg(target_os = "linux")]
 fn fix(args: args::FixArgs) -> ExitCode {
-    let (config, mut started) = match command::start(
+    let (config, mut started) = match command::start_with_merge_check(
         Begin::FixRun {
             pass: matches!(args.target, fix::Target::Pass { .. }),
         },
         |config| args.flags.notification(config),
         About::FixRun,
+        Some(&args.flags),
     ) {
         Ok(started) => started,
         Err(failure) => return failure,
@@ -620,8 +628,12 @@ fn fix(args: args::FixArgs) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn architect(args: ArchitectArgs) -> ExitCode {
     let ask = |config: &UserConfig| args.flags.notification(config);
-    let (config, mut started) = match command::start(Begin::ArchitectRun, ask, About::ArchitectRun)
-    {
+    let (config, mut started) = match command::start_with_merge_check(
+        Begin::ArchitectRun,
+        ask,
+        About::ArchitectRun,
+        Some(&args.flags),
+    ) {
         Ok(started) => started,
         Err(failure) => return failure,
     };
@@ -774,7 +786,12 @@ fn triage(args: args::TriageArgs) -> ExitCode {
 #[cfg(target_os = "linux")]
 fn pickup(args: PassArgs) -> ExitCode {
     let ask = |config: &UserConfig| args.flags.notification(config);
-    let (config, mut started) = match command::start(Begin::PickupRun, ask, About::PickupRun) {
+    let (config, mut started) = match command::start_with_merge_check(
+        Begin::PickupRun,
+        ask,
+        About::PickupRun,
+        Some(&args.flags),
+    ) {
         Ok(started) => started,
         Err(failure) => return failure,
     };
@@ -807,10 +824,11 @@ fn pickup(args: PassArgs) -> ExitCode {
 /// A Security run, with one notification when asked, unless skipped.
 #[cfg(target_os = "linux")]
 fn secure(args: PassArgs) -> ExitCode {
-    let (config, mut started) = match command::start(
+    let (config, mut started) = match command::start_with_merge_check(
         Begin::SecurityRun,
         |config| args.flags.notification(config),
         About::SecurityRun,
+        Some(&args.flags),
     ) {
         Ok(started) => started,
         Err(failure) => return failure,

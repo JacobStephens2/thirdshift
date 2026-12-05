@@ -1457,6 +1457,7 @@ launch_directories = []
 [merge]
 always = true
 label_from = { \"Acme/Widgets\" = [\"maintainer\"] }
+self_merge_check = {}
 
 [base]
 fix = true

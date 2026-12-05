@@ -302,6 +302,95 @@ fn a_merge_run_self_merges_once_its_base_fix_has_merged() {
 }
 
 #[test]
+fn a_base_fix_obeys_the_self_merge_check() {
+    for (check_exit, fix_state) in [(1, "OPEN"), (0, "MERGED")] {
+        let scenario = Scenario::new();
+        scenario.origin_has_commit(
+            "main",
+            "check",
+            &format!("#!/bin/sh\necho base fix hold\nexit {check_exit}\n"),
+            "Add check",
+        );
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+        scenario.agent_does(RUN_OPENS_PR_WITH_INHERITED_FAILURE);
+        scenario.agent_does_for(8, &format!("{BASE_FIX_OPENS_PR}{GREEN_ON_HEAD}"));
+
+        let result = scenario.run(&[&scenario.issue_url(7), "base-fix"]);
+
+        let fix = &scenario.gh_state()["prs"][1];
+        assert_eq!(fix["head"], "issue-8");
+        assert_eq!(fix["state"], fix_state, "{}", result.stderr);
+        assert_eq!(fix["isDraft"], false, "{}", result.stderr);
+        assert!(
+            result
+                .stderr
+                .contains(&format!("Self-merge check \"check\" exited {check_exit}")),
+            "{}",
+            result.stderr
+        );
+        if check_exit == 1 {
+            let status = scenario.run(&["status", "--group", "ready-for-review"]);
+            assert_eq!(status.code, Some(0), "{}", status.stderr);
+            let fix_url = fix["url"].as_str().unwrap();
+            assert!(
+                status.stdout.lines().any(|line| {
+                    line.contains("Base fix acme/widgets#8") && line.contains(fix_url)
+                }),
+                "{}",
+                status.stdout
+            );
+            assert!(
+                status
+                    .stdout
+                    .lines()
+                    .any(|line| { line.trim() == "Self-merge check held: base fix hold" }),
+                "{}",
+                status.stdout
+            );
+            assert!(result.stderr.contains("base fix hold"), "{}", result.stderr);
+            assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+        } else {
+            assert_eq!(result.code, Some(0), "{}", result.stderr);
+            assert!(scenario.origin_file("main", "ci-fix.txt").is_some());
+        }
+    }
+}
+
+#[test]
+fn a_held_base_fix_has_its_own_ready_for_review_row() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho base fix hold\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    scenario.agent_does(RUN_OPENS_PR_WITH_INHERITED_FAILURE);
+    scenario.agent_does_for(8, &format!("{BASE_FIX_OPENS_PR}{GREEN_ON_HEAD}"));
+    let held = scenario.run(&[&scenario.issue_url(7), "base-fix"]);
+    assert!(held.stderr.contains("base fix hold"), "{}", held.stderr);
+    let state = scenario.gh_state();
+    let fix = &state["prs"][1];
+    assert_eq!(fix["state"], "OPEN");
+    assert_eq!(fix["isDraft"], false);
+    let output = scenario.run(&["status", "--local", "--json", "--group", "ready-for-review"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let status: serde_json::Value = serde_json::from_str(&output.stdout).unwrap();
+    assert!(
+        status["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["pull_request"] == fix["url"]
+                && row["cause"]
+                    .as_str()
+                    .is_some_and(|cause| cause.contains("base fix hold"))),
+        "{status:#}"
+    );
+}
+
+#[test]
 fn the_base_fix_merges_into_the_runs_base_branch_whatever_the_launch_directory_has_checked_out() {
     let scenario = Scenario::new();
     // A Continuation whose open PR targets develop, started from main.

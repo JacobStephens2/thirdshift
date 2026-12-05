@@ -4521,6 +4521,102 @@ printf '%s\\n' \"$url\" > \"$FAKE_CLAUDE_FINAL_MESSAGE\"
     }
 }
 
+#[test]
+fn a_pass_dispatch_preserves_its_explicit_check_if_config_changes() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho original check held the merge\nexit 1\n",
+        "Add check",
+    );
+    let config =
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    write_process(&scenario, "publish", PUBLISH_THEN_RUN);
+    scenario.agent_does_in_session(
+        1,
+        &format!(
+            r#"
+printf '[merge]\n' > '{}'
+url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+            config.display()
+        ),
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+
+    let result = scenario.run(&["process", "publish", "merge", "self-merge-check"]);
+
+    assert_eq!(
+        pr_from(&scenario, "issue-8")["state"],
+        "OPEN",
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("original check held the merge"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_later_process_failure_keeps_the_dispatched_self_merge_hold_in_email() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Day shift decides\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is(
+        "[email]\nunless_merged = true\nto = 'me@example.com'\n\
+         [merge]\nself_merge_check = { 'acme/widgets' = 'check' }\n",
+    );
+    write_process(
+        &scenario,
+        "publish",
+        &format!("{PUBLISH_THEN_RUN}\n[[steps]]\nname = 'after'\ncommand = 'exit 1'\n"),
+    );
+    scenario.agent_does_in_session(
+        1,
+        r#"
+url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+
+    let result = scenario.run_with_env(
+        &["process", "publish", "merge"],
+        &[
+            ("THIRDSHIFT_RESEND_URL", resend.url()),
+            ("RESEND_API_KEY", KEY),
+        ],
+    );
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stderr.contains("step after:"), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Day shift decides"),
+        "{}",
+        result.stderr
+    );
+    let pr = pr_from(&scenario, "issue-8");
+    assert_eq!(pr["state"], "OPEN");
+    assert_eq!(pr["isDraft"], false);
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let email = requests[0].body["text"].as_str().unwrap();
+    assert!(email.contains("Result:       failed"), "{email}");
+    assert!(
+        email.contains("Self-merge check held: Day shift decides"),
+        "{email}"
+    );
+}
+
 fn agent_lands_ticket(issue: u32, base: &str) -> String {
     format!(
         r#"
@@ -5399,6 +5495,60 @@ fn prepare_ship(body: &str) -> Scenario {
     scenario.issue_labelled(7, &["ready-for-agent"]);
     scenario.agent_does_for_in_session(7, 1, COMMIT_FEATURE);
     scenario
+}
+
+#[test]
+fn a_direct_custom_check_hold_ends_ready() {
+    let process = LAND.replacen(
+        "[[steps]]",
+        "[worktrees.notes]\nkind = 'throwaway'\n\n[[steps]]",
+        1,
+    );
+    let scenario = prepare_ship(&format!(
+        "{process}\n[[steps]]\nname = 'after'\ncommand = 'exit 9'\nworktree = 'notes'\n"
+    ));
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho review by owner\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+    let run = scenario.run(&["process", "ship", "issue", "7", "merge"]);
+    assert_left_ready(&scenario, &run);
+    let inbox = scenario.run(&["status", "--local", "--json", "--group", "ready-for-review"]);
+    assert_eq!(inbox.code, Some(0), "{}", inbox.stderr);
+    assert!(inbox.stdout.contains("review by owner"), "{}", inbox.stdout);
+}
+
+#[test]
+fn a_custom_self_merge_step_obeys_the_self_merge_check() {
+    for check_exit in [1, 0] {
+        let scenario = prepare_ship(LAND);
+        scenario.origin_has_commit(
+            "main",
+            "check",
+            &format!("#!/bin/sh\necho process hold\nexit {check_exit}\n"),
+            "Add check",
+        );
+        scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
+
+        let result = scenario.run(&["process", "ship", "issue", "7", "merge"]);
+
+        assert!(
+            result
+                .stderr
+                .contains(&format!("Self-merge check \"check\" exited {check_exit}")),
+            "{}",
+            result.stderr
+        );
+        if check_exit == 1 {
+            assert!(result.stderr.contains("process hold"), "{}", result.stderr);
+            assert_left_ready(&scenario, &result);
+        } else {
+            assert_merged(&scenario, &result);
+        }
+    }
 }
 
 #[test]

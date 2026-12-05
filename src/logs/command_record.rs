@@ -10,6 +10,14 @@ use super::Work;
 use super::effects::{OnMachine, Outside};
 use crate::harness::Choice;
 use crate::issue::IssueUrl;
+use crate::run::ReviewHold;
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ReviewHoldKind {
+    SignOff,
+    SelfMergeCheck,
+}
 
 /// A Pass owns its dispatched work in the same process and atomic record.
 #[derive(Clone, Serialize, Deserialize)]
@@ -121,6 +129,8 @@ pub(super) struct CommandRecord {
     #[serde(default)]
     pub run_metrics: Option<super::run_metrics::RunMetrics>,
     pub cause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_hold: Option<ReviewHoldKind>,
     /// The stage a failure ending stopped at, in Command record stage words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<String>,
@@ -474,6 +484,25 @@ impl CommandRecord {
             .chain(self.session_log.as_ref())
     }
 
+    pub(super) fn self_merge_check_hold(&self) -> Option<&str> {
+        self.cause.as_deref().filter(|cause| {
+            self.outcome.as_deref() == Some("ready for review")
+                && match self.review_hold {
+                    Some(ReviewHoldKind::SelfMergeCheck) => true,
+                    Some(ReviewHoldKind::SignOff) => false,
+                    // Older records identified the hold in their cause text.
+                    None => cause.starts_with("Self-merge check held: "),
+                }
+        })
+    }
+
+    pub(super) fn record_review_hold(&mut self, hold: Option<&ReviewHold>) {
+        self.review_hold = hold.map(|hold| match hold {
+            ReviewHold::SignOff(_) => ReviewHoldKind::SignOff,
+            ReviewHold::SelfMergeCheck(_) => ReviewHoldKind::SelfMergeCheck,
+        });
+    }
+
     pub fn finish(
         &mut self,
         account: &crate::run_ending::Account<'_>,
@@ -483,6 +512,7 @@ impl CommandRecord {
     ) {
         self.ended_at = Some(outside.now().to_rfc3339());
         self.outcome = Some(account.outcome.into());
+        self.record_review_hold(account.review_hold);
         self.scratch_retained = account.outcome == "paused"
             || account
                 .recovery
@@ -499,7 +529,7 @@ impl CommandRecord {
                     .err()
                     .map(|cause| cause.full().to_owned())
             })
-            .or_else(|| account.sign_off_hold.map(ToString::to_string));
+            .or_else(|| account.review_hold.map(ToString::to_string));
         // A plan limit pauses work; it is not a failure to attribute.
         let failure = account
             .ended
@@ -625,6 +655,7 @@ impl CommandRecord {
             outcome: None,
             run_metrics: None,
             cause: None,
+            review_hold: None,
             stopped_at: None,
             failure_category: None,
             waiting_for: Vec::new(),

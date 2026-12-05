@@ -1,13 +1,14 @@
 //! Fix Pass ordering and adoption under the pull request reservation.
 
-use std::{cmp::Reverse, num::NonZeroU64};
+use std::{cmp::Reverse, num::NonZeroU64, path::Path};
 
 use anyhow::Result;
 
 use crate::config::SignOffHold;
 use crate::github::GitHub;
-use crate::github::review::FixCandidate;
+use crate::github::review::{FixCandidate, ListedPullRequest};
 use crate::launch::Launch;
+use crate::logs::{self, SelfMergeCheckHolds};
 use crate::review::{PullRequestUrl, Reservation};
 use crate::worktree::Worktree;
 
@@ -17,34 +18,36 @@ pub(super) fn take(
     author: Option<&str>,
     behind: Option<NonZeroU64>,
     sign_off_hold: Option<&SignOffHold>,
+    hold_logs: Option<&Path>,
     passed_over: &mut Vec<String>,
-) -> Result<Option<(PullRequestUrl, Reservation)>> {
+) -> Result<Option<(ListedPullRequest, Reservation)>> {
     let mut pass = Pass {
         launch,
         github,
         author,
         sign_off_hold,
+        hold_logs,
         passed_over,
     };
 
+    let holds = pass.read_holds()?;
     let mut without_repairs = Vec::new();
     let base = launch.base.name();
-    for pr in github.fix_candidates(&launch.repo, base, author)? {
-        let Some(candidate) =
-            github.observe_fix_candidate(&pr, base, author, false, sign_off_hold)?
-        else {
+    for listed in github.fix_candidates(&launch.repo, base, author)? {
+        let pr = &listed.pr;
+        let Some(candidate) = pass.observe(pr, false, holds.as_ref())? else {
             continue;
         };
         if candidate.needs_repair {
-            match pass.reserve(&pr, &candidate.branch, None)? {
-                Recheck::Held(held) => return Ok(Some((pr, held))),
+            match pass.reserve(pr, &candidate.branch, None)? {
+                Recheck::Held(held) => return Ok(Some((listed, held))),
                 Recheck::Recovered(current) if behind.is_some() => {
-                    without_repairs.push((pr, current));
+                    without_repairs.push((listed, current));
                 }
                 Recheck::Recovered(_) | Recheck::Unavailable => {}
             }
-        } else if behind.is_some() && pass.checkout_is_free(&pr, &candidate.branch)? {
-            without_repairs.push((pr, candidate));
+        } else if behind.is_some() && pass.checkout_is_free(pr, &candidate.branch)? {
+            without_repairs.push((listed, candidate));
         }
     }
 
@@ -52,16 +55,17 @@ pub(super) fn take(
         return Ok(None);
     };
     let mut further_behind = Vec::new();
-    for (pr, candidate) in without_repairs {
-        let distance = github.fix_commits_behind(&pr, &candidate)?;
+    for (listed, candidate) in without_repairs {
+        let distance = github.fix_commits_behind(&listed.pr, &candidate)?;
         if distance >= behind.get() {
-            further_behind.push((distance, pr, candidate.branch));
+            further_behind.push((distance, listed, candidate.branch));
         }
     }
-    further_behind.sort_by_key(|(distance, pr, _)| (Reverse(*distance), pr.issue.number));
-    for (_, pr, branch) in further_behind {
-        if let Recheck::Held(held) = pass.reserve(&pr, &branch, Some(behind))? {
-            return Ok(Some((pr, held)));
+    further_behind
+        .sort_by_key(|(distance, listed, _)| (Reverse(*distance), listed.pr.issue.number));
+    for (_, listed, branch) in further_behind {
+        if let Recheck::Held(held) = pass.reserve(&listed.pr, &branch, Some(behind))? {
+            return Ok(Some((listed, held)));
         }
     }
     Ok(None)
@@ -72,6 +76,7 @@ struct Pass<'a> {
     github: &'a GitHub,
     author: Option<&'a str>,
     sign_off_hold: Option<&'a SignOffHold>,
+    hold_logs: Option<&'a Path>,
     passed_over: &'a mut Vec<String>,
 }
 
@@ -82,6 +87,28 @@ enum Recheck {
 }
 
 impl Pass<'_> {
+    fn read_holds(&self) -> Result<Option<SelfMergeCheckHolds>> {
+        self.hold_logs
+            .map(|logs_dir| logs::self_merge_check_holds(logs_dir, &self.launch.repo))
+            .transpose()
+    }
+
+    fn observe(
+        &self,
+        pr: &PullRequestUrl,
+        reserved: bool,
+        holds: Option<&SelfMergeCheckHolds>,
+    ) -> Result<Option<FixCandidate>> {
+        self.github.observe_fix_candidate(
+            pr,
+            self.launch.base.name(),
+            self.author,
+            reserved,
+            self.sign_off_hold,
+            holds.is_some_and(|holds| holds.reason(&pr.url).is_some()),
+        )
+    }
+
     fn checkout_is_free(&mut self, pr: &PullRequestUrl, branch: &str) -> Result<bool> {
         let git = self.launch.directory.git();
         let Some(path) = Worktree::occupying_checkout(git, branch)? else {
@@ -111,11 +138,8 @@ impl Pass<'_> {
         let Some(held) = Reservation::take(git, self.github, pr)? else {
             return Ok(Recheck::Unavailable);
         };
-        let base = self.launch.base.name();
-        let Some(current) =
-            self.github
-                .observe_fix_candidate(pr, base, self.author, true, self.sign_off_hold)?
-        else {
+        let holds = self.read_holds()?;
+        let Some(current) = self.observe(pr, true, holds.as_ref())? else {
             return Ok(Recheck::Unavailable);
         };
         if current.branch != branch {

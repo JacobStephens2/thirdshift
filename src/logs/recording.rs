@@ -507,7 +507,7 @@ impl<O: Outside> Record<O> {
 
     pub(super) fn skipped(&mut self, pass: Pass, repo: &Repo, reason: impl Display) {
         if self.preflight_record {
-            self.outcome("skipped", Some(&reason.to_string()));
+            self.outcome("skipped", Some(&reason.to_string()), None);
         }
         let kind = Kind::Pass(pass);
         self.activity_write(
@@ -553,7 +553,7 @@ impl<O: Outside> Record<O> {
         // still the Command log.
         self.retain(&root, Work::Process { repo, name }, &stamp, false);
         self.start_record(Work::Process { repo, name }, harness);
-        self.outcome("skipped", Some(&reason.to_string()));
+        self.outcome("skipped", Some(&reason.to_string()), None);
     }
 
     pub(super) fn activity(&mut self, message: impl Display) {
@@ -857,12 +857,22 @@ impl<O: Outside> Record<O> {
     }
 
     /// How a Command ended when it has no Run account: an Experiment or a Process.
-    pub(super) fn outcome(&mut self, outcome: &str, cause: Option<&str>) {
+    pub(super) fn outcome(
+        &mut self,
+        outcome: &str,
+        cause: Option<&str>,
+        held_pr: Option<(&str, &crate::run::ReviewHold)>,
+    ) {
         self.check_suspension();
         if let Some((_, tree)) = &mut self.command_record {
             tree.command.outcome = Some(outcome.into());
             tree.command.scratch_retained = outcome == "paused";
             tree.command.cause = cause.map(String::from);
+            tree.command
+                .record_review_hold(held_pr.map(|(_, hold)| hold));
+            if let Some((url, _)) = held_pr {
+                tree.command.pull_request = Some(url.into());
+            }
             tree.command.ended_at = Some(self.outside.now().to_rfc3339());
             self.write_record();
         }
@@ -882,6 +892,24 @@ impl<O: Outside> Record<O> {
             );
             self.write_record();
         }
+    }
+
+    /// Nested dispatches share this Command's record and notification.
+    pub(super) fn dispatched_self_merge_check_holds(&self) -> BTreeMap<String, String> {
+        let mut holds = BTreeMap::new();
+        if let Some((_, tree)) = &self.command_record {
+            for run in &tree.dispatched {
+                let Some(url) = &run.pull_request else {
+                    continue;
+                };
+                if let Some(reason) = run.self_merge_check_hold() {
+                    holds.insert(url.clone(), reason.to_owned());
+                } else {
+                    holds.remove(url);
+                }
+            }
+        }
+        holds
     }
 
     pub(super) fn dispatching(

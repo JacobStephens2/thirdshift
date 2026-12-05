@@ -6,7 +6,7 @@ use anyhow::Context;
 use chrono::Utc;
 
 use crate::args::{self, FixArgs};
-use crate::asks::{Asks, Flags};
+use crate::asks::{Asks, Flags, SelfMergeCheckAsk};
 use crate::base_fix::{BaseFix, BaseFixAsk};
 use crate::child_run::ChildAsks;
 use crate::config::UserConfig;
@@ -72,16 +72,18 @@ pub(crate) fn run(
                 .or_else(|| config.fix_behind(&launch.repo))
                 .and_then(NonZeroU64::new);
             let mut passed_over = Vec::new();
-            if let Some((pr, held)) = selection::take(
+            if let Some((listed, held)) = selection::take(
                 &launch,
                 &github,
                 author.as_deref(),
                 behind,
                 sign_off_hold,
+                (command.flags.self_merge_check != Some(SelfMergeCheckAsk::Skip))
+                    .then_some(config.logs_dir.as_path()),
                 &mut passed_over,
             )? {
                 let selected = FixArgs {
-                    target: Target::PullRequest(crate::review::PullRequestInput::Url(pr)),
+                    target: Target::PullRequest(crate::review::PullRequestInput::Url(listed.pr)),
                     flags: command.flags.clone(),
                     merge_base_fix: false,
                     behind: None,
@@ -91,7 +93,7 @@ pub(crate) fn run(
                     config,
                     harness,
                     started,
-                    Some(held),
+                    Some((held, listed.body)),
                 )));
             }
             let mut reason = format!(
@@ -129,7 +131,7 @@ fn targeted(
     config: &UserConfig,
     harness: &mut Choice,
     started_command: &mut crate::command::Started,
-    reservation: Option<Reservation>,
+    reservation: Option<(Reservation, String)>,
 ) -> Ended {
     let launch = std::env::current_dir()
         .map(Git::new)
@@ -191,7 +193,7 @@ fn targeted_at(
     config: &UserConfig,
     harness: &mut Choice,
     started_command: &mut crate::command::Started,
-    reservation: Option<Reservation>,
+    reservation: Option<(Reservation, String)>,
     launch: anyhow::Result<Git>,
     occupy_slot: bool,
 ) -> Ended {
@@ -209,13 +211,16 @@ fn targeted_at(
             return Err(anyhow::anyhow!("origin mismatch: {} is not in {origin}", pr.url).into());
         }
         let github = GitHub::new();
-        let snapshot = github.fix_pull_request(&pr)?;
-        started_command.pull_request(&pr, &snapshot.title);
+        let initial = github.fix_pull_request(&pr)?;
+        started_command.pull_request(&pr, &initial.title);
         let pass = reservation.is_some();
-        let _reservation = match reservation {
-            Some(held) => held,
-            None => Reservation::take(&launch, &github, &pr)?
-                .context("pull request is already reserved or labelled in-progress")?,
+        let (_reservation, start_body) = match reservation {
+            Some((held, body)) => (held, body),
+            None => (
+                Reservation::take(&launch, &github, &pr)?
+                    .context("pull request is already reserved or labelled in-progress")?,
+                initial.body,
+            ),
         };
         let snapshot = github.fix_pull_request(&pr)?;
         started_command.pull_request(&pr, &snapshot.title);
@@ -258,6 +263,7 @@ fn targeted_at(
             asks.goal != Goal::Merged || github.authored_or_reviewed_head(&pr, &adopted_head)?;
         let mut target =
             PullRequest::on_pull_request(&pr, &snapshot.branch, &snapshot.base, github);
+        target.remember_body(pr.issue.number, &start_body);
         if !reviewed {
             let reason = format!(
                 "PR {} stays ready for review: adopted head {} has no recorded agent review; run thirdshift review {} before retrying Self-merge",

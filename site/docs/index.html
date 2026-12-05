@@ -2880,6 +2880,53 @@ Repositories with a missing or empty list ignore the label.</p>
 label_from = { &quot;owner/repo&quot; = [&quot;maintainer-login&quot;] }
 </code></pre>
 <p>Configure one <strong>Sign-off hold</strong> per repository with <code>delivery.sign_off_hold</code>. Repository keys and label names match without regard to case. Check names match exactly. Config validation rejects blank checks or labels, repository keys that differ only in case, and the factory&#39;s <code>in-progress</code> reservation label. Add the entry on each machine that runs on the repository.</p>
+<p>Configure a <strong>Self-merge check</strong> with <code>merge.self_merge_check</code>. Add the entry
+on every host that runs on the repository. Repository keys match without regard
+to case. The same repository can also have a Sign-off hold. CI watch handles
+the named red check and label first. The Self-merge check runs only when the
+pull request is otherwise ready to Self-merge.</p>
+<pre><code class="language-toml">[merge]
+self_merge_check = { &quot;owner/repo&quot; = &quot;scripts/self-merge-check &#39;release policy&#39;&quot; }
+</code></pre>
+<p>The first word is the executable and the remaining words are its arguments.
+Use shell quoting to group words. A relative path names a repository script.
+Immediately before the check, thirdshift reads the committed script at the tip
+of the Base branch on <code>origin</code>, copies it to Command scratch and runs that copy.
+A symbolic link must resolve to a file in that same commit.
+To change the rule, merge a pull request that updates the script. Edits on the
+Issue branch have no effect on the check judging that branch. If the script is
+absent from the Base branch, the hold reason reports the missing path.</p>
+<p>An absolute path such as <code>/usr/local/bin/self-merge-check</code> names a host
+executable outside Git worktrees.</p>
+<p>Both forms run from Command scratch with <code>PR_NUMBER</code>, <code>REPOSITORY</code>
+(<code>owner/repo</code>), <code>BASE_BRANCH</code> and two pull request bodies in their environment.</p>
+<ul>
+<li><code>PR_BODY</code> comes from the readiness observation of the head about to merge.</li>
+<li><code>PR_BODY_AT_START</code> contains the opening body for a pull request created by
+the Command. For an existing pull request, including a Fix run or
+Continuation, it contains the body at the Command&#39;s first observation.</li>
+</ul>
+<p>A Repair can change <code>PR_BODY</code> while <code>PR_BODY_AT_START</code> keeps the starting text.
+The repository&#39;s check can allow a declaration where the starting body had
+none and hold a Repair that changes an existing declaration.
+If the starting body is unavailable, the Run leaves the PR ready for review.</p>
+<p>Exit <code>0</code> allows Self-merge. Any other exit, a missing or unstartable executable,
+or a one-minute timeout leaves the pull request ready for review. The first
+nonempty stdout line, trimmed and capped at 240 characters, becomes the
+reason. Without a line, thirdshift reports the exit status, timeout, missing
+path or start failure. The reason appears on stderr, in the Command log, in
+the Run notification and in the Inbox. The Run releases its Claim or PR reservation
+and keeps the open PR. A targeted Review that asked to Self-merge exits with
+status <code>1</code> when held. Ticket, Spec and Fix runs and author Review Passes
+exit successfully. If the body changes during the check, the Run leaves the
+pull request ready for review.</p>
+<p>Use <code>no-self-merge-check</code> or <code>--no-self-merge-check</code> to turn the check off for
+one Command. Use <code>self-merge-check</code> or <code>--self-merge-check</code> to require a
+configured command. If the repository has no entry, this is a usage error
+before work starts. Give at most one of these options per Command. The
+choice carries through to Runs dispatched by a Pass and to Base fixes. It
+applies to requested Self-merges into the Base branch, including the Spec PR.
+Tickets land into the Spec branch without running the check.</p>
 <p>After saving the User config and any entered Credentials, <code>thirdshift setup</code>
 checks the host tools for pull request <strong>Visual evidence</strong>: <code>gh &gt;= 2.103.2</code>,
 <code>ffmpeg</code> on <code>PATH</code>, and an installed Playwright Chromium executable. It checks
@@ -3641,8 +3688,9 @@ The word applies only to a Fix Pass: targeted Fix runs and other commands reject
 it. An existing <code>fix-&lt;base&gt;-&lt;sha&gt;</code> PR selected later gets no merge permission
 from its branch name or this word; use a targeted <code>thirdshift fix &lt;PR&gt; merge</code>
 to request its Self-merge explicitly. <code>--author</code> still skips Base branch CI
-maintenance. A Ticket run&#39;s own <code>base-fix</code> still always merges, as
-<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0008-inherited-failures-fail-the-run.md">ADR 0008</a> requires.</p>
+maintenance. A Ticket run&#39;s own <code>base-fix</code> still requests Self-merge under
+<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0008-inherited-failures-fail-the-run.md">ADR 0008</a>. A configured Self-merge
+check can hold the Base fix for review.</p>
 <p>For a crontab line that repairs the Base branch unattended while leaving feature
 PRs for review, whatever the User config&#39;s merge default:</p>
 <pre><code class="language-cron">*/10 * * * * cd ~/repos/widgets &amp;&amp; thirdshift fix base master no-merge merge-base-fix
@@ -3667,7 +3715,11 @@ CI occurs.</p>
 behind threshold, and continues to the next candidate. A Merge conflict or
 other settled CI red keeps the PR eligible, with the held check left out of
 the Repair&#39;s failure list. An explicit Fix run on a PR held only by a Sign-off
-hold succeeds ready for review and names the check and label it is waiting on.</p>
+hold succeeds ready for review and names the check and label it is waiting on.
+A Fix Pass also passes over a PR whose latest Run on the machine ended at a
+Self-merge check, unless the PR has a Merge conflict or settled CI red. Use
+<code>no-self-merge-check</code> to let a Fix Pass consider such a PR under its usual
+eligibility rules and skip the check if it Self-merges.</p>
 <p>The Pass skips <code>in-progress</code> PRs. It reserves and rechecks each candidate;
 if another machine reserved it first, it continues to the next candidate.
 Before and after reserving, it reads every linked closing issue and skips the
@@ -4136,6 +4188,7 @@ thirdshift pickup trust-author &#39;intake[bot]&#39;  # approve this author for 
 </code></pre>
 <p>Pickup has no Built-in process file. It selects and reserves the Ready issue,
 then starts <code>ticket-run</code> or <code>spec-run</code> as a command on that Issue URL would.</p>
+<p>Pickup passes over an open pull request whose latest run on this machine ended at a Self-merge check hold, even if the issue has been handed back. It prints the hold reason and looks for the next Ready issue.</p>
 <p>Which end of the issue numbers the pass takes is its order: <code>lowest-first</code> by default, <code>highest-first</code> with <code>pickup.order = &quot;highest-first&quot;</code> in the <a href="#user-config">User config</a>, or for one pass with <code>lowest-first</code> or <code>highest-first</code> on the command, which wins over the User config. Two schedules working through the same queue from opposite ends, one with each order, collide less often; the reservation below still protects either choice.</p>
 <p>Add <code>skip-author &lt;login&gt;</code> (or <code>--skip-author &lt;login&gt;</code>) on each cron line to pass over issues written by that account, even a <strong>Trusted account</strong>. Repeat it for several accounts; logins match case-insensitively. The Pass logs <code>#947 passed over: written by alice, whom this Pass skips</code> and searches for the next Ready issue. A skipped Spec author excludes the whole Spec. A Spec run dispatched by this Pass also stops before a Ticket written by a skipped account, with the same failure handling as an untrusted Ticket author. These choices belong to this Pass, with no User config setting; explicitly running <code>thirdshift &lt;Issue URL&gt;</code> still runs the named issue under the usual trust checks. The word never makes an untrusted author eligible.</p>
 <p>Pickup uses <a href="#named-triage-authors"><code>trust.authors</code></a> for its repository. Add
@@ -4150,6 +4203,7 @@ list for one Pass, including a Spec run and its Tickets.</p>
 <li>is not a sub-issue. A sub-issue is a <strong>Ticket</strong> of a <strong>Spec</strong>, and is never run on its own, whatever the Spec&#39;s labels: it is reached through its Spec, when the Spec is itself a Ready issue, so its work always goes through the <strong>Spec branch</strong>. Labelling one Ticket never promotes its Spec, either;</li>
 <li>is not labelled <code>base-fix</code> or <code>security-fix</code>: the Ticket run that opened a <a href="#base-fix">Base fix</a>&#39;s issue, or the Security run that dispatched a fix, owns it. A failed Security fix is still passed over if GitHub prevented its Claim from being made;</li>
 <li>has no open blocker, by GitHub&#39;s &quot;blocked by&quot; links, never the text of its body. Once every blocker is closed, it can be taken;</li>
+<li>has no open pull request whose latest locally recorded Run ended at a <strong>Self-merge check</strong> hold. The hold keeps the issue with the Day shift even after a hand-back. Pickup looks for the next Ready issue. Architect and Security use the same readiness rule when deciding whether to defer to Ready work;</li>
 <li>either was never started (no <strong>Issue branch</strong> on <code>origin</code> and no pull request from one, open, merged or closed), or you handed it back by applying <code>ready-for-agent</code> at or after its last <a href="#the-claim">Claim</a> ended. A Spec whose Spec run ended only waiting is handed back by thirdshift the same way, unless someone other than a Trusted account or the Spec&#39;s authorized author edited its title or body after its last Trusted Ready labelling. For started work, the full label history must show an earlier <code>in-progress</code> application and its removal, with <code>ready-for-agent</code> applied at that removal&#39;s timestamp or later. A swap made in one edit counts in either listed order; a new Claim applied at the same timestamp leaves the issue Claimed. Work never Claimed, or without that hand-back, stays with you. An eligible branch with no PR or an open PR follows the existing <a href="#continuation">Continuation</a> rule; merged or closed PRs follow ADR 0002 and start a fresh numbered branch. This is deliberate hand-back, not automatic retries;</li>
 <li>if it is a <strong>Spec</strong> whose <strong>Tickets</strong> are all closed, its Spec run can continue its Spec branch on <code>origin</code> under <a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0002-existing-issue-branch-means-continue.md">ADR-0002</a>: the latest numbered branch is present, with no PR or an open PR. The dispatched Spec run goes straight to the Spec review and the Spec PR&#39;s Delivery and Repair loop, without running a Ticket again. A PR without its branch, or a retained branch whose latest PR is closed or merged, does not qualify. Without a resumable branch, waiting never makes it a Ready issue: close it, or take its <code>ready-for-agent</code> off;</li>
 <li>is settled: by default, five minutes have passed since the latest of <code>ready-for-agent</code> being applied to it, a sub-issue being added to it or removed, and a &quot;blocked by&quot; link being added to it or removed. So a Spec is not taken while its Tickets are still being attached. These are read from the issue&#39;s timeline, since adding a sub-issue does not change the issue&#39;s update time, and <code>pickup.wait_minutes</code> in the <a href="#user-config">User config</a> sets the window in whole minutes from 0 up, within the supported duration range; 0 disables waiting. An Architect run also waits for an issue that meets every other Ready issue condition while it is settling. A later pass takes the issue once it has settled;</li>

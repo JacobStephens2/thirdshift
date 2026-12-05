@@ -14,12 +14,20 @@ use crate::issue::IssueUrl;
 use crate::notification::NotificationAsk;
 use crate::run::Goal;
 
+/// An explicit Command choice about the repository's Self-merge check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelfMergeCheckAsk {
+    Require,
+    Skip,
+}
+
 /// The flags a Run and a Pass share, as the command
 /// gave them: each is none if the command said nothing about it.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Flags {
     /// The goal `merge` or `no-merge` asked for.
     pub goal: Option<Goal>,
+    pub self_merge_check: Option<SelfMergeCheckAsk>,
     /// What `email`, `email-unless-merged` or `no-email` asked for.
     pub email: Option<NotificationAsk>,
     /// How many Tickets a Spec run runs at once, as `parallel <n>` gave it.
@@ -45,6 +53,8 @@ pub struct Asks {
     /// Explicit named authors for an Issue URL run or a Pickup Pass.
     pub trust_authors: Vec<String>,
     pub sign_off_hold: Option<crate::config::SignOffHold>,
+    pub self_merge_check: Option<crate::self_merge_check::Check>,
+    pub self_merge_check_override: Option<SelfMergeCheckAsk>,
     /// Whether it is a Merge run.
     pub goal: Goal,
     /// The logins that may supply a merge request when none was given.
@@ -108,6 +118,8 @@ impl Asks {
             delivery_limits: crate::delivery::Limits::default(),
             trust_authors: flags.trust_authors.clone(),
             sign_off_hold: config.sign_off_hold(&issue.repo()).cloned(),
+            self_merge_check: flags.merge_check_for(&issue.repo(), config).cloned(),
+            self_merge_check_override: flags.self_merge_check,
             notification: flags.notification(config),
             tickets_at_once: flags.parallel.unwrap_or(config.spec_parallel),
             parallel_asked: flags.parallel.is_some(),
@@ -142,6 +154,11 @@ impl Asks {
                 child_run::Kind::Ticket { .. } => None,
                 child_run::Kind::BaseFix { .. } => config.sign_off_hold(&issue.repo()).cloned(),
             },
+            self_merge_check: match &given.kind {
+                child_run::Kind::Ticket { .. } => None,
+                child_run::Kind::BaseFix { .. } => given.asks.self_merge_check.clone(),
+            },
+            self_merge_check_override: None,
             notification: NotificationAsk::Skip,
             tickets_at_once: config.spec_parallel,
             parallel_asked: false,
@@ -198,6 +215,62 @@ impl Asks {
         }
     }
 }
+
+impl Flags {
+    pub(crate) fn merge_check_for<'a>(
+        &self,
+        repo: &crate::issue::Repo,
+        config: &'a UserConfig,
+    ) -> Option<&'a crate::self_merge_check::Check> {
+        config
+            .self_merge_check(repo)
+            .filter(|_| self.self_merge_check != Some(SelfMergeCheckAsk::Skip))
+    }
+
+    pub(crate) fn requires_merge_check(&self) -> bool {
+        self.self_merge_check == Some(SelfMergeCheckAsk::Require)
+    }
+
+    pub(crate) fn required_merge_check<'a>(
+        &self,
+        repo: &crate::issue::Repo,
+        config: &'a UserConfig,
+    ) -> anyhow::Result<Option<&'a crate::self_merge_check::Check>> {
+        if !self.requires_merge_check() {
+            return Ok(None);
+        }
+        config
+            .self_merge_check(repo)
+            .map(Some)
+            .ok_or_else(|| MissingSelfMergeCheck(repo.slug()).into())
+    }
+
+    pub(crate) fn required_launch_merge_check<'a>(
+        &self,
+        config: &'a UserConfig,
+    ) -> anyhow::Result<Option<&'a crate::self_merge_check::Check>> {
+        if self.requires_merge_check() {
+            self.required_merge_check(&crate::launch::repo()?, config)
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct MissingSelfMergeCheck(String);
+
+impl std::fmt::Display for MissingSelfMergeCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "self-merge-check requires merge.self_merge_check for {}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for MissingSelfMergeCheck {}
 
 impl Flags {
     /// Whether a Run with these flags runs a Security review: as
@@ -479,6 +552,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -506,6 +581,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -530,6 +607,7 @@ mod tests {
             security_close: None,
             security_review: None,
             goal: Some(Goal::ReadyForReview),
+            self_merge_check: None,
             email: Some(NotificationAsk::Skip),
             parallel: Some(n(2)),
             base_fix: Some(BaseFixAsk::Forbid),
@@ -543,6 +621,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -565,6 +645,7 @@ mod tests {
             security_close: None,
             security_review: None,
             goal: Some(Goal::Merged),
+            self_merge_check: None,
             email: Some(to("flag@example.com")),
             parallel: Some(n(2)),
             base_fix: Some(BaseFixAsk::Allow),
@@ -578,6 +659,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -743,6 +826,7 @@ mod tests {
             security_close: None,
             security_review: None,
             goal: Some(Goal::Merged),
+            self_merge_check: None,
             email: Some(to("flag@example.com")),
             parallel: Some(n(2)),
             base_fix: None,
@@ -760,6 +844,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -785,6 +871,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -812,6 +900,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,
@@ -837,6 +927,8 @@ mod tests {
                 merge_label_from: Vec::new(),
                 delivery_limits: crate::delivery::Limits::default(),
                 sign_off_hold: None,
+                self_merge_check: None,
+                self_merge_check_override: None,
                 security_review_harness: None,
                 security_review_default: None,
                 security_fix: false,

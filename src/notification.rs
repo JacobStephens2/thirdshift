@@ -19,6 +19,7 @@ use crate::launch;
 use crate::logs;
 use crate::progress;
 use crate::review::PullRequestUrl;
+use crate::run::ReviewHold;
 use crate::run_ending::Account;
 
 /// Whether a Run or a Pass emails its Run notification, by its command or,
@@ -251,6 +252,15 @@ impl RunNotification {
     /// either. A failed write or send is only a warning: it never changes
     /// the command's outcome.
     pub fn finish(self, account: &Account) {
+        self.finish_with_additional_holds(account, []);
+    }
+
+    /// A Custom process can leave held deliveries alongside its own result.
+    pub(crate) fn finish_with_additional_holds<'a>(
+        self,
+        account: &Account,
+        holds: impl IntoIterator<Item = (&'a str, &'a ReviewHold)>,
+    ) {
         let Some(subject) = subject_line(&self.subject, self.input.as_ref(), account.outcome)
         else {
             return;
@@ -276,6 +286,20 @@ impl RunNotification {
             host.as_deref().unwrap_or("unknown host"),
             self.started.elapsed(),
         );
+        let mut waiting = logs::dispatched_self_merge_check_holds();
+        waiting.extend(
+            holds
+                .into_iter()
+                .map(|(url, hold)| (url.into(), hold.to_string())),
+        );
+        if account.review_hold.is_some()
+            && let Some(url) = account.pr_url
+        {
+            waiting.remove(url);
+        }
+        for (url, hold) in &waiting {
+            text += &format!("\n{}\n", crate::run_ending::held_ready(url, hold));
+        }
         match crate::github::quota::command::notification_line() {
             Ok(Some(line)) => text += &format!("\n{line}\n"),
             Ok(None) => {}
@@ -313,8 +337,11 @@ impl RunNotification {
         // A Paused Command a later Pickup run retakes needs no one, so it
         // is saved but not emailed when only unmerged runs are.
         let retaken = account.outcome == "paused" && crate::logs::recorded_handed_back_for_pickup();
+        let quiet = self.unless_merged
+            && waiting.is_empty()
+            && (account.merged_with_nothing_waiting() || retaken);
         if let Some(resend) = self.resend
-            && !(self.unless_merged && (account.merged_with_nothing_waiting() || retaken))
+            && !quiet
             && let Err(error) = resend.send(&subject, &text)
         {
             progress::step(format_args!(
@@ -406,7 +433,7 @@ fn body(
     took: Duration,
 ) -> String {
     let mut text = format!("Result:       {}\n", account.outcome);
-    if let Some(hold) = account.sign_off_hold {
+    if let Some(hold) = account.review_hold {
         text += &format!("Waiting for:  {hold}\n");
     }
     if let Subject::Issue {
@@ -785,7 +812,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
-            sign_off_hold: None,
+            review_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: vec![PR],
@@ -813,7 +840,7 @@ mod tests {
             security_fix: None,
             security_close: None,
             failed_reproduction: None,
-            sign_off_hold: None,
+            review_hold: None,
             pre_audit_failure: None,
             recovery: None,
             urls: Vec::new(),

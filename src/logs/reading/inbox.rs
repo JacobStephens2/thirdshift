@@ -334,6 +334,24 @@ impl<'a> Captured<'a> {
         }
     }
 
+    /// A held child has its own PR for the Day shift, even if its outer Command failed.
+    fn collect_held_children(
+        command: &'a Command,
+        local: &mut BTreeMap<&'a Path, LocalFacts>,
+        held: &mut Vec<Self>,
+    ) {
+        for child in &command.children {
+            if child.record.pull_request.is_some() && child.record.self_merge_check_hold().is_some()
+            {
+                held.push(Self::new(Observation::Record(child), local));
+            }
+            Self::collect_held_children(child, local, held);
+        }
+        for run in &command.dispatched {
+            Self::collect_held_children(run, local, held);
+        }
+    }
+
     /// A failed Pass is answered by its failed dispatched work; a Finding
     /// waits for its own private records rather than a successful fix.
     fn github_records(&self) -> Vec<&'a crate::logs::command_record::CommandRecord> {
@@ -473,12 +491,16 @@ pub(super) fn evaluate<'a>(
     // representable timestamp is inside the requested retention period.
     let cutoff = now.checked_sub_signed(chrono::Duration::days(days));
     let mut local = BTreeMap::new();
+    let mut held_children = Vec::new();
     let captured: Vec<_> = entries
         .iter()
         .map(|entry| {
             Captured::new(
                 match entry {
-                    Entry::Record(command) => Observation::Record(command),
+                    Entry::Record(command) => {
+                        Captured::collect_held_children(command, &mut local, &mut held_children);
+                        Observation::Record(command)
+                    }
                     Entry::History(command) => Observation::History(command),
                 },
                 &mut local,
@@ -501,6 +523,7 @@ pub(super) fn evaluate<'a>(
                     && (carried.is_none() || record_pull_request(&run.command) != carried)
             }))
         })
+        .chain(&held_children)
         .collect();
     let starts: Vec<_> = observations
         .iter()
