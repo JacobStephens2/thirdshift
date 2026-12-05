@@ -7,8 +7,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
@@ -18,7 +17,7 @@ use serde_json::{Value, json};
 use super::observation::{Exhausted, Window, from_percent, milliseconds, seconds, token};
 use super::store::{Credits, ExecutableStamp, State};
 use crate::harness::Harness;
-use crate::{interrupt, process};
+use crate::process;
 
 mod slash;
 
@@ -441,40 +440,30 @@ fn rpc(
     requests: &[Value],
     wanted: &[i64],
 ) -> Result<BTreeMap<i64, Value>> {
-    interrupt::check()?;
-    let mut child = Command::new(cli)
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .with_context(|| format!("could not run {cli}"))?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let (sender, receiver) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    for request in requests {
-        if writeln!(stdin, "{request}").is_err() {
-            break;
-        }
-    }
-    let _ = stdin.flush();
     let deadline = Instant::now() + TIMEOUT;
+    let mut input = Vec::new();
+    for request in requests {
+        writeln!(input, "{request}")?;
+    }
+    let wanted = wanted.to_vec();
+    let responses = process::exchange(
+        Command::new(cli).args(args),
+        cli,
+        &input,
+        deadline,
+        move |stdout| collect_replies(BufReader::new(stdout), &wanted),
+    )?
+    .unwrap_or_default();
+    if responses.is_empty() {
+        bail!("{cli} {} gave no answer", args.join(" "));
+    }
+    Ok(responses)
+}
+
+fn collect_replies(stdout: impl BufRead, wanted: &[i64]) -> BTreeMap<i64, Value> {
     let mut responses = BTreeMap::new();
-    while !interrupt::requested() && wanted.iter().any(|id| !responses.contains_key(id)) {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let line = match receiver.recv_timeout(left.min(Duration::from_millis(100))) {
-            Ok(line) => line,
-            Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() => continue,
-            Err(mpsc::RecvTimeoutError::Timeout | mpsc::RecvTimeoutError::Disconnected) => break,
-        };
+    for line in stdout.lines() {
+        let Ok(line) = line else { break };
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
@@ -482,16 +471,12 @@ fn rpc(
             && (message.get("result").is_some() || message.get("error").is_some())
         {
             responses.insert(id, message);
+            if wanted.iter().all(|id| responses.contains_key(id)) {
+                break;
+            }
         }
     }
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-    interrupt::check()?;
-    if responses.is_empty() {
-        bail!("{cli} {} gave no answer", args.join(" "));
-    }
-    Ok(responses)
+    responses
 }
 
 #[cfg(test)]

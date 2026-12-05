@@ -9,6 +9,17 @@ use std::time::Instant;
 
 use tempfile::TempDir;
 
+thread_local! {
+    static BEFORE_GROUP_OBSERVATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn before_group_observation() {
+    if let Some(before_observation) = BEFORE_GROUP_OBSERVATION.with(|hook| hook.take()) {
+        before_observation();
+    }
+}
+
 fn shell(script: &str) -> Command {
     let mut command = Command::new("bash");
     command.args(["-c", script]);
@@ -245,6 +256,32 @@ impl RecordedProcess {
 
     fn assert_stopped(&self) {
         assert!(!is_alive(self.pid()), "the owned child survived cleanup");
+    }
+
+    fn assert_exited(&self) {
+        // An orphan's reaper can run later. A zombie has already stopped.
+        let pid = self.pid();
+        let process = sysinfo::Pid::from_u32(pid as u32);
+        let mut system = sysinfo::System::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while is_alive(pid) {
+            system.refresh_processes_specifics(
+                sysinfo::ProcessesToUpdate::Some(&[process]),
+                true,
+                sysinfo::ProcessRefreshKind::nothing().without_tasks(),
+            );
+            if system
+                .process(process)
+                .is_some_and(|process| process.status() == sysinfo::ProcessStatus::Zombie)
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "owned process {pid} survived cleanup"
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -530,27 +567,7 @@ fn one_shot_deadline_stops_a_stdout_holder_after_its_launcher_exits() {
         "{result:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(6));
-    // The launcher is reaped by one_shot, but the orphan's reaper can run
-    // later. Check that it has stopped even if it is still a zombie.
-    let pid = holder.pid();
-    let process = sysinfo::Pid::from_u32(pid as u32);
-    let mut system = sysinfo::System::new();
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while is_alive(pid) {
-        system.refresh_processes_specifics(
-            sysinfo::ProcessesToUpdate::Some(&[process]),
-            true,
-            sysinfo::ProcessRefreshKind::nothing().without_tasks(),
-        );
-        if system
-            .process(process)
-            .is_some_and(|process| process.status() == sysinfo::ProcessStatus::Zombie)
-        {
-            break;
-        }
-        assert!(Instant::now() < deadline, "stdout holder survived cleanup");
-        thread::sleep(Duration::from_millis(10));
-    }
+    holder.assert_exited();
 }
 
 #[test]
@@ -648,6 +665,149 @@ fn one_shot_returns_raw_stdout_or_status_only_with_null_stdin_and_stderr() {
             }
         }
     }
+}
+
+#[test]
+fn exchange_finishes_on_the_reply_while_stdin_and_launcher_are_still_open() {
+    use std::io::{BufRead, BufReader};
+
+    let launcher = RecordedProcess::new();
+    let mut command = launcher.command(
+        r#"
+        echo $$ > "$PID_FILE"
+        read -r request && [ "$request" = 'request' ] || exit 1
+        read -r -t 1 extra
+        [ "$?" -gt 128 ] || exit 2
+        printf 'reply\n'
+        exec sleep 20
+        "#,
+    );
+    let started = Instant::now();
+    let reply = exchange(
+        &mut command,
+        "fixture",
+        b"request\n",
+        started + Duration::from_secs(10),
+        |stdout| BufReader::new(stdout).lines().next().transpose().unwrap(),
+    )
+    .unwrap();
+
+    assert_eq!(reply.flatten().as_deref(), Some("reply"));
+    assert!(started.elapsed() < Duration::from_secs(8));
+    launcher.assert_stopped();
+}
+
+#[test]
+fn exchange_keeps_complete_replies_at_the_deadline_with_both_pipes_held_open() {
+    use std::io::{BufRead, BufReader};
+
+    let launcher = RecordedProcess::new();
+    let holder = RecordedProcess::new();
+    let mut command = launcher.command(
+        r#"
+        echo $$ > "$PID_FILE"
+        set -m
+        (printf 'reply\nunfinished'; exec sleep 20) <&0 &
+        echo "$!" > "$HOLDER_PID_FILE"
+        wait
+        "#,
+    );
+    command.env("HOLDER_PID_FILE", holder.0.path().join("pid"));
+    let started = Instant::now();
+    let timeout = Duration::from_secs(5);
+    let replies = exchange(
+        &mut command,
+        "fixture",
+        &vec![b'x'; 2 * 1024 * 1024],
+        started + timeout,
+        |stdout| {
+            BufReader::new(stdout)
+                .lines()
+                .map_while(|line| line.ok())
+                .collect::<Vec<_>>()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(replies.unwrap(), ["reply"]);
+    assert!(started.elapsed() >= timeout);
+    assert!(started.elapsed() < Duration::from_secs(9));
+    launcher.assert_stopped();
+    holder.assert_exited();
+}
+
+#[test]
+fn exchange_rejects_replies_after_the_deadline_during_a_slow_group_observation() {
+    use std::io::{BufRead, BufReader};
+
+    let launcher = RecordedProcess::new();
+    let release = launcher.0.path().join("release");
+    let mut command = launcher.command(
+        r#"
+        echo $$ > "$PID_FILE"
+        read -r request && [ "$request" = 'request' ] || exit 1
+        until [ -e "$RELEASE" ]; do sleep 0.01; done
+        printf 'late reply\n'
+        exec sleep 20
+        "#,
+    );
+    command.env("RELEASE", &release);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (reader_done, observed_done) = mpsc::channel();
+    BEFORE_GROUP_OBSERVATION.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            fs::write(release, b"").unwrap();
+            observed_done.recv_timeout(Duration::from_secs(4)).unwrap();
+        })));
+    });
+
+    let reply = exchange(
+        &mut command,
+        "fixture",
+        b"request\n",
+        deadline,
+        move |stdout| {
+            let reply = BufReader::new(stdout)
+                .lines()
+                .next()
+                .and_then(|line| line.ok());
+            let _ = reader_done.send(());
+            reply
+        },
+    )
+    .unwrap();
+
+    assert_eq!(reply.flatten(), None);
+    launcher.assert_stopped();
+}
+
+#[test]
+fn exchange_collects_a_final_line_at_stdout_eof_even_if_the_write_ends_early() {
+    use std::io::{BufRead, BufReader};
+
+    let launcher = RecordedProcess::new();
+    let mut command = launcher.command(
+        "echo $$ > \"$PID_FILE\"; exec 0<&-; printf 'final reply'; exec 1>&-; exec sleep 20",
+    );
+    let started = Instant::now();
+    let replies = exchange(
+        &mut command,
+        "fixture",
+        &vec![b'x'; 2 * 1024 * 1024],
+        started + Duration::from_secs(10),
+        |stdout| {
+            BufReader::new(stdout)
+                .lines()
+                .collect::<io::Result<Vec<_>>>()
+                .unwrap()
+        },
+    )
+    .unwrap();
+
+    assert_eq!(replies.unwrap(), ["final reply"]);
+    assert!(started.elapsed() < Duration::from_secs(8));
+    launcher.assert_stopped();
 }
 
 #[test]
