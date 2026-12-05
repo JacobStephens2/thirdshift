@@ -91,8 +91,11 @@ fn interrupting_a_local_refresh_stops_the_probes_and_keeps_saved_plan_usage() {
 [ "$1" = serve ] || exit 2
 read -r request
 printf '%s\n' '{"id":1,"result":{"usage":{"window":{"usedPercent":88}}}}'
-printf '%s\n' "$$" > "$PROBE_DIR/muse-pid"
-exec sleep 30
+set -m
+sleep 30 &
+printf '%s\n%s\n' "$$" "$!" > "$PROBE_DIR/muse-pids"
+: > "$PROBE_DIR/muse-started"
+wait
 "#,
     );
     scripted(
@@ -100,7 +103,7 @@ exec sleep 30
         "claude",
         r#"
 [ "$*" = 'auth status --json' ] || exit 2
-until [ -s "$PROBE_DIR/muse-pid" ]; do sleep 0.01; done
+until [ -e "$PROBE_DIR/muse-started" ]; do sleep 0.01; done
 set -m
 sleep 30 &
 printf '%s\n%s\n' "$$" "$!" > "$PROBE_DIR/claude-pids"
@@ -125,7 +128,7 @@ wait
         "{}",
         result.stderr
     );
-    for file in ["claude-pids", "muse-pid"] {
+    for file in ["claude-pids", "muse-pids"] {
         for pid in std::fs::read_to_string(scenario.path(file))
             .unwrap()
             .lines()
