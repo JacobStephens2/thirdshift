@@ -538,11 +538,43 @@ impl Command {
 }
 
 pub(super) fn repository_records(root: &Path) -> Result<BTreeMap<PathBuf, CommandTree>> {
-    let inventory = Inventory::on_demand();
+    read_repository_records(&Inventory::on_demand(), root)
+}
+
+/// Hold selection needs the repository's Command records, including records
+/// saved by a checkout that spelled the same repository with different case.
+pub(super) fn repository_hold_attribution(
+    logs_dir: &Path,
+    repo: &crate::issue::Repo,
+) -> Result<PullRequestAttribution> {
+    let inventory = Arc::new(Inventory::on_demand());
+    let matching_directories = |parent: &Path, name: &str| -> Result<Vec<PathBuf>> {
+        let mut directories = inventory.directories(parent)?;
+        directories.retain(|path| {
+            path.file_name()
+                .and_then(|part| part.to_str())
+                .is_some_and(|part| part.eq_ignore_ascii_case(name))
+        });
+        Ok(directories)
+    };
+    let mut records = BTreeMap::new();
+    for owner in matching_directories(logs_dir, &repo.owner)? {
+        for path in matching_directories(&owner, &repo.name)? {
+            records.extend(read_repository_records(&inventory, &path)?);
+        }
+    }
+    let commands = command_trees(&inventory, &mut records, &Local::now());
+    Ok(PullRequestAttribution::from_commands(&commands))
+}
+
+fn read_repository_records(
+    inventory: &Inventory,
+    root: &Path,
+) -> Result<BTreeMap<PathBuf, CommandTree>> {
     let mut records = BTreeMap::new();
     for folder in inventory.directories(&root.join("commands"))? {
         let folder = inventory.folder(&folder)?;
-        records.extend(read_records(&inventory, &folder, false)?);
+        records.extend(read_records(inventory, &folder, false)?);
     }
     Ok(records)
 }

@@ -190,6 +190,183 @@ fn pull_request_held_by_self_merge_check() -> Scenario {
 }
 
 #[test]
+fn removing_check_config_does_not_release_a_recorded_hold() {
+    let scenario = pull_request_held_by_self_merge_check();
+    let head = scenario.origin_git(&["rev-parse", "issue-7"]);
+    scenario.user_config_is("");
+    let result = fix_pass(&scenario, &["behind", "2"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("no eligible pull request"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), head);
+}
+
+#[test]
+fn independent_activity_does_not_block_a_fix_pass() {
+    let scenario = Scenario::new();
+    scenario.origin_has_branch("feature", "main", &["Feature"]);
+    scenario.github_has_pr("feature", "main", "OPEN");
+    let head = scenario.origin_git(&["rev-parse", "feature"]);
+    let mut state = scenario.gh_state();
+    state["checks"][head.trim()] = json!([{"name": "test", "conclusion": "failure"}]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does(REPAIR_CI);
+    std::fs::create_dir_all(scenario.path("home/.thirdshift/logs/other/repo/activity.log"))
+        .unwrap();
+
+    let result = fix_pass(&scenario, &[]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.origin_file("feature", "ci-fix.txt").as_deref(),
+        Some("repaired\n"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn a_hold_recorded_on_reservation_stops_the_fix_pass() {
+    let scenario = pull_request_held_by_self_merge_check();
+    let head = scenario.origin_git(&["rev-parse", "issue-7"]);
+    let record = held_command_record(&scenario);
+    let staged = scenario.path("late-hold.json");
+    std::fs::rename(&record, &staged).unwrap();
+    scenario.repo_has_hook(
+        &scenario.origin_dir(),
+        "post-receive",
+        r#"#!/bin/sh
+set -eu
+while read old new reference; do
+    if [ "$reference" = refs/thirdshift/reservations/1 ] &&
+       [ "$new" != 0000000000000000000000000000000000000000 ]; then
+        mv "$STAGED_HOLD" "$HOLD_RECORD"
+    fi
+done
+"#,
+    );
+
+    let result = scenario.run_with_env(
+        &[
+            "fix",
+            "base",
+            "main",
+            "behind",
+            "2",
+            "no-merge",
+            "no-base-fix",
+            "no-email",
+        ],
+        &[
+            ("STAGED_HOLD", staged.to_str().unwrap()),
+            ("HOLD_RECORD", record.to_str().unwrap()),
+        ],
+    );
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(record.exists(), "hold must exist before recheck");
+    assert_eq!(
+        scenario.origin_git(&["rev-parse", "issue-7"]),
+        head,
+        "Fix Pass adopted a PR with a newly recorded hold: {}",
+        result.stderr
+    );
+}
+
+#[test]
+fn fix_pass_rechecks_a_hold_recorded_during_selection() {
+    let scenario = pull_request_held_by_self_merge_check();
+    let head = scenario.origin_git(&["rev-parse", "issue-7"]);
+    let record = held_command_record(&scenario);
+    let pending = scenario.path("pending-hold.json");
+    std::fs::rename(&record, &pending).unwrap();
+
+    let wrapper = scenario.path("bin/gh");
+    std::fs::create_dir_all(scenario.path("bin/original")).unwrap();
+    std::fs::rename(&wrapper, scenario.path("bin/original/gh")).unwrap();
+    support::write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+case "$*" in
+    *'repos/acme/widgets/pulls?state=open&per_page=100'*)
+        if [ -f "$PENDING_HOLD" ]; then mv "$PENDING_HOLD" "$HOLD_RECORD"; fi
+        ;;
+esac
+exec "$(dirname "$0")/original/gh" "$@"
+"#,
+    );
+
+    let result = scenario.run_with_env(
+        &[
+            "fix",
+            "base",
+            "main",
+            "behind",
+            "2",
+            "no-merge",
+            "no-base-fix",
+            "no-email",
+        ],
+        &[
+            ("PENDING_HOLD", pending.to_str().unwrap()),
+            ("HOLD_RECORD", record.to_str().unwrap()),
+        ],
+    );
+
+    assert!(record.exists(), "{}", result.stderr);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.origin_git(&["rev-parse", "issue-7"]),
+        head,
+        "{}",
+        result.stderr
+    );
+}
+
+fn held_command_record(scenario: &Scenario) -> std::path::PathBuf {
+    let folder = "home/.thirdshift/logs/acme/widgets/commands/issue";
+    let name = scenario
+        .entries(folder)
+        .into_iter()
+        .find(|name| name.ends_with(".command.json"))
+        .unwrap();
+    scenario.path(folder).join(name)
+}
+
+#[test]
+fn fix_pass_repairs_a_conflict_after_mergeability_settles_on_a_self_merge_check_hold() {
+    let scenario = pull_request_held_by_self_merge_check();
+    scenario.origin_has_commit("main", "feature.txt", "base", "Add base feature");
+    let mut state = scenario.gh_state();
+    state["prs"][0]["mergeable"] = "CONFLICTING".into();
+    state["prs"][0]["unknown_polls"] = 1.into();
+    scenario.write_gh_state(&state);
+    scenario.agent_does(
+        r#"
+echo resolved > feature.txt
+git add feature.txt
+git commit -qm 'Resolve base conflict'
+gh fake pr issue-7 mergeable '"MERGEABLE"'
+"#,
+    );
+
+    let result = fix_pass(&scenario, &[]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.origin_file("issue-7", "feature.txt").as_deref(),
+        Some("resolved\n"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 2);
+}
+
+#[test]
 fn a_fix_pass_can_self_merge_after_a_previous_self_merge_check_hold() {
     let scenario = pull_request_held_by_self_merge_check();
 

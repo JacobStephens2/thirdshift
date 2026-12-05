@@ -6,6 +6,7 @@
 //! Ready issue condition except settling.
 
 use std::cell::RefCell;
+use std::path::Path;
 
 use anyhow::Result;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -13,10 +14,12 @@ use chrono::{DateTime, TimeDelta, Utc};
 use crate::base_fix;
 use crate::branch::{self, FirstPrBodies, Started};
 use crate::claim;
+use crate::config::UserConfig;
 use crate::git::Git;
 use crate::github::{Candidate, GitHub, ListedIssue, Shaping, Ticket};
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::{Label, READY_FOR_AGENT};
+use crate::logs::{self, PullRequestAttribution};
 use crate::progress;
 use crate::spec_run::{self, Unstartable};
 use crate::trust::{self, UntrustedIssue};
@@ -102,7 +105,7 @@ enum Settling {
 pub fn first(
     launch: &Git,
     repo: &Repo,
-    wait: TimeDelta,
+    config: &UserConfig,
     order: PickupOrder,
     past: Option<u64>,
     authors: &[String],
@@ -110,9 +113,9 @@ pub fn first(
 ) -> Result<Option<ReadyIssue>> {
     Ok(
         match search(
-            &GitHubAndOrigin::new(launch, authors, first_pr_bodies),
+            &GitHubAndOrigin::new(launch, authors, &config.logs_dir, first_pr_bodies),
             repo,
-            wait,
+            config.pickup_wait,
             Settling::Wait,
             order,
             past,
@@ -128,13 +131,13 @@ pub fn first(
 pub fn before_architect(
     launch: &Git,
     repo: &Repo,
-    wait: TimeDelta,
+    config: &UserConfig,
     authors: &[String],
 ) -> Result<Option<PriorityIssue>> {
     search(
-        &GitHubAndOrigin::new(launch, authors, &mut FirstPrBodies::new()),
+        &GitHubAndOrigin::new(launch, authors, &config.logs_dir, &mut FirstPrBodies::new()),
         repo,
-        wait,
+        config.pickup_wait,
         Settling::Include,
         PickupOrder::LowestFirst,
         None,
@@ -174,11 +177,11 @@ fn search(
 pub fn refresh(
     launch: &Git,
     selected: ReadyIssue,
-    wait: TimeDelta,
+    config: &UserConfig,
     authors: &[String],
     first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Option<ReadyIssue>> {
-    let reads = GitHubAndOrigin::new(launch, authors, first_pr_bodies);
+    let reads = GitHubAndOrigin::new(launch, authors, &config.logs_dir, first_pr_bodies);
     let issue = selected.listed.issue;
     let current = reads.github.issue(&issue)?;
     if !current.is_open || !current.labels.has(READY_FOR_AGENT) {
@@ -189,7 +192,13 @@ pub fn refresh(
         title: current.title.unwrap_or_default(),
         labels: current.labels,
     };
-    match standing_of(&reads, &listed, Utc::now(), wait, Settling::Wait)? {
+    match standing_of(
+        &reads,
+        &listed,
+        Utc::now(),
+        config.pickup_wait,
+        Settling::Wait,
+    )? {
         Standing::Ready {
             is_spec,
             claim_generation,
@@ -210,12 +219,18 @@ trait Reads {
     fn candidate(&self, issue: &IssueUrl) -> Result<Candidate>;
     /// What shows `issue` was ever started, if it was.
     fn started(&self, issue: &IssueUrl) -> Result<Option<Started>>;
-    /// Whether the latest Issue branch can be continued under ADR-0002.
-    fn can_continue(&self, issue: &IssueUrl) -> Result<bool>;
+    /// Whether handed-back work can continue or its PR is already held.
+    fn continuation(&self, issue: &IssueUrl) -> Result<Continuation>;
     /// The Tickets of `spec`, an issue with sub-issues, as a Spec run reads
     /// them.
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>>;
     fn issue_trust(&self, issue: &IssueUrl) -> Result<Option<UntrustedIssue>>;
+}
+
+enum Continuation {
+    Available,
+    Unavailable,
+    Held(String),
 }
 
 /// The reads of GitHub and of the Launch directory `launch`'s origin.
@@ -223,16 +238,25 @@ struct GitHubAndOrigin<'a> {
     launch: &'a Git,
     github: GitHub,
     authors: &'a [String],
+    logs_dir: &'a Path,
     first_pr_bodies: RefCell<&'a mut FirstPrBodies>,
+    holds: RefCell<Option<PullRequestAttribution>>,
 }
 
 impl<'a> GitHubAndOrigin<'a> {
-    fn new(launch: &'a Git, authors: &'a [String], first_pr_bodies: &'a mut FirstPrBodies) -> Self {
+    fn new(
+        launch: &'a Git,
+        authors: &'a [String],
+        logs_dir: &'a Path,
+        first_pr_bodies: &'a mut FirstPrBodies,
+    ) -> Self {
         Self {
             launch,
             github: GitHub::new(),
             authors,
+            logs_dir,
             first_pr_bodies: RefCell::new(first_pr_bodies),
+            holds: RefCell::new(None),
         }
     }
 
@@ -240,6 +264,16 @@ impl<'a> GitHubAndOrigin<'a> {
         let history = branch::history(self.launch, &self.github, issue)?;
         history.remember_bodies(&mut self.first_pr_bodies.borrow_mut());
         Ok(history)
+    }
+
+    fn has_hold(&self, issue: &IssueUrl, pr: &str) -> Result<bool> {
+        let mut holds = self.holds.borrow_mut();
+        if holds.is_none() {
+            *holds = Some(logs::self_merge_check_holds(self.logs_dir, &issue.repo())?);
+        }
+        Ok(holds
+            .as_ref()
+            .is_some_and(|holds| holds.self_merge_check_held(pr)))
     }
 }
 
@@ -259,8 +293,18 @@ impl Reads for GitHubAndOrigin<'_> {
         Ok(self.branch_history(issue)?.started(issue))
     }
 
-    fn can_continue(&self, issue: &IssueUrl) -> Result<bool> {
-        Ok(self.branch_history(issue)?.can_continue())
+    fn continuation(&self, issue: &IssueUrl) -> Result<Continuation> {
+        let history = self.branch_history(issue)?;
+        for pr in history.open_pull_requests() {
+            if self.has_hold(issue, &pr.url)? {
+                return Ok(Continuation::Held(pr.url.clone()));
+            }
+        }
+        Ok(if history.can_continue() {
+            Continuation::Available
+        } else {
+            Continuation::Unavailable
+        })
     }
 
     fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {
@@ -302,6 +346,7 @@ enum Reason {
         evidence: Started,
         never_claimed: bool,
     },
+    HeldBySelfMergeCheck(String),
     /// It is a Spec whose Tickets are all closed: the Spec run it would be
     /// dispatched as refuses it, having nothing to do.
     TicketsClosed,
@@ -480,6 +525,9 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
                     )
                 }
             }
+            Reason::HeldBySelfMergeCheck(pr) => {
+                format!("passed over: PR {pr} is held by the Self-merge check")
+            }
             Reason::TicketsClosed => "every Ticket is closed".to_string(),
             Reason::NoStartableTicket(tickets) => {
                 let spec = &self.candidates[at].issue;
@@ -590,8 +638,8 @@ fn standing_of(
     if let Some(check) = reads.issue_trust(&candidate.issue)? {
         return passed_over(Reason::Untrusted(check));
     }
-    if let Some(started) = reads.started(&candidate.issue)?
-        && !read.handed_back
+    if !read.handed_back
+        && let Some(started) = reads.started(&candidate.issue)?
     {
         return passed_over(Reason::Started {
             evidence: started,
@@ -601,33 +649,41 @@ fn standing_of(
     if read.claimed {
         return passed_over(Reason::Claimed);
     }
-    let continuing_closed_spec = if spec_run::all_closed(read.sub_issue_is_open.iter().copied()) {
-        if !reads.can_continue(&candidate.issue)? {
-            return passed_over(Reason::TicketsClosed);
-        }
-        true
-    } else {
-        false
-    };
+    let is_spec = read.has_sub_issues();
+    let known_closed_spec = spec_run::all_closed(read.sub_issue_is_open.iter().copied());
     let unsettled = read
         .last_shaped
         .filter(|shaped| wait > TimeDelta::zero() && now - shaped.at < wait);
+    let waiting_to_settle = unsettled.as_ref().filter(|_| settling == Settling::Wait);
+    let read_tickets = || reads.tickets(&candidate.issue);
+    // If the last open Ticket closes during this read, confirm the Spec
+    // branch from an observation made after the Tickets closed.
+    let tickets = (is_spec && !known_closed_spec && waiting_to_settle.is_none())
+        .then(read_tickets)
+        .transpose()?;
+    let can_continue = if read.handed_back {
+        match reads.continuation(&candidate.issue)? {
+            Continuation::Available => true,
+            Continuation::Unavailable => false,
+            Continuation::Held(pr) => return passed_over(Reason::HeldBySelfMergeCheck(pr)),
+        }
+    } else {
+        false
+    };
+    if !can_continue && known_closed_spec {
+        return passed_over(Reason::TicketsClosed);
+    }
     // Pickup keeps its existing short circuit and passed-over reason.
     // Architect must check every other condition before treating settling
     // as the only reason an issue is not Ready.
-    if settling == Settling::Wait
-        && let Some(shaped) = &unsettled
-    {
+    if let Some(shaped) = waiting_to_settle {
         return passed_over(Reason::Unsettled(shaped.by));
     }
-    let is_spec = read.has_sub_issues();
     if is_spec {
-        let tickets = reads.tickets(&candidate.issue)?;
+        let tickets = tickets.map_or_else(read_tickets, Ok)?;
         // Read after the candidate: its Tickets may have closed since.
         if !tickets.iter().any(|ticket| ticket.is_open) {
-            if tickets.is_empty()
-                || !(continuing_closed_spec || reads.can_continue(&candidate.issue)?)
-            {
+            if tickets.is_empty() || !can_continue {
                 return passed_over(Reason::TicketsClosed);
             }
         } else if tickets
@@ -737,8 +793,8 @@ mod tests {
             Ok(self.facts(issue).and_then(|facts| facts.started.clone()))
         }
 
-        fn can_continue(&self, _issue: &IssueUrl) -> Result<bool> {
-            Ok(false)
+        fn continuation(&self, _issue: &IssueUrl) -> Result<Continuation> {
+            Ok(Continuation::Unavailable)
         }
 
         fn tickets(&self, spec: &IssueUrl) -> Result<Vec<Ticket>> {

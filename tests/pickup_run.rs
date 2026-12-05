@@ -1929,6 +1929,55 @@ esac
 }
 
 #[test]
+fn pickup_rechecks_the_spec_branch_when_tickets_close_during_refresh() {
+    let scenario = spec_with_every_ticket_closed();
+    scenario.issue_is(5, "OPEN");
+    scenario.origin_has_branch("issue-7", "main", &["Landed Tickets"]);
+    hand_back_spec(&scenario);
+    let wrapper = scenario.path("bin/gh");
+    let delegate = scenario.path("bin/real/gh");
+    fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    fs::rename(&wrapper, &delegate).unwrap();
+    write_executable(
+        &wrapper,
+        r#"#!/bin/sh
+set -eu
+real="$(dirname "$0")/real/gh"
+case "$*" in
+    'api graphql '*"subIssues { totalCount }"*)
+        if [ -e "$TMPDIR/first-ticket-read" ] && [ ! -e "$TMPDIR/closed-on-refresh" ]; then
+            git --git-dir="$PICKUP_TEST_ORIGIN" update-ref -d refs/heads/issue-7
+            "$real" fake issue 5 CLOSED
+            touch "$TMPDIR/closed-on-refresh"
+        else
+            touch "$TMPDIR/first-ticket-read"
+        fi
+        ;;
+esac
+exec "$real" "$@"
+"#,
+    );
+    let origin = scenario.origin_dir();
+    let result = scenario.run_with_env(
+        &["pickup"],
+        &[("PICKUP_TEST_ORIGIN", origin.to_str().unwrap())],
+    );
+    assert!(
+        scenario.path("tmp/closed-on-refresh").exists(),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains(&unreservable(7)),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+}
+
+#[test]
 fn a_spec_whose_tickets_are_all_closed_is_passed_over_and_the_next_ready_issue_is_taken() {
     let scenario = spec_with_every_ticket_closed();
     ready_issue(&scenario, 9, &[]);
@@ -4155,6 +4204,156 @@ fn a_handed_back_open_pr_is_continued_using_its_base() {
             "Initial commit".to_string(),
         ])
     );
+}
+
+fn pickup_with_a_handed_back_self_merge_check_hold() -> Scenario {
+    let scenario = Scenario::new();
+    let check = scenario.path("hold-check");
+    support::write_executable(&check, "#!/bin/sh\necho Day shift decides\nexit 1\n");
+    scenario.user_config_is(&format!(
+        "[merge]\nalways = true\nself_merge_check = {{ \"acme/widgets\" = {:?} }}\n",
+        check.to_str().unwrap()
+    ));
+    ready_issue(&scenario, 7, &[]);
+    scenario.agent_does_for(7, &agent_opens_pr(7, "main"));
+    let held = scenario.run(&["pickup"]);
+    let pr = pr_from(&scenario, "issue-7");
+    assert_ended_with_pr(
+        &held,
+        &pr,
+        "ready for review waiting for Self-merge check held: Day shift decides",
+    );
+
+    // Even an issue back in the Ready search should leave this open PR waiting.
+    scenario.issue_labelled(7, &[READY_FOR_AGENT]);
+    scenario.issue_timeline(
+        7,
+        &[
+            (TimelineEvent::Labelled(IN_PROGRESS), 90),
+            (TimelineEvent::Unlabelled(IN_PROGRESS), 70),
+            (TimelineEvent::Labelled(READY_FOR_AGENT), 60),
+        ],
+    );
+    scenario
+}
+
+#[test]
+fn pickup_leaves_older_held_pr_open_when_a_newer_issue_branch_exists() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    let branch = "issue-7-branch-2";
+    scenario.origin_has_branch(branch, "main", &["Start another continuation"]);
+    let head = scenario.origin_git(&["rev-parse", branch]);
+    let calls = scenario.claude_calls().len();
+    scenario.agent_does_for(
+        7,
+        "touch retried.txt\ngit add retried.txt\ngit commit -qm 'Retry issue'",
+    );
+
+    let result = scenario.run(&["pickup", "no-merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), calls, "{}", result.stderr);
+    assert_eq!(scenario.origin_git(&["rev-parse", branch]), head);
+    assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
+    assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+}
+
+#[test]
+fn pickup_leaves_an_open_pull_request_held_by_the_self_merge_check() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    let pr = pr_from(&scenario, "issue-7");
+    let architect = scenario.run(&["architect"]);
+    let security = scenario.run(&["secure"]);
+    let activity = activity_log(&scenario);
+    assert!(
+        !activity.contains("Architect run skipped: Ready issue #7")
+            && !activity.contains("Security run skipped: Ready issue #7"),
+        "{activity}\nArchitect: {}\nSecurity: {}",
+        architect.stderr,
+        security.stderr
+    );
+    let agent_calls = scenario.claude_calls().len();
+    ready_issue(&scenario, 8, &[]);
+    scenario.agent_does_for(8, &agent_opens_pr(8, "main"));
+
+    let next = scenario.run(&["pickup", "no-merge"]);
+
+    assert_eq!(next.code, Some(0), "{}", next.stderr);
+    assert!(
+        next.stderr.contains(&format!(
+            "{} is held by the Self-merge check",
+            pr["url"].as_str().unwrap()
+        )),
+        "{}",
+        next.stderr
+    );
+    assert_ended_with_pr(&next, &pr_from(&scenario, "issue-8"), "ready for review");
+    assert_eq!(scenario.claude_calls().len(), agent_calls + 1);
+    assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+}
+
+#[test]
+fn pickup_reports_the_hold_as_the_reason_no_issue_was_taken() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    let waiting = scenario.run(&["pickup", "no-merge"]);
+    assert_eq!(waiting.code, Some(0), "{}", waiting.stderr);
+    assert!(waiting.stdout.is_empty(), "{}", waiting.stdout);
+    assert!(
+        waiting.stderr.contains("is held by the Self-merge check"),
+        "{}",
+        waiting.stderr
+    );
+    assert!(
+        !waiting
+            .stderr
+            .contains("is reserved by another run or is no longer Ready"),
+        "{}",
+        waiting.stderr
+    );
+    assert!(
+        !waiting
+            .stderr
+            .contains("check refs/heads/thirdshift/pickup/7"),
+        "{}",
+        waiting.stderr
+    );
+    let activity = activity_log(&scenario);
+    assert!(!activity.contains("it can reserve"), "{activity}");
+}
+
+#[test]
+fn independent_activity_does_not_block_pickup() {
+    let scenario = pickup_with_a_handed_back_self_merge_check_hold();
+    ready_issue(&scenario, 8, &[]);
+    scenario.agent_does_for(8, &agent_opens_pr(8, "main"));
+    std::fs::create_dir_all(scenario.path("home/.thirdshift/logs/other/repo/activity.log"))
+        .unwrap();
+
+    let result = scenario.run(&["pickup", "no-merge"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-8"), "ready for review");
+}
+
+#[test]
+fn closed_spec_standing_reads_branch_history_once() {
+    let scenario = spec_with_every_ticket_closed();
+    scenario.origin_has_branch("issue-7", "main", &["Landed Tickets"]);
+    scenario.github_has_pr("issue-7", "main", "OPEN");
+    hand_back_spec(&scenario);
+
+    let result = scenario.run(&["architect"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(activity_log(&scenario).contains("Architect run skipped: Ready issue #7"));
+    let calls = scenario.gh_calls_of("pr", "list");
+    let reads = calls
+        .iter()
+        .filter(|call| {
+            call.windows(2)
+                .any(|pair| pair == ["--search", "head:issue-7"])
+        })
+        .count();
+    assert_eq!(reads, 1, "{calls:?}");
 }
 
 #[test]

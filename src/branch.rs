@@ -279,6 +279,13 @@ impl History {
         })
     }
 
+    pub(crate) fn open_pull_requests(&self) -> impl Iterator<Item = &PullRequest> {
+        self.prs
+            .iter()
+            .map(|(_, pr)| pr)
+            .filter(|pr| pr.state == PrState::Open)
+    }
+
     pub(crate) fn remember_bodies(&self, bodies: &mut FirstPrBodies) {
         for (_, pr) in &self.prs {
             if let Some(body) = &pr.body {

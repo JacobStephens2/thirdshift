@@ -425,6 +425,14 @@ impl StageName {
 }
 
 impl CommandRecord {
+    pub(super) fn held_by_self_merge_check(&self) -> bool {
+        self.outcome.as_deref() == Some("ready for review")
+            && self
+                .cause
+                .as_deref()
+                .is_some_and(|cause| cause.starts_with(crate::self_merge_check::HOLD_PREFIX))
+    }
+
     /// The Custom process's own name. An older record with no `process_name`
     /// falls back to the selector in `name`.
     pub(super) fn process_label(&self) -> Option<&str> {

@@ -192,14 +192,10 @@ pub fn run(
             let Some(reservation) = Reservation::take(directory.git(), &ready.listed.issue)? else {
                 return Ok(None);
             };
-            Ok(crate::ready::refresh(
-                directory.git(),
-                ready,
-                config.pickup_wait,
-                &authors,
-                first_pr_bodies,
-            )?
-            .map(|ready| (ready, reservation)))
+            Ok(
+                crate::ready::refresh(directory.git(), ready, config, &authors, first_pr_bodies)?
+                    .map(|ready| (ready, reservation)),
+            )
         },
     )
 }
