@@ -1893,6 +1893,14 @@ fn an_all_closed_spec_with_an_empty_later_ticket_read_is_still_passed_over() {
         &no_ready_issue_after(&[EVERY_TICKET_CLOSED]),
     );
     assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+    assert_eq!(
+        scenario
+            .gh_calls_of("pr", "list")
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "head:issue-7"))
+            .count(),
+        1
+    );
 }
 
 #[test]
@@ -2334,6 +2342,67 @@ fn pickup_merge_always_obeys_the_self_merge_check_without_a_merge_label() {
             usize::from(check_exit == 0)
         );
     }
+}
+
+#[test]
+fn pickup_leaves_an_open_self_merge_check_hold_for_the_day_shift() {
+    let scenario = ready_ticket();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Day shift decides\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is(
+        "[merge]\nalways = true\nself_merge_check = { \"acme/widgets\" = \"check\" }\n",
+    );
+    let held = scenario.run(&["pickup"]);
+    let pr = pr_from(&scenario, "issue-7");
+    assert_ended_with_pr(
+        &held,
+        &pr,
+        "ready for review waiting for Self-merge check held: Day shift decides",
+    );
+    let held_url = pr["url"].as_str().unwrap();
+    let held_head = scenario.origin_git(&["rev-parse", "issue-7"]);
+
+    ready_issue(&scenario, 7, &[]);
+    scenario.issue_timeline(
+        7,
+        &[
+            (TimelineEvent::Labelled(IN_PROGRESS), 90),
+            (TimelineEvent::Unlabelled(IN_PROGRESS), 61),
+            (TimelineEvent::Labelled(READY_FOR_AGENT), 60),
+        ],
+    );
+    ready_issue(&scenario, 8, &[]);
+    scenario.agent_does_for(8, &agent_opens_pr(8, "main"));
+
+    fs::create_dir_all(scenario.path("home/.thirdshift/logs/acme/unrelated/activity.log")).unwrap();
+    let pr_lists_for_held_issue = || {
+        scenario
+            .gh_calls_of("pr", "list")
+            .iter()
+            .filter(|args| args.iter().any(|arg| arg == "head:issue-7"))
+            .count()
+    };
+    let prior_pr_lists = pr_lists_for_held_issue();
+
+    let later = scenario.run(&["pickup", "no-merge"]);
+
+    assert_eq!(later.code, Some(0), "{}", later.stderr);
+    assert!(
+        later.stderr.contains(&format!(
+            "#7 waits for the Day shift on PR {held_url}: Self-merge check held: Day shift decides"
+        )),
+        "{}",
+        later.stderr
+    );
+    assert_eq!(sessions(&scenario), ["7", "8"], "{}", later.stderr);
+    assert_eq!(scenario.issue_labels(7), [READY_FOR_AGENT]);
+    assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), held_head);
+    assert_eq!(pr_from(&scenario, "issue-7")["state"], "OPEN");
+    assert_eq!(pr_lists_for_held_issue() - prior_pr_lists, 1);
 }
 
 const RED: &str = r#"[{"name": "test", "conclusion": "failure"}]"#;
@@ -4281,7 +4350,7 @@ fn pickup_leaves_an_open_pull_request_held_by_the_self_merge_check() {
     assert_eq!(next.code, Some(0), "{}", next.stderr);
     assert!(
         next.stderr.contains(&format!(
-            "{} is held by the Self-merge check",
+            "waits for the Day shift on PR {}: Self-merge check held: Day shift decides",
             pr["url"].as_str().unwrap()
         )),
         "{}",
@@ -4299,7 +4368,9 @@ fn pickup_reports_the_hold_as_the_reason_no_issue_was_taken() {
     assert_eq!(waiting.code, Some(0), "{}", waiting.stderr);
     assert!(waiting.stdout.is_empty(), "{}", waiting.stdout);
     assert!(
-        waiting.stderr.contains("is held by the Self-merge check"),
+        waiting
+            .stderr
+            .contains("Self-merge check held: Day shift decides"),
         "{}",
         waiting.stderr
     );

@@ -791,7 +791,7 @@ impl Shown {
 
 const REVIEW_WAITING: &str = " is ready for review waiting for ";
 
-pub(crate) fn held_ready(url: &str, hold: &crate::run::ReviewHold) -> String {
+pub(crate) fn held_ready(url: &str, hold: impl fmt::Display) -> String {
     format!("PR {url}{REVIEW_WAITING}{hold}")
 }
 

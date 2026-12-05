@@ -8,7 +8,7 @@ use crate::config::SignOffHold;
 use crate::github::GitHub;
 use crate::github::review::{FixCandidate, ListedPullRequest};
 use crate::launch::Launch;
-use crate::logs::{self, PullRequestAttribution};
+use crate::logs::{self, SelfMergeCheckHolds};
 use crate::review::{PullRequestUrl, Reservation};
 use crate::worktree::Worktree;
 
@@ -87,7 +87,7 @@ enum Recheck {
 }
 
 impl Pass<'_> {
-    fn read_holds(&self) -> Result<Option<PullRequestAttribution>> {
+    fn read_holds(&self) -> Result<Option<SelfMergeCheckHolds>> {
         self.hold_logs
             .map(|logs_dir| logs::self_merge_check_holds(logs_dir, &self.launch.repo))
             .transpose()
@@ -97,7 +97,7 @@ impl Pass<'_> {
         &self,
         pr: &PullRequestUrl,
         reserved: bool,
-        holds: Option<&PullRequestAttribution>,
+        holds: Option<&SelfMergeCheckHolds>,
     ) -> Result<Option<FixCandidate>> {
         self.github.observe_fix_candidate(
             pr,
@@ -105,7 +105,7 @@ impl Pass<'_> {
             self.author,
             reserved,
             self.sign_off_hold,
-            holds.is_some_and(|holds| holds.self_merge_check_held(&pr.url)),
+            holds.is_some_and(|holds| holds.reason(&pr.url).is_some()),
         )
     }
 

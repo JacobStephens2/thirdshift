@@ -129,16 +129,21 @@ fn fix_pass_skips_a_self_merge_check_hold_until_the_pr_has_red_ci() {
     let head = scenario.origin_git(&["rev-parse", "issue-7"]);
     scenario.agent_does(REPAIR_CI);
 
-    let skipped = fix_pass(&scenario, &["behind", "2"]);
+    for remove_check in [false, true] {
+        if remove_check {
+            scenario.user_config_is("");
+        }
+        let skipped = fix_pass(&scenario, &["behind", "2"]);
 
-    assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
-    assert!(
-        skipped.stderr.contains("no eligible pull request"),
-        "{}",
-        skipped.stderr
-    );
-    assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), head);
-    assert_eq!(scenario.claude_calls().len(), 1);
+        assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
+        assert!(
+            skipped.stderr.contains("no eligible pull request"),
+            "{}",
+            skipped.stderr
+        );
+        assert_eq!(scenario.origin_git(&["rev-parse", "issue-7"]), head);
+        assert_eq!(scenario.claude_calls().len(), 1);
+    }
 
     let mut state = scenario.gh_state();
     state["checks"][head.trim()] = json!([{"name": "test", "conclusion": "failure"}]);
@@ -386,6 +391,52 @@ fn a_fix_pass_can_self_merge_after_a_previous_self_merge_check_hold() {
         "{}",
         result.stderr
     );
+}
+
+#[test]
+fn fix_pass_repairs_a_merge_conflict_alongside_a_self_merge_check_hold() {
+    let scenario = Scenario::new();
+    scenario.origin_has_commit(
+        "main",
+        "check",
+        "#!/bin/sh\necho Day shift decides\nexit 1\n",
+        "Add check",
+    );
+    scenario.user_config_is(
+        "[merge]\nalways = true\nself_merge_check = { \"acme/widgets\" = \"check\" }\n",
+    );
+    scenario
+        .agent_does("echo feature > shared.txt; git add shared.txt; git commit -qm 'Add feature'");
+    let held = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(held.code, Some(0), "{}", held.stderr);
+    assert!(
+        held.stderr
+            .contains("Self-merge check held: Day shift decides")
+    );
+
+    scenario.origin_has_commit("main", "shared.txt", "base", "Base content");
+    let mut state = scenario.gh_state();
+    state["prs"][0]["mergeable"] = "CONFLICTING".into();
+    scenario.write_gh_state(&state);
+    scenario.agent_does(
+        r#"
+echo resolved > shared.txt
+git add shared.txt
+git commit -qm 'Resolve base conflict'
+gh fake pr issue-7 mergeable '"MERGEABLE"'
+"#,
+    );
+
+    let result = fix_pass(&scenario, &[]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.origin_file("issue-7", "shared.txt").as_deref(),
+        Some("resolved\n"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 2);
 }
 
 #[test]

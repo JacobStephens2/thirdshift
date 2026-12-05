@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset};
 
+use crate::issue::Repo;
 use crate::logs::owner::{self, SessionOwner};
 
 /// The filesystem effects of discovery, separable so tests can count them.
@@ -162,6 +163,11 @@ pub(super) fn name(repo: &Path) -> String {
     )
 }
 
+fn has_name(path: &Path, name: &str) -> bool {
+    path.file_name()
+        .is_some_and(|entry| entry.eq_ignore_ascii_case(name))
+}
+
 pub(super) struct Folder {
     pub(super) path: PathBuf,
     /// Regular files only, never symlinks, in enumeration order.
@@ -219,13 +225,25 @@ impl Inventory {
     /// Only the root and the literal `commands` folder may be aliases; owner,
     /// repository and kind entries must be real directories.
     pub(super) fn capture(files: Arc<dyn Files>, root: &Path) -> Result<Self> {
+        Self::capture_matching(files, root, None)
+    }
+
+    /// Discover only this repository's Command folders, matching GitHub's case-insensitive names.
+    pub(super) fn capture_repository(root: &Path, repo: &Repo) -> Result<Self> {
+        Self::capture_matching(Arc::new(Native), root, Some(repo))
+    }
+
+    fn capture_matching(files: Arc<dyn Files>, root: &Path, repo: Option<&Repo>) -> Result<Self> {
         let mut inventory = Self::new(files);
         for owner in inventory.directories(root)? {
+            if repo.is_some_and(|repo| !has_name(&owner, &repo.owner)) {
+                continue;
+            }
             for path in inventory.directories(&owner)? {
-                let mut folders = Vec::new();
-                for folder in inventory.directories(&path.join("commands"))? {
-                    folders.push(inventory.folder(&folder)?);
+                if repo.is_some_and(|repo| !has_name(&path, &repo.name)) {
+                    continue;
                 }
+                let folders = inventory.command_folders(&path)?;
                 inventory.repositories.push(Repository { path, folders });
             }
         }
@@ -240,6 +258,13 @@ impl Inventory {
 
     pub(super) fn repositories(&self) -> &[Repository] {
         &self.repositories
+    }
+
+    pub(super) fn command_folders(&self, repo_path: &Path) -> Result<Vec<Arc<Folder>>> {
+        self.directories(&repo_path.join("commands"))?
+            .iter()
+            .map(|path| self.folder(path))
+            .collect()
     }
 
     fn list(&self, path: &Path) -> Result<Vec<(PathBuf, EntryKind)>> {

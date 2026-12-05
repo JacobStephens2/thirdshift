@@ -5,7 +5,7 @@
 //! definition. An Architect run also waits for an issue that meets every
 //! Ready issue condition except settling.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::path::Path;
 
 use anyhow::Result;
@@ -19,7 +19,7 @@ use crate::git::Git;
 use crate::github::{Candidate, GitHub, ListedIssue, Shaping, Ticket};
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::{Label, READY_FOR_AGENT};
-use crate::logs::{self, PullRequestAttribution};
+use crate::logs::{self, SelfMergeCheckHolds};
 use crate::progress;
 use crate::spec_run::{self, Unstartable};
 use crate::trust::{self, UntrustedIssue};
@@ -98,7 +98,7 @@ enum Settling {
 /// Launch directory `launch`'s repository, if there is one, with a line on
 /// stderr for each issue labelled `ready-for-agent` passed over before it,
 /// with why. Nothing is changed, on GitHub or in `launch`.
-/// `wait` is the User config's settling window since the latest shaping
+/// `config` gives the settling window since the latest shaping
 /// event. With `past`, the number of an issue already tried, only the issues
 /// after it in `order` are considered, so a Pickup run that could not
 /// reserve one moves on to the next.
@@ -230,7 +230,7 @@ trait Reads {
 enum Continuation {
     Available,
     Unavailable,
-    Held(String),
+    Held { pr_url: String, reason: String },
 }
 
 /// The reads of GitHub and of the Launch directory `launch`'s origin.
@@ -240,7 +240,7 @@ struct GitHubAndOrigin<'a> {
     authors: &'a [String],
     logs_dir: &'a Path,
     first_pr_bodies: RefCell<&'a mut FirstPrBodies>,
-    holds: RefCell<Option<PullRequestAttribution>>,
+    holds: OnceCell<SelfMergeCheckHolds>,
 }
 
 impl<'a> GitHubAndOrigin<'a> {
@@ -256,7 +256,7 @@ impl<'a> GitHubAndOrigin<'a> {
             authors,
             logs_dir,
             first_pr_bodies: RefCell::new(first_pr_bodies),
-            holds: RefCell::new(None),
+            holds: OnceCell::new(),
         }
     }
 
@@ -266,14 +266,15 @@ impl<'a> GitHubAndOrigin<'a> {
         Ok(history)
     }
 
-    fn has_hold(&self, issue: &IssueUrl, pr: &str) -> Result<bool> {
-        let mut holds = self.holds.borrow_mut();
-        if holds.is_none() {
-            *holds = Some(logs::self_merge_check_holds(self.logs_dir, &issue.repo())?);
-        }
-        Ok(holds
-            .as_ref()
-            .is_some_and(|holds| holds.self_merge_check_held(pr)))
+    fn hold_reason(&self, issue: &IssueUrl, pr: &str) -> Result<Option<&str>> {
+        let holds = match self.holds.get() {
+            Some(holds) => holds,
+            None => {
+                let holds = logs::self_merge_check_holds(self.logs_dir, &issue.repo())?;
+                self.holds.get_or_init(|| holds)
+            }
+        };
+        Ok(holds.reason(pr))
     }
 }
 
@@ -296,8 +297,11 @@ impl Reads for GitHubAndOrigin<'_> {
     fn continuation(&self, issue: &IssueUrl) -> Result<Continuation> {
         let history = self.branch_history(issue)?;
         for pr in history.open_pull_requests() {
-            if self.has_hold(issue, &pr.url)? {
-                return Ok(Continuation::Held(pr.url.clone()));
+            if let Some(reason) = self.hold_reason(issue, &pr.url)? {
+                return Ok(Continuation::Held {
+                    pr_url: pr.url.clone(),
+                    reason: reason.to_owned(),
+                });
             }
         }
         Ok(if history.can_continue() {
@@ -346,7 +350,10 @@ enum Reason {
         evidence: Started,
         never_claimed: bool,
     },
-    HeldBySelfMergeCheck(String),
+    SelfMergeCheckHold {
+        pr_url: String,
+        reason: String,
+    },
     /// It is a Spec whose Tickets are all closed: the Spec run it would be
     /// dispatched as refuses it, having nothing to do.
     TicketsClosed,
@@ -525,8 +532,8 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
                     )
                 }
             }
-            Reason::HeldBySelfMergeCheck(pr) => {
-                format!("passed over: PR {pr} is held by the Self-merge check")
+            Reason::SelfMergeCheckHold { pr_url, reason } => {
+                format!("waits for the Day shift on PR {pr_url}: {reason}")
             }
             Reason::TicketsClosed => "every Ticket is closed".to_string(),
             Reason::NoStartableTicket(tickets) => {
@@ -603,7 +610,8 @@ fn why_none_can_start(spec: &IssueUrl, tickets: &[Ticket]) -> String {
 /// Trusted accounts, it has no label that makes an Unready Ticket and no
 /// Claim, is not a sub-issue, has no `base-fix` or `security-fix` label and no
 /// open blocker, was never started or has a recorded ready-for-agent
-/// hand-back after its last Claim ended, is settled: `wait` has passed since
+/// hand-back after its last Claim ended, has no open PR whose latest local Run
+/// ended at a Self-merge check hold, is settled: `wait` has passed since
 /// it was last labelled `ready-for-agent` and since a sub-issue or a "blocked by" link of its was
 /// last added or removed, and, if it is a Spec, has a Startable Ticket or
 /// every Ticket closed with a Spec branch that can be continued. Its
@@ -665,7 +673,9 @@ fn standing_of(
         match reads.continuation(&candidate.issue)? {
             Continuation::Available => true,
             Continuation::Unavailable => false,
-            Continuation::Held(pr) => return passed_over(Reason::HeldBySelfMergeCheck(pr)),
+            Continuation::Held { pr_url, reason } => {
+                return passed_over(Reason::SelfMergeCheckHold { pr_url, reason });
+            }
         }
     } else {
         false

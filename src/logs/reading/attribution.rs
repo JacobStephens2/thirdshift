@@ -30,7 +30,16 @@ impl CommandIdentity {
 struct Candidate {
     identity: CommandIdentity,
     started_at: Option<DateTime<FixedOffset>>,
-    held_by_self_merge_check: bool,
+    self_merge_check_hold: Option<String>,
+}
+
+/// Self-merge check reasons from the latest retained Command for each PR.
+pub(crate) struct SelfMergeCheckHolds(BTreeMap<String, String>);
+
+impl SelfMergeCheckHolds {
+    pub(crate) fn reason(&self, url: &str) -> Option<&str> {
+        self.0.get(&identity(url)).map(String::as_str)
+    }
 }
 
 /// One matching and ordering rule for Scoring, Bug origins and Run metrics.
@@ -69,9 +78,16 @@ impl PullRequestAttribution {
             .max_by_key(|candidate| (candidate.started_at, &candidate.identity))
     }
 
-    pub(crate) fn self_merge_check_held(&self, url: &str) -> bool {
-        self.latest_candidate(url)
-            .is_some_and(|candidate| candidate.held_by_self_merge_check)
+    pub(in crate::logs) fn self_merge_check_holds(&self) -> SelfMergeCheckHolds {
+        SelfMergeCheckHolds(
+            self.candidates
+                .keys()
+                .filter_map(|url| {
+                    let reason = self.latest_candidate(url)?.self_merge_check_hold.as_ref()?;
+                    Some((url.clone(), reason.clone()))
+                })
+                .collect(),
+        )
     }
 
     /// A saved local identity is authoritative, including its PR membership.
@@ -98,7 +114,10 @@ impl PullRequestAttribution {
                 .push(Candidate {
                     identity: CommandIdentity::of(command),
                     started_at: DateTime::parse_from_rfc3339(&command.record.started_at).ok(),
-                    held_by_self_merge_check: command.record.held_by_self_merge_check(),
+                    self_merge_check_hold: command
+                        .record
+                        .self_merge_check_hold()
+                        .map(str::to_owned),
                 });
         }
         // Snapshot has already excluded orphaned and unmatched child records.

@@ -884,6 +884,24 @@ impl<O: Outside> Record<O> {
         }
     }
 
+    /// Nested dispatches share this Command's record and notification.
+    pub(super) fn dispatched_self_merge_check_holds(&self) -> BTreeMap<String, String> {
+        let mut holds = BTreeMap::new();
+        if let Some((_, tree)) = &self.command_record {
+            for run in &tree.dispatched {
+                let Some(url) = &run.pull_request else {
+                    continue;
+                };
+                if let Some(reason) = run.self_merge_check_hold() {
+                    holds.insert(url.clone(), reason.to_owned());
+                } else {
+                    holds.remove(url);
+                }
+            }
+        }
+        holds
+    }
+
     pub(super) fn dispatching(
         &mut self,
         work: Work,

@@ -334,24 +334,21 @@ impl<'a> Captured<'a> {
         }
     }
 
-    /// A held Base fix needs its own pull request row even when the Run
-    /// waiting for that fix is itself in Needs you.
-    fn collect_held_base_fixes(
+    /// A held child has its own PR for the Day shift, even if its outer Command failed.
+    fn collect_held_children(
         command: &'a Command,
         local: &mut BTreeMap<&'a Path, LocalFacts>,
-        rows: &mut Vec<Self>,
+        held: &mut Vec<Self>,
     ) {
         for child in &command.children {
-            if child.record.kind == "Base fix"
-                && child.record.pull_request.is_some()
-                && child.record.held_by_self_merge_check()
+            if child.record.pull_request.is_some() && child.record.self_merge_check_hold().is_some()
             {
-                rows.push(Self::new(Observation::Record(child), local));
+                held.push(Self::new(Observation::Record(child), local));
             }
-            Self::collect_held_base_fixes(child, local, rows);
+            Self::collect_held_children(child, local, held);
         }
-        for child in &command.dispatched {
-            Self::collect_held_base_fixes(child, local, rows);
+        for run in &command.dispatched {
+            Self::collect_held_children(run, local, held);
         }
     }
 
@@ -494,18 +491,20 @@ pub(super) fn evaluate<'a>(
     // representable timestamp is inside the requested retention period.
     let cutoff = now.checked_sub_signed(chrono::Duration::days(days));
     let mut local = BTreeMap::new();
-    let mut held_base_fixes = Vec::new();
+    let mut held_children = Vec::new();
     let captured: Vec<_> = entries
         .iter()
         .map(|entry| {
-            let observation = match entry {
-                Entry::Record(command) => {
-                    Captured::collect_held_base_fixes(command, &mut local, &mut held_base_fixes);
-                    Observation::Record(command)
-                }
-                Entry::History(command) => Observation::History(command),
-            };
-            Captured::new(observation, &mut local)
+            Captured::new(
+                match entry {
+                    Entry::Record(command) => {
+                        Captured::collect_held_children(command, &mut local, &mut held_children);
+                        Observation::Record(command)
+                    }
+                    Entry::History(command) => Observation::History(command),
+                },
+                &mut local,
+            )
         })
         .collect();
     let observations: Vec<_> = captured
@@ -524,7 +523,7 @@ pub(super) fn evaluate<'a>(
                     && (carried.is_none() || record_pull_request(&run.command) != carried)
             }))
         })
-        .chain(&held_base_fixes)
+        .chain(&held_children)
         .collect();
     let starts: Vec<_> = observations
         .iter()
