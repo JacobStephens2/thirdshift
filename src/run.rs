@@ -176,7 +176,10 @@ pub struct Ended {
 pub enum StartedBy<'a> {
     /// `thirdshift <Issue URL>`: the Base branch is the branch checked out
     /// in the Launch directory.
-    Command(&'a [String]),
+    Command {
+        authors: &'a [String],
+        security_fix_harness: Option<&'a crate::harness::Choice>,
+    },
     /// A Pass, dispatching an issue: the Base branch is that Pass's, whatever the
     /// Launch directory has checked out.
     Dispatch {
@@ -205,7 +208,9 @@ impl<'a> StartedBy<'a> {
     fn child(self) -> Option<&'a Kind> {
         match self {
             StartedBy::Child { kind, .. } => Some(kind),
-            StartedBy::Command(_) | StartedBy::Dispatch { .. } | StartedBy::Pickup { .. } => None,
+            StartedBy::Command { .. } | StartedBy::Dispatch { .. } | StartedBy::Pickup { .. } => {
+                None
+            }
         }
     }
 
@@ -219,7 +224,7 @@ impl<'a> StartedBy<'a> {
     /// The Base branch the Run was given, if what started it gave one.
     fn given_base(self) -> Option<&'a str> {
         match self {
-            StartedBy::Command(_) => None,
+            StartedBy::Command { .. } => None,
             StartedBy::Dispatch { base, .. } | StartedBy::Pickup { base, .. } => Some(base),
             StartedBy::Child { kind, .. } => Some(kind.base()),
         }
@@ -227,7 +232,7 @@ impl<'a> StartedBy<'a> {
 
     fn authors(self) -> &'a [String] {
         match self {
-            Self::Command(authors)
+            Self::Command { authors, .. }
             | Self::Dispatch { authors, .. }
             | Self::Pickup { authors, .. } => authors,
             Self::Child { .. } => &[],
@@ -298,14 +303,14 @@ fn run(
 ) -> Result<Reached, FailedRun> {
     let directory = LaunchDirectory::open_for_run(issue)?;
     let started = Utc::now() - STARTED_MARGIN;
-    let direct = matches!(started_by, StartedBy::Command(_));
+    let direct = matches!(started_by, StartedBy::Command { .. });
     if direct {
         // An explicit command counts toward Pass admission and is never refused a slot.
         command_limit::hold_slot(&issue.repo());
     }
     let github = GitHub::new();
     let author = match started_by {
-        StartedBy::Command(authors) | StartedBy::Pickup { authors, .. } => {
+        StartedBy::Command { authors, .. } | StartedBy::Pickup { authors, .. } => {
             let author =
                 trust::IssueAuthor::authorize(&github, issue, authors)?.ok_or_else(|| {
                     anyhow::anyhow!("#{} {}", issue.number, trust::UntrustedIssue::Author)
@@ -330,6 +335,17 @@ fn run(
         StartedBy::Child { named_author, .. } => trust::IssueAuthor::from_run(issue, named_author),
         StartedBy::Dispatch { .. } => trust::IssueAuthor::repository(issue),
     };
+    if let StartedBy::Command {
+        security_fix_harness: Some(choice),
+        ..
+    } = started_by
+        && *choice != asks.harness
+        && github
+            .issue_labels(issue)?
+            .has(crate::security::fixing::SECURITY_FIX)
+    {
+        asks.harness = choice.clone();
+    }
     if direct {
         asks.harness.check_with_security_review(
             &mut asks.security_review_harness,
@@ -345,13 +361,13 @@ fn run(
                 ..
             } => crate::worktree::Retry::IssueUrl(issue, &asks.trust_authors),
             StartedBy::Pickup { .. }
-            | StartedBy::Command(_)
+            | StartedBy::Command { .. }
             | StartedBy::Dispatch { .. }
             | StartedBy::Child { .. } => crate::worktree::Retry::OriginalCommand,
         },
         skip_authors: match started_by {
             StartedBy::Pickup { skip_authors, .. } => skip_authors,
-            StartedBy::Command(_) | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => {
+            StartedBy::Command { .. } | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => {
                 &Default::default()
             }
         },
@@ -362,7 +378,9 @@ fn run(
             StartedBy::Pickup {
                 first_pr_bodies, ..
             } => Some(first_pr_bodies),
-            StartedBy::Command(_) | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => None,
+            StartedBy::Command { .. } | StartedBy::Dispatch { .. } | StartedBy::Child { .. } => {
+                None
+            }
         },
         goal: asks.goal,
         merge_label_from: &asks.merge_label_from,
@@ -1153,7 +1171,14 @@ mod tests {
     /// [`run_on`], asked `asks`.
     fn run_asked(script: Script, asks: &Asks) -> (Vec<Call>, Result<Reached, FailedRun>) {
         let mut outside = Scripted::new(script);
-        let ended = start_by(&mut outside, asks, StartedBy::Command(&[]));
+        let ended = start_by(
+            &mut outside,
+            asks,
+            StartedBy::Command {
+                authors: &[],
+                security_fix_harness: None,
+            },
+        );
         (outside.calls, ended)
     }
 
@@ -1622,7 +1647,14 @@ mod tests {
         let mut outside = Scripted::new(Script::default());
         outside.goal = Goal::Merged;
 
-        let ended = start_by(&mut outside, &asks(), StartedBy::Command(&[]));
+        let ended = start_by(
+            &mut outside,
+            &asks(),
+            StartedBy::Command {
+                authors: &[],
+                security_fix_harness: None,
+            },
+        );
 
         assert!(ended.is_ok());
         assert_eq!(

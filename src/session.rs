@@ -520,18 +520,18 @@ impl<'a> Sessions<'a> {
             };
             let plan_usage = failure.plan_usage_exhausted;
             let harness_error = is_routable_harness_error(&error, configured_routes);
-            // A Security session that could not start on `security.harness`
-            // falls back as a Security review always has.
+            // Steps using the Security route chain can fall back if its
+            // primary could not start.
             let started = !failure.before_first_turn;
-            let unstarted_security = security
-                && routes[current].chosen_by == ChosenBy::SecurityConfig
+            let unstarted_security = routes[current].chosen_by == ChosenBy::SecurityConfig
                 && current == 0
                 && !started
                 && failure
                     .diagnostic
                     .as_deref()
                     .is_some_and(|text| !text.trim().is_empty());
-            if error.is::<SafeguardRefusal>()
+            if failure.safeguard_refused
+                || error.is::<SafeguardRefusal>()
                 || !(plan_usage || harness_error || unstarted_security)
             {
                 return Err(error);
@@ -683,7 +683,7 @@ impl<'a> Sessions<'a> {
         }
         let Some(failure) = error
             .downcast_ref::<SessionFailure>()
-            .filter(|failure| failure.plan_usage_exhausted)
+            .filter(|failure| failure.plan_usage_exhausted && !failure.safeguard_refused)
         else {
             return Err(error);
         };
@@ -929,13 +929,7 @@ fn router(
         return Router::pinned();
     }
     match crate::config::UserConfig::load() {
-        Ok(config) => Router::of(
-            &config.harness,
-            &config.routing,
-            harness,
-            security_review,
-            security_review_default,
-        ),
+        Ok(config) => Router::of(&config, harness, security_review, security_review_default),
         Err(_) => Router::pinned(),
     }
 }
