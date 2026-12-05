@@ -113,12 +113,6 @@ pub(crate) fn history(launch: &Git, github: &GitHub, issue: &IssueUrl) -> Result
     used(&GitHubAndOrigin { launch, github }, issue)
 }
 
-pub(crate) struct Readiness {
-    pub(crate) started: Option<Started>,
-    pub(crate) open_pr_url: Option<String>,
-    pub(crate) can_continue: bool,
-}
-
 /// What selection reads of origin, GitHub and the Launch directory. Each
 /// listing is by prefix, as git and GitHub answer it, so it can hold another
 /// issue's Issue branches.
@@ -266,42 +260,30 @@ impl History {
         })
     }
 
-    fn started(&self, issue: &IssueUrl) -> Option<Started> {
-        self.on_origin
-            .iter()
-            .map(|(number, _)| *number)
-            .min()
+    pub(crate) fn started(self, issue: &IssueUrl) -> Option<Started> {
+        let branch = self.on_origin.into_iter().map(|(number, _)| number).min();
+        let pr = self
+            .prs
+            .into_iter()
+            .map(|(_, pr)| pr)
+            .max_by_key(|pr| pr.number);
+        branch
             .map(|number| Started::Branch(branch_name(issue, number)))
-            .or_else(|| {
-                self.prs
-                    .iter()
-                    .map(|(_, pr)| pr)
-                    .max_by_key(|pr| pr.number)
-                    .map(|pr| Started::PullRequest(pr.url.clone()))
-            })
+            .or(pr.map(|pr| Started::PullRequest(pr.url)))
     }
 
-    /// Started evidence and the current open PR from the same observation.
-    pub(crate) fn readiness(self, issue: &IssueUrl) -> Readiness {
-        let started = self.started(issue);
-        let latest = self.latest();
-        // ADR-0002 permits proceeding with an existing branch and no closed or merged PR.
-        let can_continue = latest.as_ref().is_some_and(|latest| {
-            latest.origin_sha.is_some()
-                && latest
-                    .pr
-                    .as_ref()
-                    .is_none_or(|pr| pr.state == PrState::Open)
-        });
-        let open_pr_url = latest
-            .and_then(|latest| latest.pr)
+    /// Whether ADR-0002 allows continuing the latest Issue branch.
+    pub(crate) fn can_continue(self) -> bool {
+        self.latest().is_some_and(|latest| {
+            latest.origin_sha.is_some() && latest.pr.is_none_or(|pr| pr.state == PrState::Open)
+        })
+    }
+
+    pub(crate) fn open_pull_requests(&self) -> impl Iterator<Item = &PullRequest> {
+        self.prs
+            .iter()
+            .map(|(_, pr)| pr)
             .filter(|pr| pr.state == PrState::Open)
-            .map(|pr| pr.url);
-        Readiness {
-            started,
-            open_pr_url,
-            can_continue,
-        }
     }
 
     pub(crate) fn remember_bodies(&self, bodies: &mut FirstPrBodies) {
