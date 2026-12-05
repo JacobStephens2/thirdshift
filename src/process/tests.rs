@@ -9,6 +9,17 @@ use std::time::Instant;
 
 use tempfile::TempDir;
 
+thread_local! {
+    static BEFORE_GROUP_OBSERVATION: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn before_group_observation() {
+    if let Some(before_observation) = BEFORE_GROUP_OBSERVATION.with(|hook| hook.take()) {
+        before_observation();
+    }
+}
+
 fn shell(script: &str) -> Command {
     let mut command = Command::new("bash");
     command.args(["-c", script]);
@@ -723,6 +734,52 @@ fn exchange_keeps_complete_replies_at_the_deadline_with_both_pipes_held_open() {
     assert!(started.elapsed() < Duration::from_secs(9));
     launcher.assert_stopped();
     holder.assert_exited();
+}
+
+#[test]
+fn exchange_rejects_replies_after_the_deadline_during_a_slow_group_observation() {
+    use std::io::{BufRead, BufReader};
+
+    let launcher = RecordedProcess::new();
+    let release = launcher.0.path().join("release");
+    let mut command = launcher.command(
+        r#"
+        echo $$ > "$PID_FILE"
+        read -r request && [ "$request" = 'request' ] || exit 1
+        until [ -e "$RELEASE" ]; do sleep 0.01; done
+        printf 'late reply\n'
+        exec sleep 20
+        "#,
+    );
+    command.env("RELEASE", &release);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (reader_done, observed_done) = mpsc::channel();
+    BEFORE_GROUP_OBSERVATION.with(|hook| {
+        hook.replace(Some(Box::new(move || {
+            thread::sleep(deadline.saturating_duration_since(Instant::now()));
+            fs::write(release, b"").unwrap();
+            observed_done.recv_timeout(Duration::from_secs(4)).unwrap();
+        })));
+    });
+
+    let reply = exchange(
+        &mut command,
+        "fixture",
+        b"request\n",
+        deadline,
+        move |stdout| {
+            let reply = BufReader::new(stdout)
+                .lines()
+                .next()
+                .and_then(|line| line.ok());
+            let _ = reader_done.send(());
+            reply
+        },
+    )
+    .unwrap();
+
+    assert_eq!(reply.flatten(), None);
+    launcher.assert_stopped();
 }
 
 #[test]
