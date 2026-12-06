@@ -22,7 +22,7 @@ pub(super) fn execute_issue_steps(
     {
         checkout.keep_unpublished_on_cleanup();
     }
-    let result = execute_steps(process, prepared, Some(&mut *issue_run));
+    let result = execute_groups(process, prepared, Some(&mut *issue_run));
     if let Err(error) = &result {
         let context = continuation(issue_run);
         let on_origin = issue_run.on_origin;
@@ -49,7 +49,7 @@ pub(super) fn execute_issue_steps(
             if let Some(failed) = &mut issue_run.failure
                 && let Some(recovery) = &mut failed.recovery
             {
-                if crate::failed_run::out_of_disk(&failed.error) {
+                if crate::failed_run::out_of_disk(failure_cause(&failed.error, error)) {
                     recovery.add_out_of_disk();
                 }
                 recovery.add_command_context(context, on_origin);
@@ -60,6 +60,14 @@ pub(super) fn execute_issue_steps(
         }
     }
     result
+}
+
+fn failure_cause<'a>(retained: &'a anyhow::Error, step: &'a anyhow::Error) -> &'a anyhow::Error {
+    if retained.is::<CauseInStepResult>() {
+        step
+    } else {
+        retained
+    }
 }
 
 pub(super) fn preserve_step_failure(
@@ -526,7 +534,7 @@ pub(crate) fn run_local(
                 base: &inputs.base,
             },
         )?;
-        let result = execute_steps(process, &prepared, None);
+        let result = execute_steps(process, &prepared);
         if let TicketSource::Local(local) = &prepared.source {
             last_log = local.last_log.lock().expect("local session log").clone();
             steps = std::mem::take(&mut *local.steps.lock().expect("local Steps"));
@@ -984,10 +992,16 @@ pub(super) fn run_issue_branch(
         (Some(failed), _) if failed.waiting() => {
             (Some(failed.comment(Some(&branch))), claim::Ending::Waiting)
         }
-        (Some(failed), _) => (
-            Some(failed.comment(Some(&branch))),
-            claim::Ending::failed(&failed.error),
-        ),
+        (Some(failed), result) => {
+            let cause = match result {
+                Err(error) => failure_cause(&failed.error, error),
+                Ok(_) => &failed.error,
+            };
+            (
+                Some(failed.comment_with_cause(Some(&branch), cause)),
+                claim::Ending::failed(cause),
+            )
+        }
         (None, Err(error)) => (
             Some(before_steps_comment(&selection, error)),
             claim::Ending::failed(error),
@@ -1009,6 +1023,9 @@ pub(super) fn run_issue_branch(
     } else {
         claim.end(failed_ending, comment);
     }
+    // Earlier task descriptions belong in the Command diagnostic, after
+    // constructing the public Recovery comment from the failure cause.
+    let result = with_killed_step_work(&prepared, result);
     let (outcome, cause) = classify(&result);
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
@@ -1103,128 +1120,6 @@ pub(super) fn run_security_review(
             .sum(),
     );
     Ok(entry)
-}
-
-/// Publish the Issue branch, and when `merge_follows` run the Self-merge in
-/// that same Delivery. A protected path, `self_merge = false`, or a policy
-/// refusal leaves the PR ready and fails the self-merge Step.
-pub(super) fn run_delivery(
-    prepared: &Prepared,
-    step: &ResolvedStep,
-    issue_run: &mut IssueRun<'_>,
-    merge_follows: bool,
-) -> (Result<String>, Option<Result<String>>) {
-    let checkout = match issue_run.checkout.take() {
-        Some(checkout) => checkout,
-        None => return (Err(anyhow!("the Issue-branch worktree is gone")), None),
-    };
-    let asked = prepared.goal == Goal::Merged;
-    let forbid = prepared.limits.forbid_self_merge;
-    let merge = merge_follows && asked && !forbid;
-    progress::step(format_args!(
-        "running step {} with {choice}",
-        step.name,
-        choice = step.choice
-    ));
-    if merge {
-        let merge_step = prepared
-            .steps
-            .iter()
-            .find(|step| matches!(step.kind, StepKind::SelfMerge));
-        if let Some(merge_step) = merge_step {
-            progress::step(format_args!("running step {}", merge_step.name));
-        }
-    }
-    let child_asks = ChildAsks {
-        harness: step.choice.clone(),
-        security_fix: prepared.security_fix,
-        delivery_limits: delivery::Limits {
-            repair_cap: prepared.limits.repair_cap,
-            protected_paths: prepared.limits.protected_paths.clone(),
-        },
-        ..issue_run.child_asks.clone()
-    };
-    let started = prepared.started;
-    let protected = if merge {
-        prepared.limits.protected_paths.as_slice()
-    } else {
-        &[]
-    };
-    let published = (delivery::Delivery {
-        security_review: false,
-        scope: issue_run.scope,
-        child_asks: &child_asks,
-        issue: prepared
-            .issue_author()
-            .expect("Delivery has an issue worktree"),
-        base: issue_run.base,
-        goal: if merge {
-            Goal::Merged
-        } else {
-            Goal::ReadyForReview
-        },
-        merge_label: None,
-        base_fix: issue_run.base_fix,
-        logs: issue_run.logs,
-        started,
-        repair_cap: prepared.limits.repair_cap,
-        protected_paths: protected,
-    })
-    .publish(
-        checkout,
-        &mut issue_run.pull_request,
-        &issue_run.reviews,
-        issue_run
-            .spec_tickets
-            .as_ref()
-            .map(|tickets| tickets.checklist.as_str()),
-    );
-    match published {
-        Ok(resolution) => {
-            let url = resolution.url().to_owned();
-            issue_run.delivered = true;
-            issue_run.merged = resolution.goal() == Some(Goal::Merged);
-            prepared
-                .completed
-                .lock()
-                .expect("completed Runs")
-                .resolutions
-                .push(resolution);
-            let merge_result = if !merge_follows {
-                None
-            } else if asked && forbid {
-                Some(Err(anyhow!(
-                    "self_merge = false holds the Self-merge; the pull request stays ready for review"
-                )))
-            } else {
-                Some(Ok(url.clone()))
-            };
-            (Ok(url), merge_result)
-        }
-        Err(mut failed) => {
-            let held = failed.error.is::<crate::failed_run::MergeHold>()
-                || failed.error.is::<crate::failed_run::PolicyRefusal>()
-                || failed.error.is::<crate::security::review::Hold>();
-            if held {
-                issue_run.delivered = true;
-            } else if let Some(recovery) = &mut failed.recovery {
-                recovery.add_command_context(continuation(issue_run), issue_run.on_origin);
-            }
-            let url = failed.pr_url.clone().unwrap_or_default();
-            // Keep the typed cause in the Step result, including any context
-            // execute_steps adds. run_custom rejoins it with these facts.
-            let error = std::mem::replace(
-                &mut failed.error,
-                anyhow!("the Step result carries the failure cause"),
-            );
-            issue_run.failure = Some(failed);
-            if held {
-                (Ok(url), Some(Err(error)))
-            } else {
-                (Err(error), None)
-            }
-        }
-    }
 }
 
 /// Check the issue, then write it into the worktree for the session about

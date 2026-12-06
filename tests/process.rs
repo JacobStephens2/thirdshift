@@ -5498,6 +5498,107 @@ fn prepare_ship(body: &str) -> Scenario {
 }
 
 #[test]
+fn a_custom_delivery_repair_diagnostic_does_not_change_the_claim_ending() {
+    let scenario = prepare_ship(LAND);
+    let red = r#"[{"name":"test","conclusion":"failure","url":"https://ci.example/test"}]"#;
+    scenario.agent_does_for_in_session(
+        7,
+        1,
+        &format!("{COMMIT_FEATURE}\ngh fake checks \"$(git rev-parse HEAD)\" '{red}'\n"),
+    );
+    scenario.agent_does_for_in_session(
+        7,
+        2,
+        "printf 'npm test failed: ENOSPC: No space left on device' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"\nexit 3\n",
+    );
+
+    let result = scenario.run(&["process", "ship", "issue", "7", "merge"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("No space left on device"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(
+        scenario.issue_labels(7),
+        ["agent-failed"],
+        "{}",
+        result.stderr
+    );
+    assert!(
+        !result.stderr.contains("the host ran out of disk space"),
+        "{}",
+        result.stderr
+    );
+    let comments = scenario.issue_comments(7);
+    assert!(!comments.is_empty(), "{}", result.stderr);
+    assert!(
+        !comments.iter().any(|body| body.contains("npm test failed")),
+        "{comments:?}"
+    );
+}
+
+#[test]
+fn a_failed_custom_delivery_keeps_repair_diagnostics_out_of_recovery_comments() {
+    let scenario = prepare_ship(DELIVER);
+    let red = r#"[{"name":"test","conclusion":"failure","url":"https://ci.example/test"}]"#;
+    scenario.agent_does_for_in_session(
+        7,
+        1,
+        &format!("{COMMIT_FEATURE}\ngh fake checks \"$(git rev-parse HEAD)\" '{red}'\n"),
+    );
+    let diagnostic = "private Repair session diagnostic";
+    scenario.agent_does_for_in_session(
+        7,
+        2,
+        &format!("printf '%s' '{diagnostic}' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"\nexit 3\n"),
+    );
+
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stderr.contains(diagnostic), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["agent-failed"]);
+    let comments = scenario.issue_comments(7);
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(!comments[0].contains(diagnostic), "{}", comments[0]);
+}
+
+#[test]
+fn a_failed_custom_delivery_keeps_earlier_task_descriptions_out_of_recovery() {
+    let scenario = Scenario::new();
+    write_process(&scenario, "ship", DELIVER);
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    let red = r#"[{"name":"test","conclusion":"failure","url":"https://ci.example/test"}]"#;
+    let task = "private earlier task description";
+    scenario.agent_does_in_session(
+        1,
+        &format!(
+            "{COMMIT_FEATURE}\ngh fake checks \"$(git rev-parse HEAD)\" '{red}'\n{}",
+            leaves_running("first fixture task")
+        ),
+    );
+    scenario.agent_does_in_session(
+        2,
+        &format!(
+            "printf resumed > \"$FAKE_CLAUDE_FINAL_MESSAGE\"\n{}",
+            leaves_running(task)
+        ),
+    );
+    scenario.agent_does_in_session(3, "exit 3\n");
+
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stderr.contains(task), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["agent-failed"]);
+    let comments = scenario.issue_comments(7);
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(!comments[0].contains(task), "{}", comments[0]);
+}
+
+#[test]
 fn a_direct_custom_check_hold_ends_ready() {
     let process = LAND.replacen(
         "[[steps]]",
@@ -5516,6 +5617,21 @@ fn a_direct_custom_check_hold_ends_ready() {
     scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
     let run = scenario.run(&["process", "ship", "issue", "7", "merge"]);
     assert_left_ready(&scenario, &run);
+    let (log_path, log) = command_log(&scenario);
+    let results = log_path.with_extension("steps");
+    for step in ["ship", "land"] {
+        assert!(step_line(&log, step).contains("succeeded"), "{log}");
+        assert_eq!(
+            fs::read_to_string(results.join(format!("{step}.txt"))).unwrap(),
+            "https://github.com/acme/widgets/pull/1"
+        );
+    }
+    let after = step_line(&log, "after");
+    assert!(
+        after.contains("skipped: Self-merge check held: review by owner"),
+        "{after}"
+    );
+    assert!(!results.join("after.txt").exists());
     let inbox = scenario.run(&["status", "--local", "--json", "--group", "ready-for-review"]);
     assert_eq!(inbox.code, Some(0), "{}", inbox.stderr);
     assert!(inbox.stdout.contains("review by owner"), "{}", inbox.stdout);

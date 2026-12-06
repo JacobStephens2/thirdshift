@@ -1,5 +1,56 @@
 use super::*;
 
+#[test]
+fn a_selected_child_keeps_its_hold_when_delivery_result_writing_fails() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[merge]\nalways = true\n");
+    let publish = PUBLISH_THEN_RUN.replacen(
+        "[[steps]]",
+        "[limits]\nprotected_paths = [\"issue-8.txt\"]\n\n[[steps]]",
+        1,
+    );
+    write_process(
+        &scenario,
+        "publish",
+        &format!("{publish}process = \"contractor\"\n"),
+    );
+    let review = "[[steps]]\nname = \"security-review\"";
+    let contractor = include_str!("../../processes/ticket-run.toml").replacen(
+        review,
+        &format!(
+            r#"[[steps]]
+name = "block-result-write"
+worktree = "ticket"
+command = 'mkdir "$THIRDSHIFT_RESULTS_DIR/delivery.txt"'
+{review}"#
+        ),
+        1,
+    );
+    write_process(&scenario, "contractor", &contractor);
+    scenario.agent_does_in_session(
+        1,
+        r#"url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+
+    let result = scenario.run(&["process", "publish"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("could not write"),
+        "{}",
+        result.stderr
+    );
+    assert!(result.stderr.contains("delivery.txt"), "{}", result.stderr);
+    let pr = pr_from(&scenario, "issue-8");
+    assert_eq!(pr["state"], "OPEN");
+    assert_eq!(pr["isDraft"], false);
+    let labels = scenario.issue_labels(8);
+    assert!(labels.is_empty(), "{labels:?}: {}", result.stderr);
+}
+
 fn write_architecture_ticket_process(scenario: &Scenario) {
     write_process(
         scenario,
@@ -737,6 +788,8 @@ esac
 description = "Dispatch a nested Ticket and deliver the outer Ticket"
 [worktrees.ticket]
 kind = "issue-branch"
+[worktrees.notes]
+kind = "throwaway"
 [[steps]]
 name = "publish-nested"
 skill = "to-spec"
@@ -762,6 +815,10 @@ worktree = "ticket"
 name = "merge"
 catalogue = "self-merge"
 worktree = "ticket"
+[[steps]]
+name = "after"
+worktree = "notes"
+command = "echo Outer Ticket finished"
 "#,
     );
     let publish = r#"url=$(gh issue create --title Ticket --body 'Do the thing')
@@ -790,14 +847,22 @@ printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
     assert_eq!(nested["state"], "OPEN");
     assert_eq!(nested["isDraft"], false);
     assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
+    let (log_path, log) = command_log(&scenario);
+    assert!(step_line(&log, "after").contains("succeeded"), "{log}");
+    assert_eq!(
+        fs::read_to_string(log_path.with_extension("steps").join("issue-8/after.txt")).unwrap(),
+        "Outer Ticket finished\n"
+    );
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let email = requests[0].body["text"].as_str().unwrap();
     assert!(
-        email.contains("Self-merge check held: Day shift decides nested Ticket"),
+        email.contains(&format!(
+            "PR {} is ready for review waiting for Self-merge check held: Day shift decides nested Ticket",
+            nested["url"].as_str().unwrap()
+        )),
         "{email}"
     );
-    assert!(email.contains(nested["url"].as_str().unwrap()), "{email}");
 }
 
 #[test]
