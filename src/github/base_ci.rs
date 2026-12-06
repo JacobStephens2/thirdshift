@@ -442,22 +442,22 @@ impl GitHub {
                 Ok(logs) => logs,
                 Err(error) => {
                     self.interruption.check()?;
-                    body.push_str(&format!(
-                        "Job log unavailable: {}.\n",
-                        job_log_failure_reason(&error)
+                    let reason = job_log_failure_reason(&error);
+                    crate::progress::step(format_args!(
+                        "warning: job {} log unavailable: {reason}.",
+                        job.id
                     ));
+                    body.push_str(&format!("Job log unavailable: {reason}.\n"));
                     continue;
                 }
             };
             body.push_str("Recognizable failing test lines (up to 50):\n\n");
+            // Preserve field separators and parse terminal strings across lines.
+            let mut logs = strip_ansi_escapes::strip_str(logs.replace('\t', " "));
+            logs.retain(|character| character == '\n' || !character.is_control());
             let mut found = false;
             for line in logs
                 .lines()
-                .map(|line| {
-                    let mut text = strip_ansi_escapes::strip_str(line);
-                    text.retain(|character| !character.is_control());
-                    text
-                })
                 .filter(|line| {
                     line.contains("FAILED")
                         || line.contains("FAIL ")
@@ -469,7 +469,7 @@ impl GitHub {
                 .take(50)
             {
                 found = true;
-                if let Some(test) = failing_test_name(&line).filter(|name| !name.is_empty()) {
+                if let Some(test) = failing_test_name(line).filter(|name| !name.is_empty()) {
                     tests.push(test.to_string());
                 }
                 body.push_str("    ");

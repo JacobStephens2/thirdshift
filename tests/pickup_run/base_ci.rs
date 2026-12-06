@@ -205,6 +205,80 @@ fn unreadable_job_logs_still_file_one_flaky_ticket_per_failed_attempt() {
 }
 
 #[test]
+fn review_missing_job_log_warns_and_still_files_flaky_ticket() {
+    let scenario = Scenario::new();
+    passed_rerun(&scenario);
+    let mut state = scenario.gh_state();
+    state["job_logs"] = json!({});
+    scenario.write_gh_state(&state);
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario.gh_state()["bodies"]["8"]
+            .as_str()
+            .unwrap()
+            .contains("Job log unavailable")
+    );
+    assert!(result.stderr.contains("warning"), "{}", result.stderr);
+}
+
+#[test]
+fn review_readable_log_separators_do_not_change_test_identity() {
+    let scenario = Scenario::new();
+    passed_rerun(&scenario);
+    let mut state = scenario.gh_state();
+    state["job_logs"]["901"] = json!("2026-10-25T10:00:00Z ✖ renders alpha\tbeta (123.45ms)\n");
+    state["titles"]["7"] = json!("Flaky CI on release: Rust (Linux)");
+    state["bodies"]["7"] = json!("An earlier commit failed renders alphabeta.");
+    scenario.write_gh_state(&state);
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["titles"]["8"],
+        "Flaky CI on main: Rust (Linux)",
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn flaky_ticket_ignores_a_multiline_terminal_control_string() {
+    let scenario = Scenario::new();
+    passed_rerun(&scenario);
+    let mut state = scenario.gh_state();
+    state["job_logs"]["901"] = json!(
+        "test pickup::tests::actual ... FAILED\n\x1b]0;window title\nnot ok 1 - placeholder\x07\n"
+    );
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    let body = state["bodies"]["8"].as_str().expect(&result.stderr);
+    assert!(
+        body.contains("test pickup::tests::actual ... FAILED"),
+        "{body}"
+    );
+    assert!(!body.contains("placeholder"), "{body}");
+}
+
+#[test]
+fn flaky_dedup_preserves_tab_delimited_test_names() {
+    let scenario = Scenario::new();
+    passed_rerun(&scenario);
+    let mut state = scenario.gh_state();
+    state["job_logs"]["901"] =
+        json!("2026-10-25T10:00:00Z FAIL [ 0.1s] thirdshift::pickup_run\tanother_regression\n");
+    state["titles"]["7"] = json!("Flaky CI on release: Rust (Linux)");
+    state["bodies"]["7"] = json!("Earlier failure of another_regression.");
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.gh_calls_of("issue", "create").is_empty());
+}
+
+#[test]
 fn an_open_flaky_ticket_naming_the_same_test_suppresses_a_new_report() {
     for open in [true, false] {
         let scenario = Scenario::new();
