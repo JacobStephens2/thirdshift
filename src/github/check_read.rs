@@ -28,11 +28,15 @@ impl std::error::Error for ReadFailure {}
 
 impl ReadFailure {
     pub(super) fn http_status(&self) -> Option<u16> {
-        self.stderr
-            .split("HTTP ")
-            .skip(1)
-            .find_map(|tail| tail.get(..3).and_then(|code| code.parse().ok()))
+        http_status(&self.stderr)
     }
+}
+
+pub(super) fn http_status(stderr: &str) -> Option<u16> {
+    stderr
+        .split("HTTP ")
+        .skip(1)
+        .find_map(|tail| tail.get(..3).and_then(|code| code.parse().ok()))
 }
 
 pub(crate) fn is_transient(error: &anyhow::Error) -> bool {

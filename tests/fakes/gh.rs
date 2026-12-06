@@ -293,8 +293,15 @@ fn save(state: &Json) {
     fs::write(state_path(), state.dump()).unwrap();
 }
 
-const BOOLEAN_FLAGS: [&str; 7] = [
-    "draft", "undo", "paginate", "merge", "silent", "failed", "include",
+const BOOLEAN_FLAGS: [&str; 8] = [
+    "draft",
+    "undo",
+    "paginate",
+    "merge",
+    "silent",
+    "failed",
+    "include",
+    "allow-escape-sequences",
 ];
 
 /// `--flag` values by name; a boolean flag's is `None`.
@@ -1762,7 +1769,20 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
             .and_then(|rest| rest.strip_suffix("/logs"))
     {
         check_repo_is(state, Some(repo));
+        if flags.contains_key("allow-escape-sequences")
+            && state.get("job_log_escape_flag_unsupported").is_some()
+        {
+            die("unknown flag: --allow-escape-sequences\n\nUsage: gh api", 1);
+        }
         match state.get("job_logs").and_then(|logs| logs.get(id)) {
+            Some(log)
+                if log.str().contains('\x1b') && !flags.contains_key("allow-escape-sequences") =>
+            {
+                die(
+                    "the response contains terminal escape sequences; pass --allow-escape-sequences to output it anyway",
+                    1,
+                )
+            }
             Some(log) => println!("{}", log.str()),
             None => die("gh: logs unavailable (HTTP 404)", 1),
         }
