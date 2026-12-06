@@ -88,6 +88,123 @@ fn a_green_rerun_files_one_flaky_ticket_even_after_the_ticket_closes() {
 }
 
 #[test]
+fn flaky_ticket_keeps_clean_test_evidence_from_colored_job_logs() {
+    let scenario = Scenario::new();
+    passed_rerun(&scenario);
+    let mut state = scenario.gh_state();
+    state["job_logs"]["901"] =
+        json!("2026-10-25T10:00:00Z test pickup::tests::reg\x1b[31mression ... FA\x1b[0mILED\n");
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert_eq!(
+        state["titles"]["8"], "Flaky CI on main: Rust (Linux)",
+        "Pickup did not file the Flaky-test Ticket:\n{}",
+        result.stderr
+    );
+    let body = state["bodies"]["8"].as_str().unwrap();
+    assert!(
+        body.contains("    2026-10-25T10:00:00Z test pickup::tests::regression ... FAILED\n"),
+        "{body:?}"
+    );
+    assert!(!body.contains('\x1b'), "{body:?}");
+
+    let duplicate = Scenario::new();
+    passed_rerun(&duplicate);
+    let mut duplicate_state = duplicate.gh_state();
+    duplicate_state["job_logs"] = state["job_logs"].clone();
+    duplicate_state["titles"]["7"] = json!("Flaky CI on release: Rust (Linux)");
+    duplicate_state["bodies"]["7"] = json!("Earlier failure of pickup::tests::regression.");
+    duplicate.write_gh_state(&duplicate_state);
+    let result = duplicate.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(duplicate.gh_state()["issues"].as_object().unwrap().len(), 1);
+    assert!(
+        !result.stderr.contains("could not file CI-red Ticket"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn older_gh_can_still_supply_test_evidence_for_a_flaky_ticket() {
+    let scenario = Scenario::new();
+    passed_rerun(&scenario);
+    let mut state = scenario.gh_state();
+    state["job_log_escape_flag_unsupported"] = json!(true);
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    let body = state["bodies"]["8"].as_str().expect(&result.stderr);
+    assert!(
+        body.contains("test pickup::tests::regression ... FAILED"),
+        "{body}"
+    );
+}
+
+#[test]
+fn unreadable_job_logs_still_file_one_flaky_ticket_per_failed_attempt() {
+    for readable in [true, false] {
+        let scenario = Scenario::new();
+        passed_rerun(&scenario);
+        let mut state = scenario.gh_state();
+        state["runs"][0]["previous_attempt"]["jobs"][1] =
+            json!({"id": 902, "name": "site", "conclusion": "failure"});
+        state["job_logs"] = if readable {
+            json!({"902": "2026-10-25T10:00:00Z not ok 1 - navigation\n"})
+        } else {
+            json!({})
+        };
+        scenario.write_gh_state(&state);
+
+        let result = scenario.run(&["pickup"]);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        let state = scenario.gh_state();
+        assert_eq!(
+            state["titles"]["8"], "Flaky CI on main: Rust (Linux), site",
+            "Pickup did not file the Flaky-test Ticket:\n{}",
+            result.stderr
+        );
+        assert_eq!(
+            scenario.issue_labels(8),
+            ["bug", "flaky-test", READY_FOR_AGENT]
+        );
+        let body = state["bodies"]["8"].as_str().unwrap();
+        for evidence in [
+            "Failing commit: `badc0ffee`",
+            "<!-- thirdshift:base-ci-flaky 900/1 -->",
+            "/900/attempts/1",
+            "/900/attempts/2",
+            "### Rust (Linux)\n\nJob log unavailable: GitHub returned HTTP 404.\n",
+        ] {
+            assert!(
+                body.contains(evidence),
+                "{evidence:?} missing from {body:?}"
+            );
+        }
+        if readable {
+            assert!(
+                body.contains("    2026-10-25T10:00:00Z not ok 1 - navigation\n"),
+                "{body:?}"
+            );
+        } else {
+            assert!(
+                body.contains("### site\n\nJob log unavailable: GitHub returned HTTP 404.\n"),
+                "{body:?}"
+            );
+        }
+
+        let again = scenario.run(&["pickup"]);
+        assert_eq!(again.code, Some(0), "{}", again.stderr);
+        assert_eq!(scenario.gh_calls_of("issue", "create").len(), 1);
+    }
+}
+
+#[test]
 fn an_open_flaky_ticket_naming_the_same_test_suppresses_a_new_report() {
     for open in [true, false] {
         let scenario = Scenario::new();

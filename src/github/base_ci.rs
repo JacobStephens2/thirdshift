@@ -131,6 +131,19 @@ fn attempt_line(run: &PushRun) -> String {
     )
 }
 
+fn job_log_failure_reason(error: &anyhow::Error) -> String {
+    // Only publish fixed descriptions and status codes. gh can include private
+    // request details in its diagnostics.
+    if let Some(CommandFailure::Rejected { stderr, .. }) = error.downcast_ref::<CommandFailure>()
+        && let Some(status) = check_read::http_status(stderr)
+    {
+        return format!("GitHub returned HTTP {status}");
+    }
+    operational_cause(error)
+        .unwrap_or("GitHub CLI read failed")
+        .into()
+}
+
 /// A CI-red report a person can investigate without job names or log lines.
 /// The same text is the body of a new Ticket and the comment on an open one.
 fn ci_red_report(failure: &BaseCiEvidence) -> CiReport {
@@ -424,17 +437,27 @@ impl GitHub {
     ) -> Result<String> {
         let mut body = attempt_line(run);
         for job in failed {
-            let logs = self.gh_stdout(&[
-                "api",
-                &format!("repos/{}/actions/jobs/{}/logs", repo.slug(), job.id),
-            ])?;
-            body.push_str(&format!(
-                "\n### {}\n\nRecognizable failing test lines (up to 50):\n\n",
-                job.name
-            ));
+            body.push_str(&format!("\n### {}\n\n", job.name));
+            let logs = match self.job_log(repo, job.id) {
+                Ok(logs) => logs,
+                Err(error) => {
+                    self.interruption.check()?;
+                    body.push_str(&format!(
+                        "Job log unavailable: {}.\n",
+                        job_log_failure_reason(&error)
+                    ));
+                    continue;
+                }
+            };
+            body.push_str("Recognizable failing test lines (up to 50):\n\n");
             let mut found = false;
             for line in logs
                 .lines()
+                .map(|line| {
+                    let mut text = strip_ansi_escapes::strip_str(line);
+                    text.retain(|character| !character.is_control());
+                    text
+                })
                 .filter(|line| {
                     line.contains("FAILED")
                         || line.contains("FAIL ")
@@ -446,7 +469,7 @@ impl GitHub {
                 .take(50)
             {
                 found = true;
-                if let Some(test) = failing_test_name(line).filter(|name| !name.is_empty()) {
+                if let Some(test) = failing_test_name(&line).filter(|name| !name.is_empty()) {
                     tests.push(test.to_string());
                 }
                 body.push_str("    ");
@@ -458,6 +481,23 @@ impl GitHub {
             }
         }
         Ok(body)
+    }
+
+    fn job_log(&self, repo: &Repo, job_id: u64) -> Result<String> {
+        let path = format!("repos/{}/actions/jobs/{job_id}/logs", repo.slug());
+        // API output is captured. Only the cleaned evidence goes into the Ticket.
+        match self.gh_stdout(&["api", &path, "--allow-escape-sequences"]) {
+            Err(error)
+                if matches!(
+                    error.downcast_ref::<CommandFailure>(),
+                    Some(CommandFailure::Rejected { stderr, .. })
+                        if stderr.lines().next() == Some("unknown flag: --allow-escape-sequences")
+                ) =>
+            {
+                self.gh_stdout(&["api", &path])
+            }
+            result => result,
+        }
     }
 
     /// Caller holds the repository-wide CI filing reservation. Use the REST

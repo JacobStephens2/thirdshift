@@ -46,6 +46,7 @@ syn = { version = "2", features = ["full"] }
 subtle = "2.6.1"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 signal-hook = "0.4.4"
+strip-ansi-escapes = "0.2.1"
 tempfile = "3.27.0"
 toml = "1.1.6"
 toml_edit = "0.25.15"
