@@ -112,6 +112,7 @@ pub(crate) fn run_custom(
         failure: None,
     };
     let result = execute_issue_steps(name, &prepared, &mut issue_run);
+    let result = with_killed_step_work(&prepared, result);
     if let Err(error) = result {
         let mut failed = match issue_run.failure.take() {
             Some(mut failed) => {

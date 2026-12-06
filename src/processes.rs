@@ -1011,7 +1011,7 @@ fn finish_run(
     }
     logs::started(Work::Process { repo, name }, &prepared.choice);
     notification.built_with(&prepared.choice);
-    let result = execute_steps(name, &prepared, None);
+    let result = execute_steps(name, &prepared);
     let (outcome, cause) = classify(&result);
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
@@ -1061,12 +1061,11 @@ fn refuse_unstartable(prepared: &Prepared) -> Result<()> {
     ))
 }
 
-fn execute_steps(
-    process: &str,
-    prepared: &Prepared,
-    issue_run: Option<&mut IssueRun<'_>>,
-) -> Result<String> {
-    let result = execute_groups(process, prepared, issue_run);
+fn execute_steps(process: &str, prepared: &Prepared) -> Result<String> {
+    with_killed_step_work(prepared, execute_groups(process, prepared, None))
+}
+
+fn with_killed_step_work(prepared: &Prepared, result: Result<String>) -> Result<String> {
     let endings: Vec<_> = prepared
         .killed_work
         .lock()

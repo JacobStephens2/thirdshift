@@ -22,7 +22,7 @@ pub(super) fn execute_issue_steps(
     {
         checkout.keep_unpublished_on_cleanup();
     }
-    let result = execute_steps(process, prepared, Some(&mut *issue_run));
+    let result = execute_groups(process, prepared, Some(&mut *issue_run));
     if let Err(error) = &result {
         let context = continuation(issue_run);
         let on_origin = issue_run.on_origin;
@@ -534,7 +534,7 @@ pub(crate) fn run_local(
                 base: &inputs.base,
             },
         )?;
-        let result = execute_steps(process, &prepared, None);
+        let result = execute_steps(process, &prepared);
         if let TicketSource::Local(local) = &prepared.source {
             last_log = local.last_log.lock().expect("local session log").clone();
             steps = std::mem::take(&mut *local.steps.lock().expect("local Steps"));
@@ -1023,6 +1023,9 @@ pub(super) fn run_issue_branch(
     } else {
         claim.end(failed_ending, comment);
     }
+    // Earlier task descriptions belong in the Command diagnostic, after
+    // constructing the public Recovery comment from the failure cause.
+    let result = with_killed_step_work(&prepared, result);
     let (outcome, cause) = classify(&result);
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
