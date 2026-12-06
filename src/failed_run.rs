@@ -50,13 +50,17 @@ impl FailedRun {
     /// branch `branch` if known: a waiting Spec run's names each Ticket not
     /// done and what it waits on, and any other's is its Recovery comment.
     pub fn comment(&self, branch: Option<&str>) -> String {
+        self.comment_with_cause(branch, &self.error)
+    }
+
+    pub(crate) fn comment_with_cause(&self, branch: Option<&str>, cause: &anyhow::Error) -> String {
         if let Some(not_done) = self.waiting_on() {
             return not_done.comment();
         }
         crate::recovery::comment(
             self.recovery.as_deref(),
             branch,
-            &crate::recovery::cause(&self.error),
+            &crate::recovery::cause(cause),
             self.pr_url.as_deref(),
             crate::host::name().as_deref(),
         )

@@ -115,7 +115,13 @@ pub(crate) fn run_custom(
     if let Err(error) = result {
         let mut failed = match issue_run.failure.take() {
             Some(mut failed) => {
-                failed.error = error;
+                // The result writer can fail before the held Self-merge Step
+                // is recorded. Keep the hold that governs the Claim ending.
+                failed.error = if failed.held() {
+                    failed.error.context(format!("{error:#}"))
+                } else {
+                    error
+                };
                 failed
             }
             None => crate::failed_run::FailedRun::from(error),

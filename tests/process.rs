@@ -5498,6 +5498,74 @@ fn prepare_ship(body: &str) -> Scenario {
 }
 
 #[test]
+fn a_custom_delivery_repair_diagnostic_does_not_change_the_claim_ending() {
+    let scenario = prepare_ship(LAND);
+    let red = r#"[{"name":"test","conclusion":"failure","url":"https://ci.example/test"}]"#;
+    scenario.agent_does_for_in_session(
+        7,
+        1,
+        &format!("{COMMIT_FEATURE}\ngh fake checks \"$(git rev-parse HEAD)\" '{red}'\n"),
+    );
+    scenario.agent_does_for_in_session(
+        7,
+        2,
+        "printf 'npm test failed: ENOSPC: No space left on device' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"\nexit 3\n",
+    );
+
+    let result = scenario.run(&["process", "ship", "issue", "7", "merge"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("No space left on device"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(
+        scenario.issue_labels(7),
+        ["agent-failed"],
+        "{}",
+        result.stderr
+    );
+    assert!(
+        !result.stderr.contains("the host ran out of disk space"),
+        "{}",
+        result.stderr
+    );
+    let comments = scenario.issue_comments(7);
+    assert!(!comments.is_empty(), "{}", result.stderr);
+    assert!(
+        !comments.iter().any(|body| body.contains("npm test failed")),
+        "{comments:?}"
+    );
+}
+
+#[test]
+fn a_failed_custom_delivery_keeps_repair_diagnostics_out_of_recovery_comments() {
+    let scenario = prepare_ship(DELIVER);
+    let red = r#"[{"name":"test","conclusion":"failure","url":"https://ci.example/test"}]"#;
+    scenario.agent_does_for_in_session(
+        7,
+        1,
+        &format!("{COMMIT_FEATURE}\ngh fake checks \"$(git rev-parse HEAD)\" '{red}'\n"),
+    );
+    let diagnostic = "private Repair session diagnostic";
+    scenario.agent_does_for_in_session(
+        7,
+        2,
+        &format!("printf '%s' '{diagnostic}' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"\nexit 3\n"),
+    );
+
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stderr.contains(diagnostic), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["agent-failed"]);
+    let comments = scenario.issue_comments(7);
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(!comments[0].contains(diagnostic), "{}", comments[0]);
+}
+
+#[test]
 fn a_direct_custom_check_hold_ends_ready() {
     let process = LAND.replacen(
         "[[steps]]",

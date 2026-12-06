@@ -509,6 +509,15 @@ struct IssueRun<'a> {
     failure: Option<crate::failed_run::FailedRun>,
 }
 
+#[derive(Debug)]
+struct CauseInStepResult;
+
+impl std::fmt::Display for CauseInStepResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the Step result carries the failure cause")
+    }
+}
+
 /// What one Step needs from the Process, shared by a parallel group.
 struct StepRun<'a> {
     source: &'a source::TicketSource,
@@ -599,6 +608,46 @@ impl Prepared {
 struct PriorSteps<'a> {
     results: &'a [(String, PathBuf)],
     began: &'a [(String, DateTime<Utc>)],
+}
+
+#[derive(Default)]
+struct StepResults {
+    directory: PathBuf,
+    earlier: Vec<(String, PathBuf)>,
+    began: Vec<(String, DateTime<Utc>)>,
+    last: String,
+}
+
+struct StepFailure<'a> {
+    step: &'a ResolvedStep,
+    error: anyhow::Error,
+}
+
+impl StepFailure<'_> {
+    fn skip(self, steps: &[ResolvedStep]) -> anyhow::Error {
+        skip_remaining(steps, &self.step.name, self.error)
+    }
+}
+
+impl StepResults {
+    fn finish<'a>(
+        &mut self,
+        step: &'a ResolvedStep,
+        elapsed: Duration,
+        began_at: DateTime<Utc>,
+        outcome: Result<String>,
+    ) -> Result<(), StepFailure<'a>> {
+        finish_step(
+            step,
+            elapsed,
+            (began_at, outcome),
+            &self.directory,
+            &mut self.earlier,
+            &mut self.began,
+            &mut self.last,
+        )
+        .map_err(|error| StepFailure { step, error })
+    }
 }
 
 struct WrittenGuard {
@@ -1040,17 +1089,17 @@ fn execute_groups(
     if let Some(checkout) = issue_run.as_ref().and_then(|run| run.checkout.as_ref()) {
         link_harnesses(checkout.path(), &prepared.steps)?;
     }
-    let results = prepared
-        .source
-        .results_dir(prepared.dispatched.as_ref().map(|_| {
-            prepared
-                .issue
-                .as_ref()
-                .expect("a dispatched Ticket has an issue")
-        }))?;
-    let mut earlier = Vec::new();
-    let mut began = Vec::new();
-    let mut last = String::new();
+    let mut results = StepResults {
+        directory: prepared
+            .source
+            .results_dir(prepared.dispatched.as_ref().map(|_| {
+                prepared
+                    .issue
+                    .as_ref()
+                    .expect("a dispatched Ticket has an issue")
+            }))?,
+        ..StepResults::default()
+    };
     let ranges = group_ranges(&prepared.steps);
     let mut index = 0;
     while index < ranges.len() {
@@ -1066,16 +1115,9 @@ fn execute_groups(
             let started = Instant::now();
             let began_at = Utc::now();
             let result = run_land_tickets(prepared, &group[0], run, process);
-            finish_step(
-                &group[0],
-                started.elapsed(),
-                (began_at, result),
-                &results,
-                &mut earlier,
-                &mut began,
-                &mut last,
-            )
-            .map_err(|error| skip_remaining(&prepared.steps[range.end..], &group[0].name, error))?;
+            results
+                .finish(&group[0], started.elapsed(), began_at, result)
+                .map_err(|failure| failure.skip(&prepared.steps[range.end..]))?;
             index += 1;
             continue;
         } else if group.len() == 1 && matches!(group[0].kind, StepKind::Delivery) {
@@ -1087,29 +1129,16 @@ fn execute_groups(
                 bail!("delivery has no Issue-branch worktree");
             };
             let end = range.end + usize::from(merge_step.is_some());
-            let decision = branch_delivery::run(
-                prepared,
-                &group[0],
-                merge_step,
-                issue_run,
-                |step, elapsed, began_at, outcome| {
-                    let after = if matches!(step.kind, StepKind::Delivery) {
-                        range.end
-                    } else {
-                        end
-                    };
-                    finish_step(
-                        step,
-                        elapsed,
-                        (began_at, outcome),
-                        &results,
-                        &mut earlier,
-                        &mut began,
-                        &mut last,
-                    )
-                    .map_err(|error| skip_remaining(&prepared.steps[after..], &step.name, error))
-                },
-            )?;
+            let decision =
+                branch_delivery::run(prepared, &group[0], merge_step, issue_run, &mut results)
+                    .map_err(|failure| {
+                        let after = if matches!(failure.step.kind, StepKind::SelfMerge) {
+                            end
+                        } else {
+                            range.end
+                        };
+                        failure.skip(&prepared.steps[after..])
+                    })?;
             if let branch_delivery::Decision::Stop(reason) = decision {
                 for step in &prepared.steps[end..] {
                     progress::step(format_args!(
@@ -1118,14 +1147,14 @@ fn execute_groups(
                         step.log_context(),
                     ));
                 }
-                return Ok(last);
+                return Ok(results.last);
             }
             index += end - range.start;
             continue;
         }
         let prior = PriorSteps {
-            results: &earlier,
-            began: &began,
+            results: &results.earlier,
+            began: &results.began,
         };
         let outcomes = if group.len() == 1 {
             let started = Instant::now();
@@ -1158,7 +1187,7 @@ fn execute_groups(
                     prepared,
                     &group[0],
                     &prior,
-                    &results,
+                    &results.directory,
                     range.start == 0,
                     issue_run.as_deref(),
                 )
@@ -1170,7 +1199,7 @@ fn execute_groups(
                 prepared,
                 group,
                 &prior,
-                &results,
+                &results.directory,
                 range.start,
                 issue_run.as_deref(),
             )
@@ -1180,22 +1209,14 @@ fn execute_groups(
             prepared
                 .source
                 .record_step(step, began_at, elapsed, &outcome)?;
-            match finish_step(
-                step,
-                elapsed,
-                (began_at, outcome),
-                &results,
-                &mut earlier,
-                &mut began,
-                &mut last,
-            ) {
+            match results.finish(step, elapsed, began_at, outcome) {
                 Ok(()) => {}
-                Err(error) if group_error.is_none() => group_error = Some((&step.name, error)),
+                Err(failure) if group_error.is_none() => group_error = Some(failure),
                 Err(_) => {}
             }
         }
-        if let Some((name, error)) = group_error {
-            return Err(skip_remaining(&prepared.steps[range.end..], name, error));
+        if let Some(failure) = group_error {
+            return Err(failure.skip(&prepared.steps[range.end..]));
         }
         if let Some(run) = issue_run.as_deref_mut()
             && run.child_asks.self_merge_check.is_some()
@@ -1207,7 +1228,7 @@ fn execute_groups(
         let early_end = completed
             .architecture_end
             .as_ref()
-            .map(|message| (message.clone(), last.as_str()))
+            .map(|message| (message.clone(), results.last.as_str()))
             .or_else(|| {
                 completed
                     .unreproduced_bug
@@ -1227,7 +1248,7 @@ fn execute_groups(
         }
         index += 1;
     }
-    Ok(last)
+    Ok(results.last)
 }
 
 /// Account for Steps that cannot start after a required Step failed.

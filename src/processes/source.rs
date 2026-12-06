@@ -49,7 +49,7 @@ pub(super) fn execute_issue_steps(
             if let Some(failed) = &mut issue_run.failure
                 && let Some(recovery) = &mut failed.recovery
             {
-                if crate::failed_run::out_of_disk(&failed.error) {
+                if crate::failed_run::out_of_disk(failure_cause(&failed.error, error)) {
                     recovery.add_out_of_disk();
                 }
                 recovery.add_command_context(context, on_origin);
@@ -60,6 +60,14 @@ pub(super) fn execute_issue_steps(
         }
     }
     result
+}
+
+fn failure_cause<'a>(retained: &'a anyhow::Error, step: &'a anyhow::Error) -> &'a anyhow::Error {
+    if retained.is::<CauseInStepResult>() {
+        step
+    } else {
+        retained
+    }
 }
 
 pub(super) fn preserve_step_failure(
@@ -984,10 +992,16 @@ pub(super) fn run_issue_branch(
         (Some(failed), _) if failed.waiting() => {
             (Some(failed.comment(Some(&branch))), claim::Ending::Waiting)
         }
-        (Some(failed), _) => (
-            Some(failed.comment(Some(&branch))),
-            claim::Ending::failed(&failed.error),
-        ),
+        (Some(failed), result) => {
+            let cause = match result {
+                Err(error) => failure_cause(&failed.error, error),
+                Ok(_) => &failed.error,
+            };
+            (
+                Some(failed.comment_with_cause(Some(&branch), cause)),
+                claim::Ending::failed(cause),
+            )
+        }
         (None, Err(error)) => (
             Some(before_steps_comment(&selection, error)),
             claim::Ending::failed(error),

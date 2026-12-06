@@ -3,9 +3,11 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 
-use super::{IssueRun, Prepared, ResolvedStep, continuation};
+use super::{
+    CauseInStepResult, IssueRun, Prepared, ResolvedStep, StepFailure, StepResults, continuation,
+};
 use crate::child_run::ChildAsks;
 use crate::failed_run::FailedRun;
 use crate::run::{Goal, Resolution, ReviewHold};
@@ -24,17 +26,17 @@ enum Outcome<'a> {
 }
 
 /// Run the shared Delivery once, then finish the required Steps in catalogue order.
-pub(super) fn run(
+pub(super) fn run<'a>(
     prepared: &Prepared,
-    step: &ResolvedStep,
-    merge_step: Option<&ResolvedStep>,
+    step: &'a ResolvedStep,
+    merge_step: Option<&'a ResolvedStep>,
     issue_run: &mut IssueRun<'_>,
-    mut finish: impl FnMut(&ResolvedStep, Duration, DateTime<Utc>, Result<String>) -> Result<()>,
-) -> Result<Decision> {
+    results: &mut StepResults,
+) -> Result<Decision, StepFailure<'a>> {
     let started = Instant::now();
     let began_at = Utc::now();
     let outcome = publish(prepared, step, merge_step, issue_run);
-    let mut finish_delivery = |outcome| finish(step, started.elapsed(), began_at, outcome);
+    let mut finish_delivery = |outcome| results.finish(step, started.elapsed(), began_at, outcome);
     match outcome {
         Outcome::Published(resolution) => {
             let decision = match resolution.review_hold() {
@@ -44,14 +46,14 @@ pub(super) fn run(
             let url = record_publication(prepared, issue_run, resolution);
             finish_delivery(Ok(url.clone()))?;
             if let Some(step) = merge_step {
-                finish(step, Duration::ZERO, Utc::now(), Ok(url))?;
+                results.finish(step, Duration::ZERO, Utc::now(), Ok(url))?;
             }
             Ok(decision)
         }
         Outcome::MergeForbidden(resolution, step) => {
             let url = record_publication(prepared, issue_run, resolution);
             finish_delivery(Ok(url))?;
-            finish(
+            results.finish(
                 step,
                 Duration::ZERO,
                 Utc::now(),
@@ -66,7 +68,7 @@ pub(super) fn run(
             issue_run.delivered = true;
             let failure = issue_run.failure.insert(failed);
             finish_delivery(Ok(url))?;
-            finish(step, Duration::ZERO, Utc::now(), Err(step_error(failure)))?;
+            results.finish(step, Duration::ZERO, Utc::now(), Err(step_error(failure)))?;
             Ok(Decision::Continue)
         }
         Outcome::DeliveryFailed(mut failed) => {
@@ -169,8 +171,6 @@ fn record_publication(
 }
 
 fn step_error(failed: &mut FailedRun) -> anyhow::Error {
-    // The Step result carries the typed cause. Keep the failure facts and
-    // the diagnostic used by direct Process Recovery in the Failed run.
-    let diagnostic = anyhow!("{:#}", failed.error);
-    std::mem::replace(&mut failed.error, diagnostic)
+    // Keep the typed error in the Step result while retaining the Failed run facts.
+    std::mem::replace(&mut failed.error, anyhow::Error::msg(CauseInStepResult))
 }
