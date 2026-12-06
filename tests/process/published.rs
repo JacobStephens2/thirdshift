@@ -737,6 +737,8 @@ esac
 description = "Dispatch a nested Ticket and deliver the outer Ticket"
 [worktrees.ticket]
 kind = "issue-branch"
+[worktrees.notes]
+kind = "throwaway"
 [[steps]]
 name = "publish-nested"
 skill = "to-spec"
@@ -762,6 +764,10 @@ worktree = "ticket"
 name = "merge"
 catalogue = "self-merge"
 worktree = "ticket"
+[[steps]]
+name = "after"
+worktree = "notes"
+command = "echo Outer Ticket finished"
 "#,
     );
     let publish = r#"url=$(gh issue create --title Ticket --body 'Do the thing')
@@ -790,14 +796,22 @@ printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
     assert_eq!(nested["state"], "OPEN");
     assert_eq!(nested["isDraft"], false);
     assert_eq!(pr_from(&scenario, "issue-8")["state"], "MERGED");
+    let (log_path, log) = command_log(&scenario);
+    assert!(step_line(&log, "after").contains("succeeded"), "{log}");
+    assert_eq!(
+        fs::read_to_string(log_path.with_extension("steps").join("issue-8/after.txt")).unwrap(),
+        "Outer Ticket finished\n"
+    );
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let email = requests[0].body["text"].as_str().unwrap();
     assert!(
-        email.contains("Self-merge check held: Day shift decides nested Ticket"),
+        email.contains(&format!(
+            "PR {} is ready for review waiting for Self-merge check held: Day shift decides nested Ticket",
+            nested["url"].as_str().unwrap()
+        )),
         "{email}"
     );
-    assert!(email.contains(nested["url"].as_str().unwrap()), "{email}");
 }
 
 #[test]

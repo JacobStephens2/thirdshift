@@ -62,6 +62,7 @@ use crate::{delivery, interrupt, launch, progress, prompt, session, skills, trus
 
 pub(crate) mod architect;
 mod architecture;
+mod branch_delivery;
 pub(crate) mod builtin;
 mod catalog;
 mod findings;
@@ -1078,66 +1079,48 @@ fn execute_groups(
             index += 1;
             continue;
         } else if group.len() == 1 && matches!(group[0].kind, StepKind::Delivery) {
-            let merge_at = ranges.get(index + 1).and_then(|next| {
-                (next.len() == 1 && matches!(prepared.steps[next.start].kind, StepKind::SelfMerge))
-                    .then_some(next.start)
-            });
+            let merge_step = prepared
+                .steps
+                .get(range.end)
+                .filter(|step| matches!(step.kind, StepKind::SelfMerge));
             let Some(issue_run) = issue_run.as_mut() else {
                 bail!("delivery has no Issue-branch worktree");
             };
-            let started = Instant::now();
-            let began_at = Utc::now();
-            let (delivery, merge) =
-                source::run_delivery(prepared, &group[0], issue_run, merge_at.is_some());
-            finish_step(
+            let end = range.end + usize::from(merge_step.is_some());
+            let decision = branch_delivery::run(
+                prepared,
                 &group[0],
-                started.elapsed(),
-                (began_at, delivery),
-                &results,
-                &mut earlier,
-                &mut began,
-                &mut last,
-            )
-            .map_err(|error| skip_remaining(&prepared.steps[range.end..], &group[0].name, error))?;
-            if let Some(step_index) = merge_at {
-                let started = Instant::now();
-                let began_at = Utc::now();
-                finish_step(
-                    &prepared.steps[step_index],
-                    started.elapsed(),
-                    (
-                        began_at,
-                        merge.expect("a following self-merge has a result"),
-                    ),
-                    &results,
-                    &mut earlier,
-                    &mut began,
-                    &mut last,
-                )
-                .map_err(|error| {
-                    skip_remaining(
-                        &prepared.steps[step_index + 1..],
-                        &prepared.steps[step_index].name,
-                        error,
+                merge_step,
+                issue_run,
+                |step, elapsed, began_at, outcome| {
+                    let after = if matches!(step.kind, StepKind::Delivery) {
+                        range.end
+                    } else {
+                        end
+                    };
+                    finish_step(
+                        step,
+                        elapsed,
+                        (began_at, outcome),
+                        &results,
+                        &mut earlier,
+                        &mut began,
+                        &mut last,
                     )
-                })?;
-                let completed = prepared.completed.lock().expect("completed Runs");
-                if let Some(hold @ crate::run::ReviewHold::SelfMergeCheck(_)) = completed
-                    .last_delivery()
-                    .and_then(crate::run::Resolution::review_hold)
-                {
-                    for step in &prepared.steps[step_index + 1..] {
-                        progress::step(format_args!(
-                            "step {}: 0s skipped: {hold} ({})",
-                            step.log_name(),
-                            step.log_context(),
-                        ));
-                    }
-                    return Ok(last);
+                    .map_err(|error| skip_remaining(&prepared.steps[after..], &step.name, error))
+                },
+            )?;
+            if let branch_delivery::Decision::Stop(reason) = decision {
+                for step in &prepared.steps[end..] {
+                    progress::step(format_args!(
+                        "step {}: 0s skipped: {reason} ({})",
+                        step.log_name(),
+                        step.log_context(),
+                    ));
                 }
-                index += 1;
+                return Ok(last);
             }
-            index += 1;
+            index += end - range.start;
             continue;
         }
         let prior = PriorSteps {

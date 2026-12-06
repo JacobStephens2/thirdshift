@@ -5516,6 +5516,21 @@ fn a_direct_custom_check_hold_ends_ready() {
     scenario.user_config_is("[merge]\nself_merge_check = { \"acme/widgets\" = \"check\" }\n");
     let run = scenario.run(&["process", "ship", "issue", "7", "merge"]);
     assert_left_ready(&scenario, &run);
+    let (log_path, log) = command_log(&scenario);
+    let results = log_path.with_extension("steps");
+    for step in ["ship", "land"] {
+        assert!(step_line(&log, step).contains("succeeded"), "{log}");
+        assert_eq!(
+            fs::read_to_string(results.join(format!("{step}.txt"))).unwrap(),
+            "https://github.com/acme/widgets/pull/1"
+        );
+    }
+    let after = step_line(&log, "after");
+    assert!(
+        after.contains("skipped: Self-merge check held: review by owner"),
+        "{after}"
+    );
+    assert!(!results.join("after.txt").exists());
     let inbox = scenario.run(&["status", "--local", "--json", "--group", "ready-for-review"]);
     assert_eq!(inbox.code, Some(0), "{}", inbox.stderr);
     assert!(inbox.stdout.contains("review by owner"), "{}", inbox.stdout);
