@@ -50,7 +50,7 @@ impl BaseComparison {
 
 impl GitHub {
     /// Count the commits reachable from Base that the PR head lacks.
-    pub(super) fn commits_behind(&self, repo: &str, head: &str, base: &str) -> Result<u64> {
+    pub(crate) fn commits_behind(&self, repo: &str, head: &str, base: &str) -> Result<u64> {
         anyhow::ensure!(
             valid_commit_id(head) && valid_commit_id(base),
             "GitHub did not report valid pull request and Base branch commit IDs"
