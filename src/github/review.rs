@@ -2,11 +2,9 @@
 
 use anyhow::{Context, Result, ensure};
 
-use super::{GitHub, Mergeable, PrSnapshot, PrState};
-use crate::ci;
-use crate::config::SignOffHold;
+use super::GitHub;
 use crate::issue::IssueUrl;
-use crate::pull_request::settled_hold_snapshot;
+use crate::labels::Labels;
 use crate::review::PullRequestUrl;
 
 #[derive(Clone)]
@@ -26,17 +24,81 @@ pub(crate) struct ReviewInput {
     pub closing_issues: Vec<crate::issue::IssueUrl>,
 }
 
-pub(crate) struct FixCandidate {
-    pub branch: String,
-    pub needs_repair: bool,
-    head: String,
-    base: Option<String>,
-}
-
 /// The pull request and its body when a Pass first lists it.
 pub(crate) struct ListedPullRequest {
     pub pr: PullRequestUrl,
     pub body: String,
+}
+
+/// REST metadata shared by the pull request listing and detail endpoints.
+pub(crate) struct RestPullRequest(serde_json::Value);
+
+impl RestPullRequest {
+    #[cfg(test)]
+    pub(crate) fn open_fixture(
+        url: &str,
+        body: &str,
+        author: &str,
+        (head_branch, head_commit): (&str, &str),
+        (base_branch, base_commit): (&str, &str),
+        labels: &[&str],
+    ) -> Self {
+        let labels: Vec<_> = labels
+            .iter()
+            .map(|label| serde_json::json!({"name": label}))
+            .collect();
+        Self(serde_json::json!({
+            "html_url": url, "state": "open", "body": body,
+            "user": {"login": author},
+            "head": {"ref": head_branch, "sha": head_commit},
+            "base": {"ref": base_branch, "sha": base_commit},
+            "labels": labels,
+        }))
+    }
+
+    pub(crate) fn url(&self) -> Result<PullRequestUrl> {
+        PullRequestUrl::parse(
+            self.0["html_url"]
+                .as_str()
+                .context("pull request has no URL")?,
+        )
+    }
+
+    pub(crate) fn body(&self) -> &str {
+        self.0["body"].as_str().unwrap_or_default()
+    }
+
+    pub(crate) fn is_open(&self) -> bool {
+        self.0["state"].as_str() == Some("open")
+    }
+
+    pub(crate) fn base(&self) -> Option<&str> {
+        self.0["base"]["ref"].as_str()
+    }
+
+    pub(crate) fn author(&self) -> Option<&str> {
+        self.0["user"]["login"].as_str()
+    }
+
+    pub(crate) fn head_commit(&self) -> Option<&str> {
+        self.0["head"]["sha"].as_str()
+    }
+
+    pub(crate) fn base_commit(&self) -> Option<&str> {
+        self.0["base"]["sha"].as_str()
+    }
+
+    pub(crate) fn labels(&self) -> Result<Labels> {
+        super::labels_of(&self.0)
+    }
+
+    /// Background Passes leave version-only release branches to the Release run.
+    pub(crate) fn is_release_bump(&self) -> bool {
+        self.base() == Some("main")
+            && self.0["head"]["ref"]
+                .as_str()
+                .is_some_and(|branch| branch.starts_with("release-"))
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -53,134 +115,20 @@ impl ReviewMarker {
 }
 
 impl GitHub {
-    /// Enumerate every open PR, then order eligible Fix candidates locally.
-    /// Mergeability and head CI are read separately, never from a search cache.
-    pub fn fix_candidates(
-        &self,
-        repo: &crate::issue::Repo,
-        base: &str,
-        author: Option<&str>,
-    ) -> Result<Vec<ListedPullRequest>> {
-        if let Some(author) = author {
-            ensure!(
-                self.trusted_login(repo, author)?,
-                "{author} is not a Trusted account on {}",
-                repo.slug()
-            );
-        }
-        let nodes = self.gh_api_items(
-            &format!("repos/{}/pulls?state=open&per_page=100", repo.slug()),
-            "",
-        )?;
-        let mut candidates = Vec::new();
-        for node in nodes {
-            let pr = PullRequestUrl::parse(
-                node["html_url"]
-                    .as_str()
-                    .context("pull request has no URL")?,
-            )?;
-            if fix_candidate(self, &pr, &node, base, author, false)? {
-                candidates.push(ListedPullRequest {
-                    pr,
-                    body: node["body"].as_str().unwrap_or_default().into(),
-                });
-            }
-        }
-        candidates.sort_by_key(|candidate| candidate.pr.issue.number);
-        Ok(candidates)
+    /// Page the repository, including pull requests a capped search may miss.
+    pub(crate) fn open_pull_requests(&self, repo: &str) -> Result<Vec<RestPullRequest>> {
+        Ok(self
+            .gh_api_items(&format!("repos/{repo}/pulls?state=open&per_page=100"), "")?
+            .into_iter()
+            .map(RestPullRequest)
+            .collect())
     }
 
-    /// Observe an eligible PR's current head, mergeability and CI. The
-    /// reservation owner can reobserve it with its own label held.
-    pub fn observe_fix_candidate(
-        &self,
-        pr: &PullRequestUrl,
-        base: &str,
-        author: Option<&str>,
-        reserved: bool,
-        sign_off_hold: Option<&SignOffHold>,
-        self_merge_check_held: bool,
-    ) -> Result<Option<FixCandidate>> {
-        let node = self.gh_json(&[
+    pub(crate) fn rest_pull_request(&self, pr: &PullRequestUrl) -> Result<RestPullRequest> {
+        Ok(RestPullRequest(self.gh_json(&[
             "api",
             &format!("repos/{}/pulls/{}", pr.issue.repo_slug(), pr.issue.number),
-        ])?;
-        if !fix_candidate(self, pr, &node, base, author, reserved)? {
-            return Ok(None);
-        }
-        let selector = pr.issue.number.to_string();
-        let head = node["head"]["sha"].as_str();
-        let observe = |label| -> Result<Option<PrSnapshot>> {
-            Ok(self
-                .pr_snapshot_requiring_label(&pr.issue, &selector, label)?
-                .filter(|snapshot| {
-                    snapshot.pr.state == PrState::Open
-                        && !snapshot.pr.is_draft
-                        && !snapshot.from_fork
-                        && snapshot.pr.base == base
-                        && Some(snapshot.head_commit.as_str()) == head
-                }))
-        };
-        let Some(snapshot) = observe(None)? else {
-            return Ok(None);
-        };
-        let mut needs_repair = if snapshot.mergeable == Mergeable::No {
-            true
-        } else {
-            let checks = self.checks_on(&pr.issue, &snapshot.head_commit)?;
-            if let Some(hold) = sign_off_hold.filter(|hold| ci::only_sign_off_is_red(&checks, hold))
-            {
-                // Confirm the label after reading CI, on the same head. A
-                // conflict still needs Repair, so let GitHub settle Unknown.
-                let current = settled_hold_snapshot(&snapshot.head_commit, || {
-                    observe(Some(hold.label.as_str()))
-                })?;
-                if current.is_none_or(|current| {
-                    current.has_required_label && current.mergeable != Mergeable::No
-                }) {
-                    return Ok(None);
-                }
-            }
-            ci::needs_repair(&checks)
-        };
-        if self_merge_check_held && !needs_repair {
-            // The recorded hold only rules out updates without a Repair.
-            // An unknown mergeability result can still settle as a conflict.
-            needs_repair = snapshot.mergeable == Mergeable::Unknown
-                && settled_hold_snapshot(&snapshot.head_commit, || observe(None))?
-                    .is_some_and(|current| current.mergeable == Mergeable::No);
-            if !needs_repair {
-                return Ok(None);
-            }
-        }
-        Ok(Some(FixCandidate {
-            branch: snapshot.pr.head,
-            needs_repair,
-            head: snapshot.head_commit,
-            base: node["base"]["sha"].as_str().map(String::from),
-        }))
-    }
-
-    pub fn fix_commits_behind(&self, pr: &PullRequestUrl, candidate: &FixCandidate) -> Result<u64> {
-        let base = candidate
-            .base
-            .as_deref()
-            .context("pull request has no Base branch commit")?;
-        self.commits_behind(&pr.issue.repo_slug(), &candidate.head, base)
-            .with_context(|| format!("cannot compare the head and Base branch of {}", pr.url))
-    }
-
-    pub fn fix_has_claimed_issue(&self, pr: &PullRequestUrl) -> Result<bool> {
-        for issue in self.closing_issues(pr)? {
-            if self.issue_labels(&issue)?.has(crate::claim::IN_PROGRESS) {
-                crate::progress::step(format_args!(
-                    "skipping #{} ({}): closing issue #{} ({}) has an in-progress Claim from a live Command",
-                    pr.issue.number, pr.url, issue.number, issue.url
-                ));
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        ])?))
     }
 
     pub fn review_labels(&self, pr: &PullRequestUrl) -> Result<crate::labels::Labels> {
@@ -203,51 +151,39 @@ impl GitHub {
         author: &str,
         reserved: Option<u64>,
     ) -> Result<Vec<ListedPullRequest>> {
-        let nodes = self.gh_api_items(
-            &format!("repos/{}/pulls?state=open&per_page=100", repo.slug()),
-            "",
-        )?;
+        let nodes = self.open_pull_requests(&repo.slug())?;
         let mut candidates = Vec::new();
         for node in &nodes {
-            if is_release_bump(node)
-                || node["user"]["login"]
-                    .as_str()
+            if node.is_release_bump()
+                || node
+                    .author()
                     .is_none_or(|login| !login.eq_ignore_ascii_case(author))
-                || (!(reserved.is_some() && reserved == node["number"].as_u64())
-                    && super::labels_of(node)?.has(crate::claim::IN_PROGRESS))
+                || (!(reserved.is_some() && reserved == node.0["number"].as_u64())
+                    && node.labels()?.has(crate::claim::IN_PROGRESS))
             {
                 continue;
             }
-            let pr = PullRequestUrl::parse(
-                node["html_url"]
-                    .as_str()
-                    .context("pull request has no URL")?,
-            )?;
+            let pr = node.url()?;
             if self.ensure_reviewable(&pr, node).is_err() {
                 continue;
             }
-            if self.reviewed_head(
-                &pr,
-                node["head"]["sha"]
-                    .as_str()
-                    .context("pull request has no head")?,
-            )? {
+            if self.reviewed_head(&pr, node.head_commit().context("pull request has no head")?)? {
                 continue;
             }
             let mut base_waiting = false;
             for base_pr in nodes.iter().filter(|base| {
-                base["head"]["ref"] == node["base"]["ref"]
-                    && base["head"]["repo"]["full_name"] == node["base"]["repo"]["full_name"]
+                base.0["head"]["ref"] == node.0["base"]["ref"]
+                    && base.0["head"]["repo"]["full_name"] == node.0["base"]["repo"]["full_name"]
             }) {
                 let base = PullRequestUrl::parse(
-                    base_pr["html_url"]
+                    base_pr.0["html_url"]
                         .as_str()
                         .context("base pull request has no URL")?,
                 )?;
                 if !self.reviewed_head(
                     &base,
-                    base_pr["head"]["sha"]
-                        .as_str()
+                    base_pr
+                        .head_commit()
                         .context("base pull request has no head")?,
                 )? {
                     base_waiting = true;
@@ -259,7 +195,7 @@ impl GitHub {
             }
             candidates.push(ListedPullRequest {
                 pr,
-                body: node["body"].as_str().unwrap_or_default().into(),
+                body: node.body().into(),
             });
         }
         candidates.sort_by_key(|candidate| candidate.pr.issue.number);
@@ -288,13 +224,10 @@ impl GitHub {
 
     /// A Review Self-merge cannot land one PR into another still-open PR.
     pub(crate) fn review_base_is_open_pr(&self, issue: &IssueUrl, base: &str) -> Result<bool> {
-        let nodes = self.gh_api_items(
-            &format!("repos/{}/pulls?state=open&per_page=100", issue.repo_slug()),
-            "",
-        )?;
+        let nodes = self.open_pull_requests(&issue.repo_slug())?;
         Ok(nodes.iter().any(|node| {
-            node["head"]["ref"].as_str() == Some(base)
-                && node["head"]["repo"]["full_name"]
+            node.0["head"]["ref"].as_str() == Some(base)
+                && node.0["head"]["repo"]["full_name"]
                     .as_str()
                     .is_some_and(|repo| repo.eq_ignore_ascii_case(&issue.repo_slug()))
         }))
@@ -384,30 +317,22 @@ impl GitHub {
         pr: &PullRequestUrl,
         allow_draft: bool,
     ) -> Result<ReviewPullRequest> {
-        let node = self.gh_json(&[
-            "api",
-            &format!("repos/{}/pulls/{}", pr.issue.repo_slug(), pr.issue.number),
-        ])?;
-        let text = |value: &serde_json::Value| -> Result<String> {
+        let node = self.rest_pull_request(pr)?;
+        let text = |value: Option<&str>| -> Result<String> {
             value
-                .as_str()
                 .map(str::to_owned)
                 .context("pull request metadata is missing text")
         };
         ensure!(
-            !node["merged"]
+            !node.0["merged"]
                 .as_bool()
                 .context("pull request has no merged state")?,
             "pull request {} is merged",
             pr.url
         );
-        ensure!(
-            node["state"].as_str() == Some("open"),
-            "pull request {} is closed",
-            pr.url
-        );
+        ensure!(node.is_open(), "pull request {} is closed", pr.url);
         if allow_draft {
-            node["draft"]
+            node.0["draft"]
                 .as_bool()
                 .context("pull request has no draft state")?;
             self.ensure_owned_and_trusted(pr, &node)?;
@@ -415,12 +340,12 @@ impl GitHub {
             self.ensure_reviewable(pr, &node)?;
         }
         Ok(ReviewPullRequest {
-            title: text(&node["title"])?,
-            body: node["body"].as_str().unwrap_or("").into(),
-            head: text(&node["head"]["sha"])?,
-            branch: text(&node["head"]["ref"])?,
-            base: text(&node["base"]["ref"])?,
-            base_head: text(&node["base"]["sha"])?,
+            title: text(node.0["title"].as_str())?,
+            body: node.body().into(),
+            head: text(node.head_commit())?,
+            branch: text(node.0["head"]["ref"].as_str())?,
+            base: text(node.base())?,
+            base_head: text(node.base_commit())?,
         })
     }
 
@@ -552,9 +477,13 @@ fn trailing_review_marker(body: &str) -> Option<ReviewMarker> {
 impl GitHub {
     /// Shared by explicit runs (which explain refusal) and author selection
     /// (which passes over ineligible pull requests).
-    fn ensure_reviewable(&self, pr: &PullRequestUrl, node: &serde_json::Value) -> Result<()> {
+    pub(crate) fn ensure_reviewable(
+        &self,
+        pr: &PullRequestUrl,
+        node: &RestPullRequest,
+    ) -> Result<()> {
         ensure!(
-            !node["draft"]
+            !node.0["draft"]
                 .as_bool()
                 .context("pull request has no draft state")?,
             "pull request {} is a draft",
@@ -563,18 +492,14 @@ impl GitHub {
         self.ensure_owned_and_trusted(pr, node)
     }
 
-    fn ensure_owned_and_trusted(
-        &self,
-        pr: &PullRequestUrl,
-        node: &serde_json::Value,
-    ) -> Result<()> {
+    fn ensure_owned_and_trusted(&self, pr: &PullRequestUrl, node: &RestPullRequest) -> Result<()> {
         fn text(value: &serde_json::Value) -> Result<&str> {
             value
                 .as_str()
                 .context("pull request metadata is missing text")
         }
-        let head_repo = text(&node["head"]["repo"]["full_name"])?;
-        let base_repo = text(&node["base"]["repo"]["full_name"])?;
+        let head_repo = text(&node.0["head"]["repo"]["full_name"])?;
+        let base_repo = text(&node.0["base"]["repo"]["full_name"])?;
         ensure!(
             head_repo.eq_ignore_ascii_case(base_repo)
                 && base_repo.eq_ignore_ascii_case(&pr.issue.repo_slug()),
@@ -582,44 +507,12 @@ impl GitHub {
             pr.url
         );
         ensure!(
-            self.trusted_commenter(
-                text(&node["author_association"])?,
-                node["user"]["login"].as_str()
-            )?,
+            self.trusted_commenter(text(&node.0["author_association"])?, node.author())?,
             "pull request {} author is not a Trusted account",
             pr.url
         );
         Ok(())
     }
-}
-
-fn fix_candidate(
-    github: &GitHub,
-    pr: &PullRequestUrl,
-    node: &serde_json::Value,
-    base: &str,
-    author: Option<&str>,
-    reserved: bool,
-) -> Result<bool> {
-    Ok(node["state"] == "open"
-        && node["base"]["ref"].as_str() == Some(base)
-        && !is_release_bump(node)
-        && author.is_none_or(|author| {
-            node["user"]["login"]
-                .as_str()
-                .is_some_and(|login| login.eq_ignore_ascii_case(author))
-        })
-        && github.ensure_reviewable(pr, node).is_ok()
-        && (reserved || !super::labels_of(node)?.has(crate::claim::IN_PROGRESS)))
-}
-
-/// Background Passes leave version-only release branches to the Release run.
-/// Explicit PR targets do not use this admission rule.
-fn is_release_bump(node: &serde_json::Value) -> bool {
-    node["base"]["ref"] == "main"
-        && node["head"]["ref"]
-            .as_str()
-            .is_some_and(|branch| branch.starts_with("release-"))
 }
 
 const CLOSING_ISSUES: &str =
