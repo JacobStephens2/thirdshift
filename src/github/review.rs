@@ -34,8 +34,26 @@ pub(crate) struct ListedPullRequest {
 pub(crate) struct RestPullRequest(serde_json::Value);
 
 impl RestPullRequest {
-    pub(crate) fn from_json(node: serde_json::Value) -> Self {
-        Self(node)
+    #[cfg(test)]
+    pub(crate) fn open_fixture(
+        url: &str,
+        body: &str,
+        author: &str,
+        (head_branch, head_commit): (&str, &str),
+        (base_branch, base_commit): (&str, &str),
+        labels: &[&str],
+    ) -> Self {
+        let labels: Vec<_> = labels
+            .iter()
+            .map(|label| serde_json::json!({"name": label}))
+            .collect();
+        Self(serde_json::json!({
+            "html_url": url, "state": "open", "body": body,
+            "user": {"login": author},
+            "head": {"ref": head_branch, "sha": head_commit},
+            "base": {"ref": base_branch, "sha": base_commit},
+            "labels": labels,
+        }))
     }
 
     pub(crate) fn url(&self) -> Result<PullRequestUrl> {
@@ -102,12 +120,12 @@ impl GitHub {
         Ok(self
             .gh_api_items(&format!("repos/{repo}/pulls?state=open&per_page=100"), "")?
             .into_iter()
-            .map(RestPullRequest::from_json)
+            .map(RestPullRequest)
             .collect())
     }
 
     pub(crate) fn rest_pull_request(&self, pr: &PullRequestUrl) -> Result<RestPullRequest> {
-        Ok(RestPullRequest::from_json(self.gh_json(&[
+        Ok(RestPullRequest(self.gh_json(&[
             "api",
             &format!("repos/{}/pulls/{}", pr.issue.repo_slug(), pr.issue.number),
         ])?))
@@ -300,9 +318,8 @@ impl GitHub {
         allow_draft: bool,
     ) -> Result<ReviewPullRequest> {
         let node = self.rest_pull_request(pr)?;
-        let text = |value: &serde_json::Value| -> Result<String> {
+        let text = |value: Option<&str>| -> Result<String> {
             value
-                .as_str()
                 .map(str::to_owned)
                 .context("pull request metadata is missing text")
         };
@@ -323,12 +340,12 @@ impl GitHub {
             self.ensure_reviewable(pr, &node)?;
         }
         Ok(ReviewPullRequest {
-            title: text(&node.0["title"])?,
+            title: text(node.0["title"].as_str())?,
             body: node.body().into(),
-            head: text(&node.0["head"]["sha"])?,
-            branch: text(&node.0["head"]["ref"])?,
-            base: text(&node.0["base"]["ref"])?,
-            base_head: text(&node.0["base"]["sha"])?,
+            head: text(node.head_commit())?,
+            branch: text(node.0["head"]["ref"].as_str())?,
+            base: text(node.base())?,
+            base_head: text(node.base_commit())?,
         })
     }
 

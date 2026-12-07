@@ -69,18 +69,15 @@ fn url(number: u64) -> String {
 }
 
 fn rest(number: u64, body: &str, head: &Head, reserved: bool) -> RestPullRequest {
-    let labels = if reserved {
-        serde_json::json!([{"name": "in-progress"}])
-    } else {
-        serde_json::json!([])
-    };
-    RestPullRequest::from_json(serde_json::json!({
-        "html_url": url(number), "state": "open", "body": body,
-        "user": {"login": "maintainer"},
-        "head": {"ref": format!("issue-{number}"), "sha": head.commit},
-        "base": {"ref": "stable", "sha": head.base_commit},
-        "labels": labels,
-    }))
+    let label = reserved.then_some(IN_PROGRESS.name());
+    RestPullRequest::open_fixture(
+        &url(number),
+        body,
+        "maintainer",
+        (&format!("issue-{number}"), head.commit),
+        ("stable", head.base_commit),
+        label.as_slice(),
+    )
 }
 
 impl<'a> Adapter for &'a Script {
