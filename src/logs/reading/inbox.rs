@@ -190,10 +190,10 @@ impl InboxItem<'_> {
 
     /// Offer the Fix run only for a pull request still waiting for review
     /// whose latest kept facts show work for Delivery to repair.
-    pub(in crate::logs) fn fix_command(&self) -> Option<String> {
-        (self.group == Group::ReadyForReview && self.github.checks.needs_fix())
-            .then(|| record_pull_request(&self.command).map(|url| format!("thirdshift fix {url}")))
-            .flatten()
+    pub(in crate::logs) fn offers_fix_command(&self) -> bool {
+        self.group == Group::ReadyForReview
+            && self.github.checks.needs_fix()
+            && record_pull_request(&self.command).is_some()
     }
 
     pub(in crate::logs) fn cause(&self) -> Option<&str> {

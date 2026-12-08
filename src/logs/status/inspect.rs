@@ -337,6 +337,16 @@ pub(in crate::logs) fn details(
     };
     let mut value = crate::logs::metrics::details(snapshot, command)?;
     value["notification"] = serde_json::to_value(notification(selected))?;
+    if let Observation::Record(record) = command
+        && record.record.pull_request.is_some()
+        && snapshot
+            .evaluate_inbox(config.inbox_days, &kept)
+            .into_rows(false)
+            .iter()
+            .any(|row| row.command.selector() == command.selector() && row.offers_fix_command())
+    {
+        value["fix_command_available"] = serde_json::Value::Bool(true);
+    }
     value
         .as_object_mut()
         .expect("Command details object")
@@ -347,6 +357,18 @@ pub(in crate::logs) fn details(
                 .clone(),
         );
     Ok(value)
+}
+
+pub(crate) fn take_fix_command(details: &mut serde_json::Value) -> Option<String> {
+    let available = details.as_object_mut()?.remove("fix_command_available")?;
+    if available.as_bool() != Some(true) {
+        return None;
+    }
+    let pr = super::target::validated_pr_url(
+        details["pull_request"].as_str()?,
+        details["repository"].as_str()?,
+    )?;
+    Some(format!("thirdshift fix {}", pr.url))
 }
 
 pub(crate) fn envelope(command: serde_json::Value) -> serde_json::Value {
