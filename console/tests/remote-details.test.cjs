@@ -8,8 +8,36 @@ const { join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 const { record: traceRecord } = require('./session-trace.cjs');
+const { startFixture } = require('./start-fixture.cjs');
 
 const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+
+test('Fleet Command details show the full Fix command for an eligible row', async t => {
+  const owner = await startFixture();
+  t.after(() => owner.close());
+  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '100' });
+  t.after(() => caller.close());
+  await owner.readyPullRequest();
+  const token = owner.cli([
+    'console', 'token', 'create', 'fix-details', '--scopes', 'read',
+  ]).trim();
+  caller.cli(['console', 'fleet', 'add', 'owner', owner.origin], token + '\n');
+
+  const cli = 'thirdshift fix https://github.com/acme/widgets/pull/42';
+  const ownerPage = await owner.page();
+  await ownerPage.locator('.command[data-command$="42-fixture.command.json"] .state').click();
+  await ownerPage.locator('#peek-content').getByText(cli, { exact: true }).waitFor();
+
+  const page = await caller.page();
+  const row = page.locator('.command[data-machine="owner"][data-command$="42-fixture.command.json"]');
+  await row.getByRole('button', { name: 'Copy fix command', exact: true }).waitFor();
+  assert.equal(await row.getByText(cli, { exact: true }).count(), 0);
+  await row.locator('.state').click();
+
+  const details = page.locator('#peek-content');
+  await details.getByRole('link', { name: 'Open the owning Console' }).waitFor();
+  assert.equal(await details.getByText(cli, { exact: true }).count(), 1);
+});
 
 test('remote Details, Waterfall and Session traces stay in the caller at desktop and phone widths', async t => {
   const root = await mkdtemp(join(tmpdir(), 'thirdshift-remote-details-'));

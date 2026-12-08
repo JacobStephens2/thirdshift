@@ -275,7 +275,12 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
         }
         View::Inspect => {
             query("command", true, text.clone());
-            object(json!({"version": version, "hostname": text, "command": command_record}))
+            let mut command = command_record;
+            command["properties"]["fix_pull_request"] = json!({
+                "type": "string",
+                "description": "The pull request when this Command is eligible for Copy fix command."
+            });
+            object(json!({"version": version, "hostname": text, "command": command}))
         }
         View::Spans => {
             query("command", false, text.clone());

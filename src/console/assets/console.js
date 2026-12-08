@@ -590,7 +590,8 @@ document.addEventListener('click', async event => {
   } catch {
     const code = line.querySelector('code');
     if (!code) {
-      showManualCopy(cli, { title: 'Fix command', label: 'Command to copy', rows: 3 });
+      status.textContent = '';
+      showManualCopy(cli, { title: 'Copy command', label: 'Command to copy', rows: 3 });
       return;
     }
     const selection = getSelection();

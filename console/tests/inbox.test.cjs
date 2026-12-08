@@ -510,14 +510,18 @@ test('Copy fix command works on ready Inbox rows and in Command details', async 
   const fixture = { ...JSON.parse(original), kind: 'Review run', issue: null, tickets: [], cause: null,
     pull_request: 'https://github.com/acme/widgets/pull/42' };
   const cli = `thirdshift fix ${fixture.pull_request}`;
+  async function assertCopiesCommand(page, surface, copy) {
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await copy.click();
+    await surface.getByText('CLI copied.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), cli);
+  }
+
   async function copyFromRow(page, row) {
     const copy = row.getByRole('button', { name: 'Copy fix command', exact: true });
     await copy.waitFor();
     assert.equal(await row.getByText(cli, { exact: true }).isVisible(), false, 'Fix command is absent from the row');
-    await page.evaluate(() => navigator.clipboard.writeText(''));
-    await copy.click();
-    await row.getByText('CLI copied.', { exact: true }).waitFor();
-    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), cli);
+    await assertCopiesCommand(page, row, copy);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Row fits the viewport');
   }
 
@@ -526,7 +530,7 @@ test('Copy fix command works on ready Inbox rows and in Command details', async 
       navigator.clipboard.writeText = () => Promise.reject(new DOMException('refused', 'NotAllowedError'));
     });
     await row.getByRole('button', { name: 'Copy fix command', exact: true }).press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Fix command', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Copy command', exact: true });
     const field = dialog.getByRole('textbox', { name: 'Command to copy', exact: true });
     await field.waitFor();
     assert.equal(await field.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), cli);
@@ -571,10 +575,7 @@ test('Copy fix command works on ready Inbox rows and in Command details', async 
         assert.equal(await detailCopy.count(), offered ? 1 : 0, `${width}:${outcome}:${ci}:${mergeable} Peek`);
         if (offered) {
           await details.getByText(cli, { exact: true }).waitFor();
-          await page.evaluate(() => navigator.clipboard.writeText(''));
-          await detailCopy.click();
-          await details.getByText('CLI copied.', { exact: true }).waitFor();
-          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), cli);
+          await assertCopiesCommand(page, details, detailCopy);
         }
       }
 
