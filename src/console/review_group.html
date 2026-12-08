@@ -3,6 +3,7 @@
     <h4><a href="{{ pr.url }}">{{ pr.label }}</a></h4>
     <span class="issue-title">{{ latest.title }}</span>
     {% match latest.timing.finish %}{% when Some with (finish) %}<time datetime="{{ finish.datetime }}">Ended {{ finish.label }}</time>{% when None %}<span>{{ latest.timing.age }}</span>{% endmatch %}
+    <span class="copy"><button type="button" id="copy-{{ pr.id }}" data-copy-context>Copy</button> <span id="copy-status-{{ pr.id }}" data-copy-status role="status"></span></span>
   </div>
   <div class="review-owners">{% for owner in self.review_owners(members.as_slice()) %}<span class="machine-tag">{{ owner }}</span>{% endfor %}</div>
   {% let warnings = self.review_warnings(members.as_slice()) %}

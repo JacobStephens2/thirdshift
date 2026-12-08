@@ -516,20 +516,38 @@ for (const [letter, target] of targets) {
   jumps.append(button);
 }
 
+function contextLink(link) {
+  return link.textContent === link.href ? link.href : `${link.textContent} (${link.href})`;
+}
+
 // Copy the rendered facts, including child Commands, without fetching or exposing logs.
-function inboxContext(row) {
+function commandContext(row) {
   const facts = row.cloneNode(true);
   for (const control of facts.querySelectorAll('button, form, [role="status"], .new, .heartbeat, .gist')) control.remove();
-  for (const link of facts.querySelectorAll('a')) {
-    link.replaceWith(link.textContent === link.href ? link.href : `${link.textContent} (${link.href})`);
-  }
+  for (const link of facts.querySelectorAll('a')) link.replaceWith(contextLink(link));
   for (const block of facts.querySelectorAll('p, li, ul, .row-head, .row-head > span, .pr-checks > span')) block.append('\n');
   const text = facts.textContent.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
-  const command = row.dataset.command.replaceAll("'", "'\\''");
-  const section = row.closest('.group').getAttribute('aria-label');
   const machine = row.dataset.machine || document.querySelector('header h1').textContent;
+  if (row.dataset.state === 'Reservation') return `Machine: ${machine}\n${text}`;
+  const command = row.dataset.command.replaceAll("'", "'\\''");
   const remote = row.dataset.console ? ` --machine '${machine.replaceAll("'", "'\\''")}'` : '';
-  return `thirdshift · ${section}\nMachine: ${machine}\nCommand: ${row.dataset.command}\n${text}\nthirdshift show '${command}' --json${remote}`;
+  return `Machine: ${machine}\nCommand: ${row.dataset.command}\n${text}\nthirdshift show '${command}' --json${remote}`;
+}
+
+function reviewGroupContext(group) {
+  const link = group.querySelector('.review-heading h4 a');
+  const title = group.querySelector('.review-heading .issue-title').textContent;
+  const warnings = [...group.querySelectorAll('.review-warnings > span')].map(warning => warning.textContent);
+  const heading = [contextLink(link), title, ...warnings].filter(Boolean).join('\n');
+  const members = [...group.querySelectorAll('.review-members > .command')].map(commandContext);
+  return [heading, ...members].join('\n\n');
+}
+
+function inboxContext(copy) {
+  const section = copy.closest('.group').getAttribute('aria-label');
+  const row = copy.closest('.command');
+  const facts = row ? commandContext(row) : reviewGroupContext(copy.closest('.review-group'));
+  return `thirdshift · ${section}\n${facts}`;
 }
 
 const copyConfirmationTimeouts = new WeakMap();
@@ -548,7 +566,7 @@ document.addEventListener('click', async event => {
   const copy = event.target.closest('[data-copy-context], [data-copy-group-command]');
   if (!copy) return;
   const status = copy.parentElement.querySelector('[data-copy-status]');
-  const text = copy.dataset.copyGroupCommand ?? inboxContext(copy.closest('.command'));
+  const text = copy.dataset.copyGroupCommand ?? inboxContext(copy);
   try {
     await navigator.clipboard.writeText(text);
     showCopyConfirmation(status, 'Copied.');

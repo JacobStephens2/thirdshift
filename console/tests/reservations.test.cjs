@@ -57,12 +57,21 @@ test('manual reservation recovery is readable and copyable on desktop and phone 
       assert.match(await row.locator('.age').textContent(), /Held for 25 hr/);
       const command = await row.locator('.peek-cli code').textContent();
       assert.equal(command, `git -C '/unavailable/fixture' push --no-verify --force-with-lease=${reference}:${sha} origin :${reference}`);
+      const copy = row.getByRole('button', { name: 'Copy', exact: true });
+      assert.equal(await copy.isVisible(), true, `reservation row has Copy at ${viewport.width}px`);
       assert.equal(await row.locator('.peek-link').count(), 0);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'horizontal overflow');
       if (javaScriptEnabled) {
         await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
         await row.getByRole('button', { name: 'Copy release command' }).click();
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
+        await copy.click();
+        const contextText = await page.evaluate(() => navigator.clipboard.readText());
+        assert.match(contextText, /^thirdshift · Needs you\n/);
+        for (const fact of [reference, 'retired <host>', 'Base branch CI', command]) {
+          assert.ok(contextText.includes(fact), fact);
+        }
+        assert.doesNotMatch(contextText, /^thirdshift show /m);
       }
       await context.close();
     }
