@@ -48,7 +48,9 @@ test('Ready for review groups Fleet Commands and routes Dismiss and Undo to the 
   const groupId = await grouped.getAttribute('id');
   assert.equal(await grouped.getByRole('button', { name: /Dismiss/ }).count(), 0);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: caller.origin });
-  await grouped.locator('.review-heading').getByRole('button', { name: 'Copy', exact: true }).click();
+  const heading = grouped.locator('.review-heading');
+  await heading.getByRole('button', { name: 'Copy', exact: true }).click();
+  await heading.getByRole('status').filter({ hasText: /^Copied\.$/ }).waitFor();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
   const local = grouped.locator('.review-members > .command[data-console=""]');
   const remote = grouped.locator('.review-members > .command[data-machine="relay"]');

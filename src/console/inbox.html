@@ -116,7 +116,7 @@
       <ul class="commands">
         {%- for item in section.rows -%}
         {%- match item -%}
-        {%- when status::DisplayRow::Command with (row) -%}{{ self.row(row, true)|safe }}
+        {%- when status::DisplayRow::Command with (row) -%}{{ self.row(row, section.group != "resolved" || row.release_command.is_none())|safe }}
         {%- when status::DisplayRow::PullRequest with (pr, members) -%}
         {%- let latest = item.heading() -%}
         {%- if members.len() > 1 -%}{% include "console/review_group.html" %}

@@ -101,6 +101,11 @@ function morph(html) {
       }
     }
   });
+  for (const [key, { message }] of copyConfirmations) {
+    if (typeof key !== 'string') continue;
+    const status = document.getElementById(key);
+    if (status && status.textContent !== message) status.replaceChildren(message);
+  }
   hideOptimisticallyDismissedRows();
   // A live refresh must keep choices the person has not submitted yet.
   for (const input of current.querySelectorAll('[data-inbox-filter] select')) {
@@ -523,12 +528,15 @@ function contextLink(link) {
 // Copy the rendered facts, including child Commands, without fetching or exposing logs.
 function commandContext(row) {
   const facts = row.cloneNode(true);
+  const reservation = row.dataset.state === 'Reservation';
+  const release = reservation ? facts.querySelector(':scope > .peek-cli [data-copy-cli]') : null;
+  release?.closest('.peek-cli').remove();
   for (const control of facts.querySelectorAll('button, form, [role="status"], .new, .heartbeat, .gist')) control.remove();
   for (const link of facts.querySelectorAll('a')) link.replaceWith(contextLink(link));
   for (const block of facts.querySelectorAll('p, li, ul, .row-head, .row-head > span, .pr-checks > span')) block.append('\n');
   const text = facts.textContent.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
   const machine = row.dataset.machine || document.querySelector('header h1').textContent;
-  if (row.dataset.state === 'Reservation') return `Machine: ${machine}\n${text}`;
+  if (reservation) return [`Machine: ${machine}`, text, release?.dataset.copyCli].filter(Boolean).join('\n');
   const command = row.dataset.command.replaceAll("'", "'\\''");
   const remote = row.dataset.console ? ` --machine '${machine.replaceAll("'", "'\\''")}'` : '';
   return `Machine: ${machine}\nCommand: ${row.dataset.command}\n${text}\nthirdshift show '${command}' --json${remote}`;
@@ -550,16 +558,19 @@ function inboxContext(copy) {
   return `thirdshift · ${section}\n${facts}`;
 }
 
-const copyConfirmationTimeouts = new WeakMap();
+const copyConfirmations = new Map();
 
 function showCopyConfirmation(status, message) {
   if (!status) return;
-  clearTimeout(copyConfirmationTimeouts.get(status));
+  const key = status.id || status;
+  clearTimeout(copyConfirmations.get(key)?.timeout);
   status.replaceChildren(message);
-  copyConfirmationTimeouts.set(status, setTimeout(() => {
-    if (status.textContent === message) status.replaceChildren();
-    copyConfirmationTimeouts.delete(status);
-  }, 3000));
+  const timeout = setTimeout(() => {
+    const current = document.getElementById(status.id) ?? status;
+    if (current.textContent === message) current.replaceChildren();
+    copyConfirmations.delete(key);
+  }, 3000);
+  copyConfirmations.set(key, { message, timeout });
 }
 
 document.addEventListener('click', async event => {

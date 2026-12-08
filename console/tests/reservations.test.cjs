@@ -12,6 +12,7 @@ const { replaceRecord } = require('./records.cjs');
 let home, server, exited, browser, origin;
 const reference = 'refs/heads/thirdshift/pickup/ci-red';
 const sha = '0123456789012345678901234567890123456789';
+const launch = '/unavailable/fixture\n  with indent';
 
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-reservation-inbox-'));
@@ -19,7 +20,7 @@ before(async () => {
   await mkdir(repo, { recursive: true });
   await writeFile(join(home, '.thirdshift/config.toml'), '[console]\nport = 0\n');
   await writeFile(join(repo, 'reservations.json'), JSON.stringify({
-    repository: 'acme/widgets', launch: '/unavailable/fixture', observations: [{
+    repository: 'acme/widgets', launch, observations: [{
       reference, sha, owner: { host: 'retired <host>', launch: '/old/checkout', process: 201924,
         started: new Date(Date.now() - 25 * 3600 * 1000).toISOString() },
     }],
@@ -56,7 +57,7 @@ test('manual reservation recovery is readable and copyable on desktop and phone 
       assert.match(detail, /Base branch CI/);
       assert.match(await row.locator('.age').textContent(), /Held for 25 hr/);
       const command = await row.locator('.peek-cli code').textContent();
-      assert.equal(command, `git -C '/unavailable/fixture' push --no-verify --force-with-lease=${reference}:${sha} origin :${reference}`);
+      assert.equal(command, `git -C '${launch}' push --no-verify --force-with-lease=${reference}:${sha} origin :${reference}`);
       const copy = row.getByRole('button', { name: 'Copy', exact: true });
       assert.equal(await copy.isVisible(), true, `reservation row has Copy at ${viewport.width}px`);
       assert.equal(await row.locator('.peek-link').count(), 0);
@@ -64,8 +65,10 @@ test('manual reservation recovery is readable and copyable on desktop and phone 
       if (javaScriptEnabled) {
         await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
         await row.getByRole('button', { name: 'Copy release command' }).click();
+        await row.getByRole('status').filter({ hasText: /^CLI copied\.$/ }).waitFor();
         assert.equal(await page.evaluate(() => navigator.clipboard.readText()), command);
         await copy.click();
+        await row.getByRole('status').filter({ hasText: /^Copied\.$/ }).waitFor();
         const contextText = await page.evaluate(() => navigator.clipboard.readText());
         assert.match(contextText, /^thirdshift · Needs you\n/);
         for (const fact of [reference, 'retired <host>', 'Base branch CI', command]) {
@@ -87,6 +90,8 @@ test('Dismiss and Undo keep the exact reservation observation without releasing 
   await waiting.waitFor({ state: 'detached' });
   await page.goto(`${origin}/?section=resolved`);
   const resolved = page.locator('#inbox [data-group="resolved"] .command[data-state="Reservation"]');
+  await resolved.getByRole('button', { name: 'Copy release command', exact: true }).waitFor();
+  assert.equal(await resolved.getByRole('button', { name: 'Copy', exact: true }).count(), 0);
   await resolved.getByRole('button', { name: 'Undo', exact: true }).click();
   await resolved.waitFor({ state: 'detached' });
   await page.goto(`${origin}/?section=needs-you`);

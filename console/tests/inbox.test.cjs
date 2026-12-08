@@ -3245,6 +3245,13 @@ test('a Ready for review heading copies every contributing Command with the fold
     await heading.getByText(subjects[pr].title, { exact: true }).waitFor();
     assert.equal(await status.textContent(), 'Copied.');
     assert.equal(await fold.getAttribute('open'), null);
+    // The same PR can briefly render as a single Command during a live update.
+    const departing = await readFile(paths[1], 'utf8');
+    await rm(paths[1]);
+    await page.locator('.command[id="ready-pr-acme/widgets/12"]').waitFor();
+    await replaceRecord(paths[1], departing);
+    await copy.waitFor();
+    assert.equal(await status.textContent(), 'Copied.');
     await page.clock.fastForward(3500);
     assert.equal(await status.textContent(), '');
 

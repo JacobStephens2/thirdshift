@@ -301,8 +301,8 @@ Remote previews request that bounded tail from the owning machine through
 only the current request's answer. The full Command log is fetched only when
 its reader opens.
 
-Each top-level Inbox row has a **Copy** button for sharing context with an
-agent in Overview and in its section's folder. Command context includes the
+Use **Copy** on a top-level Inbox row to share context with an agent in
+Overview or in its section's folder. Command context includes the
 section, owning machine, Command selector, repository, displayed title, state,
 CI and Merge conflict facts when available, cause, Harness, Tickets and visible
 findings, with absolute issue, pull request, Details and Console log links.
@@ -311,9 +311,9 @@ It includes `thirdshift show '<command>' --json`, qualified with
 
 In Ready for review, a grouped pull request's heading copies the PR link,
 title, warnings and each contributing Command's context while the fold is
-closed. Open the fold to copy a single Command. A reservation row's **Copy**
-shares the reservation facts, including the exact release command, alongside
-the separate **Copy release command** button.
+closed. Open the fold to copy a single Command. In Needs you, a reservation
+row's **Copy** shares the reservation facts, including the exact release
+command, alongside the separate **Copy release command** button.
 
 Copy works by mouse or keyboard without opening or changing Command details,
 fetching logs or reading additional GitHub data. If clipboard access is
