@@ -47,10 +47,24 @@ test('Ready for review groups Fleet Commands and routes Dismiss and Undo to the 
   assert.deepEqual(await grouped.locator('.review-warnings span').allTextContents(), ['CI red', 'Merge conflict']);
   const groupId = await grouped.getAttribute('id');
   assert.equal(await grouped.getByRole('button', { name: /Dismiss/ }).count(), 0);
-  await fold.focus();
-  await page.keyboard.press('Enter');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: caller.origin });
+  const heading = grouped.locator('.review-heading');
+  await heading.getByRole('button', { name: 'Copy', exact: true }).click();
+  await heading.getByRole('status').filter({ hasText: /^Copied\.$/ }).waitFor();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
   const local = grouped.locator('.review-members > .command[data-console=""]');
   const remote = grouped.locator('.review-members > .command[data-machine="relay"]');
+  const localMachine = await local.getAttribute('data-machine');
+  assert.ok(localMachine && localMachine !== 'relay');
+  for (const fact of [
+    `Machine: ${localMachine}\nCommand: ${localPath}::forge-review`,
+    `Machine: relay\nCommand: ${remotePath}::relay-review`,
+    `thirdshift show '${localPath}::forge-review' --json\n`,
+    `thirdshift show '${remotePath}::relay-review' --json --machine 'relay'`,
+  ]) assert.ok(copied.includes(fact), fact);
+  assert.equal(await grouped.locator('details').getAttribute('open'), null);
+  await fold.focus();
+  await page.keyboard.press('Enter');
   const dismissRemote = remote.getByRole('button', { name: 'Dismiss Command on relay' });
   await dismissRemote.waitFor();
   await page.keyboard.press('j');

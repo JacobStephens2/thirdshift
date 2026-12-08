@@ -114,9 +114,9 @@ details[data-fact] > dl { margin: 4px 0 6px; }
 .command p { margin: 4px 0 0; }
 .row-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 .row-actions form { margin: 4px 0 0; }
-.row-controls, .row-controls > .copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
+.row-controls, .row-controls > .copy, .review-heading > .copy { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; }
 .row-controls form { margin: 0; gap: 6px; }
-.row-controls [role="status"]:empty { display: none; }
+.row-controls [role="status"]:empty, .review-heading [data-copy-status]:empty { display: none; }
 #dismissal-notices { position: fixed; bottom: 12px; right: 12px; z-index: 6; max-width: min(32em, calc(100vw - 24px)); max-height: 40vh; overflow-y: auto; }
 #dismissal-notices > div { padding: 10px; margin-top: 6px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
 #dismissal-notices form { display: inline-flex; margin: 0; align-items: baseline; gap: 6px; }

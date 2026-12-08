@@ -3205,6 +3205,111 @@ test('Enter and Space activate focused peek buttons', async t => {
   }
 });
 
+test('a Ready for review heading copies every contributing Command with the fold closed', async t => {
+  const logs = join(home, '.thirdshift/logs');
+  const directory = join(logs, 'acme/widgets/commands/issue');
+  const cache = join(logs, 'github-inbox.json');
+  const previous = await readStartupGitHubAnswer(cache);
+  const fixture = JSON.parse(await readFile(join(directory, '1-fixture.command.json'), 'utf8'));
+  const paths = ['2460-copy', '2460-overlap-copy'].map(name => join(directory, `${name}.command.json`));
+  const minutesAgo = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+  const pr = 'https://github.com/acme/widgets/pull/12';
+  const subjects = { [pr]: { state: 'Open', ci: 'red', mergeable: 'conflicting', title: 'Group copied with its contributors' } };
+  const keepAnswer = async () => {
+    await replaceRecord(cache, JSON.stringify({ version: 1, subjects }));
+    await writeFile(join(logs, 'github-inbox.changed'), subjects[pr].title);
+  };
+  try {
+    for (const [index, path] of paths.entries()) {
+      await replaceRecord(path, JSON.stringify({ ...fixture, kind: 'Run', issue: null,
+        outcome: 'ready for review', cause: `Contribution ${index + 1}`, pull_request: pr,
+        started_at: minutesAgo(20 - index), ended_at: minutesAgo(1 + index),
+      }));
+    }
+    await keepAnswer();
+    const page = await pageFor(t);
+    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+    await freezeCopyClock(page);
+    const group = page.locator('.review-group').filter({ has: page.getByRole('heading', { name: 'acme/widgets#12' }) });
+    const heading = group.locator('.review-heading');
+    const fold = group.locator(':scope > details');
+    const copy = heading.getByRole('button', { name: 'Copy', exact: true });
+    const status = heading.locator('[data-copy-status]');
+    const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+    let copied;
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      for (const section of ['overview', 'ready-for-review']) {
+        await page.goto(`${origin}/?section=${section}`);
+        await heading.getByText(subjects[pr].title, { exact: true }).waitFor();
+        assert.equal(await copy.isVisible(), true, `PR heading has Copy in ${section} at ${viewport.width}px`);
+        const box = await copy.boundingBox();
+        assert.ok(box.x >= 0 && box.x + box.width <= viewport.width);
+        assert.equal(await fold.getAttribute('open'), null);
+        const requests = [];
+        const recordRequest = request => requests.push(request.url());
+        page.on('request', recordRequest);
+        if (section === 'overview') await copy.click();
+        else await copy.press('Enter');
+        await status.filter({ hasText: /^Copied\.$/ }).waitFor();
+        page.off('request', recordRequest);
+        copied = await clipboard();
+        assert.match(copied, /^thirdshift · Ready for review\n/);
+        for (const fact of [`acme/widgets#12 (${pr})`, subjects[pr].title, 'CI red', 'Merge conflict']) {
+          assert.ok(copied.split('\n\n')[0].includes(fact), fact);
+        }
+        assert.equal(copied.match(/^thirdshift show /gm).length, 2);
+        assert.equal(await fold.getAttribute('open'), null);
+        assert.equal(await page.locator('#peek').isVisible(), false);
+        assert.deepEqual(requests.filter(url => /\/(peek|logs?)(\?|\/|$)|github\.com/.test(url)), []);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      }
+    }
+
+    await fold.locator('summary').click();
+    const members = await fold.locator('.review-members > .command').all();
+    for (const member of members) {
+      await member.getByRole('button', { name: 'Copy', exact: true }).click();
+      await member.locator('[data-copy-status]').filter({ hasText: /^Copied\.$/ }).waitFor();
+      const facts = (await clipboard()).replace(/^thirdshift · Ready for review\n/, '');
+      assert.ok(copied.includes(facts), 'group includes the same facts as member Copy');
+    }
+    await fold.locator('summary').click();
+
+    subjects[pr].title = 'Updated group title';
+    await keepAnswer();
+    await heading.getByText(subjects[pr].title, { exact: true }).waitFor();
+    assert.equal(await status.textContent(), 'Copied.');
+    assert.equal(await fold.getAttribute('open'), null);
+    // The same PR can briefly render as a single Command during a live update.
+    const departing = await readFile(paths[1], 'utf8');
+    await rm(paths[1]);
+    await page.locator('.command[id="ready-pr-acme/widgets/12"]').waitFor();
+    await replaceRecord(paths[1], departing);
+    await copy.waitFor();
+    assert.equal(await status.textContent(), 'Copied.');
+    await page.clock.fastForward(3500);
+    assert.equal(await status.textContent(), '');
+
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+    await copy.press('Space');
+    const dialog = page.getByRole('dialog', { name: 'Inbox information' });
+    await dialog.waitFor();
+    const field = dialog.getByRole('textbox', { name: 'Information to share with an agent' });
+    const snapshot = await field.inputValue();
+    assert.ok(snapshot.includes(subjects[pr].title));
+    assert.equal(snapshot.match(/^thirdshift show /gm).length, 2);
+    assert.equal(await field.evaluate(field => field.value.slice(field.selectionStart, field.selectionEnd)), snapshot);
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click();
+    assert.equal(await fold.getAttribute('open'), null);
+    assert.equal(await page.locator('#peek').isVisible(), false);
+  } finally {
+    await Promise.all(paths.map(path => rm(path, { force: true })));
+    await replaceRecord(cache, previous);
+    await writeFile(join(logs, 'github-inbox.changed'), 'Restored kept GitHub answer');
+  }
+});
+
 test('a Ready for review Command keeps its copy confirmation when its PR stops being grouped', async t => {
   const logs = join(home, '.thirdshift/logs');
   const directory = join(logs, 'acme/widgets/commands/issue');
