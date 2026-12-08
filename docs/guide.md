@@ -4886,9 +4886,10 @@ The saved window's `bug_origins` list contains these proposals and their
 evidence; `thirdshift scores --json` includes it. Session artifacts stay in
 the window's private `packets/origins/` directory. Proposals count for nothing
 until the Day shift settles them. A plan-limit warning stops Scoring
-before another proposal starts and advances no window; retry `thirdshift score`
-to analyze that window again. A search failure also advances no window. A
-Bug-origin session that fails, times out or leaves no proposal records that
+before another proposal starts and advances no window. On retry, `thirdshift score`
+searches from the last saved proposal window's end. If none was saved, the
+90-day window ends at the retry's start. A search failure also advances no window.
+A Bug-origin session that fails, times out or leaves no proposal records that
 bug with no commit and says why; the window keeps every other proposal and
 publishes the failed session's artifacts with them, and the Day shift settles
 that bug by hand. A proposal that points outside the session's workspace or

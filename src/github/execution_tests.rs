@@ -1,9 +1,9 @@
 use super::*;
 use crate::process::is_alive;
 #[test]
-fn first_bug_backfill_keeps_closures_in_the_cutoffs_second() {
+fn closed_bug_search_keeps_closures_before_the_exact_end() {
     with_recorded_signal(
-        "github::execution_tests::first_bug_backfill_keeps_closures_in_the_cutoffs_second",
+        "github::execution_tests::closed_bug_search_keeps_closures_before_the_exact_end",
         |_| {
             let fixture = Fixture::new("");
             // Emulate GitHub's inclusive '..' date operator.
@@ -35,13 +35,14 @@ PY"#,
             let end = chrono::DateTime::parse_from_rfc3339("2026-10-24T15:00:00.500Z")
                 .unwrap()
                 .with_timezone(&chrono::Utc);
+            let start = end - chrono::TimeDelta::minutes(1);
             let bugs = GitHub::new()
-                .closed_bugs(&["acme".into()], end - chrono::TimeDelta::days(90), end)
+                .closed_bugs(&["acme".into()], start, end)
                 .unwrap();
             assert_eq!(
                 bugs.len(),
                 1,
-                "the first proposal window omitted its final second"
+                "the search omitted a closure before the exact end"
             );
         },
     );

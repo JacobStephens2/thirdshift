@@ -4492,9 +4492,10 @@ PR associations are retained without choosing between them.</p>
 evidence; <code>thirdshift scores --json</code> includes it. Session artifacts stay in
 the window&#39;s private <code>packets/origins/</code> directory. Proposals count for nothing
 until the Day shift settles them. A plan-limit warning stops Scoring
-before another proposal starts and advances no window; retry <code>thirdshift score</code>
-to analyze that window again. A search failure also advances no window. A
-Bug-origin session that fails, times out or leaves no proposal records that
+before another proposal starts and advances no window. On retry, <code>thirdshift score</code>
+searches from the last saved proposal window&#39;s end. If none was saved, the
+90-day window ends at the retry&#39;s start. A search failure also advances no window.
+A Bug-origin session that fails, times out or leaves no proposal records that
 bug with no commit and says why; the window keeps every other proposal and
 publishes the failed session&#39;s artifacts with them, and the Day shift settles
 that bug by hand. A proposal that points outside the session&#39;s workspace or
