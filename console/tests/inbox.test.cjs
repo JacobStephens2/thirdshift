@@ -500,6 +500,7 @@ test('A Sign-off hold names its check and label in Ready for review', async t =>
 test('Copy fix command works on ready Inbox rows and in Command details', async t => {
   const logs = join(home, '.thirdshift/logs');
   const path = join(logs, 'acme/widgets/commands/issue/1-fixture.command.json');
+  const groupedPath = join(logs, 'acme/widgets/commands/issue/42-grouped-fixture.command.json');
   const original = await readFile(path, 'utf8');
   const cache = join(logs, 'github-inbox.json');
   const previous = await readFile(cache, 'utf8').catch(error => {
@@ -509,6 +510,31 @@ test('Copy fix command works on ready Inbox rows and in Command details', async 
   const fixture = { ...JSON.parse(original), kind: 'Review run', issue: null, tickets: [], cause: null,
     pull_request: 'https://github.com/acme/widgets/pull/42' };
   const cli = `thirdshift fix ${fixture.pull_request}`;
+  async function copyFromRow(page, row) {
+    const copy = row.getByRole('button', { name: 'Copy fix command', exact: true });
+    await copy.waitFor();
+    assert.equal(await row.getByText(cli, { exact: true }).isVisible(), false, 'Fix command is absent from the row');
+    await page.evaluate(() => navigator.clipboard.writeText(''));
+    await copy.click();
+    await row.getByText('CLI copied.', { exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), cli);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Row fits the viewport');
+  }
+
+  async function selectFromRow(page, row) {
+    await page.evaluate(() => {
+      navigator.clipboard.writeText = () => Promise.reject(new DOMException('refused', 'NotAllowedError'));
+    });
+    await row.getByRole('button', { name: 'Copy fix command', exact: true }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Fix command', exact: true });
+    const field = dialog.getByRole('textbox', { name: 'Command to copy', exact: true });
+    await field.waitFor();
+    assert.equal(await field.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), cli);
+    await dialog.getByRole('status').filter({ hasText: 'Selected; copy it with your keyboard.' }).waitFor();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    await page.evaluate(() => { delete navigator.clipboard.writeText; });
+  }
   try {
     for (const width of [1440, 390]) {
       const page = await pageFor(t, { viewport: { width, height: width === 390 ? 844 : 900 } });
@@ -535,13 +561,8 @@ test('Copy fix command works on ready Inbox rows and in Command details', async 
         // This Console knows no Launch directory: retain the copy fallback alone.
         assert.equal(await row.getByRole('button', { name: 'Start Fix run', exact: true }).count(), 0);
         if (offered) {
-          assert.equal(await copy.getAttribute('type'), 'button');
-          assert.equal(await copy.getAttribute('data-copy-cli'), cli);
-          assert.equal(await row.locator('.peek-cli code').textContent(), cli);
-          await copy.click();
-          await row.getByText('CLI copied.', { exact: true }).waitFor();
-          assert.equal(await page.evaluate(() => navigator.clipboard.readText()), cli);
-          assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'CLI fits the viewport');
+          await copyFromRow(page, row);
+          if (ci === 'red' && mergeable === 'mergeable') await selectFromRow(page, row);
         }
         await row.locator('.state').click();
         const details = page.locator('#peek-content');
@@ -549,14 +570,28 @@ test('Copy fix command works on ready Inbox rows and in Command details', async 
         const detailCopy = details.getByRole('button', { name: 'Copy fix command', exact: true });
         assert.equal(await detailCopy.count(), offered ? 1 : 0, `${width}:${outcome}:${ci}:${mergeable} Peek`);
         if (offered) {
-          assert.equal(await detailCopy.getAttribute('data-copy-cli'), cli);
+          await details.getByText(cli, { exact: true }).waitFor();
+          await page.evaluate(() => navigator.clipboard.writeText(''));
           await detailCopy.click();
           await details.getByText('CLI copied.', { exact: true }).waitFor();
           assert.equal(await page.evaluate(() => navigator.clipboard.readText()), cli);
         }
       }
+
+      await replaceRecord(path, JSON.stringify({ ...fixture, outcome: 'ready for review' }));
+      await replaceRecord(groupedPath, JSON.stringify({ ...fixture, kind: 'Fix run', outcome: 'ready for review' }));
+      await page.goto(`${origin}/?section=ready-for-review`);
+      const group = page.locator('.review-group').filter({ has: page.getByRole('link', { name: 'acme/widgets#42', exact: true }) });
+      await group.getByText('2 contributing Commands', { exact: true }).click();
+      const members = group.getByRole('list', { name: 'Contributing Commands', exact: true });
+      const member = members.locator('[data-command$="1-fixture.command.json"]');
+      await copyFromRow(page, member);
+      await copyFromRow(page, members.locator('[data-command$="42-grouped-fixture.command.json"]'));
+      await selectFromRow(page, member);
+      await rm(groupedPath);
     }
   } finally {
+    await rm(groupedPath, { force: true });
     await replaceRecord(path, original);
     if (previous === null) await rm(cache, { force: true });
     else await replaceRecord(cache, previous);
