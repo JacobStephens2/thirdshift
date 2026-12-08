@@ -6,7 +6,7 @@ fn first_bug_backfill_keeps_closures_in_the_cutoffs_second() {
         "github::execution_tests::first_bug_backfill_keeps_closures_in_the_cutoffs_second",
         |_| {
             let fixture = Fixture::new("");
-            // Emulate GitHub's strict '<' and inclusive '..' date operators.
+            // Emulate GitHub's inclusive '..' date operator.
             // The bug closed at 15:00:00, before the exact 15:00:00.500 cutoff.
             fixture.script(
                 r#"exec python3 - "$@" <<'PY'
@@ -16,13 +16,8 @@ window = next(word[7:] for word in search.split() if word.startswith('closed:'))
 parse = lambda value: datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
 closed = '2026-10-24T15:00:00Z'
 at = parse(closed)
-if window.startswith('<='):
-    visible = at <= parse(window[2:])
-elif window.startswith('<'):
-    visible = at < parse(window[1:])
-else:
-    lower, upper = window.split('..')
-    visible = parse(lower) <= at <= parse(upper)
+lower, upper = window.split('..')
+visible = parse(lower) <= at <= parse(upper)
 bug = {
     'url': 'https://github.com/acme/widgets/issues/8',
     'title': 'Wrong answer', 'body': 'The answer should be 42.',
@@ -41,7 +36,7 @@ PY"#,
                 .unwrap()
                 .with_timezone(&chrono::Utc);
             let bugs = GitHub::new()
-                .closed_bugs(&["acme".into()], None, end)
+                .closed_bugs(&["acme".into()], end - chrono::TimeDelta::days(90), end)
                 .unwrap();
             assert_eq!(
                 bugs.len(),

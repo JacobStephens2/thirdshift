@@ -1,7 +1,7 @@
 //! Bug-origin proposals through the Scoring CLI with real, bounded Git history.
 mod support;
 
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
 use support::Scenario;
 
@@ -242,16 +242,40 @@ fn security_fixes_get_no_proposal_or_session() {
 }
 
 #[test]
-fn first_proposals_backfill_all_bugs_then_follow_the_window_across_pages() {
+fn first_proposals_cover_only_the_last_90_days_then_follow_the_window_across_pages() {
     let scenario = scenario();
     let mut state = scenario.gh_state();
-    state["scoring_bugs"] = (8..=62).map(|n| bug(n, None, 400)).collect();
+    state["scoring_bugs"] = (8..=63)
+        .map(|n| bug(n, None, if n == 8 { 91 } else { 89 }))
+        .collect();
     scenario.write_gh_state(&state);
     let run = score(&scenario);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
     let first = weeks(&scenario).remove(0);
-    assert_eq!(first["bug_origins"].as_array().unwrap().len(), 55);
-    let mut next = bug(63, None, 0);
+    let proposals = first["bug_origins"].as_array().unwrap();
+    let older_issue = scenario.issue_url(8);
+    assert!(
+        proposals
+            .iter()
+            .all(|proposal| proposal["issue"] != older_issue),
+        "a bug closed 91 days ago got a proposal"
+    );
+    assert_eq!(proposals.len(), 55);
+    let end = DateTime::parse_from_rfc3339(first["window_end"].as_str().unwrap()).unwrap();
+    let range = format!(
+        "closed:{}..{}",
+        (end - TimeDelta::days(90)).to_rfc3339_opts(SecondsFormat::Secs, true),
+        end.to_rfc3339_opts(SecondsFormat::Secs, true),
+    );
+    assert!(
+        scenario.gh_calls_of("api", "graphql").iter().any(|call| {
+            call.iter().any(|arg| {
+                arg.starts_with("search=") && arg.split_whitespace().any(|word| word == range)
+            })
+        }),
+        "the first Bug-origin search must send the 90-day date range to GitHub"
+    );
+    let mut next = bug(64, None, 0);
     next["closedAt"] = first["window_end"].clone();
     state["scoring_bugs"].as_array_mut().unwrap().push(next);
     scenario.write_gh_state(&state);
@@ -261,11 +285,11 @@ fn first_proposals_backfill_all_bugs_then_follow_the_window_across_pages() {
     assert_eq!(all.len(), 2);
     let later = &all[1]["bug_origins"];
     assert_eq!(later.as_array().unwrap().len(), 1);
-    assert_eq!(later[0]["issue"], scenario.issue_url(63));
+    assert_eq!(later[0]["issue"], scenario.issue_url(64));
 }
 
 #[test]
-fn a_legacy_sample_does_not_skip_the_first_proposal_backfill() {
+fn a_legacy_sample_without_proposals_still_gets_the_first_90_day_search() {
     let scenario = scenario();
     let run = score(&scenario);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
@@ -279,22 +303,22 @@ fn a_legacy_sample_does_not_skip_the_first_proposal_backfill() {
     week.as_object_mut().unwrap().remove("bug_origins");
     std::fs::write(path, serde_json::to_vec(&week).unwrap()).unwrap();
     let mut state = scenario.gh_state();
-    state["scoring_bugs"] = json!([bug(8, None, 400)]);
+    state["scoring_bugs"] = json!([bug(8, None, 91), bug(9, None, 89)]);
     scenario.write_gh_state(&state);
     let run = score(&scenario);
     assert_eq!(run.code, Some(0), "{}", run.stderr);
-    assert_eq!(
-        weeks(&scenario)[1]["bug_origins"][0]["issue"],
-        scenario.issue_url(8)
-    );
+    let saved = weeks(&scenario);
+    let proposals = saved[1]["bug_origins"].as_array().unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0]["issue"], scenario.issue_url(9));
 }
 
 #[test]
-fn first_proposal_backfill_covers_more_than_githubs_search_limit() {
+fn first_proposal_window_covers_more_than_githubs_search_limit() {
     let scenario = scenario();
     let mut state = scenario.gh_state();
     state["scoring_bugs"] = (8..=1008)
-        .map(|n| bug(n, None, if n % 2 == 0 { 400 } else { 1 }))
+        .map(|n| bug(n, None, if n % 2 == 0 { 80 } else { 1 }))
         .collect();
     scenario.write_gh_state(&state);
     let run = score(&scenario);

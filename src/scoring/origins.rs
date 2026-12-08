@@ -124,7 +124,7 @@ struct Response {
 
 pub(super) fn propose(
     config: &UserConfig,
-    start: Option<DateTime<Utc>>,
+    start: DateTime<Utc>,
     end: DateTime<Utc>,
     directory: &Path,
 ) -> Result<Vec<Proposal>> {

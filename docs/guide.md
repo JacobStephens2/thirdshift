@@ -4867,11 +4867,11 @@ cannot start, grading fails and the sample remains pending. As for Experiments,
 `THIRDSHIFT_TRIAL_NO_SANDBOX=1` selects the pass-through launcher for fake Harness
 tests or an explicit emergency override.
 
-Every closed `bug` issue also gets a proposed Bug origin, whoever fixed it,
-except issues labelled `security-fix`. The first run that writes proposals
-looks through all closed bugs, including those older than the sample window;
-later runs use the previous proposal window's end. Existing saved samples
-without proposals do not skip this backfill.
+Each `bug` issue closed in the proposal window gets a proposed Bug origin,
+whoever fixed it, except issues labelled `security-fix`. The first run that
+writes proposals searches the 90 days before the Command's start. Later runs
+search from the previous proposal window's end. Existing saved samples without
+Bug-origin data still get the 90-day window if no proposal window was saved.
 
 A short session on the configured Scoring Harness and Model uses the Eval
 sandbox and memory caps to inspect the fix and only its earlier Git history.

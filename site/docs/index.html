@@ -4475,11 +4475,11 @@ warning protocol yet. Grader sessions use bwrap and socat on Linux; if isolation
 cannot start, grading fails and the sample remains pending. As for Experiments,
 <code>THIRDSHIFT_TRIAL_NO_SANDBOX=1</code> selects the pass-through launcher for fake Harness
 tests or an explicit emergency override.</p>
-<p>Every closed <code>bug</code> issue also gets a proposed Bug origin, whoever fixed it,
-except issues labelled <code>security-fix</code>. The first run that writes proposals
-looks through all closed bugs, including those older than the sample window;
-later runs use the previous proposal window&#39;s end. Existing saved samples
-without proposals do not skip this backfill.</p>
+<p>Each <code>bug</code> issue closed in the proposal window gets a proposed Bug origin,
+whoever fixed it, except issues labelled <code>security-fix</code>. The first run that
+writes proposals searches the 90 days before the Command&#39;s start. Later runs
+search from the previous proposal window&#39;s end. Existing saved samples without
+Bug-origin data still get the 90-day window if no proposal window was saved.</p>
 <p>A short session on the configured Scoring Harness and Model uses the Eval
 sandbox and memory caps to inspect the fix and only its earlier Git history.
 It names an introducing commit only when that history establishes one;
