@@ -4475,11 +4475,11 @@ warning protocol yet. Grader sessions use bwrap and socat on Linux; if isolation
 cannot start, grading fails and the sample remains pending. As for Experiments,
 <code>THIRDSHIFT_TRIAL_NO_SANDBOX=1</code> selects the pass-through launcher for fake Harness
 tests or an explicit emergency override.</p>
-<p>Every closed <code>bug</code> issue also gets a proposed Bug origin, whoever fixed it,
-except issues labelled <code>security-fix</code>. The first run that writes proposals
-looks through all closed bugs, including those older than the sample window;
-later runs use the previous proposal window&#39;s end. Existing saved samples
-without proposals do not skip this backfill.</p>
+<p>Each <code>bug</code> issue closed in the proposal window gets a proposed Bug origin,
+whoever fixed it, except issues labelled <code>security-fix</code>. The first run that
+writes proposals searches the 90 days before the Command&#39;s start. Later runs
+search from the previous proposal window&#39;s end. Existing saved samples without
+Bug-origin data still get the 90-day window if no proposal window was saved.</p>
 <p>A short session on the configured Scoring Harness and Model uses the Eval
 sandbox and memory caps to inspect the fix and only its earlier Git history.
 It names an introducing commit only when that history establishes one;
@@ -4492,9 +4492,10 @@ PR associations are retained without choosing between them.</p>
 evidence; <code>thirdshift scores --json</code> includes it. Session artifacts stay in
 the window&#39;s private <code>packets/origins/</code> directory. Proposals count for nothing
 until the Day shift settles them. A plan-limit warning stops Scoring
-before another proposal starts and advances no window; retry <code>thirdshift score</code>
-to analyze that window again. A search failure also advances no window. A
-Bug-origin session that fails, times out or leaves no proposal records that
+before another proposal starts and advances no window. On retry, <code>thirdshift score</code>
+searches from the last saved proposal window&#39;s end. If none was saved, the
+90-day window ends at the retry&#39;s start. A search failure also advances no window.
+A Bug-origin session that fails, times out or leaves no proposal records that
 bug with no commit and says why; the window keeps every other proposal and
 publishes the failed session&#39;s artifacts with them, and the Day shift settles
 that bug by hand. A proposal that points outside the session&#39;s workspace or

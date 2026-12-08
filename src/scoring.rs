@@ -128,7 +128,8 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         .rev()
         .map(|sample| &sample.week)
         .find(|week| week.bug_origins.is_some())
-        .map(|week| week.window_end);
+        .map(|week| week.window_end)
+        .unwrap_or_else(|| end - TimeDelta::days(90));
     week.bug_origins = Some(origins::propose(
         config,
         origin_start,

@@ -4867,11 +4867,11 @@ cannot start, grading fails and the sample remains pending. As for Experiments,
 `THIRDSHIFT_TRIAL_NO_SANDBOX=1` selects the pass-through launcher for fake Harness
 tests or an explicit emergency override.
 
-Every closed `bug` issue also gets a proposed Bug origin, whoever fixed it,
-except issues labelled `security-fix`. The first run that writes proposals
-looks through all closed bugs, including those older than the sample window;
-later runs use the previous proposal window's end. Existing saved samples
-without proposals do not skip this backfill.
+Each `bug` issue closed in the proposal window gets a proposed Bug origin,
+whoever fixed it, except issues labelled `security-fix`. The first run that
+writes proposals searches the 90 days before the Command's start. Later runs
+search from the previous proposal window's end. Existing saved samples without
+Bug-origin data still get the 90-day window if no proposal window was saved.
 
 A short session on the configured Scoring Harness and Model uses the Eval
 sandbox and memory caps to inspect the fix and only its earlier Git history.
@@ -4886,9 +4886,10 @@ The saved window's `bug_origins` list contains these proposals and their
 evidence; `thirdshift scores --json` includes it. Session artifacts stay in
 the window's private `packets/origins/` directory. Proposals count for nothing
 until the Day shift settles them. A plan-limit warning stops Scoring
-before another proposal starts and advances no window; retry `thirdshift score`
-to analyze that window again. A search failure also advances no window. A
-Bug-origin session that fails, times out or leaves no proposal records that
+before another proposal starts and advances no window. On retry, `thirdshift score`
+searches from the last saved proposal window's end. If none was saved, the
+90-day window ends at the retry's start. A search failure also advances no window.
+A Bug-origin session that fails, times out or leaves no proposal records that
 bug with no commit and says why; the window keeps every other proposal and
 publishes the failed session's artifacts with them, and the Day shift settles
 that bug by hand. A proposal that points outside the session's workspace or

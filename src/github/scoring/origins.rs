@@ -80,7 +80,7 @@ impl GitHub {
     pub(crate) fn closed_bugs(
         &self,
         owners: &[String],
-        start: Option<DateTime<Utc>>,
+        start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<Vec<ClosedBug>> {
         let mut bugs = Vec::new();
@@ -88,17 +88,12 @@ impl GitHub {
         for owner in owners {
             let mut windows = vec![(start, end)];
             while let Some((start, end)) = windows.pop() {
-                let end_text = end.to_rfc3339_opts(SecondsFormat::Secs, true);
-                let range = start.map_or_else(
-                    // Search only understands whole seconds. Include the
-                    // cutoff's second, then filter against the exact end.
-                    || format!("<={end_text}"),
-                    |start| {
-                        format!(
-                            "{}..{end_text}",
-                            start.to_rfc3339_opts(SecondsFormat::Secs, true)
-                        )
-                    },
+                // Search only understands whole seconds. Include both boundary
+                // seconds, then filter against the exact half-open window.
+                let range = format!(
+                    "{}..{}",
+                    start.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    end.to_rfc3339_opts(SecondsFormat::Secs, true),
                 );
                 let search = format!(
                     "is:issue is:closed user:{owner} label:bug -label:security-fix closed:{range}"
@@ -127,18 +122,16 @@ impl GitHub {
                         .context("closed bug search has no issueCount")?
                         > 1000
                     {
-                        // Search exposes at most 1,000 matches. Split time rather
-                        // than silently truncating a first-run backfill. GitHub
-                        // has no issues before the Unix epoch.
-                        let lower = start.unwrap_or(DateTime::UNIX_EPOCH);
-                        let seconds = (end - lower).num_seconds();
+                        // Search exposes at most 1,000 matches. Split the time
+                        // window to cover all matches.
+                        let seconds = (end - start).num_seconds();
                         if seconds <= 1 {
                             bail!(
                                 "more than 1000 bugs closed in one second; window was not advanced"
                             );
                         }
-                        let midpoint = lower + chrono::TimeDelta::seconds(seconds / 2);
-                        windows.extend([(Some(midpoint), end), (start, midpoint)]);
+                        let midpoint = start + chrono::TimeDelta::seconds(seconds / 2);
+                        windows.extend([(midpoint, end), (start, midpoint)]);
                         break;
                     }
                     for node in found["nodes"]
@@ -147,8 +140,7 @@ impl GitHub {
                     {
                         let bug: ClosedBug =
                             serde_json::from_value(node.clone()).context("invalid closed bug")?;
-                        if bug.closed_at >= end || start.is_some_and(|start| bug.closed_at < start)
-                        {
+                        if bug.closed_at < start || bug.closed_at >= end {
                             continue;
                         }
                         if bug.labels.page_info.has_next_page {
