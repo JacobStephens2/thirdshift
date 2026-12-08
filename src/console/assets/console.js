@@ -544,6 +544,26 @@ function showCopyConfirmation(status, message) {
   }, 3000));
 }
 
+const selectedCopyMessage = 'Selected; copy it with your keyboard.';
+
+function showManualCopy(text, { title, label, rows }) {
+  // Keep the text outside the live Inbox so an update cannot erase the selection.
+  const dialog = document.getElementById('copy-context');
+  const field = dialog.querySelector('textarea');
+  const status = dialog.querySelector('[role="status"]');
+  dialog.querySelector('h2').textContent = title;
+  dialog.querySelector('label').textContent = label;
+  field.rows = rows;
+  field.value = text;
+  status.textContent = '';
+  dialog.showModal();
+  field.focus();
+  field.select();
+  status.textContent = field.selectionStart === 0 && field.selectionEnd === text.length
+    ? `Clipboard unavailable. ${selectedCopyMessage}`
+    : 'Clipboard unavailable.';
+}
+
 document.addEventListener('click', async event => {
   const copy = event.target.closest('[data-copy-context], [data-copy-group-command]');
   if (!copy) return;
@@ -553,13 +573,7 @@ document.addEventListener('click', async event => {
     await navigator.clipboard.writeText(text);
     showCopyConfirmation(status, 'Copied.');
   } catch {
-    // Keep a selectable snapshot outside the live Inbox so updates cannot erase it.
-    const dialog = document.getElementById('copy-context');
-    const field = dialog.querySelector('textarea');
-    field.value = text;
-    dialog.showModal();
-    field.focus();
-    field.select();
+    showManualCopy(text, { title: 'Inbox information', label: 'Information to share with an agent', rows: 12 });
   }
 });
 
@@ -568,15 +582,21 @@ document.addEventListener('click', async event => {
   if (!copy) return;
   const line = copy.closest('.peek-cli');
   const status = line.querySelector('[role="status"]');
+  const cli = copy.dataset.copyCli;
   try {
-    await navigator.clipboard.writeText(copy.dataset.copyCli);
+    await navigator.clipboard.writeText(cli);
     if (status.closest('#inbox')) showCopyConfirmation(status, 'CLI copied.');
     else status.textContent = 'CLI copied.';
   } catch {
-    // An insecure origin or refused permission still leaves the text ready to copy by hand.
-    const code = status.closest('.peek-cli')?.querySelector('code');
-    if (code) getSelection().selectAllChildren(code);
-    status.textContent = 'Selected; copy it with your keyboard.';
+    const code = line.querySelector('code');
+    if (!code) {
+      status.textContent = '';
+      showManualCopy(cli, { title: 'Copy command', label: 'Command to copy', rows: 3 });
+      return;
+    }
+    const selection = getSelection();
+    selection.selectAllChildren(code);
+    status.textContent = selection.toString() === cli ? selectedCopyMessage : 'Clipboard unavailable.';
   }
 });
 // A copy icon copies its one value, such as a log path, and shows a tick when done.

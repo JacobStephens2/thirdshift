@@ -100,7 +100,6 @@ impl Peek {
         let mut peek = Self::from_details(command.clone(), inspection.details);
         peek.output = output;
         peek.facts.extend(steps);
-        peek.fix_command = inspection.fix_command;
         peek.dismissal = inspection.dismissal.map(|action| {
             let (path, label, suffix) = match action {
                 crate::logs::dismiss::Action::Dismiss => ("/dismiss", "Dismiss", ""),
@@ -163,6 +162,7 @@ impl Peek {
     }
 
     fn from_details(command: String, mut value: Value) -> Self {
+        let fix_command = crate::logs::status::inspect::take_fix_command(&mut value);
         let notification = value
             .as_object_mut()
             .and_then(|fields| fields.remove("notification"))
@@ -215,7 +215,7 @@ impl Peek {
             log_url: crate::logs::status::inspect::url("/log", &command, None),
             waterfall_url: crate::logs::status::inspect::url("/waterfall", &command, None),
             owning_console: None,
-            fix_command: None,
+            fix_command,
             failure_reason: failure_reason(&value),
             pause_reason: (value["outcome"] == "paused")
                 .then(|| value["cause"].as_str().map(str::to_owned))
@@ -472,7 +472,6 @@ mod tests {
                     "title": "Widgets <script>alert(1)</script>"}
             }),
             command_log: None,
-            fix_command: None,
             dismissal: Some(crate::logs::dismiss::Action::Dismiss),
             can_stop: true,
             stopping: false,
@@ -511,7 +510,6 @@ mod tests {
             security_details: false,
             details,
             command_log: None,
-            fix_command: None,
             dismissal: None,
             can_stop: false,
             stopping: false,

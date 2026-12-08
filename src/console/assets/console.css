@@ -69,6 +69,8 @@ code { overflow-wrap: anywhere; }
 .peek-cli code { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .peek-cli > :not(code) { flex: none; }
 .peek-cli [role="status"]:empty { display: none; }
+.peek-cli.fix-command { flex-wrap: wrap; }
+.fix-command code { white-space: normal; }
 .peek-action { display: flex; flex-wrap: nowrap; align-items: baseline; gap: 8px; margin: 1em 0; }
 .peek-action > button, .peek-action > [role="status"] { flex: none; }
 .peek-action > [role="status"]:empty { display: none; }
