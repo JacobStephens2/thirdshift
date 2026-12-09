@@ -192,6 +192,88 @@ fn a_child_process_must_exist_and_have_an_issue_branch_before_any_session() {
 }
 
 #[test]
+fn dispatch_uses_the_publishing_session_at_the_end_of_the_previous_group() {
+    let scenario = Scenario::new();
+    write_process(
+        &scenario,
+        "publish",
+        r#"version = 1
+description = "Publish and dispatch in successive groups"
+
+[worktrees.publisher]
+kind = "throwaway"
+
+[worktrees.sibling]
+kind = "throwaway"
+
+[[steps]]
+name = "unrelated"
+command = "echo unrelated"
+worktree = "sibling"
+parallel = "prepare"
+
+[[steps]]
+name = "publish"
+skill = "to-spec"
+worktree = "publisher"
+parallel = "prepare"
+
+[[steps]]
+name = "dispatch"
+catalogue = "run-published-issue"
+worktree = "publisher"
+parallel = "follow-up"
+
+[[steps]]
+name = "report"
+command = "printf reported"
+worktree = "sibling"
+parallel = "follow-up"
+"#,
+    );
+    let plan = scenario.run(&["process", "check", "publish"]);
+    assert_eq!(plan.code, Some(0), "{}", plan.stderr);
+    let groups: Vec<_> = plan
+        .stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("together: "))
+        .collect();
+    assert_eq!(groups, ["unrelated, publish", "dispatch, report"]);
+    assert!(scenario.claude_calls().is_empty(), "a session started");
+
+    scenario.agent_does_in_session(
+        1,
+        r#"url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+
+    let result = scenario.run(&["process", "publish"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "reported\n");
+    let record = process_record(&scenario);
+    assert_eq!(record["outcome"], "succeeded", "{record}");
+    let dispatched = record["dispatched"].as_array().unwrap();
+    assert_eq!(dispatched.len(), 1, "{record}");
+    let issue = scenario.issue_url(8);
+    assert_eq!(dispatched[0]["issue"]["url"], issue, "{record}");
+    let pr = pr_from(&scenario, "issue-8");
+    let (log, _) = command_log(&scenario);
+    let artifacts = log.with_extension("steps");
+    for (step, expected) in [
+        ("unrelated", "unrelated"),
+        ("publish", issue.as_str()),
+        ("dispatch", pr["url"].as_str().unwrap()),
+        ("report", "reported"),
+    ] {
+        let artifact = fs::read_to_string(artifacts.join(format!("{step}.txt"))).unwrap();
+        assert_eq!(artifact.trim(), expected, "{step}");
+    }
+}
+
+#[test]
 fn a_published_ticket_runs_the_named_custom_process() {
     let scenario = Scenario::new();
     write_process(

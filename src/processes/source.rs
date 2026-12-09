@@ -219,19 +219,14 @@ impl TicketSource {
         &self,
         run: &StepRun<'_>,
         worktree: &Path,
-        index: usize,
+        step: &ResolvedStep,
         action: impl FnOnce(&session::Sessions<'_>, usize) -> Result<T>,
     ) -> Result<T> {
+        let ordinal = step.position + 1;
         match self {
             Self::Local(local) => {
                 local
-                    .session(
-                        index,
-                        &run.steps[index - 1].name,
-                        worktree,
-                        run.choice,
-                        action,
-                    )
+                    .session(ordinal, &step.name, worktree, run.choice, action)
                     .0
             }
             Self::Factory => {
@@ -253,7 +248,7 @@ impl TicketSource {
                     None,
                     None,
                     &before_each,
-                    |sessions| action(sessions, index),
+                    |sessions| action(sessions, ordinal),
                 )
                 .0
             }
@@ -502,14 +497,9 @@ pub(crate) fn run_local(
         // Stopping is the caller's policy; the source still refuses a publishing
         // Step if another caller tries to execute one.
         let stop = file
-            .steps
-            .iter()
-            .position(|step| {
-                matches!(
-                    step.kind,
-                    DraftKind::Delivery { .. } | DraftKind::SelfMerge { .. }
-                )
-            })
+            .sequence
+            .as_mut()
+            .and_then(Sequence::stop_before_delivery)
             .context("Ticket Process has no publishing Step")?;
         let publishing = file.steps[stop].name.clone();
         file.steps.truncate(stop);

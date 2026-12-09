@@ -333,7 +333,6 @@ impl ReviewProcess {
             )?;
             let results = step_results_dir(None)?;
             let mut earlier = Vec::new();
-            let mut began = Vec::new();
             let mut findings = None;
             let mut validation_head = None;
             let mut security_outcomes = Vec::new();
@@ -360,7 +359,6 @@ impl ReviewProcess {
                     before_each()?;
                 }
                 let started = Instant::now();
-                let began_at = Utc::now();
                 progress::step(format_args!(
                     "running step {} with {}",
                     step.name, step.choice
@@ -693,10 +691,9 @@ impl ReviewProcess {
                 finish_step(
                     step,
                     started.elapsed(),
-                    (began_at, outcome),
+                    outcome,
                     &results,
                     &mut earlier,
-                    &mut began,
                     &mut last,
                 )?;
             }
@@ -776,7 +773,8 @@ impl ReviewProcess {
             .file
             .steps
             .iter()
-            .map(|step| resolve(&self.path, step, checkout, command))
+            .enumerate()
+            .map(|(position, step)| resolve(&self.path, step, position, checkout, command))
             .collect::<Result<Vec<_>>>()?;
         command.check_steps(&mut steps);
         for step in &mut steps {

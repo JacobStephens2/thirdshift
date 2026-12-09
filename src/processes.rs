@@ -76,11 +76,13 @@ use source::{
 pub(crate) mod review;
 pub(crate) mod security;
 mod security_audit;
+mod sequence;
 pub(crate) mod spec;
 mod spec_review;
 pub(crate) use identity::Identity;
 pub(crate) mod ticket;
 use catalog::Catalog;
+use sequence::{Entry, Sequence};
 
 /// The issue URL when the Process has an issue; unset otherwise.
 const ISSUE_URL: &str = "THIRDSHIFT_ISSUE_URL";
@@ -94,6 +96,9 @@ struct ProcessFile {
     description: String,
     worktrees: Vec<WorktreeDraft>,
     steps: Vec<StepDraft>,
+    /// Present after generic Process validation. Pull-request Processes use
+    /// their own catalogue rules.
+    sequence: Option<Sequence>,
     limits: Limits,
     /// Filled by `run` from the merge flag or `merge_always`. Parsing leaves
     /// this ready for review; `check` never merges.
@@ -200,9 +205,9 @@ struct DeclaredWorktree {
 
 struct ResolvedStep {
     name: String,
+    position: usize,
     optional: bool,
     worktree: Option<String>,
-    parallel: Option<String>,
     kind: StepKind,
     report_line: usize,
     choice: Choice,
@@ -435,6 +440,7 @@ struct Prepared {
     choice: Choice,
     description: String,
     steps: Vec<ResolvedStep>,
+    sequence: Sequence,
     issue: Option<IssueUrl>,
     /// A dispatched Ticket shares its Command but keeps its own artifacts.
     dispatched: Option<Identity>,
@@ -544,7 +550,7 @@ struct StepRun<'a> {
     /// The Base branch checked out in the Launch directory.
     base: &'a str,
     scope: prompt::TicketScope,
-    steps: &'a [ResolvedStep],
+    publisher: Option<usize>,
 }
 
 impl StepRun<'_> {
@@ -599,22 +605,21 @@ impl Prepared {
             selection,
             base: &self.base,
             scope,
-            steps: &self.steps,
+            publisher: self.sequence.publisher(step.position),
         }
     }
 }
 
-/// Results and start times of Steps that have already finished.
-struct PriorSteps<'a> {
-    results: &'a [(String, PathBuf)],
-    began: &'a [(String, DateTime<Utc>)],
+struct StepObservation {
+    result_index: usize,
+    began_at: DateTime<Utc>,
 }
 
 #[derive(Default)]
 struct StepResults {
     directory: PathBuf,
     earlier: Vec<(String, PathBuf)>,
-    began: Vec<(String, DateTime<Utc>)>,
+    observed: BTreeMap<usize, StepObservation>,
     last: String,
 }
 
@@ -637,16 +642,25 @@ impl StepResults {
         began_at: DateTime<Utc>,
         outcome: Result<String>,
     ) -> Result<(), StepFailure<'a>> {
-        finish_step(
+        let result_index = finish_step(
             step,
             elapsed,
-            (began_at, outcome),
+            outcome,
             &self.directory,
             &mut self.earlier,
-            &mut self.began,
             &mut self.last,
         )
-        .map_err(|error| StepFailure { step, error })
+        .map_err(|error| StepFailure { step, error })?;
+        if let Some(result_index) = result_index {
+            self.observed.insert(
+                step.position,
+                StepObservation {
+                    result_index,
+                    began_at,
+                },
+            );
+        }
+        Ok(())
     }
 }
 
@@ -1099,13 +1113,38 @@ fn execute_groups(
             }))?,
         ..StepResults::default()
     };
-    let ranges = group_ranges(&prepared.steps);
-    let mut index = 0;
-    while index < ranges.len() {
-        let range = ranges[index].clone();
+    for entry in prepared.sequence.entries() {
+        let range = entry.steps();
         let group = &prepared.steps[range.clone()];
         for step in group {
             prepared.source.allow_step(&step.kind)?;
+        }
+        if let Entry::Delivery { step, self_merge } = *entry {
+            let Some(issue_run) = issue_run.as_mut() else {
+                bail!("delivery has no Issue-branch worktree");
+            };
+            let decision = branch_delivery::run(
+                prepared,
+                &prepared.steps[step],
+                self_merge.map(|position| &prepared.steps[position]),
+                issue_run,
+                &mut results,
+            )
+            .map_err(|failure| {
+                let after = failure.step.position + 1;
+                failure.skip(&prepared.steps[after..])
+            })?;
+            if let branch_delivery::Decision::Stop(reason) = decision {
+                for step in &prepared.steps[range.end..] {
+                    progress::step(format_args!(
+                        "step {}: 0s skipped: {reason} ({})",
+                        step.log_name(),
+                        step.log_context(),
+                    ));
+                }
+                return Ok(results.last);
+            }
+            continue;
         }
         if let StepKind::LandTickets { process } = &group[0].kind {
             let run = issue_run
@@ -1117,44 +1156,8 @@ fn execute_groups(
             results
                 .finish(&group[0], started.elapsed(), began_at, result)
                 .map_err(|failure| failure.skip(&prepared.steps[range.end..]))?;
-            index += 1;
-            continue;
-        } else if group.len() == 1 && matches!(group[0].kind, StepKind::Delivery) {
-            let merge_step = prepared
-                .steps
-                .get(range.end)
-                .filter(|step| matches!(step.kind, StepKind::SelfMerge));
-            let Some(issue_run) = issue_run.as_mut() else {
-                bail!("delivery has no Issue-branch worktree");
-            };
-            let end = range.end + usize::from(merge_step.is_some());
-            let decision =
-                branch_delivery::run(prepared, &group[0], merge_step, issue_run, &mut results)
-                    .map_err(|failure| {
-                        let after = if matches!(failure.step.kind, StepKind::SelfMerge) {
-                            end
-                        } else {
-                            range.end
-                        };
-                        failure.skip(&prepared.steps[after..])
-                    })?;
-            if let branch_delivery::Decision::Stop(reason) = decision {
-                for step in &prepared.steps[end..] {
-                    progress::step(format_args!(
-                        "step {}: 0s skipped: {reason} ({})",
-                        step.log_name(),
-                        step.log_context(),
-                    ));
-                }
-                return Ok(results.last);
-            }
-            index += end - range.start;
             continue;
         }
-        let prior = PriorSteps {
-            results: &results.earlier,
-            began: &results.began,
-        };
         let outcomes = if group.len() == 1 {
             let started = Instant::now();
             let began_at = Utc::now();
@@ -1181,27 +1184,11 @@ fn execute_groups(
                     issue_run.as_deref_mut(),
                 )
             } else {
-                run_step(
-                    process,
-                    prepared,
-                    &group[0],
-                    &prior,
-                    &results.directory,
-                    range.start == 0,
-                    issue_run.as_deref(),
-                )
+                run_step(process, prepared, &group[0], &results, issue_run.as_deref())
             };
             vec![(started.elapsed(), began_at, outcome)]
         } else {
-            run_parallel(
-                process,
-                prepared,
-                group,
-                &prior,
-                &results.directory,
-                range.start,
-                issue_run.as_deref(),
-            )
+            run_parallel(process, prepared, group, &results, issue_run.as_deref())
         };
         let mut group_error = None;
         for (step, (elapsed, began_at, outcome)) in group.iter().zip(outcomes) {
@@ -1245,7 +1232,6 @@ fn execute_groups(
             }
             return Ok(result.to_string());
         }
-        index += 1;
     }
     Ok(results.last)
 }
@@ -1263,39 +1249,11 @@ fn skip_remaining(steps: &[ResolvedStep], failed: &str, error: anyhow::Error) ->
     error
 }
 
-/// Consecutive items that share a group name. An item with no group, and a
-/// repeat of a name after an item outside it, each start their own range.
-fn consecutive_groups<T>(
-    items: &[T],
-    name_of: impl Fn(&T) -> Option<&str>,
-) -> Vec<std::ops::Range<usize>> {
-    let mut ranges = Vec::new();
-    let mut index = 0;
-    while index < items.len() {
-        let start = index;
-        let group = name_of(&items[index]).map(str::to_string);
-        index += 1;
-        if let Some(group) = group {
-            while index < items.len() && name_of(&items[index]) == Some(group.as_str()) {
-                index += 1;
-            }
-        }
-        ranges.push(start..index);
-    }
-    ranges
-}
-
-fn group_ranges(steps: &[ResolvedStep]) -> Vec<std::ops::Range<usize>> {
-    consecutive_groups(steps, |step| step.parallel.as_deref())
-}
-
 fn run_parallel(
     process: &str,
     prepared: &Prepared,
     group: &[ResolvedStep],
-    prior: &PriorSteps<'_>,
-    results: &Path,
-    group_start: usize,
+    prior: &StepResults,
     issue_run: Option<&IssueRun<'_>>,
 ) -> Vec<(Duration, DateTime<Utc>, Result<String>)> {
     let (checkout, continuing) = held_issue_branch(issue_run);
@@ -1303,23 +1261,15 @@ fn run_parallel(
     let scope = issue_run.map_or(prompt::TicketScope::Standard, |run| run.scope);
     thread::scope(|thread_scope| {
         let mut handles = Vec::with_capacity(group.len());
-        for (offset, step) in group.iter().enumerate() {
-            let cwd = step_dir(prepared, step, checkout).to_path_buf();
-            let earlier = prior.results.to_vec();
-            let began = prior.began.to_vec();
-            let results = results.to_path_buf();
-            let first = group_start + offset == 0;
+        for step in group {
+            let cwd = step_dir(prepared, step, checkout);
             let continuation = step_continuation(prepared, step, continuing.as_ref());
             handles.push(thread_scope.spawn(move || {
                 let started = Instant::now();
                 let began_at = Utc::now();
-                let prior = PriorSteps {
-                    results: &earlier,
-                    began: &began,
-                };
                 let run =
                     prepared.step_run(process, step, continuation, checkout, selection, scope);
-                let outcome = run_step_in(&run, &cwd, step, &prior, &results, first);
+                let outcome = run_step_in(&run, cwd, step, prior);
                 (started.elapsed(), began_at, outcome)
             }));
         }
@@ -1348,15 +1298,13 @@ fn step_results_dir(dispatched_issue: Option<&IssueUrl>) -> Result<PathBuf> {
 fn finish_step(
     step: &ResolvedStep,
     elapsed: Duration,
-    outcome: (DateTime<Utc>, Result<String>),
+    outcome: Result<String>,
     results: &Path,
     earlier: &mut Vec<(String, PathBuf)>,
-    began: &mut Vec<(String, DateTime<Utc>)>,
     last: &mut String,
-) -> Result<()> {
-    let (began_at, outcome) = outcome;
+) -> Result<Option<usize>> {
     let duration = progress::duration(elapsed);
-    match outcome {
+    let (message, path) = match outcome {
         Ok(message) => {
             progress::step(format_args!(
                 "step {}: {duration} succeeded ({})",
@@ -1366,10 +1314,7 @@ fn finish_step(
             let path = results.join(format!("{}.txt", step.name));
             fs::write(&path, &message)
                 .with_context(|| format!("could not write {}", path.display()))?;
-            earlier.push((step.name.clone(), path));
-            began.push((step.name.clone(), began_at));
-            *last = message;
-            Ok(())
+            (message, path)
         }
         Err(error) => {
             progress::step(format_args!(
@@ -1386,27 +1331,28 @@ fn finish_step(
                 && !interrupt::requested()
             {
                 let path = results.join(format!("{}.txt", step.name));
-                if path.is_file() {
-                    *last = fs::read_to_string(&path)
-                        .with_context(|| format!("could not read {}", path.display()))?;
-                    earlier.push((step.name.clone(), path));
-                    began.push((step.name.clone(), began_at));
+                if !path.is_file() {
+                    return Ok(None);
                 }
-                Ok(())
+                let message = fs::read_to_string(&path)
+                    .with_context(|| format!("could not read {}", path.display()))?;
+                (message, path)
             } else {
-                Err(error)
+                return Err(error);
             }
         }
-    }
+    };
+    let index = earlier.len();
+    earlier.push((step.name.clone(), path));
+    *last = message;
+    Ok(Some(index))
 }
 
 fn run_step(
     process: &str,
     prepared: &Prepared,
     step: &ResolvedStep,
-    prior: &PriorSteps<'_>,
-    results: &Path,
-    first: bool,
+    prior: &StepResults,
     issue_run: Option<&IssueRun<'_>>,
 ) -> Result<String> {
     let (checkout, continuing) = held_issue_branch(issue_run);
@@ -1418,14 +1364,7 @@ fn run_step(
         issue_run.map(|run| run.selection),
         issue_run.map_or(prompt::TicketScope::Standard, |run| run.scope),
     );
-    run_step_in(
-        &run,
-        step_dir(prepared, step, checkout),
-        step,
-        prior,
-        results,
-        first,
-    )
+    run_step_in(&run, step_dir(prepared, step, checkout), step, prior)
 }
 
 fn step_dir<'a>(
@@ -1552,9 +1491,7 @@ fn run_step_in(
     run: &StepRun<'_>,
     cwd: &Path,
     step: &ResolvedStep,
-    prior: &PriorSteps<'_>,
-    results: &Path,
-    first: bool,
+    prior: &StepResults,
 ) -> Result<String> {
     crate::resources::wait()?;
     match &step.kind {
@@ -1565,7 +1502,7 @@ fn run_step_in(
             bail!("Security audit Steps cannot be in a parallel group")
         }
         StepKind::SpecReview => bail!("spec-review cannot be in a parallel group"),
-        StepKind::RunPublishedIssue { process } => run_published(run, step, prior, process),
+        StepKind::RunPublishedIssue { process } => run_published(run, prior, process),
         StepKind::LandTickets { .. } => bail!("land-tickets cannot be in a parallel group"),
         StepKind::FixFindings { process } => {
             findings::fix(run, process).map_err(findings::private_failure)
@@ -1583,8 +1520,8 @@ fn run_step_in(
                 name,
                 path,
                 prompt::EarlierSteps {
-                    results: prior.results,
-                    first,
+                    results: &prior.earlier,
+                    first: step.position == 0,
                 },
                 run.issue,
                 if run.issue_branch {
@@ -1604,11 +1541,11 @@ fn run_step_in(
         StepKind::SelfMerge => bail!("self-merge must be directly after delivery"),
         StepKind::Command(command) => {
             progress::step(format_args!("running step {}", step.name));
-            let result_file = results.join(format!("{}.txt", step.name));
+            let result_file = prior.directory.join(format!("{}.txt", step.name));
             run.source.command(
                 cwd,
                 command,
-                results,
+                &prior.directory,
                 &result_file,
                 run.issue.map(|issue| CommandInput::Issue(&issue.url)),
             )
@@ -1646,13 +1583,7 @@ fn run_session_step(
     step: &ResolvedStep,
     action: impl FnOnce(&session::Sessions<'_>, usize) -> Result<String>,
 ) -> Result<String> {
-    let index = run
-        .steps
-        .iter()
-        .position(|other| other.name == step.name)
-        .expect("the Step belongs to this Process")
-        + 1;
-    run.source.session(run, worktree, index, |sessions, index| {
+    run.source.session(run, worktree, step, |sessions, index| {
         let result = action(sessions, index);
         retain_killed_work(run.killed_work, index, sessions);
         result
@@ -1676,21 +1607,14 @@ fn retain_killed_work(
 /// Start a Ticket run, or a Spec run, on the issue the session Step before
 /// this one published. The child run is part of this Command. Its outcome
 /// is this Step's outcome.
-fn run_published(
-    run: &StepRun<'_>,
-    step: &ResolvedStep,
-    prior: &PriorSteps<'_>,
-    process: &str,
-) -> Result<String> {
-    let index = run
-        .steps
-        .iter()
-        .position(|other| other.name == step.name)
-        .expect("the step is one of the process");
-    let Some(previous) = index.checked_sub(1).map(|index| &run.steps[index]) else {
-        bail!("run-published-issue must directly follow a session Step");
+fn run_published(run: &StepRun<'_>, prior: &StepResults, process: &str) -> Result<String> {
+    let publisher = run
+        .publisher
+        .expect("the dispatch has a validated publishing Step");
+    let Some(observed) = prior.observed.get(&publisher) else {
+        bail!("the session Step ended without a final message");
     };
-    let issue = published_issue(previous, prior.results)?;
+    let issue = published_issue(&prior.earlier[observed.result_index].1)?;
     let origin = Git::new(std::env::current_dir()?).run(&["config", "remote.origin.url"])?;
     if !issue.matches_origin(&origin) {
         bail!(
@@ -1706,14 +1630,8 @@ fn run_published(
     if !trust::trusted_author(&github, &issue)? {
         bail!("#{}'s author is not a Trusted account", issue.number);
     }
-    let started = prior
-        .began
-        .iter()
-        .find(|(name, _)| name == &previous.name)
-        .map(|(_, at)| *at)
-        .with_context(|| format!("step {} has no start time", previous.name))?;
     // GitHub's times are to the second.
-    if viewed.created.timestamp() < started.timestamp() {
+    if viewed.created.timestamp() < observed.began_at.timestamp() {
         bail!(
             "the issue {} was created before the session Step began",
             issue.url
@@ -1778,10 +1696,7 @@ fn run_published(
     }
 }
 
-fn published_issue(previous: &ResolvedStep, earlier: &[(String, PathBuf)]) -> Result<IssueUrl> {
-    let Some((_, path)) = earlier.iter().find(|(name, _)| name == &previous.name) else {
-        bail!("the session Step ended without a final message");
-    };
+fn published_issue(path: &Path) -> Result<IssueUrl> {
     let message =
         fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
     let Some(line) = message
@@ -1954,12 +1869,9 @@ fn plan(name: &str, prepared: &Prepared) -> String {
         );
     }
     let named = !prepared.declared.is_empty();
-    for range in group_ranges(&prepared.steps) {
-        let names: Vec<_> = prepared.steps[range.clone()]
-            .iter()
-            .map(|step| step.name.as_str())
-            .collect();
-        for step in &prepared.steps[range.clone()] {
+    for entry in prepared.sequence.entries() {
+        let steps = &prepared.steps[entry.steps()];
+        for step in steps {
             let _ = writeln!(text, "{}", step_plan(step, named));
             let _ = writeln!(
                 text,
@@ -1985,7 +1897,8 @@ fn plan(name: &str, prepared: &Prepared) -> String {
             };
             let _ = writeln!(text, "starts: {starts}");
         }
-        if names.len() > 1 {
+        if matches!(entry, Entry::Group(range) if range.len() > 1) {
+            let names: Vec<_> = steps.iter().map(|step| step.name.as_str()).collect();
             let _ = writeln!(text, "together: {}", names.join(", "));
         }
     }
@@ -2038,22 +1951,11 @@ fn load(name: &str) -> Result<(PathBuf, ProcessFile, Identity)> {
 }
 
 fn validated(path: &Path, text: &str) -> Result<ProcessFile> {
-    let file = parse(path, text)?;
+    let mut file = parse(path, text)?;
     review::validate(path, &file)?;
-    if review::has_pull_request(&file) {
-        return Ok(file);
+    if !review::has_pull_request(&file) {
+        file.sequence = Some(Sequence::validate(path, &file)?);
     }
-    refuse_spec_branch(path, &file)?;
-    spec_review::validate(path, &file)?;
-    refuse_security_review(path, &file)?;
-    refuse_worktrees(path, &file)?;
-    refuse_implement(path, &file)?;
-    architecture::validate(path, &file)?;
-    findings::validate(path, &file)?;
-    security_audit::validate(path, &file)?;
-    refuse_self_merge(path, &file)?;
-    refuse_issue_branch(path, &file)?;
-    refuse_published(path, &file.steps)?;
     Ok(file)
 }
 
@@ -2105,11 +2007,15 @@ fn prepare_from(
     path: &Path,
     config: &UserConfig,
     asked: &Asked,
-    file: ProcessFile,
+    mut file: ProcessFile,
     issue: Option<IssueUrl>,
     started: DateTime<Utc>,
     source: WorktreeSource<'_>,
 ) -> Result<Prepared> {
+    let sequence = file
+        .sequence
+        .take()
+        .context("generic Process preparation requires a validated Step sequence")?;
     let issue_worktree = file
         .worktrees
         .iter()
@@ -2130,14 +2036,14 @@ fn prepare_from(
     let worktrees = create_worktrees(source.git, source.commit, &file, skip)?;
     let mut command = CommandChoice::of(asked, config);
     let mut steps = Vec::new();
-    for step in &file.steps {
+    for (position, step) in file.steps.iter().enumerate() {
         let checkout = resolve_dir(
             &worktrees,
             step,
             issue_worktree.as_deref(),
             source.issue_checkout,
         );
-        steps.push(resolve(path, step, checkout, &command)?);
+        steps.push(resolve(path, step, position, checkout, &command)?);
     }
     source
         .ticket
@@ -2155,6 +2061,7 @@ fn prepare_from(
         choice: command.choice,
         description: file.description,
         steps,
+        sequence,
         issue,
         dispatched: None,
         named_author: None,
@@ -2223,75 +2130,6 @@ fn create_worktrees(
     Ok(worktrees)
 }
 
-fn refuse_worktrees(path: &Path, file: &ProcessFile) -> Result<()> {
-    let declared: BTreeSet<&str> = file
-        .worktrees
-        .iter()
-        .map(|worktree| worktree.name.as_str())
-        .collect();
-    for step in &file.steps {
-        match &step.worktree {
-            Some((name, line)) if !declared.contains(name.as_str()) => {
-                return Err(rule(
-                    path,
-                    *line,
-                    "unknown worktree",
-                    format!("step {} names worktree {name}", step.name),
-                ));
-            }
-            None if !declared.is_empty() => {
-                return Err(rule(
-                    path,
-                    step.name_line,
-                    "worktree",
-                    format!("step {} does not name a worktree", step.name),
-                ));
-            }
-            _ => {}
-        }
-    }
-    for range in consecutive_groups(&file.steps, |step| {
-        step.parallel.as_ref().map(|(name, _)| name.as_str())
-    }) {
-        if range.len() < 2 {
-            continue;
-        }
-        let mut seen: Vec<(&str, &str)> = Vec::new();
-        for step in &file.steps[range] {
-            let worktree = step
-                .worktree
-                .as_ref()
-                .map(|(name, _)| name.as_str())
-                .unwrap_or("");
-            if let Some(other) = seen
-                .iter()
-                .find(|(name, _)| *name == worktree)
-                .map(|(_, step)| *step)
-            {
-                let line = step
-                    .worktree
-                    .as_ref()
-                    .map(|(_, line)| *line)
-                    .or_else(|| step.parallel.as_ref().map(|(_, line)| *line))
-                    .unwrap_or(step.name_line);
-                let shared = if worktree.is_empty() {
-                    "the throwaway worktree".to_string()
-                } else {
-                    format!("worktree {worktree}")
-                };
-                return Err(rule(
-                    path,
-                    line,
-                    "shared worktree",
-                    format!("steps {other} and {} share {shared}", step.name),
-                ));
-            }
-            seen.push((worktree, step.name.as_str()));
-        }
-    }
-    Ok(())
-}
-
 fn file_has_issue_branch(file: &ProcessFile) -> bool {
     file.worktrees
         .iter()
@@ -2316,73 +2154,6 @@ fn refuse_implement(path: &Path, file: &ProcessFile) -> Result<()> {
                 line,
                 "implement",
                 "implement needs an Issue-branch worktree",
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn refuse_self_merge(path: &Path, file: &ProcessFile) -> Result<()> {
-    let issue_branch = file
-        .worktrees
-        .iter()
-        .find(|worktree| worktree.branch_line().is_some());
-    let mut seen = false;
-    for (index, step) in file.steps.iter().enumerate() {
-        let DraftKind::SelfMerge { line } = step.kind else {
-            continue;
-        };
-        if seen {
-            return Err(rule(
-                path,
-                line,
-                "self-merge",
-                "a Process has at most one self-merge Step",
-            ));
-        }
-        seen = true;
-        let follows = index > 0
-            && matches!(file.steps[index - 1].kind, DraftKind::Delivery { .. })
-            && !same_group(&file.steps[index - 1], step);
-        if !follows {
-            return Err(rule(
-                path,
-                line,
-                "self-merge",
-                "self-merge must be directly after delivery",
-            ));
-        }
-        if step.optional {
-            return Err(rule(
-                path,
-                line,
-                "self-merge",
-                "self-merge cannot be optional",
-            ));
-        }
-        if let Some((_, parallel_line)) = &step.parallel {
-            return Err(rule(
-                path,
-                *parallel_line,
-                "self-merge",
-                "self-merge cannot be in a parallel group",
-            ));
-        }
-        let uses_issue = step
-            .worktree
-            .as_ref()
-            .is_some_and(|(name, _)| issue_branch.is_some_and(|branch| branch.name == *name));
-        if !uses_issue {
-            let reported = step
-                .worktree
-                .as_ref()
-                .map(|(_, worktree_line)| *worktree_line)
-                .unwrap_or(line);
-            return Err(rule(
-                path,
-                reported,
-                "self-merge",
-                "self-merge must use the Issue-branch worktree",
             ));
         }
     }
@@ -2460,124 +2231,6 @@ fn refuse_security_review(path: &Path, file: &ProcessFile) -> Result<()> {
     Ok(())
 }
 
-fn refuse_issue_branch(path: &Path, file: &ProcessFile) -> Result<()> {
-    // Gathering Tickets alone intentionally leaves a draft Spec PR.
-    if file
-        .worktrees
-        .iter()
-        .any(|worktree| worktree.kind == WorktreeKind::SpecBranch)
-        && !file
-            .steps
-            .iter()
-            .any(|step| matches!(step.kind, DraftKind::Delivery { .. }))
-    {
-        return Ok(());
-    }
-    let mut issue_branches = file
-        .worktrees
-        .iter()
-        .filter(|worktree| worktree.branch_line().is_some());
-    let Some(issue_branch) = issue_branches.next() else {
-        for step in &file.steps {
-            if let DraftKind::Delivery { line } = &step.kind {
-                return Err(rule(
-                    path,
-                    *line,
-                    "delivery",
-                    "delivery needs an Issue-branch worktree",
-                ));
-            }
-        }
-        return Ok(());
-    };
-    if let Some(second) = issue_branches.next() {
-        return Err(rule(
-            path,
-            second.kind_line,
-            "issue-branch",
-            "a Process has at most one Issue-branch worktree",
-        ));
-    }
-    let mut delivery_at = None;
-    let mut last_use = None;
-    for (index, step) in file.steps.iter().enumerate() {
-        if let DraftKind::Delivery { line } = &step.kind {
-            if delivery_at.is_some() {
-                return Err(rule(
-                    path,
-                    *line,
-                    "delivery",
-                    "a Process has at most one delivery Step",
-                ));
-            }
-            if step.optional {
-                return Err(rule(path, *line, "delivery", "delivery cannot be optional"));
-            }
-            if let Some((_, parallel_line)) = &step.parallel {
-                return Err(rule(
-                    path,
-                    *parallel_line,
-                    "delivery",
-                    "delivery cannot be in a parallel group",
-                ));
-            }
-            let uses = step
-                .worktree
-                .as_ref()
-                .is_some_and(|(name, _)| name == &issue_branch.name);
-            if !uses {
-                let line = step
-                    .worktree
-                    .as_ref()
-                    .map(|(_, line)| *line)
-                    .unwrap_or(*line);
-                return Err(rule(
-                    path,
-                    line,
-                    "delivery",
-                    "delivery must use the Issue-branch worktree",
-                ));
-            }
-            delivery_at = Some(index);
-        } else if matches!(step.kind, DraftKind::SelfMerge { .. }) {
-            // Self-merge publishes; it is not an editing use of the worktree.
-        } else if step
-            .worktree
-            .as_ref()
-            .is_some_and(|(name, _)| name == &issue_branch.name)
-        {
-            last_use = Some(index);
-        }
-    }
-    match last_use {
-        Some(use_at) if delivery_at.is_some_and(|at| at > use_at) => Ok(()),
-        Some(use_at) => {
-            let step = &file.steps[use_at];
-            let line = step
-                .worktree
-                .as_ref()
-                .map(|(_, line)| *line)
-                .unwrap_or(step.name_line);
-            Err(rule(
-                path,
-                line,
-                "delivery",
-                format!(
-                    "no delivery Step after step {}, which uses the Issue-branch worktree",
-                    step.name
-                ),
-            ))
-        }
-        None if delivery_at.is_some() => Ok(()),
-        None => Err(rule(
-            path,
-            issue_branch.kind_line,
-            "delivery",
-            "an Issue-branch worktree needs a delivery Step after the last Step that uses it",
-        )),
-    }
-}
-
 fn refuse_spec_branch(path: &Path, file: &ProcessFile) -> Result<()> {
     let mut branches = file
         .worktrees
@@ -2627,76 +2280,10 @@ fn refuse_spec_branch(path: &Path, file: &ProcessFile) -> Result<()> {
     Ok(())
 }
 
-fn refuse_published(path: &Path, steps: &[StepDraft]) -> Result<()> {
-    for (index, step) in steps.iter().enumerate() {
-        let (line, published) = match step.kind {
-            DraftKind::RunPublishedIssue { line } => (line, true),
-            DraftKind::LandTickets { line } => (line, false),
-            DraftKind::FixFindings { line } => (line, false),
-            DraftKind::ReviewAndAddress { .. }
-            | DraftKind::Skill { .. }
-            | DraftKind::Command { .. }
-            | DraftKind::Implement { .. }
-            | DraftKind::ArchitectureReview { .. }
-            | DraftKind::SpecReview { .. }
-            | DraftKind::SecurityReview { .. }
-            | DraftKind::SecurityAudit { .. }
-            | DraftKind::ReproduceFindings { .. }
-            | DraftKind::Delivery { .. }
-            | DraftKind::SelfMerge { .. }
-            | DraftKind::CloseFindings { .. } => {
-                if let Some((_, line)) = &step.process {
-                    return Err(rule(
-                        path,
-                        *line,
-                        "process",
-                        "process is only for run-published-issue, land-tickets or fix-findings",
-                    ));
-                }
-                continue;
-            }
-        };
-        let follows = index.checked_sub(1).is_some_and(|previous| {
-            matches!(
-                steps[previous].kind,
-                DraftKind::Skill { .. } | DraftKind::ArchitectureReview { .. }
-            ) && !same_group(&steps[previous], step)
-        });
-        if published && !follows {
-            return Err(rule(
-                path,
-                line,
-                "run-published-issue",
-                "run-published-issue must directly follow a session Step",
-            ));
-        }
-        let (name, line) = step.child_process(line);
-        let (child_path, text) = Catalog::installed()?
-            .source(name)
-            .map_err(|error| rule(path, line, "process", format!("{error:#}")))?;
-        let child = parse(&child_path, &text)?;
-        if !file_has_issue_branch(&child) {
-            return Err(rule(
-                path,
-                line,
-                "process",
-                format!("the child Ticket Process {name} needs an Issue-branch worktree"),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn same_group(earlier: &StepDraft, step: &StepDraft) -> bool {
-    match (&earlier.parallel, &step.parallel) {
-        (Some((earlier, _)), Some((step, _))) => earlier == step,
-        _ => false,
-    }
-}
-
 fn resolve(
     path: &Path,
     step: &StepDraft,
+    position: usize,
     worktree: &Path,
     command: &CommandChoice,
 ) -> Result<ResolvedStep> {
@@ -2734,9 +2321,9 @@ fn resolve(
     let (choice, sources) = command.step(step);
     Ok(ResolvedStep {
         name: step.name.clone(),
+        position,
         optional: step.optional,
         worktree: step.worktree.as_ref().map(|(name, _)| name.clone()),
-        parallel: step.parallel.as_ref().map(|(name, _)| name.clone()),
         kind,
         report_line: step.report_line,
         choice,
@@ -2802,6 +2389,7 @@ fn parse(path: &Path, text: &str) -> Result<ProcessFile> {
         description,
         worktrees,
         steps,
+        sequence: None,
         limits,
         goal: Goal::ReadyForReview,
         dispatched_goal: None,
