@@ -269,6 +269,7 @@ impl ReviewProcess {
         let mut last_log = None;
         let mut delivered = false;
         let mut merged = false;
+        let mut sign_off_hold = None;
         let mut review_hold = None;
         let mut recovery = None;
         let pass = reservation.is_some();
@@ -591,13 +592,14 @@ impl ReviewProcess {
                             let findings = findings
                                 .as_deref()
                                 .context("delivery needs a review report")?;
-                            delivery::Delivery {
+                            let hold = delivery::Delivery {
                                 git: &git,
                                 github: &github,
                                 pr,
                                 snapshot: &snapshot,
                                 mode,
                                 merge: goal == Goal::Merged,
+                                sign_off_hold: config.sign_off_hold(&repo),
                                 input: &input,
                                 guard,
                             }.run(findings, self.file.limits.repair_cap, |kind, failed, expected| {
@@ -625,12 +627,18 @@ impl ReviewProcess {
                                     "Repair results withheld: the report included private Security review material.",
                                 ))
                             })?;
+                            if let Some(hold) = hold {
+                                progress::step(crate::run_ending::held_ready(&pr.url, &hold));
+                                sign_off_hold = Some(crate::run::ReviewHold::SignOff(hold));
+                            }
                             delivered = true;
                             pr.url.clone()
                         }
                         StepKind::SelfMerge => {
                             if goal != Goal::Merged || self.file.limits.forbid_self_merge {
                                 "Self-merge skipped: not requested or forbidden by Process".into()
+                            } else if sign_off_hold.is_some() {
+                                pr.url.clone()
                             } else {
                                 if let Some(hold) = security_outcomes
                                     .iter()
@@ -719,7 +727,10 @@ impl ReviewProcess {
             outcome,
             ended: match &result {
                 Err(error) => Err(Cause::of(error)),
-                Ok(_) => Ok(format!("{outcome}: {}", pr.url)),
+                Ok(_) => Ok(match &sign_off_hold {
+                    Some(hold) => crate::run_ending::held_ready(&pr.url, hold),
+                    None => format!("{outcome}: {}", pr.url),
+                }),
             },
             interrupted: outcome == "interrupted",
             pr_url: Some(&pr.url),
@@ -732,7 +743,7 @@ impl ReviewProcess {
             review: None,
             triage: None,
             failed_reproduction: None,
-            review_hold: review_hold.as_deref(),
+            review_hold: sign_off_hold.as_ref().or(review_hold.as_deref()),
             pre_audit_failure: None,
             security_findings: None,
             security_findings_waiting: false,

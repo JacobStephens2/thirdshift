@@ -64,12 +64,24 @@ impl FailedChecks {
     }
 }
 
+/// What CI watch does with a configured Sign-off hold when a CI-fix Repair
+/// leaves the head unchanged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnchangedRepair {
+    /// Reassess the head before any Check re-run, as Delivery does.
+    Reassess,
+    /// Keep the ordinary Check re-run, against the Base checks the Repair
+    /// saw, unless the hold can now apply to this head, as Review does.
+    RerunUnlessHeld,
+}
+
 /// CI watch for one issue's complete Delivery. A new Delivery, including a
 /// Continuation, starts a new watch; rounds, Base fixes and refused
 /// Self-merges keep this one and its full-head re-run allowances.
 pub struct Watch<'a> {
     issue: &'a IssueUrl,
     sign_off_hold: Option<&'a SignOffHold>,
+    unchanged_repair: UnchangedRepair,
     // The verified check must remain observable on this head, even when
     // the label is withdrawn or the check stops failing.
     observed_hold: Option<(String, Check)>,
@@ -83,6 +95,7 @@ impl<'a> Watch<'a> {
         Self {
             issue,
             sign_off_hold: None,
+            unchanged_repair: UnchangedRepair::Reassess,
             observed_hold: None,
             handed_to_repair: None,
             consumed: HashSet::new(),
@@ -93,6 +106,13 @@ impl<'a> Watch<'a> {
     pub fn with_sign_off_hold(mut self, hold: Option<&'a SignOffHold>) -> Self {
         self.sign_off_hold = hold;
         self
+    }
+
+    pub fn for_review(issue: &'a IssueUrl, hold: Option<&'a SignOffHold>) -> Self {
+        Self {
+            unchanged_repair: UnchangedRepair::RerunUnlessHeld,
+            ..Self::new(issue).with_sign_off_hold(hold)
+        }
     }
 
     /// Record the full head and failed checks handed to a CI-fix Repair,
@@ -148,12 +168,16 @@ impl<'a> Watch<'a> {
         // A push can supersede cancellations, and a label can change after
         // the Repair started without a new head. Reassess before a re-run.
         if let Some((_, failed)) = &unchanged
-            && (self.sign_off_hold.is_some() || outside.head_moved(head)?)
+            && (self.reassess_after_repair_for_hold(outside, head, failed)?
+                || outside.head_moved(head)?)
         {
             // An unchanged head still owes results for the failures the
             // Repair saw. Refreshing the label cannot excuse a missing check.
             let mut expected = self.sign_off_hold.map(|_| RerunChecks {
                 require_check_identity: true,
+                base_checks_before_repair: (self.unchanged_repair
+                    == UnchangedRepair::RerunUnlessHeld)
+                    .then_some(failed.on_base.as_slice()),
                 ..RerunChecks::observing(failed)
             });
             match self.watch_to_end(outside, head, base_commit, expected.as_mut())? {
@@ -185,6 +209,33 @@ impl<'a> Watch<'a> {
                 short(head)
             ),
         }
+    }
+
+    fn reassess_after_repair_for_hold(
+        &mut self,
+        outside: &mut impl Outside,
+        head: &str,
+        failed: &FailedChecks,
+    ) -> Result<bool> {
+        let Some(hold) = self.sign_off_hold else {
+            return Ok(false);
+        };
+        if self.unchanged_repair == UnchangedRepair::Reassess {
+            return Ok(true);
+        }
+        if outside.labelled_head(&hold.label)?.as_deref() != Some(head) {
+            return Ok(false);
+        }
+        if self.observed_hold.is_some()
+            || failed
+                .own
+                .iter()
+                .chain(&failed.inherited)
+                .any(|check| check.name == hold.check)
+        {
+            return Ok(true);
+        }
+        Ok(sign_off_check(&self.read_checks(outside, head)?.checks, hold).is_some())
     }
 
     /// A refused or unseen Abandoned job re-run retains the original red
@@ -689,12 +740,16 @@ impl Watch<'_> {
             }
         }
         outside.step(format!("CI failed on {short}: {}", check_names(&failed)));
-        let on_base = match base_commit {
-            Some(base_commit) => self
+        let base_checks_before_repair = rerun_checks
+            .as_ref()
+            .and_then(|rerun| rerun.base_checks_before_repair);
+        let on_base = match (base_checks_before_repair, base_commit) {
+            (Some(checks), _) => checks.to_vec(),
+            (None, Some(base_commit)) => self
                 .read_checks(outside, base_commit)
                 .map(|observation| observation.checks)
                 .with_context(|| format!("CI red on {sha}:\n{}", check_list(&failed)))?,
-            None => Vec::new(),
+            (None, None) => Vec::new(),
         };
         let mut failed = split(failed, on_base);
         mark_abandoned_jobs(outside, sha, &mut failed.own)?;
@@ -710,6 +765,9 @@ struct RerunChecks<'a> {
     /// A fresh assessment before any request must still see the same
     /// checks. A same-named result from elsewhere cannot clear a failure.
     require_check_identity: bool,
+    /// The Base checks the Repair saw, kept for the Check re-run instead of
+    /// a fresh Base read, under [`UnchangedRepair::RerunUnlessHeld`].
+    base_checks_before_repair: Option<&'a [Check]>,
     previous_attempt: Vec<u64>,
     requested: Vec<u64>,
     /// Indices into `checks` whose replacements have appeared, including
@@ -724,6 +782,7 @@ impl<'a> RerunChecks<'a> {
         Self {
             checks: failed.own.iter().chain(&failed.inherited).collect(),
             require_check_identity: false,
+            base_checks_before_repair: None,
             previous_attempt: Vec::new(),
             requested: Vec::new(),
             observed: HashSet::new(),

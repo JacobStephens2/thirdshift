@@ -2,9 +2,15 @@
 
 use super::*;
 use crate::ci::{self, Ci, FailedChecks, Watch};
+use crate::config::SignOffHold;
 use crate::github::review::ReviewInput;
 use crate::poll;
 use crate::pull_request::PullRequest;
+
+/// The most times a Review run watches CI again because a Sign-off hold's
+/// readiness check had to wait for mergeability, as when the Base branch
+/// keeps moving. Without it a busy Base branch could keep the run going forever.
+const MAX_SIGN_OFF_READINESS_ROUNDS: usize = 5;
 
 pub(super) struct Delivery<'a> {
     pub git: &'a Git,
@@ -13,6 +19,7 @@ pub(super) struct Delivery<'a> {
     pub snapshot: &'a ReviewPullRequest,
     pub mode: Mode,
     pub merge: bool,
+    pub sign_off_hold: Option<&'a SignOffHold>,
     pub input: &'a ReviewInput,
     pub guard: Guard<'a>,
 }
@@ -23,7 +30,7 @@ impl Delivery<'_> {
         findings: &str,
         repair_cap: usize,
         mut repair: impl FnMut(session::Kind, &FailedChecks, &ReviewPullRequest) -> Result<String>,
-    ) -> Result<()> {
+    ) -> Result<Option<SignOffHold>> {
         let Self {
             git,
             github,
@@ -53,7 +60,7 @@ impl Delivery<'_> {
         let readiness = match mode {
             Mode::RecommendOnly => {
                 unchanged_checkout(git, snapshot)?;
-                guard.check_issues()
+                guard.check_issues().map(|()| None)
             }
             Mode::Address => self.address(&mut pushed, &mut ci_report, repair_cap, &mut repair),
         };
@@ -107,7 +114,7 @@ impl Delivery<'_> {
             readiness.with_context(|| ci_report.clone())
         };
         let failure = match &readiness {
-            Ok(()) => String::new(),
+            Ok(_) => String::new(),
             Err(error) => format!("\n\n### Delivery failed\n\n{error:#}"),
         };
         github.comment_review(
@@ -116,12 +123,12 @@ impl Delivery<'_> {
                 "Review run. {status} {spec}{stack}\n\n{findings}{ci_report}{failure}\n\n<!-- thirdshift-review {marker} -->\n"
             ),
         )?;
-        readiness?;
+        let sign_off_hold = readiness?;
         if mode == Mode::Address {
             let current = guard.compatible(snapshot)?;
             self.check_delivered_head(delivered_head, &current.head)?;
         }
-        Ok(())
+        Ok(sign_off_hold)
     }
 
     fn address(
@@ -130,7 +137,7 @@ impl Delivery<'_> {
         report: &mut String,
         repair_cap: usize,
         repair: &mut impl FnMut(session::Kind, &FailedChecks, &ReviewPullRequest) -> Result<String>,
-    ) -> Result<()> {
+    ) -> Result<Option<SignOffHold>> {
         let Self {
             git,
             pr,
@@ -147,17 +154,22 @@ impl Delivery<'_> {
         // Review never merges the author's branch or stack. Compare with the
         // Base commit this branch actually contains, not a newer Base tip.
         let base = git.run(&["merge-base", &expected.head, &snapshot.base_head])?;
-        let mut watch = Watch::new(&pr.issue);
+        let mut watch = Watch::for_review(&pr.issue, self.sign_off_hold);
+        let mut pull_request = self.pull_request();
         let mut repairs = 0;
+        let mut sign_off_rounds = 0;
         loop {
             guard.unchanged(&expected)?;
             let ci = watch
                 .assess(
                     &expected.head,
                     Some(&base),
-                    &mut |_| {
+                    &mut |label| {
                         guard.unchanged(&expected)?;
-                        Ok(Some(expected.head.clone()))
+                        match label {
+                            Some(label) => pull_request.actionable_head(true, Some(label)),
+                            None => Ok(Some(expected.head.clone())),
+                        }
                     },
                     &mut |_| Ok(false),
                 )
@@ -170,10 +182,29 @@ impl Delivery<'_> {
                         "\n\n### CI passed or absent at {}\n",
                         expected.head
                     ));
-                    return Ok(());
+                    return Ok(None);
                 }
                 Ci::Superseded => bail!("pull request changed during Review run CI watch"),
-                Ci::SignOffHold(hold) => bail!("{hold}"),
+                Ci::SignOffHold(hold) => {
+                    let ready =
+                        pull_request.review_sign_off_is_ready(&expected.head, &hold.label)?;
+                    guard.unchanged(&expected)?;
+                    if !ready {
+                        ensure!(
+                            sign_off_rounds < MAX_SIGN_OFF_READINESS_ROUNDS,
+                            "Sign-off hold readiness kept changing: watched CI again \
+                             {MAX_SIGN_OFF_READINESS_ROUNDS} times on {}",
+                            ci::short(&expected.head),
+                        );
+                        sign_off_rounds += 1;
+                        continue;
+                    }
+                    report.push_str(&format!(
+                        "\n\n{}\n",
+                        crate::run_ending::held_ready(&pr.url, &hold)
+                    ));
+                    return Ok(Some(hold));
+                }
                 Ci::Failed(failed) => {
                     guard.check_issues()?;
                     report.push_str(&format!(
@@ -275,12 +306,15 @@ impl Delivery<'_> {
 
     /// Delegate to the pull-request owner's Review readiness for `head`.
     fn require_mergeable(&self, head: &str) -> Result<()> {
+        self.pull_request().ensure_review_ready(head)
+    }
+
+    fn pull_request(&self) -> PullRequest<GitHub> {
         PullRequest::on_pull_request(
             self.pr,
             &self.snapshot.branch,
             &self.snapshot.base,
             self.github.clone(),
         )
-        .ensure_review_ready(head)
     }
 }
