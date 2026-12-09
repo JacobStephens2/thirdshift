@@ -135,7 +135,10 @@ pub(crate) struct PullRequest<A = GitHub> {
 #[derive(Clone, Copy)]
 enum Readiness<'h> {
     Delivery,
-    Review { head: &'h str },
+    Review {
+        head: &'h str,
+        label: Option<&'h str>,
+    },
 }
 
 /// Settle mergeability on the same eligible head. When the caller requests a
@@ -710,9 +713,22 @@ impl<A: Adapter> PullRequest<A> {
     /// marks ready, merges, pushes or comments, and a merged target is a
     /// failed check, never [`AlreadyMerged`].
     pub fn ensure_review_ready(&mut self, head: &str) -> Result<()> {
-        let snapshot = self.settled_ready_snapshot(Readiness::Review { head })?;
+        self.review_ready(head, None).map(drop)
+    }
+
+    /// Review readiness with the hold label on the same numbered observation.
+    /// A withdrawn label sends Delivery back to CI watch.
+    pub fn review_sign_off_is_ready(&mut self, head: &str, label: &str) -> Result<bool> {
+        self.review_ready(head, Some(label))
+    }
+
+    fn review_ready(&mut self, head: &str, label: Option<&str>) -> Result<bool> {
+        let snapshot = self.settled_ready_snapshot(Readiness::Review { head, label })?;
+        if label.is_some() && !snapshot.has_required_label {
+            return Ok(false);
+        }
         match snapshot.mergeable {
-            Mergeable::Yes => Ok(()),
+            Mergeable::Yes => Ok(true),
             Mergeable::No => bail!(
                 "pull request needs updating before merge; the author must resolve the conflict with {}",
                 self.base
@@ -739,7 +755,7 @@ impl<A: Adapter> PullRequest<A> {
             let before_deadline = std::time::Instant::now() < deadline;
             let wait = match readiness {
                 Readiness::Delivery => before_deadline,
-                Readiness::Review { .. } => true,
+                Readiness::Review { label, .. } => label.is_none() || snapshot.has_required_label,
             };
             if snapshot.mergeable != Mergeable::Unknown || !wait {
                 return Ok(snapshot);
@@ -768,12 +784,12 @@ impl<A: Adapter> PullRequest<A> {
     /// owner. Review also requires the exact captured URL and `head`, and
     /// reports a merged target as a failed check.
     fn ready_snapshot(&mut self, readiness: Readiness) -> Result<PrSnapshot> {
-        let Readiness::Review { head } = readiness else {
+        let Readiness::Review { head, label } = readiness else {
             return self.observe_ready(None);
         };
         let snapshot = self
             .adapter
-            .observe(&self.issue, &self.selector(), false, None)?
+            .observe(&self.issue, &self.selector(), false, label)?
             .context("captured pull request disappeared during Review run")?;
         let pr = &snapshot.pr;
         let refused = self.capture(&snapshot).is_err()
@@ -793,7 +809,7 @@ impl<A: Adapter> PullRequest<A> {
     /// For Review, a fresh read of the existing Review eligibility, with its
     /// Trusted account checks, at the captured branch names and exact `head`.
     fn ensure_review_eligible(&mut self, readiness: Readiness) -> Result<()> {
-        let Readiness::Review { head } = readiness else {
+        let Readiness::Review { head, .. } = readiness else {
             return Ok(());
         };
         let target = self.review_target()?;

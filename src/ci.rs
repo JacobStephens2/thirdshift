@@ -70,6 +70,7 @@ impl FailedChecks {
 pub struct Watch<'a> {
     issue: &'a IssueUrl,
     sign_off_hold: Option<&'a SignOffHold>,
+    reassess_ordinary_ci_after_repair: bool,
     // The verified check must remain observable on this head, even when
     // the label is withdrawn or the check stops failing.
     observed_hold: Option<(String, Check)>,
@@ -83,6 +84,7 @@ impl<'a> Watch<'a> {
         Self {
             issue,
             sign_off_hold: None,
+            reassess_ordinary_ci_after_repair: true,
             observed_hold: None,
             handed_to_repair: None,
             consumed: HashSet::new(),
@@ -93,6 +95,13 @@ impl<'a> Watch<'a> {
     pub fn with_sign_off_hold(mut self, hold: Option<&'a SignOffHold>) -> Self {
         self.sign_off_hold = hold;
         self
+    }
+
+    pub fn for_review(issue: &'a IssueUrl, hold: Option<&'a SignOffHold>) -> Self {
+        Self {
+            reassess_ordinary_ci_after_repair: false,
+            ..Self::new(issue).with_sign_off_hold(hold)
+        }
     }
 
     /// Record the full head and failed checks handed to a CI-fix Repair,
@@ -148,7 +157,8 @@ impl<'a> Watch<'a> {
         // A push can supersede cancellations, and a label can change after
         // the Repair started without a new head. Reassess before a re-run.
         if let Some((_, failed)) = &unchanged
-            && (self.sign_off_hold.is_some() || outside.head_moved(head)?)
+            && (self.reassess_after_repair_for_hold(outside, head, failed)?
+                || outside.head_moved(head)?)
         {
             // An unchanged head still owes results for the failures the
             // Repair saw. Refreshing the label cannot excuse a missing check.
@@ -185,6 +195,34 @@ impl<'a> Watch<'a> {
                 short(head)
             ),
         }
+    }
+
+    fn reassess_after_repair_for_hold(
+        &mut self,
+        outside: &mut impl Outside,
+        head: &str,
+        failed: &FailedChecks,
+    ) -> Result<bool> {
+        let Some(hold) = self.sign_off_hold else {
+            return Ok(false);
+        };
+        if self.reassess_ordinary_ci_after_repair {
+            return Ok(true);
+        }
+        // Review keeps its ordinary Check re-run unless a hold can now apply.
+        if outside.labelled_head(&hold.label)?.as_deref() != Some(head) {
+            return Ok(false);
+        }
+        if self.observed_hold.is_some()
+            || failed
+                .own
+                .iter()
+                .chain(&failed.inherited)
+                .any(|check| check.name == hold.check)
+        {
+            return Ok(true);
+        }
+        Ok(sign_off_check(&self.read_checks(outside, head)?.checks, hold).is_some())
     }
 
     /// A refused or unseen Abandoned job re-run retains the original red

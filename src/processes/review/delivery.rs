@@ -149,7 +149,7 @@ impl Delivery<'_> {
         // Review never merges the author's branch or stack. Compare with the
         // Base commit this branch actually contains, not a newer Base tip.
         let base = git.run(&["merge-base", &expected.head, &snapshot.base_head])?;
-        let mut watch = Watch::new(&pr.issue).with_sign_off_hold(self.sign_off_hold);
+        let mut watch = Watch::for_review(&pr.issue, self.sign_off_hold);
         let mut pull_request = self.pull_request();
         let mut repairs = 0;
         loop {
@@ -180,13 +180,10 @@ impl Delivery<'_> {
                 }
                 Ci::Superseded => bail!("pull request changed during Review run CI watch"),
                 Ci::SignOffHold(hold) => {
-                    self.require_mergeable(&expected.head)?;
+                    let ready =
+                        pull_request.review_sign_off_is_ready(&expected.head, &hold.label)?;
                     guard.unchanged(&expected)?;
-                    if pull_request
-                        .actionable_head(true, Some(&hold.label))?
-                        .as_deref()
-                        != Some(&expected.head)
-                    {
+                    if !ready {
                         continue;
                     }
                     report.push_str(&format!(

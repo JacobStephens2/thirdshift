@@ -58,7 +58,7 @@ CI watch quota exhaustion follows the [Command's Quota wait policy](#delivery-an
 
 A **Sign-off hold** leaves a mergeable PR ready for review after a Ticket, Spec, Fix or Review run when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
 
-With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.
+With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Ticket, Spec and Fix Delivery use their usual conflict Repair. Review Delivery asks the author to update a conflicting branch.
 
 ### Worktree ownership and cleanup
 
@@ -4029,10 +4029,11 @@ Foreign commits use the existing Repairs. A head pushed after review and before
 Delivery completes holds the merge; green CI on the older head cannot authorize it.
 A required review, a base that is another open PR, or an incomplete or unsuccessful
 configured Security review also holds Self-merge and leaves the PR ready for review.
-An author Pass logs a hold or policy refusal and exits `0`; a targeted Review run
-asked to merge exits non-zero. A completed Self-merge reports **merged** in the
-Run notification, Command log and Inbox, closes linked closing issues and deletes
-the branch, as any Self-merge does.
+An author Pass logs a Self-merge hold or policy refusal and exits `0`. A targeted
+Review run that reaches such a refusal exits nonzero. A Sign-off hold ends
+Delivery successfully before Self-merge, including when `merge` was requested.
+A completed Self-merge reports **merged** in the Run notification, Command log
+and Inbox, closes linked closing issues and deletes the branch.
 
 For cron, `thirdshift review --author <login>` takes the lowest-numbered eligible
 open pull request by that author, one per invocation. The Pass form requires
@@ -4162,8 +4163,9 @@ After publishing, addressing Review runs and pull-request Custom processes
 watch GitHub checks and commit statuses on the exact delivered full head, even
 when there were no fixes to push. Pending CI must finish before the Run can
 report ready for review; absent CI counts as passing after the usual grace
-period. Failed reads and unresolved red CI end failed, with check evidence in
-the comment and Run notification. Inherited failures get no Repair: fix the
+period. A Sign-off hold as the only red check leaves a mergeable PR ready for
+review. Failed reads and other unresolved red CI end failed, with check evidence
+in the comment and Run notification. Inherited failures get no Repair: fix the
 Base branch first.
 
 The branch's own failures can start up to five CI-fix Repairs across Delivery;
