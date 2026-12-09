@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 use super::{Recorded, RecordedFinding, audit, listed_severity, reproduction};
 use crate::base_fix::Advice;
@@ -31,7 +31,8 @@ pub(crate) trait Outside {
         &mut self,
         record: &SecurityRecord,
         reproduction: &reproduction::Reproduction,
-    ) -> Result<()>;
+        unreproduced_trace: Option<&Path>,
+    ) -> Result<bool>;
     fn step(&mut self, line: String);
 }
 
@@ -60,8 +61,9 @@ impl<T: crate::pass::Outside> Outside for T {
         &mut self,
         record: &SecurityRecord,
         reproduction: &reproduction::Reproduction,
-    ) -> Result<()> {
-        crate::pass::Outside::update_security_record(self, record, reproduction)
+        unreproduced_trace: Option<&Path>,
+    ) -> Result<bool> {
+        crate::pass::Outside::update_security_record(self, record, reproduction, unreproduced_trace)
     }
 
     fn step(&mut self, line: String) {
@@ -78,9 +80,17 @@ pub(crate) struct Findings {
     pub log: Option<PathBuf>,
     pub failed_reproduction: Option<usize>,
     pending: Vec<(SecurityRecord, String)>,
+    close_unreproduced: bool,
 }
 
 impl Findings {
+    pub(crate) fn with_close_unreproduced(close_unreproduced: bool) -> Self {
+        Self {
+            close_unreproduced,
+            ..Self::default()
+        }
+    }
+
     /// Whether this audit still has a record no reproduction has scored.
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -99,7 +109,7 @@ impl Findings {
         audited: audit::Audited,
         offer_command: Option<&str>,
     ) -> Result<()> {
-        if audited.findings.is_empty() {
+        if audited.findings.is_empty() && !self.close_unreproduced {
             return Ok(());
         }
         let mut known = outside.security_records()?;
@@ -130,6 +140,11 @@ impl Findings {
                     "keeping the Day shift's grade for {}",
                     record.name()
                 )),
+                (true, Some(reproduction::Outcome::NotReproduced)) if self.close_unreproduced => {
+                    if first {
+                        self.pending.push((record, url));
+                    }
+                }
                 (true, Some(outcome)) => {
                     metadata.severity = listed_severity(&outcome, offer_command, &mut self.advice);
                     if first {
@@ -143,6 +158,19 @@ impl Findings {
                 (true, None) => {}
             }
             self.findings.push(metadata);
+        }
+        if self.close_unreproduced {
+            // Select retries from the same fresh list as the audit's findings.
+            // A record could have been triaged while the audit was running.
+            for record in known.awaiting_unreproduced_retry() {
+                let record = record?;
+                let url = record.metadata().url.clone();
+                if seen.insert(url.clone()) {
+                    self.waiting.push(url.clone());
+                    self.findings.push(record.metadata().clone());
+                    self.pending.push((record, url));
+                }
+            }
         }
         Ok(())
     }
@@ -160,11 +188,26 @@ impl Findings {
             ));
             self.failed_reproduction = Some(number);
             let (reproduced, session_log) = outside.reproduce(record, number);
-            if session_log.is_some() {
-                self.log = session_log;
+            if let Some(trace) = &session_log {
+                self.log = Some(trace.clone());
             }
             let reproduced = reproduced?;
-            outside.update_security_record(record, &reproduced)?;
+            let unreproduced_trace = if self.close_unreproduced
+                && reproduced.outcome == reproduction::Outcome::NotReproduced
+            {
+                Some(session_log.as_deref().context(
+                    "the Security reproduction has no Session trace; leaving the record unchanged",
+                )?)
+            } else {
+                None
+            };
+            if outside.update_security_record(record, &reproduced, unreproduced_trace)? {
+                self.waiting.retain(|waiting| waiting != url);
+                outside.step(format!(
+                    "closed {} after two completed Security reproductions",
+                    record.name()
+                ));
+            }
             let severity = listed_severity(&reproduced.outcome, offer_command, &mut self.advice);
             for finding in self
                 .findings

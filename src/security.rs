@@ -253,7 +253,9 @@ fn run_through(
     } else {
         None
     };
-    if pending.is_none() {
+    let close_unreproduced = outside.close_unreproduced_security_findings();
+    let owes_retry = close_unreproduced && records.awaiting_unreproduced_retry().next().is_some();
+    if pending.is_none() && !owes_retry {
         match outside.base_unchanged_since_security_audit() {
             Ok(true) => {
                 let skipped = Skipped::UnchangedBase(base.to_string());
@@ -287,6 +289,7 @@ fn run_through(
             closing,
             offer_command,
             pending,
+            close_unreproduced,
         },
     )
 }

@@ -130,6 +130,7 @@ pub fn run(
     record: &SecurityRecord,
     number: usize,
     harness: &Choice,
+    count_unreproduced: bool,
 ) -> (Result<Reproduction>, Option<PathBuf>) {
     run_with_session(
         launch,
@@ -137,6 +138,7 @@ pub fn run(
         record,
         number,
         harness,
+        count_unreproduced,
         super::findings::Session {
             logs: &Logs::of_security_run(repo),
             before_each: &|_| Ok(()),
@@ -150,6 +152,7 @@ pub(crate) fn run_with_session(
     record: &SecurityRecord,
     number: usize,
     harness: &Choice,
+    count_unreproduced: bool,
     session: super::findings::Session<'_>,
 ) -> (Result<Reproduction>, Option<PathBuf>) {
     let prepared = (|| -> Result<_> {
@@ -161,7 +164,8 @@ pub(crate) fn run_with_session(
             .prefix("reproduction-")
             .tempdir_in(root)?;
         let test = output.path().join("test.txt");
-        let prompt = prompt::security_reproduction(commit, record.description(), &test);
+        let prompt =
+            prompt::security_reproduction(commit, record.description(), &test, count_unreproduced);
         Ok((worktree, output, test, prompt))
     })();
     let (worktree, _output, test, prompt) = match prepared {
@@ -177,15 +181,41 @@ pub(crate) fn run_with_session(
         None,
         &before_each,
         |sessions| {
-            let message = sessions.run_to_final_message(
+            let ended = sessions.run_to_end(
                 Purpose::Security,
                 Kind::SecurityReproduction(number),
                 &prompt,
             )?;
-            let message = message.as_deref().unwrap_or_default().trim_end();
+            let message = ended
+                .final_message
+                .as_deref()
+                .unwrap_or_default()
+                .trim_end();
             let (notes, line) = message.rsplit_once('\n').unwrap_or(("", message));
+            if count_unreproduced && line == prompt::REPRODUCTION_BLOCKED_LINE {
+                bail!("the Security reproduction was blocked before running its test");
+            }
             let outcome = match line.split_whitespace().collect::<Vec<_>>().as_slice() {
-                ["Security", "reproduction:", "not", "reproduced"] => Outcome::NotReproduced,
+                ["Security", "reproduction:", "not", "reproduced"] => {
+                    if count_unreproduced {
+                        if !ended.completed {
+                            bail!("the Security reproduction ended before completing its turn");
+                        }
+                        let reported_command = notes.lines().any(|line| {
+                            line.strip_prefix(prompt::REPRODUCTION_COMMAND_PREFIX)
+                                .is_some_and(|command| !command.trim().is_empty())
+                        });
+                        let reached_check = notes
+                            .lines()
+                            .any(|line| line.trim() == prompt::REPRODUCTION_CHECK_REACHED);
+                        if !reported_command || !reached_check {
+                            bail!(
+                                "the Security reproduction did not report running the test through its check"
+                            );
+                        }
+                    }
+                    Outcome::NotReproduced
+                }
                 ["Security", "reproduction:", "reproduced", severity, size] => {
                     let severity = Severity::parse(severity)
                         .context("the Security reproduction ended with an invalid severity")?;

@@ -19,9 +19,9 @@ pub(crate) struct SecurityRun<'a> {
     pub closing: bool,
     pub offer_command: Option<&'a str>,
     pub pending: Option<(SecurityRecord, RecordedFinding)>,
+    pub close_unreproduced: bool,
 }
 
-#[derive(Default)]
 struct Audit {
     findings: findings::Findings,
     started: bool,
@@ -60,7 +60,10 @@ pub(crate) fn run(outside: &mut impl Outside, run: SecurityRun<'_>) -> Outcome {
     };
     let skip_audit = run.pending.is_some();
     let mut pending = run.pending;
-    let mut audit = Audit::default();
+    let mut audit = Audit {
+        findings: findings::Findings::with_close_unreproduced(run.close_unreproduced),
+        started: false,
+    };
     let mut fixed: Option<Fix> = None;
     let result = (|| -> Result<()> {
         for step in steps {
