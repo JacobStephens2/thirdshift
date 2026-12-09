@@ -219,19 +219,14 @@ impl TicketSource {
         &self,
         run: &StepRun<'_>,
         worktree: &Path,
-        index: usize,
+        step: &ResolvedStep,
         action: impl FnOnce(&session::Sessions<'_>, usize) -> Result<T>,
     ) -> Result<T> {
+        let ordinal = step.position + 1;
         match self {
             Self::Local(local) => {
                 local
-                    .session(
-                        index,
-                        &run.steps[index - 1].name,
-                        worktree,
-                        run.choice,
-                        action,
-                    )
+                    .session(ordinal, &step.name, worktree, run.choice, action)
                     .0
             }
             Self::Factory => {
@@ -253,7 +248,7 @@ impl TicketSource {
                     None,
                     None,
                     &before_each,
-                    |sessions| action(sessions, index),
+                    |sessions| action(sessions, ordinal),
                 )
                 .0
             }
@@ -501,18 +496,9 @@ pub(crate) fn run_local(
         file.security_review = true;
         // Stopping is the caller's policy; the source still refuses a publishing
         // Step if another caller tries to execute one.
-        let stop = file
-            .steps
-            .iter()
-            .position(|step| {
-                matches!(
-                    step.kind,
-                    DraftKind::Delivery { .. } | DraftKind::SelfMerge { .. }
-                )
-            })
+        let publishing = file
+            .retain_trial_prefix()
             .context("Ticket Process has no publishing Step")?;
-        let publishing = file.steps[stop].name.clone();
-        file.steps.truncate(stop);
         let prepared = prepare_from(
             &path,
             &UserConfig::load()?,
@@ -573,32 +559,21 @@ fn validate_local_file(process: &str, file: &ProcessFile) -> Result<()> {
             .any(|w| w.kind == WorktreeKind::IssueBranch),
         "Process {process} requires GitHub before its first publishing Step: no Issue-branch worktree"
     );
-    let mut publishing = false;
-    for step in &file.steps {
-        match step.kind {
-            DraftKind::Delivery { .. } | DraftKind::SelfMerge { .. } => {
-                publishing = true;
-                break;
-            }
-            DraftKind::Implement { .. }
-            | DraftKind::SecurityReview { .. }
-            | DraftKind::Skill { .. }
-            | DraftKind::Command { .. } => {}
-            DraftKind::ReviewAndAddress { .. }
-            | DraftKind::ArchitectureReview { .. }
-            | DraftKind::SpecReview { .. }
-            | DraftKind::SecurityAudit { .. }
-            | DraftKind::ReproduceFindings { .. }
-            | DraftKind::RunPublishedIssue { .. }
-            | DraftKind::LandTickets { .. }
-            | DraftKind::FixFindings { .. }
-            | DraftKind::CloseFindings { .. } => bail!(
-                "Process {process} Step {} requires GitHub before its first publishing Step",
-                step.name
+    let prefix = file.trial_prefix();
+    for step in prefix.unwrap_or(&file.steps) {
+        ensure!(
+            matches!(
+                step.kind,
+                DraftKind::Implement { .. }
+                    | DraftKind::SecurityReview { .. }
+                    | DraftKind::Skill { .. }
+                    | DraftKind::Command { .. }
             ),
-        }
+            "Process {process} Step {} requires GitHub before its first publishing Step",
+            step.name
+        );
     }
-    ensure!(publishing, "Process {process} has no publishing Step");
+    ensure!(prefix.is_some(), "Process {process} has no publishing Step");
     Ok(())
 }
 
