@@ -40,29 +40,17 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Resolve Ubuntu package hosts
-        run: bash scripts/release-dns.sh
-      - name: Use public Ubuntu mirrors
-        run: |
-          printf '%s\tpriority:%s\n' \
-            'https://archive.ubuntu.com/ubuntu/' 1 \
-            'https://security.ubuntu.com/ubuntu/' 2 \
-            | sudo tee /etc/apt/apt-mirrors.txt
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --locked
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: console/package-lock.json
-      - run: npm ci
-        working-directory: console
-      - run: npx playwright install --with-deps chromium
-        working-directory: console
-      - run: npm test
-        working-directory: console
+      - name: Run Console tests in the Playwright image
+        run: |
+          # Keep the image tag matched to console/package-lock.json.
+          docker run --rm --init --user "$(id -u):$(id -g)" \
+            --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace/console \
+            mcr.microsoft.com/playwright:v1.64.0-noble \
+            bash -c 'npm ci && npm test'
 
   site-test:
     timeout-minutes: 10

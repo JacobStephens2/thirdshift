@@ -71,13 +71,15 @@ nightly's single `cargo test` worker keeps its existing budget; the gates only
 read their architecture's result. Removed macOS jobs are excluded from these
 active bounds.
 
-The `site-test` job uses Playwright's Ubuntu 24.04 image with Chromium and its
-native dependencies already installed. APT stalled at the public Ubuntu
-archive in [CI 46444553425](https://github.com/JacobStephens2/thirdshift/actions/runs/46444553425/job/141938330392),
-using the entire job budget before the site tests started. When updating
-Playwright in `site/package-lock.json`, update the image tag in `.github/workflows/ci.yml`
-to the same version. The `console-test` job installs its dependencies from
-the public Ubuntu HTTPS archive and security mirrors.
+Both browser jobs use Playwright's Ubuntu 24.04 image with Chromium and its
+native dependencies already installed. APT stalled before the site tests in
+[CI 46444553425](https://github.com/JacobStephens2/thirdshift/actions/runs/46444553425/job/141938330392)
+and received a mismatched Ubuntu security package index before the Console
+tests in [CI 48333931688](https://github.com/JacobStephens2/thirdshift/actions/runs/48333931688/job/148409632661).
+The `site-test` job runs in the image. The `console-test` job builds thirdshift
+on the runner and mounts the checkout and binary into the image for testing.
+When updating Playwright in `site/package-lock.json` or `console/package-lock.json`,
+match the corresponding image tag in `.github/workflows/ci.yml` to that version.
 
 Release samples: PR runs [40614474450](https://github.com/JacobStephens2/thirdshift/actions/runs/40614474450),
 [40613734215](https://github.com/JacobStephens2/thirdshift/actions/runs/40613734215),
