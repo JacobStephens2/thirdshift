@@ -77,16 +77,32 @@ impl Sequence {
         self.publishers[dispatch]
     }
 
-    /// Keep the executable prefix of a Trial, returning the publishing Step's position.
-    pub(super) fn stop_before_delivery(&mut self) -> Option<usize> {
-        let entry = self
-            .entries
+    fn delivery(&self) -> Option<(usize, usize)> {
+        self.entries
             .iter()
-            .position(|entry| matches!(entry, Entry::Delivery { .. }))?;
-        let stop = self.entries[entry].steps().start;
-        self.entries.truncate(entry);
-        self.publishers.truncate(stop);
-        Some(stop)
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                Entry::Delivery { step, .. } => Some((index, *step)),
+                Entry::Group(_) => None,
+            })
+    }
+}
+
+impl ProcessFile {
+    pub(super) fn trial_prefix(&self) -> Option<&[StepDraft]> {
+        let (_, stop) = self.sequence.as_ref()?.delivery()?;
+        Some(&self.steps[..stop])
+    }
+
+    /// Keep the Trial's executable prefix and return the name of the first publishing Step.
+    pub(super) fn retain_trial_prefix(&mut self) -> Option<String> {
+        let sequence = self.sequence.as_mut()?;
+        let (entry, stop) = sequence.delivery()?;
+        let publishing = self.steps[stop].name.clone();
+        self.steps.truncate(stop);
+        sequence.entries.truncate(entry);
+        sequence.publishers.truncate(stop);
+        Some(publishing)
     }
 }
 

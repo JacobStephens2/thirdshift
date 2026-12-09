@@ -635,6 +635,11 @@ impl StepFailure<'_> {
 }
 
 impl StepResults {
+    fn result(&self, position: usize) -> Option<(&Path, DateTime<Utc>)> {
+        let observed = self.observed.get(&position)?;
+        Some((&self.earlier[observed.result_index].1, observed.began_at))
+    }
+
     fn finish<'a>(
         &mut self,
         step: &'a ResolvedStep,
@@ -1611,10 +1616,10 @@ fn run_published(run: &StepRun<'_>, prior: &StepResults, process: &str) -> Resul
     let publisher = run
         .publisher
         .expect("the dispatch has a validated publishing Step");
-    let Some(observed) = prior.observed.get(&publisher) else {
+    let Some((path, began_at)) = prior.result(publisher) else {
         bail!("the session Step ended without a final message");
     };
-    let issue = published_issue(&prior.earlier[observed.result_index].1)?;
+    let issue = published_issue(path)?;
     let origin = Git::new(std::env::current_dir()?).run(&["config", "remote.origin.url"])?;
     if !issue.matches_origin(&origin) {
         bail!(
@@ -1631,7 +1636,7 @@ fn run_published(run: &StepRun<'_>, prior: &StepResults, process: &str) -> Resul
         bail!("#{}'s author is not a Trusted account", issue.number);
     }
     // GitHub's times are to the second.
-    if viewed.created.timestamp() < observed.began_at.timestamp() {
+    if viewed.created.timestamp() < began_at.timestamp() {
         bail!(
             "the issue {} was created before the session Step began",
             issue.url
