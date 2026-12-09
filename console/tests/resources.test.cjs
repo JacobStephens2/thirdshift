@@ -4,7 +4,7 @@ const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { delimiter, join, resolve } = require('node:path');
 const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 
@@ -12,10 +12,14 @@ let home, server, exited, browser, origin;
 const settings = '[console]\nport = 0\n';
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-resources-'));
+  const bin = join(home, 'bin');
   await mkdir(join(home, '.thirdshift'));
+  await mkdir(bin);
+  // Visit Cron jobs with a fixture crontab so the page can render on any runner.
+  await writeFile(join(bin, 'crontab'), '#!/bin/sh\n[ "$1" = -l ]\n', { mode: 0o755 });
   await writeFile(join(home, '.thirdshift/config.toml'), `${settings}[resources]\nmin_available_memory_mb = 9007199254740991\n`);
   server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], {
-    env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit']
+    env: { ...process.env, HOME: home, PATH: [bin, process.env.PATH].join(delimiter) }, stdio: ['ignore', 'pipe', 'inherit']
   });
   exited = once(server, 'exit');
   const lines = createInterface({ input: server.stdout });
