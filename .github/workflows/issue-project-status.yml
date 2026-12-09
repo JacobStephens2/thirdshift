@@ -63,6 +63,31 @@ jobs:
             exit 1
           fi
 
+          # A runner can time out connecting to GitHub. Retry reads and only
+          # forward stdout from a complete attempt, including paginated reads.
+          gh_read() (
+            local scratch attempt status
+            scratch=$(mktemp -d) || return "$?"
+            trap 'rm -rf -- "$scratch"' EXIT
+            for attempt in 1 2 3; do
+              if gh "$@" >"$scratch/stdout" 2>"$scratch/stderr"; then
+                cat "$scratch/stderr" >&2
+                cat "$scratch/stdout"
+                return
+              else
+                status=$?
+              fi
+
+              cat "$scratch/stderr" >&2
+              if (( attempt == 3 )) || ! grep -Eq \
+                '^(Get|Post) "https://api\.github\.com/[^"]+": dial tcp [^ ]+: i/o timeout$' "$scratch/stderr"; then
+                return "$status"
+              fi
+              echo "Retrying GitHub read after a connection timeout (attempt $((attempt + 1))/3)." >&2
+              sleep "$attempt"
+            done
+          )
+
           PR_ACTION=''
           if [[ "$EVENT_NAME" == workflow_run ]]; then
             # Pull requests can change the relay's run name. Use it as a hint
@@ -75,7 +100,7 @@ jobs:
             fi
             ITEM_NUMBER=${BASH_REMATCH[1]}
             PR_ACTION=${BASH_REMATCH[2]}
-            matching_pr=$(gh api "repos/$GH_REPO/pulls" --method GET --paginate --slurp \
+            matching_pr=$(gh_read api "repos/$GH_REPO/pulls" --method GET --paginate --slurp \
               -f state=open -f head="$HEAD_OWNER:$HEAD_REF" | jq -r \
               --arg number "$ITEM_NUMBER" --arg repo "$HEAD_REPO_ID" --arg ref "$HEAD_REF" '
                 .[][] | select((.number | tostring) == $number
@@ -90,7 +115,7 @@ jobs:
           # request stands for its work: the item itself when it is an open
           # pull request, or an open pull request that closes the issue.
           read_item() {
-            gh api graphql --paginate --slurp -f id="$1" -f query='
+            gh_read api graphql --paginate --slurp -f id="$1" -f query='
               query($id: ID!, $endCursor: String) {
                 node(id: $id) {
                   ... on Issue {
@@ -127,7 +152,7 @@ jobs:
 
           sync_item() {
             # Read the current item rather than trusting a possibly stale event.
-            item=$(gh api "repos/$GH_REPO/issues/$1")
+            item=$(gh_read api "repos/$GH_REPO/issues/$1")
             if ! jq -e '.state == "open"' <<< "$item" >/dev/null; then
               echo "#$1 is closed; no change."
               return 0
@@ -193,7 +218,7 @@ jobs:
           case "$PR_ACTION" in
             opened | reopened | edited)
               # The issues this pull request closes, as GitHub has linked them.
-              issues=$(gh pr view "$ITEM_NUMBER" --repo "$GH_REPO" \
+              issues=$(gh_read pr view "$ITEM_NUMBER" --repo "$GH_REPO" \
                 --json closingIssuesReferences \
                 --jq ".closingIssuesReferences[]
                   | select(\"\\(.repository.owner.login)/\\(.repository.name)\" == \"$GH_REPO\")
