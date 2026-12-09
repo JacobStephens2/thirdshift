@@ -17,9 +17,10 @@ before(async () => {
   const records = join(configDir, "logs/acme/widgets/commands/issue");
   const bin = join(home, "bin");
   await mkdir(records, { recursive: true });
-  // The tests supply kept GitHub facts, independently of the host's gh and network.
+  // Supply kept GitHub facts and an empty crontab for the reader pages.
   await mkdir(bin);
   await writeFile(join(bin, "gh"), "#!/bin/sh\necho 'GitHub unavailable in the Inbox fixture' >&2\nexit 1\n", { mode: 0o755 });
+  await writeFile(join(bin, "crontab"), '#!/bin/sh\n[ "$1" = -l ]\n', { mode: 0o755 });
   await writeFile(join(configDir, "config.toml"), '[console]\nport = 0\nfleet = [{ name = "other.example.test", address = "https://other.example.test" }]\n');
   for (let number = 1; number <= 10; number++) {
     const now = new Date().toISOString();
