@@ -253,6 +253,151 @@ printf 'Original findings.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
     }
 }
 
+fn sign_off_pull_request(scenario: &Scenario) -> String {
+    let url = pull_request(scenario);
+    scenario.user_config_is(
+        "[delivery]\nsign_off_hold = { 'acme/widgets' = { check = 'Visual sign-off', label = 'needs-sign-off' } }\n",
+    );
+    url
+}
+
+const RED_SIGN_OFF_CHECK: &str = r#"gh fake checks "$(git rev-parse HEAD)" '[{"name":"Visual sign-off","conclusion":"failure"}]'"#;
+const SIGN_OFF_LABEL: &str = r#"gh fake labels 1 '["needs-sign-off"]'"#;
+const SIGN_OFF_REASON: &str = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
+
+#[test]
+fn review_sign_off_hold_ends_ready_for_review() {
+    for options in [&[][..], &["merge"][..]] {
+        let scenario = Scenario::new();
+        let url = sign_off_pull_request(&scenario);
+        scenario.agent_does(&format!(
+            "{RED_SIGN_OFF_CHECK}\n{SIGN_OFF_LABEL}\nprintf 'No findings.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\""
+        ));
+        let mut args = vec!["review", &url];
+        args.extend_from_slice(options);
+
+        let result = scenario.run(&args);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert_eq!(scenario.claude_calls().len(), 1);
+        assert!(scenario.gh_calls_of("run", "rerun").is_empty());
+        assert!(scenario.gh_calls_of("pr", "merge").is_empty());
+        let state = scenario.gh_state();
+        let pr = &state["prs"][0];
+        assert_eq!(pr["state"], "OPEN");
+        assert_eq!(pr["isDraft"], false);
+        let comment = pr["postedComments"][0].as_str().unwrap();
+        let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/review");
+        assert_eq!(record["outcome"], "ready for review", "{record}");
+        assert_eq!(record["cause"], SIGN_OFF_REASON, "{record}");
+        let (log, notification) = support::resend::saved_notification(&scenario, "review");
+        let inbox = scenario.run(&["status"]);
+        assert_eq!(inbox.code, Some(0), "{}", inbox.stderr);
+        assert!(
+            inbox.stdout.contains("Ready for review:"),
+            "{}",
+            inbox.stdout
+        );
+        assert!(!inbox.stdout.contains("Needs you:"), "{}", inbox.stdout);
+        for evidence in [
+            &result.stderr,
+            &std::fs::read_to_string(log).unwrap(),
+            &notification,
+            &inbox.stdout,
+            comment,
+        ] {
+            assert!(evidence.contains(SIGN_OFF_REASON), "{evidence}");
+        }
+    }
+}
+
+#[test]
+fn review_accepts_a_sign_off_label_added_during_repair() {
+    let scenario = Scenario::new();
+    let url = sign_off_pull_request(&scenario);
+    scenario.agent_does(&format!(
+        "{RED_SIGN_OFF_CHECK}\nprintf 'No findings.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\""
+    ));
+    scenario.agent_does_in_session(
+        2,
+        &format!("{SIGN_OFF_LABEL}\nprintf 'No branch changes.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\""),
+    );
+
+    let result = scenario.run(&["review", &url]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert!(scenario.gh_calls_of("run", "rerun").is_empty());
+    assert!(result.stderr.contains(SIGN_OFF_REASON), "{}", result.stderr);
+}
+
+#[test]
+fn review_sign_off_hold_requires_the_label_and_every_other_check_green() {
+    for (label, checks, repair_check) in [
+        ("", RED_SIGN_OFF_CHECK, "Visual sign-off"),
+        (
+            SIGN_OFF_LABEL,
+            r#"gh fake checks "$(git rev-parse HEAD)" '[{"name":"Visual sign-off","conclusion":"failure"},{"name":"test","conclusion":"failure"}]'"#,
+            "test",
+        ),
+    ] {
+        let scenario = Scenario::new();
+        let url = sign_off_pull_request(&scenario);
+        scenario.agent_does(&format!(
+            "{checks}\n{label}\nprintf 'No findings.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\""
+        ));
+        scenario.agent_does_in_session(
+            2,
+            "printf 'No branch changes.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"",
+        );
+
+        let result = scenario.run(&["review", &url]);
+
+        assert_eq!(result.code, Some(1), "{}", result.stderr);
+        assert!(
+            result.stderr.contains("Repair found nothing to fix"),
+            "{}",
+            result.stderr
+        );
+        let calls = scenario.claude_calls();
+        assert_eq!(calls.len(), 2);
+        let prompt = calls[1]["prompt"].as_str().unwrap();
+        assert!(
+            prompt.contains(&format!("Failed checks:\n- {repair_check}")),
+            "{prompt}"
+        );
+        if !label.is_empty() {
+            assert!(!prompt.contains("Visual sign-off"), "{prompt}");
+        }
+        let record = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/review");
+        assert_eq!(record["outcome"], "failed", "{record}");
+    }
+}
+
+#[test]
+fn review_sign_off_hold_still_requires_a_mergeable_pull_request() {
+    let scenario = Scenario::new();
+    let url = sign_off_pull_request(&scenario);
+    scenario.agent_does(&format!(
+        r#"
+{RED_SIGN_OFF_CHECK}
+{SIGN_OFF_LABEL}
+gh fake pr colleague mergeable '"CONFLICTING"'
+printf 'No findings.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#
+    ));
+
+    let result = scenario.run(&["review", &url]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("needs updating before merge"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
+}
+
 #[test]
 fn unchanged_review_with_red_ci_never_reports_ready_for_review() {
     let scenario = Scenario::new();

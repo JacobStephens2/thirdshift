@@ -292,7 +292,7 @@ Observing CI on a full **Issue branch** head against its selected **Base branch*
 Settled CI with a failing check. **CI watch** identifies which failures belong to the branch and which are **Inherited failures**. A **Sign-off hold** alongside other failures still leaves CI red, and its check is left out of the CI-fix **Repair** and **Check re-run**.
 
 **Sign-off hold**:
-A named check and hold label for a repository in the **User config**. When **CI watch** sees that check red, the open pull request carries the label on the watched head, and every other check has settled green, a **Ticket run**, **Spec run** or **Fix run** ends ready for review. The run releases its **Claim** or pull request reservation, and a requested **Self-merge** waits for the **Day shift**. The check and label appear in the **Inbox**, **Run notification** and **Command log**. Each machine that runs on the repository needs its own entry.
+A named check and hold label for a repository in the **User config**. When **CI watch** sees that check red, the open, mergeable pull request carries the label on the watched head, and every other check has settled green, a **Ticket run**, **Spec run**, **Fix run** or **Review run** ends ready for review. The run releases its **Claim** or pull request reservation, and a requested **Self-merge** waits for the **Day shift**. The check and label appear in the **Inbox**, **Run notification** and **Command log**. Each machine that runs on the repository needs its own entry.
 
 CI watch handles the Sign-off hold independently of the **Self-merge check**.
 

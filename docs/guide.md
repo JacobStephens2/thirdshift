@@ -56,7 +56,7 @@ From a clone of the issue's repository, `thirdshift <Issue URL>`:
 
 CI watch quota exhaustion follows the [Command's Quota wait policy](#delivery-and-pull-request-identity): reset plus one minute and 0–60 seconds of jitter, within a shared two-hour cap. Secondary limits retry after 60 seconds, at most five times. Neither is a CI failure or a reason to start a Repair while retries remain.
 
-A **Sign-off hold** leaves a mergeable PR ready for review after a Ticket, Spec or Fix run when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
+A **Sign-off hold** leaves a mergeable PR ready for review after a Ticket, Spec, Fix or Review run when its only red check is the one named in the [User config](#user-config) and the open pull request carries the configured label on the watched head. CI watch waits for every other check to settle. The run ends successfully, releases its Claim or reservation, and leaves any requested Self-merge for the Day shift. The outcome, Run notification, Command log and Inbox name the check and label.
 
 With other red checks, CI watch gives the CI-fix Repair only the genuine failures. A Check re-run leaves the held check alone, including skipping a failed-jobs workflow re-run that would include the held check. Merge conflicts still go through the usual conflict Repair.
 
