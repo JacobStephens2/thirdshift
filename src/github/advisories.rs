@@ -15,7 +15,7 @@ use crate::security::fixing::has_fix_blocking_label;
 use crate::security::reproduction::{FixSize, Outcome, Reproduction, Severity};
 
 mod description;
-use description::{Description, UnreproducedAttempt};
+use description::Description;
 
 const SECURITY_FINDING: Label = Label::new(
     "security-finding",
@@ -113,18 +113,19 @@ impl SecurityRecords {
     }
 
     /// Untriaged records with a first completed miss written by a Security run.
-    pub(crate) fn awaiting_unreproduced_retry(&self) -> Result<Vec<SecurityRecord>> {
+    pub(crate) fn awaiting_unreproduced_retry(
+        &self,
+    ) -> impl Iterator<Item = Result<SecurityRecord>> + '_ {
         let (records, field, _) = self.entries();
         records
             .iter()
-            .filter(|value| {
+            .filter(move |value| {
                 self.untriaged(value)
                     && value[field]
                         .as_str()
-                        .is_some_and(|body| Description(body).first_miss().is_some())
+                        .is_some_and(|body| Description(body).has_first_miss())
             })
             .map(|value| self.decode_created(value.clone()))
-            .collect()
     }
 
     /// Reuse every state without changing its grade or write-up. Remember a
@@ -911,23 +912,15 @@ impl GitHub {
                 "informational severity has no GitHub advisory field; the Day shift must decide its representation; leaving the record unchanged"
             );
         }
-        let current = Description(description);
-        let (description, closed) = match unreproduced_trace {
-            Some(trace) if reproduction.outcome == Outcome::NotReproduced => {
-                let attempt = UnreproducedAttempt {
-                    trace: trace.to_string_lossy().into_owned(),
-                    reason: reproduction.notes.clone(),
-                };
-                if let Some(first) = current.first_miss() {
-                    if first.trace == attempt.trace {
-                        return Ok(false);
-                    }
-                    (current.with_unreproduced_close(&first, &attempt), true)
-                } else {
-                    (current.with_first_miss(reproduction, &attempt)?, false)
-                }
+        let (description, closed) = if let (Outcome::NotReproduced, Some(trace)) =
+            (reproduction.outcome, unreproduced_trace)
+        {
+            match Description(description).record_unreproduced(reproduction, trace)? {
+                Some(update) => update,
+                None => return Ok(false),
             }
-            _ => (record.with_reproduction(reproduction), false),
+        } else {
+            (record.with_reproduction(reproduction), false)
         };
         let body = match (&record.data, closed) {
             (RecordData::Advisory { .. }, true) => {

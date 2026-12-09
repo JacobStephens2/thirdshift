@@ -3261,12 +3261,18 @@ fn two_completed_misses_close_the_private_record_across_security_runs() {
         );
         scenario.agent_does_in_session(
             2,
-            &reproduction_script("not reproduced").replace("Local command:", "First attempt:"),
+            &reproduction_script("not reproduced").replace(
+                "harmless local evidence",
+                "harmless local evidence from attempt one",
+            ),
         );
         scenario.agent_does_in_session(3, &audit_script("[]"));
         scenario.agent_does_in_session(
             4,
-            &reproduction_script("not reproduced").replace("Local command:", "Second attempt:"),
+            &reproduction_script("not reproduced").replace(
+                "harmless local evidence",
+                "harmless local evidence from attempt two",
+            ),
         );
 
         let first = scenario.run(&["secure"]);
@@ -3290,8 +3296,14 @@ fn two_completed_misses_close_the_private_record_across_security_runs() {
             &state["advisories"][0]["description"]
         };
         let body = body.as_str().unwrap();
-        assert!(body.contains("First attempt: bounded-fixture"), "{body}");
-        assert!(body.contains("Second attempt: bounded-fixture"), "{body}");
+        assert!(
+            body.contains("harmless local evidence from attempt one"),
+            "{body}"
+        );
+        assert!(
+            body.contains("harmless local evidence from attempt two"),
+            "{body}"
+        );
         let traces = scenario.log_files(
             "home/.thirdshift/logs/acme/widgets/commands/secure",
             "jsonl",
@@ -3347,6 +3359,112 @@ exit 1
         );
         assert_eq!(scenario.gh_state()["advisories"][0], open);
     }
+}
+
+#[test]
+fn a_second_attempt_uses_the_day_shifts_triage_during_the_audit() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[security]\nclose_unreproduced = true\n");
+    let reports = json!([finding("input-size")]).to_string();
+    scenario.agent_does_in_session(1, &audit_script(&reports));
+    scenario.agent_does_in_session(2, &reproduction_script("not reproduced"));
+    let first = scenario.run(&["secure"]);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+
+    let mut triaged = scenario.gh_state();
+    triaged["advisories"][0]["severity"] = json!("low");
+    let audit = audit_script_with_records(&scenario, &reports, &triaged);
+    scenario.agent_does_in_session(3, &audit);
+    scenario.agent_does_in_session(4, &reproduction_script("not reproduced"));
+
+    let second = scenario.run(&["secure"]);
+    assert_eq!(second.code, Some(0), "{}", second.stderr);
+    assert_eq!(scenario.claude_calls().len(), 3);
+    assert_eq!(
+        scenario.gh_state()["advisories"][0],
+        triaged["advisories"][0]
+    );
+}
+
+#[test]
+fn a_stream_without_a_terminal_turn_cannot_close_a_finding() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[security]\nclose_unreproduced = true\n");
+    scenario.agent_does_in_session(
+        1,
+        &audit_script(&json!([finding("input-size")]).to_string()),
+    );
+    scenario.agent_does_in_session(2, &reproduction_script("not reproduced"));
+    let first = scenario.run(&["secure"]);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let open = scenario.gh_state()["advisories"][0].clone();
+
+    scenario.agent_does_in_session(1, &audit_script("[]"));
+    fs::create_dir(scenario.path("bin/original")).unwrap();
+    fs::rename(
+        scenario.path("bin/codex"),
+        scenario.path("bin/original/codex"),
+    )
+    .unwrap();
+    write_executable(
+        &scenario.path("bin/codex"),
+        r#"#!/bin/sh
+for arg do prompt=$arg; done
+case "$prompt" in
+  "Reproduce this recorded Security finding"*)
+    fixture=$(printf '%s\n' "$prompt" | sed -n 's/^Test file: `\(.*\)`\.$/\1/p')
+    test -n "$fixture" || exit 42
+    printf '%s\n' 'harmless fixture text' > "$fixture"
+    printf '%s\n' '{"type":"thread.started","thread_id":"interrupted-faux-stream"}' \
+      '{"type":"turn.started"}' \
+      '{"type":"item.completed","item":{"id":"partial","type":"agent_message","text":"Local command: harmless-fixture\nHarmless fixture did not match.\nSecurity reproduction: not reproduced"}}'
+    exit 0
+    ;;
+esac
+exec "$(dirname "$0")/original/codex" "$@"
+"#,
+    );
+    let next = scenario.run(&["secure", "harness", "codex"]);
+    assert_eq!(
+        scenario.gh_state()["advisories"][0],
+        open,
+        "{}",
+        next.stderr
+    );
+    assert!(
+        next.stderr.contains("before completing its turn"),
+        "{}",
+        next.stderr
+    );
+}
+
+#[test]
+fn a_fixture_that_the_session_says_it_never_ran_cannot_close_a_finding() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[security]\nclose_unreproduced = true\n");
+    scenario.agent_does_in_session(
+        1,
+        &audit_script(&json!([finding("input-size")]).to_string()),
+    );
+    let normal = reproduction_script("not reproduced");
+    scenario.agent_does_in_session(2, &normal);
+    scenario.agent_does_in_session(3, &audit_script("[]"));
+    scenario.agent_does_in_session(
+        4,
+        &normal.replace(
+            "Local command: bounded-fixture; harmless local evidence and likelihood/impact reasoning.",
+            "I could not run the harmless fixture because the runner was unavailable. No reproduction was attempted.",
+        ),
+    );
+    let first = scenario.run(&["secure"]);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let next = scenario.run(&["secure"]);
+    assert_eq!(
+        scenario.gh_state()["advisories"][0]["state"],
+        "draft",
+        "{}",
+        next.stderr
+    );
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! The persisted private description protocol, inspected only as needed.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -18,9 +19,9 @@ const FIRST_MISS_SUFFIX: &str = " -->\n";
 pub(super) struct Description<'a>(pub(super) &'a str);
 
 #[derive(Deserialize, Serialize)]
-pub(super) struct UnreproducedAttempt {
-    pub(super) trace: String,
-    pub(super) reason: String,
+struct UnreproducedAttempt {
+    trace: String,
+    reason: String,
 }
 
 impl UnreproducedAttempt {
@@ -112,43 +113,53 @@ impl<'a> Description<'a> {
             .split_once(FIRST_MISS_SUFFIX)
     }
 
-    pub(super) fn first_miss(&self) -> Option<UnreproducedAttempt> {
+    fn first_miss(&self) -> Option<(UnreproducedAttempt, &'a str)> {
+        let (evidence, original) = self.first_miss_section()?;
         if self.completed_reproduction() != Some(Outcome::NotReproduced)
             || self.fix_link().is_some()
         {
             return None;
         }
-        let attempt: UnreproducedAttempt =
-            serde_json::from_str(self.first_miss_section()?.0).ok()?;
-        (!attempt.trace.is_empty() && !attempt.reason.trim().is_empty()).then_some(attempt)
+        let attempt: UnreproducedAttempt = serde_json::from_str(evidence).ok()?;
+        (!attempt.trace.is_empty() && !attempt.reason.trim().is_empty())
+            .then_some((attempt, original))
     }
 
-    pub(super) fn with_first_miss(
+    pub(super) fn has_first_miss(&self) -> bool {
+        self.first_miss().is_some()
+    }
+
+    /// Returns the new text and whether the record can close. A replay of
+    /// the first trace needs no write.
+    pub(super) fn record_unreproduced(
         &self,
         reproduction: &Reproduction,
-        attempt: &UnreproducedAttempt,
-    ) -> Result<String> {
-        let evidence = serde_json::to_string(attempt)?
+        trace: &Path,
+    ) -> Result<Option<(String, bool)>> {
+        let attempt = UnreproducedAttempt {
+            trace: trace.to_string_lossy().into_owned(),
+            reason: reproduction.notes.clone(),
+        };
+        if let Some((first, original)) = self.first_miss() {
+            if first.trace == attempt.trace {
+                return Ok(None);
+            }
+            let closed = format!(
+                "{}\n\n## Closed after two completed Security reproductions\n\n### First attempt\n\n{}\n\n### Second attempt\n\n{}\n",
+                original.trim_end(),
+                first.note(),
+                attempt.note()
+            );
+            return Ok(Some((closed, true)));
+        }
+        let evidence = serde_json::to_string(&attempt)?
             .replace('<', "\\u003c")
             .replace('>', "\\u003e");
-        Ok(format!(
+        let pending = format!(
             "{FIRST_MISS_PREFIX}{evidence}{FIRST_MISS_SUFFIX}{}",
             self.with_reproduction(reproduction)
-        ))
-    }
-
-    pub(super) fn with_unreproduced_close(
-        &self,
-        first: &UnreproducedAttempt,
-        second: &UnreproducedAttempt,
-    ) -> String {
-        let (_, original) = self.first_miss_section().expect("recorded first attempt");
-        format!(
-            "{}\n\n## Closed after two completed Security reproductions\n\n### First attempt\n\n{}\n\n### Second attempt\n\n{}\n",
-            original.trim_end(),
-            first.note(),
-            second.note()
-        )
+        );
+        Ok(Some((pending, false)))
     }
 
     pub(super) fn with_reproduction(&self, reproduction: &Reproduction) -> String {

@@ -91,18 +91,6 @@ impl Findings {
         }
     }
 
-    pub(crate) fn retry_unreproduced(&mut self, records: Vec<SecurityRecord>) {
-        for record in records {
-            let url = record.metadata().url.clone();
-            if self.pending.iter().any(|(_, pending)| *pending == url) {
-                continue;
-            }
-            self.waiting.push(url.clone());
-            self.findings.push(record.metadata().clone());
-            self.pending.push((record, url));
-        }
-    }
-
     /// Whether this audit still has a record no reproduction has scored.
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
@@ -121,7 +109,7 @@ impl Findings {
         audited: audit::Audited,
         offer_command: Option<&str>,
     ) -> Result<()> {
-        if audited.findings.is_empty() {
+        if audited.findings.is_empty() && !self.close_unreproduced {
             return Ok(());
         }
         let mut known = outside.security_records()?;
@@ -170,6 +158,19 @@ impl Findings {
                 (true, None) => {}
             }
             self.findings.push(metadata);
+        }
+        if self.close_unreproduced {
+            // Select retries from the same fresh list as the audit's findings.
+            // A record could have been triaged while the audit was running.
+            for record in known.awaiting_unreproduced_retry() {
+                let record = record?;
+                let url = record.metadata().url.clone();
+                if seen.insert(url.clone()) {
+                    self.waiting.push(url.clone());
+                    self.findings.push(record.metadata().clone());
+                    self.pending.push((record, url));
+                }
+            }
         }
         Ok(())
     }

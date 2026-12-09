@@ -1143,7 +1143,22 @@ fn security_review_prompt(
     )
 }
 
-pub fn security_reproduction(commit: &str, finding: &str, test: &std::path::Path) -> String {
+pub const REPRODUCTION_COMMAND_PREFIX: &str = "Local command: ";
+pub const REPRODUCTION_BLOCKED_LINE: &str = "Security reproduction: blocked";
+
+pub fn security_reproduction(
+    commit: &str,
+    finding: &str,
+    test: &std::path::Path,
+    count_unreproduced: bool,
+) -> String {
+    let attempt = if count_unreproduced {
+        format!(
+            "For an unreproduced finding, write the exact command you ran on a line beginning `{REPRODUCTION_COMMAND_PREFIX}`. Use `Security reproduction: not reproduced` only after running the test. If you could not run it, explain why and end with exactly `{REPRODUCTION_BLOCKED_LINE}`.\n"
+        )
+    } else {
+        String::new()
+    };
     format!(
         "Reproduce this recorded Security finding at audited commit `{commit}`.\n\
          Read the `thirdshift-security-audit` skill's likelihood-and-impact severity rubric.\n\
@@ -1152,7 +1167,7 @@ pub fn security_reproduction(commit: &str, finding: &str, test: &std::path::Path
          Test file: `{test}`.\n\
          Write the test's full text to this file, even when not reproduced. In your final message, give reproduction notes: the exact command, its result, and, when reproduced, likelihood, impact and the fix-size reasoning.\n\
          End your final message with exactly `Security reproduction: reproduced <severity> <size>`, where severity is critical, high, medium, low or informational and size is single or spec, or `Security reproduction: not reproduced`.\n\
-         This session commits, pushes, opens and publishes nothing.\n\n\
+         {attempt}This session commits, pushes, opens and publishes nothing.\n\n\
          Recorded finding:\n{finding}\n\n{HEADLESS}",
         test = test.display(),
     )
@@ -1591,7 +1606,7 @@ mod tests {
         let root = std::path::Path::new("/tmp/audit");
         for prompt in [
             security_audit("main", "abc123", root, root, None),
-            security_reproduction("abc123", "<finding>", root),
+            security_reproduction("abc123", "<finding>", root, true),
             security_fix("main", "<private record>", "<finding>"),
             resume(&["cargo test"]),
         ] {

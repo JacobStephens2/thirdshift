@@ -2,7 +2,7 @@
 
 # Security reproduction
 
-After a Security audit, tries to reproduce one recorded finding in a fresh throwaway worktree at its audited commit. The test is copied into the private record only after a complete outcome.
+After a Security audit, tries to reproduce one recorded finding in a fresh throwaway worktree at its audited commit. This shows the command and blocked-result lines added when `security.close_unreproduced` is enabled.
 
 ```
 Reproduce this recorded Security finding at audited commit `<audited commit>`.
@@ -12,6 +12,7 @@ If the test reproduces the finding, score its severity with the skill's rubric a
 Test file: `<test file>`.
 Write the test's full text to this file, even when not reproduced. In your final message, give reproduction notes: the exact command, its result, and, when reproduced, likelihood, impact and the fix-size reasoning.
 End your final message with exactly `Security reproduction: reproduced <severity> <size>`, where severity is critical, high, medium, low or informational and size is single or spec, or `Security reproduction: not reproduced`.
+For an unreproduced finding, write the exact command you ran on a line beginning `Local command: `. Use `Security reproduction: not reproduced` only after running the test. If you could not run it, explain why and end with exactly `Security reproduction: blocked`.
 This session commits, pushes, opens and publishes nothing.
 
 Recorded finding:

@@ -122,6 +122,7 @@ impl findings::Outside for Sessions<'_> {
             record,
             number,
             self.choice,
+            false,
             findings::Session {
                 logs: self.session.logs,
                 before_each: self.session.before_each,

@@ -12,7 +12,7 @@
 //! call.
 
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
 use crate::security::reproduction::Reproduction;
@@ -158,7 +158,7 @@ pub trait Outside {
         &mut self,
         record: &SecurityRecord,
         reproduction: &Reproduction,
-        unreproduced_trace: Option<&std::path::Path>,
+        unreproduced_trace: Option<&Path>,
     ) -> Result<bool>;
     /// Publish the fix for `record`, its finding at `url`, and mark it
     /// ready, having reserved it on origin first, as [`Self::reserve`] does.
@@ -393,14 +393,21 @@ impl Outside for LaunchAndGitHub<'_> {
         number: usize,
     ) -> (Result<Reproduction>, Option<PathBuf>) {
         logs::stage(logs::Stage::SecurityReproduction);
-        crate::security::reproduction::run(self.launch, self.repo, record, number, self.harness)
+        crate::security::reproduction::run(
+            self.launch,
+            self.repo,
+            record,
+            number,
+            self.harness,
+            self.config.security_close_unreproduced,
+        )
     }
 
     fn update_security_record(
         &mut self,
         record: &SecurityRecord,
         reproduction: &Reproduction,
-        unreproduced_trace: Option<&std::path::Path>,
+        unreproduced_trace: Option<&Path>,
     ) -> Result<bool> {
         GitHub::new().save_security_reproduction(
             &self.repo.slug(),
@@ -552,7 +559,7 @@ pub use in_memory::{Call, InMemory, PR_URL, ready_for_review, widgets};
 #[cfg(test)]
 mod in_memory {
     use std::fmt::Display;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use anyhow::{Result, anyhow, bail};
 
@@ -1157,7 +1164,7 @@ mod in_memory {
             &mut self,
             record: &SecurityRecord,
             _reproduction: &Reproduction,
-            _unreproduced_trace: Option<&std::path::Path>,
+            _unreproduced_trace: Option<&Path>,
         ) -> Result<bool> {
             self.calls.push(Call::UpdateSecurityRecord(record.name()));
             Ok(false)
