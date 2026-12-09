@@ -12,7 +12,7 @@
 //! call.
 
 use std::fmt::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
 use crate::security::reproduction::Reproduction;
@@ -140,6 +140,7 @@ pub trait Outside {
     fn has_issues(&mut self) -> Result<bool>;
     /// Whether origin's prepared Base branch is the last completed audit's commit.
     fn base_unchanged_since_security_audit(&mut self) -> Result<bool>;
+    fn close_unreproduced_security_findings(&self) -> bool;
     /// Record one finding in the repository's private storage.
     fn create_security_record(
         &mut self,
@@ -157,7 +158,8 @@ pub trait Outside {
         &mut self,
         record: &SecurityRecord,
         reproduction: &Reproduction,
-    ) -> Result<()>;
+        unreproduced_trace: Option<&Path>,
+    ) -> Result<bool>;
     /// Publish the fix for `record`, its finding at `url`, and mark it
     /// ready, having reserved it on origin first, as [`Self::reserve`] does.
     fn publish_security_fix(
@@ -373,6 +375,10 @@ impl Outside for LaunchAndGitHub<'_> {
         )
     }
 
+    fn close_unreproduced_security_findings(&self) -> bool {
+        self.config.security_close_unreproduced
+    }
+
     fn create_security_record(
         &mut self,
         records: &SecurityRecords,
@@ -387,15 +393,28 @@ impl Outside for LaunchAndGitHub<'_> {
         number: usize,
     ) -> (Result<Reproduction>, Option<PathBuf>) {
         logs::stage(logs::Stage::SecurityReproduction);
-        crate::security::reproduction::run(self.launch, self.repo, record, number, self.harness)
+        crate::security::reproduction::run(
+            self.launch,
+            self.repo,
+            record,
+            number,
+            self.harness,
+            self.config.security_close_unreproduced,
+        )
     }
 
     fn update_security_record(
         &mut self,
         record: &SecurityRecord,
         reproduction: &Reproduction,
-    ) -> Result<()> {
-        GitHub::new().update_security_record(&self.repo.slug(), record, reproduction)
+        unreproduced_trace: Option<&Path>,
+    ) -> Result<bool> {
+        GitHub::new().save_security_reproduction(
+            &self.repo.slug(),
+            record,
+            reproduction,
+            unreproduced_trace,
+        )
     }
 
     /// The run's asks are the Architect plan's or the Ready issue's, from
@@ -540,7 +559,7 @@ pub use in_memory::{Call, InMemory, PR_URL, ready_for_review, widgets};
 #[cfg(test)]
 mod in_memory {
     use std::fmt::Display;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use anyhow::{Result, anyhow, bail};
 
@@ -1145,9 +1164,14 @@ mod in_memory {
             &mut self,
             record: &SecurityRecord,
             _reproduction: &Reproduction,
-        ) -> Result<()> {
+            _unreproduced_trace: Option<&Path>,
+        ) -> Result<bool> {
             self.calls.push(Call::UpdateSecurityRecord(record.name()));
-            Ok(())
+            Ok(false)
+        }
+
+        fn close_unreproduced_security_findings(&self) -> bool {
+            false
         }
 
         fn dispatch(&mut self, dispatch: Dispatch) -> Ended {

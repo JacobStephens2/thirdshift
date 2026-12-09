@@ -1,8 +1,10 @@
 //! The persisted private description protocol, inspected only as needed.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::{FindingDraft, FindingProvenance, FixEnding};
 use crate::issue::IssueUrl;
@@ -11,8 +13,28 @@ use crate::security::reproduction::{FixSize, Outcome, Reproduction, Severity};
 const FIX_TICKET_MARKER: &str = "\n<!-- thirdshift:security-fix -->\nFix Ticket: ";
 const REPRODUCTION_MARKER: &str = "\n<!-- thirdshift:security-reproduction -->\n";
 const CLOSE_MARKER: &str = "\n<!-- thirdshift:security-close -->\n";
+const FIRST_MISS_PREFIX: &str = "<!-- thirdshift:security-first-unreproduced ";
+const FIRST_MISS_SUFFIX: &str = " -->\n";
 
 pub(super) struct Description<'a>(pub(super) &'a str);
+
+#[derive(Deserialize, Serialize)]
+struct UnreproducedAttempt {
+    trace: String,
+    reason: String,
+}
+
+impl UnreproducedAttempt {
+    fn note(&self) -> String {
+        let reason = self
+            .reason
+            .lines()
+            .map(|line| format!("> {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("Session trace: `{}`\n\n{reason}", self.trace)
+    }
+}
 
 enum FixStatus {
     Pending,
@@ -83,8 +105,65 @@ impl<'a> Description<'a> {
         }
     }
 
+    fn first_miss_section(&self) -> Option<(&'a str, &'a str)> {
+        // Audit and reproduction text occurs below the record's heading.
+        // Only a marker at the start can be evidence written by thirdshift.
+        self.0
+            .strip_prefix(FIRST_MISS_PREFIX)?
+            .split_once(FIRST_MISS_SUFFIX)
+    }
+
+    fn first_miss(&self) -> Option<(UnreproducedAttempt, &'a str)> {
+        let (evidence, original) = self.first_miss_section()?;
+        if self.completed_reproduction() != Some(Outcome::NotReproduced)
+            || self.fix_link().is_some()
+        {
+            return None;
+        }
+        let attempt: UnreproducedAttempt = serde_json::from_str(evidence).ok()?;
+        (!attempt.trace.is_empty() && !attempt.reason.trim().is_empty())
+            .then_some((attempt, original))
+    }
+
+    pub(super) fn has_first_miss(&self) -> bool {
+        self.first_miss().is_some()
+    }
+
+    /// Returns the new text and whether the record can close. A replay of
+    /// the first trace needs no write.
+    pub(super) fn record_unreproduced(
+        &self,
+        reproduction: &Reproduction,
+        trace: &Path,
+    ) -> Result<Option<(String, bool)>> {
+        let attempt = UnreproducedAttempt {
+            trace: trace.to_string_lossy().into_owned(),
+            reason: reproduction.notes.clone(),
+        };
+        if let Some((first, original)) = self.first_miss() {
+            if first.trace == attempt.trace {
+                return Ok(None);
+            }
+            let closed = format!(
+                "{}\n\n## Closed after two completed Security reproductions\n\n### First attempt\n\n{}\n\n### Second attempt\n\n{}\n",
+                original.trim_end(),
+                first.note(),
+                attempt.note()
+            );
+            return Ok(Some((closed, true)));
+        }
+        let evidence = serde_json::to_string(&attempt)?
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e");
+        let pending = format!(
+            "{FIRST_MISS_PREFIX}{evidence}{FIRST_MISS_SUFFIX}{}",
+            self.with_reproduction(reproduction)
+        );
+        Ok(Some((pending, false)))
+    }
+
     pub(super) fn with_reproduction(&self, reproduction: &Reproduction) -> String {
-        let original = self.0;
+        let original = self.first_miss_section().map_or(self.0, |(_, text)| text);
         // Replacing reproduction evidence must keep the dispatched fix's link.
         let (original, fix) = original
             .rsplit_once(FIX_TICKET_MARKER)

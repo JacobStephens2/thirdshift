@@ -1143,7 +1143,29 @@ fn security_review_prompt(
     )
 }
 
-pub fn security_reproduction(commit: &str, finding: &str, test: &std::path::Path) -> String {
+pub const REPRODUCTION_COMMAND_PREFIX: &str = "Local command: ";
+pub const REPRODUCTION_CHECK_REACHED: &str = "Reproduction check: reached";
+pub const REPRODUCTION_BLOCKED_LINE: &str = "Security reproduction: blocked";
+
+pub fn security_reproduction(
+    commit: &str,
+    finding: &str,
+    test: &std::path::Path,
+    count_unreproduced: bool,
+) -> String {
+    let (outcomes, attempt) = if count_unreproduced {
+        (
+            format!("`Security reproduction: not reproduced`, or `{REPRODUCTION_BLOCKED_LINE}`"),
+            format!(
+                "For a not-reproduced result, report the exact command on a line beginning `{REPRODUCTION_COMMAND_PREFIX}`. Add a separate line `{REPRODUCTION_CHECK_REACHED}` only when the test ran and reached the check for the claimed behavior. If it did not reach that check, choose the blocked outcome and explain why.\n"
+            ),
+        )
+    } else {
+        (
+            "or `Security reproduction: not reproduced`".to_string(),
+            String::new(),
+        )
+    };
     format!(
         "Reproduce this recorded Security finding at audited commit `{commit}`.\n\
          Read the `thirdshift-security-audit` skill's likelihood-and-impact severity rubric.\n\
@@ -1151,8 +1173,8 @@ pub fn security_reproduction(commit: &str, finding: &str, test: &std::path::Path
          If the test reproduces the finding, score its severity with the skill's rubric and judge whether one session can hold the fix (single) or it needs a Spec (spec).\n\
          Test file: `{test}`.\n\
          Write the test's full text to this file, even when not reproduced. In your final message, give reproduction notes: the exact command, its result, and, when reproduced, likelihood, impact and the fix-size reasoning.\n\
-         End your final message with exactly `Security reproduction: reproduced <severity> <size>`, where severity is critical, high, medium, low or informational and size is single or spec, or `Security reproduction: not reproduced`.\n\
-         This session commits, pushes, opens and publishes nothing.\n\n\
+         End your final message with exactly `Security reproduction: reproduced <severity> <size>`, where severity is critical, high, medium, low or informational and size is single or spec, {outcomes}.\n\
+         {attempt}This session commits, pushes, opens and publishes nothing.\n\n\
          Recorded finding:\n{finding}\n\n{HEADLESS}",
         test = test.display(),
     )
@@ -1587,11 +1609,24 @@ mod tests {
     }
 
     #[test]
+    fn opted_in_security_reproduction_lists_blocked_in_its_outcomes() {
+        let test = std::path::Path::new("fixture.txt");
+        for enabled in [false, true] {
+            let prompt = security_reproduction("abc123", "<finding>", test, enabled);
+            let outcomes = prompt
+                .lines()
+                .find(|line| line.starts_with("End your final message with exactly "))
+                .expect("the prompt lists its valid final outcomes");
+            assert_eq!(outcomes.contains(REPRODUCTION_BLOCKED_LINE), enabled);
+        }
+    }
+
+    #[test]
     fn read_only_sessions_and_resumes_do_not_add_source_editing_guidance() {
         let root = std::path::Path::new("/tmp/audit");
         for prompt in [
             security_audit("main", "abc123", root, root, None),
-            security_reproduction("abc123", "<finding>", root),
+            security_reproduction("abc123", "<finding>", root, true),
             security_fix("main", "<private record>", "<finding>"),
             resume(&["cargo test"]),
         ] {

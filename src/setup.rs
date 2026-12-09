@@ -1537,6 +1537,7 @@ harness = \"codex\"
 routes = []
 fix = false
 close = false
+close_unreproduced = true
 review = false
 
 [harness]

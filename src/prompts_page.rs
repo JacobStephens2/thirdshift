@@ -459,12 +459,13 @@ fn prompts() -> Vec<Prompt> {
         Prompt {
             id: "prompt-security-reproduction",
             title: "Security reproduction",
-            when: "After a Security audit, tries to reproduce one recorded finding in a fresh throwaway worktree at its audited commit. The test is copied into the private record only after a complete outcome.",
+            when: "After a Security audit, tries to reproduce one recorded finding in a fresh throwaway worktree at its audited commit. This shows the execution evidence and blocked outcome added when security.close_unreproduced is enabled.",
             sender: SecurityRun,
             text: prompt::security_reproduction(
                 "<audited commit>",
                 "<recorded Security finding>",
                 std::path::Path::new("<test file>"),
+                true,
             ),
         },
         Prompt {
