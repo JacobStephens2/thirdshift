@@ -201,12 +201,17 @@ pub(crate) fn run_with_session(
                         if !ended.completed {
                             bail!("the Security reproduction ended before completing its turn");
                         }
-                        let ran_test = notes.lines().any(|line| {
+                        let reported_command = notes.lines().any(|line| {
                             line.strip_prefix(prompt::REPRODUCTION_COMMAND_PREFIX)
                                 .is_some_and(|command| !command.trim().is_empty())
                         });
-                        if !ran_test {
-                            bail!("the Security reproduction did not report a command it ran");
+                        let reached_check = notes
+                            .lines()
+                            .any(|line| line.trim() == prompt::REPRODUCTION_CHECK_REACHED);
+                        if !reported_command || !reached_check {
+                            bail!(
+                                "the Security reproduction did not report running the test through its check"
+                            );
                         }
                     }
                     Outcome::NotReproduced

@@ -2,7 +2,7 @@
 
 # Security reproduction
 
-After a Security audit, tries to reproduce one recorded finding in a fresh throwaway worktree at its audited commit. This shows the command and blocked-result lines added when `security.close_unreproduced` is enabled.
+After a Security audit, tries to reproduce one recorded finding in a fresh throwaway worktree at its audited commit. This shows the execution evidence and blocked outcome added when security.close_unreproduced is enabled.
 
 ```
 Reproduce this recorded Security finding at audited commit `<audited commit>`.
@@ -11,8 +11,8 @@ Write a proof-of-concept test from the finding's validation plan, then run it ag
 If the test reproduces the finding, score its severity with the skill's rubric and judge whether one session can hold the fix (single) or it needs a Spec (spec).
 Test file: `<test file>`.
 Write the test's full text to this file, even when not reproduced. In your final message, give reproduction notes: the exact command, its result, and, when reproduced, likelihood, impact and the fix-size reasoning.
-End your final message with exactly `Security reproduction: reproduced <severity> <size>`, where severity is critical, high, medium, low or informational and size is single or spec, or `Security reproduction: not reproduced`.
-For an unreproduced finding, write the exact command you ran on a line beginning `Local command: `. Use `Security reproduction: not reproduced` only after running the test. If you could not run it, explain why and end with exactly `Security reproduction: blocked`.
+End your final message with exactly `Security reproduction: reproduced <severity> <size>`, where severity is critical, high, medium, low or informational and size is single or spec, `Security reproduction: not reproduced`, or `Security reproduction: blocked`.
+For a not-reproduced result, report the exact command on a line beginning `Local command: `. Add a separate line `Reproduction check: reached` only when the test ran and reached the check for the claimed behavior. If it did not reach that check, choose the blocked outcome and explain why.
 This session commits, pushes, opens and publishes nothing.
 
 Recorded finding:
