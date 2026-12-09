@@ -105,8 +105,7 @@ impl SessionCommand {
         unsafe { libc::kill(self.0, 0) == 0 }
     }
 
-    fn wait_for_stop(&self) -> bool {
-        let deadline = Instant::now() + Duration::from_secs(2);
+    fn wait_for_stop(&self, deadline: Instant) -> bool {
         while self.exists() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
@@ -114,7 +113,10 @@ impl SessionCommand {
     }
 
     fn assert_stopped(&self, message: &str) {
-        assert!(self.wait_for_stop(), "{message}");
+        assert!(
+            self.wait_for_stop(Instant::now() + Duration::from_secs(2)),
+            "{message}"
+        );
     }
 }
 
@@ -242,12 +244,15 @@ test -f "{started}"
         assert!(command.exists(), "the stdout holder never started");
         held.signal("INT");
         // Observe stopping before preservation or slow worktree cleanup.
-        let stopped = command.wait_for_stop();
+        let stopped = command.wait_for_stop(Instant::now() + Duration::from_secs(2));
         (stopped, held.finish())
     } else {
         let result = scenario.run(&[&url]);
         let command = SessionCommand(fs::read_to_string(&pid).unwrap().trim().parse().unwrap());
-        (command.wait_for_stop(), result)
+        (
+            command.wait_for_stop(Instant::now() + Duration::from_secs(2)),
+            result,
+        )
     };
     let command = SessionCommand(fs::read_to_string(pid).unwrap().trim().parse().unwrap());
 
@@ -387,9 +392,19 @@ touch "{started}"
     let mut held = scenario.run_until(&args, &env, "agent-started");
     let command = SessionCommand(fs::read_to_string(pid).unwrap().trim().parse().unwrap());
     assert!(command.exists(), "the command never started");
-    let interrupted_at = Instant::now();
+    let limit = if matches!(during, During::CheckAfterExit) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(8)
+    };
+    let deadline = Instant::now() + limit;
     held.signal("INT");
+    // An interrupted Session stops before the Run finishes Git cleanup and
+    // Claim release. Time the detached command separately for that case.
+    let session_command_stopped =
+        matches!(during, During::Session).then(|| command.wait_for_stop(deadline));
     let result = held.finish();
+    let stopped_in_time = session_command_stopped.unwrap_or_else(|| Instant::now() < deadline);
 
     assert_eq!(result.code, Some(1), "stderr: {}", result.stderr);
     assert!(result.stderr.contains("interrupted"), "{}", result.stderr);
@@ -417,14 +432,10 @@ touch "{started}"
             result.stderr
         );
     }
-    let limit = if matches!(during, During::CheckAfterExit) {
-        Duration::from_secs(2)
-    } else {
-        Duration::from_secs(8)
-    };
     assert!(
-        interrupted_at.elapsed() < limit,
-        "interruption waited for the command instead of stopping it"
+        stopped_in_time,
+        "interruption did not stop the command within {limit:?}\n{}",
+        result.stamped_stderr
     );
     command.assert_stopped("the session's command survived interruption");
 }
