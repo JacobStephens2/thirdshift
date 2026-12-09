@@ -471,6 +471,86 @@ printf 'No branch changes.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
 }
 
 #[test]
+fn review_reruns_ordinary_ci_with_a_concurrent_sign_off_hold() {
+    let scenario = Scenario::new();
+    let url = sign_off_pull_request(&scenario);
+    scenario.agent_does(
+        r#"
+gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"failure","url":"https://github.com/acme/widgets/actions/runs/900/job/1","rerun":{"conclusion":"success"}},{"name":"Visual sign-off","conclusion":"failure"}]'
+gh fake labels 1 '["needs-sign-off"]'
+gh fake run "{\"databaseId\":900,\"workflow_id\":10,\"created_at\":\"2026-10-19T12:00:00Z\",\"headSha\":\"$(git rev-parse HEAD)\"}"
+printf 'No findings.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_in_session(
+        2,
+        r#"
+gh fake checks "$(git merge-base HEAD origin/main)" '[{"name":"test","conclusion":"failure","url":"https://ci.example/base"}]'
+printf 'No branch changes.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+
+    let result = scenario.run(&["review", &url]);
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_calls_of("run", "rerun").len(), 1);
+    assert!(result.stderr.contains(SIGN_OFF_REASON), "{}", result.stderr);
+}
+
+#[test]
+fn review_resumes_ci_if_another_check_fails_while_mergeability_settles() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scenario = Scenario::new();
+    let url = sign_off_pull_request(&scenario);
+    scenario.agent_does(
+        r#"
+git rev-parse HEAD > "${FAKE_GH_STATE}.head"
+gh fake checks "$(git rev-parse HEAD)" '[{"id":1,"name":"Visual sign-off","conclusion":"failure"}]'
+gh fake labels 1 '["needs-sign-off"]'
+printf 'No findings.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_in_session(
+        2,
+        "printf 'No branch changes.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"",
+    );
+
+    std::fs::create_dir(scenario.path("real")).unwrap();
+    let gh = scenario.path("bin/gh");
+    std::fs::rename(&gh, scenario.path("real/gh")).unwrap();
+    std::fs::write(
+        &gh,
+        r#"#!/bin/sh
+real="${0%/*}/../real/gh"
+case "$*" in
+  pr\ view\ *\ --json\ *,labels)
+    if [ ! -f "${FAKE_GH_STATE}.label-seen" ]; then
+      touch "${FAKE_GH_STATE}.label-seen"
+    elif [ ! -f "${FAKE_GH_STATE}.mergeability-wait" ]; then
+      touch "${FAKE_GH_STATE}.mergeability-wait"
+      "$real" fake pr colleague unknown_polls 1 || exit
+    elif [ ! -f "${FAKE_GH_STATE}.other-red" ]; then
+      touch "${FAKE_GH_STATE}.other-red"
+      "$real" fake checks "$(cat "${FAKE_GH_STATE}.head")" '[{"id":1,"name":"Visual sign-off","conclusion":"failure"},{"id":2,"name":"test","conclusion":"failure"}]' || exit
+    fi
+    ;;
+esac
+exec "$real" "$@"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let result = scenario.run(&["review", &url]);
+    assert!(scenario.path("gh-state.json.other-red").exists());
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    let calls = scenario.claude_calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1]["prompt"].as_str().unwrap().contains("- test"));
+}
+
+#[test]
 fn unchanged_review_with_red_ci_never_reports_ready_for_review() {
     let scenario = Scenario::new();
     let url = pull_request(&scenario);

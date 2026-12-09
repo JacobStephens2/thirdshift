@@ -164,6 +164,8 @@ impl<'a> Watch<'a> {
             // Repair saw. Refreshing the label cannot excuse a missing check.
             let mut expected = self.sign_off_hold.map(|_| RerunChecks {
                 require_check_identity: true,
+                base_checks_before_repair: (!self.reassess_ordinary_ci_after_repair)
+                    .then_some(failed.on_base.as_slice()),
                 ..RerunChecks::observing(failed)
             });
             match self.watch_to_end(outside, head, base_commit, expected.as_mut())? {
@@ -727,12 +729,16 @@ impl Watch<'_> {
             }
         }
         outside.step(format!("CI failed on {short}: {}", check_names(&failed)));
-        let on_base = match base_commit {
-            Some(base_commit) => self
+        let base_checks_before_repair = rerun_checks
+            .as_ref()
+            .and_then(|rerun| rerun.base_checks_before_repair);
+        let on_base = match (base_checks_before_repair, base_commit) {
+            (Some(checks), _) => checks.to_vec(),
+            (None, Some(base_commit)) => self
                 .read_checks(outside, base_commit)
                 .map(|observation| observation.checks)
                 .with_context(|| format!("CI red on {sha}:\n{}", check_list(&failed)))?,
-            None => Vec::new(),
+            (None, None) => Vec::new(),
         };
         let mut failed = split(failed, on_base);
         mark_abandoned_jobs(outside, sha, &mut failed.own)?;
@@ -748,6 +754,8 @@ struct RerunChecks<'a> {
     /// A fresh assessment before any request must still see the same
     /// checks. A same-named result from elsewhere cannot clear a failure.
     require_check_identity: bool,
+    /// Review keeps the Repair's Base comparison until its Check re-run.
+    base_checks_before_repair: Option<&'a [Check]>,
     previous_attempt: Vec<u64>,
     requested: Vec<u64>,
     /// Indices into `checks` whose replacements have appeared, including
@@ -762,6 +770,7 @@ impl<'a> RerunChecks<'a> {
         Self {
             checks: failed.own.iter().chain(&failed.inherited).collect(),
             require_check_identity: false,
+            base_checks_before_repair: None,
             previous_attempt: Vec::new(),
             requested: Vec::new(),
             observed: HashSet::new(),

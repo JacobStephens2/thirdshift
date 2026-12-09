@@ -687,7 +687,7 @@ impl<A: Adapter> PullRequest<A> {
     }
 
     fn mergeable_snapshot(&mut self) -> Result<PrSnapshot> {
-        let snapshot = self.settled_ready_snapshot(Readiness::Delivery)?;
+        let (snapshot, _) = self.settled_ready_snapshot(Readiness::Delivery)?;
         let url = &snapshot.pr.url;
         match snapshot.mergeable {
             Mergeable::Yes => Ok(snapshot),
@@ -702,7 +702,8 @@ impl<A: Adapter> PullRequest<A> {
     /// [`Self::ensure_ready_and_mergeable`] polls it. Mergeability GitHub has
     /// not worked out within the grace period is not mergeable.
     pub fn is_mergeable(&mut self) -> Result<bool> {
-        Ok(self.settled_ready_snapshot(Readiness::Delivery)?.mergeable == Mergeable::Yes)
+        let (snapshot, _) = self.settled_ready_snapshot(Readiness::Delivery)?;
+        Ok(snapshot.mergeable == Mergeable::Yes)
     }
 
     /// Review readiness for the exact `head` a Review run reviewed or pushed.
@@ -717,18 +718,19 @@ impl<A: Adapter> PullRequest<A> {
     }
 
     /// Review readiness with the hold label on the same numbered observation.
-    /// A withdrawn label sends Delivery back to CI watch.
+    /// A withdrawn label or a wait for mergeability sends Delivery back to CI watch.
     pub fn review_sign_off_is_ready(&mut self, head: &str, label: &str) -> Result<bool> {
         self.review_ready(head, Some(label))
     }
 
     fn review_ready(&mut self, head: &str, label: Option<&str>) -> Result<bool> {
-        let snapshot = self.settled_ready_snapshot(Readiness::Review { head, label })?;
+        let (snapshot, waited_for_mergeability) =
+            self.settled_ready_snapshot(Readiness::Review { head, label })?;
         if label.is_some() && !snapshot.has_required_label {
             return Ok(false);
         }
         match snapshot.mergeable {
-            Mergeable::Yes => Ok(true),
+            Mergeable::Yes => Ok(label.is_none() || !waited_for_mergeability),
             Mergeable::No => bail!(
                 "pull request needs updating before merge; the author must resolve the conflict with {}",
                 self.base
@@ -744,10 +746,11 @@ impl<A: Adapter> PullRequest<A> {
     /// An observation of this open, ready PR, polled while its mergeability
     /// is unknown: until the grace period ends for ordinary Delivery, and
     /// until GitHub answers or the wait is interrupted for Review.
-    fn settled_ready_snapshot(&mut self, readiness: Readiness) -> Result<PrSnapshot> {
+    fn settled_ready_snapshot(&mut self, readiness: Readiness) -> Result<(PrSnapshot, bool)> {
         let deadline = std::time::Instant::now() + self.adapter.grace_period();
         let mut waiting_line = poll::WaitingLine::new();
         let mut backoff = poll::Backoff::new();
+        let mut waited = false;
         loop {
             self.ensure_review_eligible(readiness)?;
             let snapshot = self.ready_snapshot(readiness)?;
@@ -758,7 +761,7 @@ impl<A: Adapter> PullRequest<A> {
                 Readiness::Review { label, .. } => label.is_none() || snapshot.has_required_label,
             };
             if snapshot.mergeable != Mergeable::Unknown || !wait {
-                return Ok(snapshot);
+                return Ok((snapshot, waited));
             }
             if !matches!(readiness, Readiness::Review { .. }) && waiting_line.should_report(()) {
                 progress::step(format!(
@@ -769,6 +772,7 @@ impl<A: Adapter> PullRequest<A> {
             let state = (snapshot.head_commit, snapshot.mergeable);
             self.adapter
                 .pause(backoff.observe(state, std::time::Instant::now()))?;
+            waited = true;
         }
     }
 
