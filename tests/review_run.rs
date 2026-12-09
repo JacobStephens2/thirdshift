@@ -265,6 +265,28 @@ const RED_SIGN_OFF_CHECK: &str = r#"gh fake checks "$(git rev-parse HEAD)" '[{"n
 const SIGN_OFF_LABEL: &str = r#"gh fake labels 1 '["needs-sign-off"]'"#;
 const SIGN_OFF_REASON: &str = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
 
+/// Put a wrapper in front of the fake `gh` that runs `labelled_view` before
+/// each labelled pull-request view, then hands every call to the fake.
+fn wrap_labelled_pr_views(scenario: &Scenario, labelled_view: &str) {
+    std::fs::create_dir(scenario.path("real")).unwrap();
+    let gh = scenario.path("bin/gh");
+    std::fs::rename(&gh, scenario.path("real/gh")).unwrap();
+    support::write_executable(
+        &gh,
+        &format!(
+            r#"#!/bin/sh
+real="${{0%/*}}/../real/gh"
+case "$*" in
+  pr\ view\ *\ --json\ *,labels)
+{labelled_view}
+    ;;
+esac
+exec "$real" "$@"
+"#
+        ),
+    );
+}
+
 #[test]
 fn review_sign_off_hold_ends_ready_for_review() {
     for options in [&[][..], &["merge"][..]] {
@@ -398,36 +420,21 @@ printf 'No findings.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
 
 #[test]
 fn review_rejects_conflict_in_final_labelled_snapshot() {
-    use std::os::unix::fs::PermissionsExt;
-
     let scenario = Scenario::new();
     let url = sign_off_pull_request(&scenario);
     scenario.agent_does(&format!(
         "{RED_SIGN_OFF_CHECK}\n{SIGN_OFF_LABEL}\nprintf 'No findings.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\""
     ));
 
-    std::fs::create_dir(scenario.path("real")).unwrap();
-    let gh = scenario.path("bin/gh");
-    std::fs::rename(&gh, scenario.path("real/gh")).unwrap();
-    std::fs::write(
-        &gh,
-        r#"#!/bin/sh
-real="${0%/*}/../real/gh"
-case "$*" in
-  pr\ view\ *\ --json\ *,labels)
-    marker="${FAKE_GH_STATE}.label-seen"
+    wrap_labelled_pr_views(
+        &scenario,
+        r#"    marker="${FAKE_GH_STATE}.label-seen"
     if [ -e "$marker" ]; then
       "$real" fake pr colleague mergeable '"CONFLICTING"' || exit
     else
       touch "$marker"
-    fi
-    ;;
-esac
-exec "$real" "$@"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fi"#,
+    );
 
     let result = scenario.run(&["review", &url]);
     assert_eq!(scenario.gh_state()["prs"][0]["mergeable"], "CONFLICTING");
@@ -499,8 +506,6 @@ printf 'No branch changes.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
 
 #[test]
 fn review_resumes_ci_if_another_check_fails_while_mergeability_settles() {
-    use std::os::unix::fs::PermissionsExt;
-
     let scenario = Scenario::new();
     let url = sign_off_pull_request(&scenario);
     scenario.agent_does(
@@ -516,16 +521,9 @@ printf 'No findings.' > "$FAKE_CLAUDE_FINAL_MESSAGE"
         "printf 'No branch changes.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"",
     );
 
-    std::fs::create_dir(scenario.path("real")).unwrap();
-    let gh = scenario.path("bin/gh");
-    std::fs::rename(&gh, scenario.path("real/gh")).unwrap();
-    std::fs::write(
-        &gh,
-        r#"#!/bin/sh
-real="${0%/*}/../real/gh"
-case "$*" in
-  pr\ view\ *\ --json\ *,labels)
-    if [ ! -f "${FAKE_GH_STATE}.label-seen" ]; then
+    wrap_labelled_pr_views(
+        &scenario,
+        r#"    if [ ! -f "${FAKE_GH_STATE}.label-seen" ]; then
       touch "${FAKE_GH_STATE}.label-seen"
     elif [ ! -f "${FAKE_GH_STATE}.mergeability-wait" ]; then
       touch "${FAKE_GH_STATE}.mergeability-wait"
@@ -533,14 +531,8 @@ case "$*" in
     elif [ ! -f "${FAKE_GH_STATE}.other-red" ]; then
       touch "${FAKE_GH_STATE}.other-red"
       "$real" fake checks "$(cat "${FAKE_GH_STATE}.head")" '[{"id":1,"name":"Visual sign-off","conclusion":"failure"},{"id":2,"name":"test","conclusion":"failure"}]' || exit
-    fi
-    ;;
-esac
-exec "$real" "$@"
-"#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fi"#,
+    );
 
     let result = scenario.run(&["review", &url]);
     assert!(scenario.path("gh-state.json.other-red").exists());
@@ -548,6 +540,42 @@ exec "$real" "$@"
     let calls = scenario.claude_calls();
     assert_eq!(calls.len(), 2);
     assert!(calls[1]["prompt"].as_str().unwrap().contains("- test"));
+}
+
+#[test]
+fn review_sign_off_readiness_stops_when_mergeability_keeps_resettling() {
+    let scenario = Scenario::new();
+    let url = sign_off_pull_request(&scenario);
+    scenario.agent_does(&format!(
+        "{RED_SIGN_OFF_CHECK}\n{SIGN_OFF_LABEL}\nprintf 'No findings.' > \"$FAKE_CLAUDE_FINAL_MESSAGE\""
+    ));
+    // Each round reads the label once in CI watch, then twice for readiness:
+    // the first readiness read waits on UNKNOWN mergeability, as when the
+    // Base branch keeps moving.
+    wrap_labelled_pr_views(
+        &scenario,
+        r#"    n=$(cat "${FAKE_GH_STATE}.views" 2>/dev/null || echo 0); n=$((n + 1))
+    echo "$n" > "${FAKE_GH_STATE}.views"
+    if [ "$n" -gt 40 ]; then touch "${FAKE_GH_STATE}.looped"; exit 1; fi
+    if [ $((n % 3)) -eq 2 ]; then "$real" fake pr colleague unknown_polls 1 || exit; fi"#,
+    );
+
+    let result = scenario.run(&["review", &url]);
+
+    assert!(
+        !scenario.path("gh-state.json.looped").exists(),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Sign-off hold readiness kept changing: watched CI again 5 times"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
 }
 
 #[test]

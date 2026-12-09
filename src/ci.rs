@@ -64,13 +64,24 @@ impl FailedChecks {
     }
 }
 
+/// What CI watch does with a configured Sign-off hold when a CI-fix Repair
+/// leaves the head unchanged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum UnchangedRepair {
+    /// Reassess the head before any Check re-run, as Delivery does.
+    Reassess,
+    /// Keep the ordinary Check re-run, against the Base checks the Repair
+    /// saw, unless the hold can now apply to this head, as Review does.
+    RerunUnlessHeld,
+}
+
 /// CI watch for one issue's complete Delivery. A new Delivery, including a
 /// Continuation, starts a new watch; rounds, Base fixes and refused
 /// Self-merges keep this one and its full-head re-run allowances.
 pub struct Watch<'a> {
     issue: &'a IssueUrl,
     sign_off_hold: Option<&'a SignOffHold>,
-    reassess_ordinary_ci_after_repair: bool,
+    unchanged_repair: UnchangedRepair,
     // The verified check must remain observable on this head, even when
     // the label is withdrawn or the check stops failing.
     observed_hold: Option<(String, Check)>,
@@ -84,7 +95,7 @@ impl<'a> Watch<'a> {
         Self {
             issue,
             sign_off_hold: None,
-            reassess_ordinary_ci_after_repair: true,
+            unchanged_repair: UnchangedRepair::Reassess,
             observed_hold: None,
             handed_to_repair: None,
             consumed: HashSet::new(),
@@ -99,7 +110,7 @@ impl<'a> Watch<'a> {
 
     pub fn for_review(issue: &'a IssueUrl, hold: Option<&'a SignOffHold>) -> Self {
         Self {
-            reassess_ordinary_ci_after_repair: false,
+            unchanged_repair: UnchangedRepair::RerunUnlessHeld,
             ..Self::new(issue).with_sign_off_hold(hold)
         }
     }
@@ -164,7 +175,8 @@ impl<'a> Watch<'a> {
             // Repair saw. Refreshing the label cannot excuse a missing check.
             let mut expected = self.sign_off_hold.map(|_| RerunChecks {
                 require_check_identity: true,
-                base_checks_before_repair: (!self.reassess_ordinary_ci_after_repair)
+                base_checks_before_repair: (self.unchanged_repair
+                    == UnchangedRepair::RerunUnlessHeld)
                     .then_some(failed.on_base.as_slice()),
                 ..RerunChecks::observing(failed)
             });
@@ -208,10 +220,9 @@ impl<'a> Watch<'a> {
         let Some(hold) = self.sign_off_hold else {
             return Ok(false);
         };
-        if self.reassess_ordinary_ci_after_repair {
+        if self.unchanged_repair == UnchangedRepair::Reassess {
             return Ok(true);
         }
-        // Review keeps its ordinary Check re-run unless a hold can now apply.
         if outside.labelled_head(&hold.label)?.as_deref() != Some(head) {
             return Ok(false);
         }
@@ -754,7 +765,8 @@ struct RerunChecks<'a> {
     /// A fresh assessment before any request must still see the same
     /// checks. A same-named result from elsewhere cannot clear a failure.
     require_check_identity: bool,
-    /// Review keeps the Repair's Base comparison until its Check re-run.
+    /// The Base checks the Repair saw, kept for the Check re-run instead of
+    /// a fresh Base read, under [`UnchangedRepair::RerunUnlessHeld`].
     base_checks_before_repair: Option<&'a [Check]>,
     previous_attempt: Vec<u64>,
     requested: Vec<u64>,

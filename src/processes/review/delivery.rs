@@ -7,6 +7,11 @@ use crate::github::review::ReviewInput;
 use crate::poll;
 use crate::pull_request::PullRequest;
 
+/// The most times a Review run watches CI again because a Sign-off hold's
+/// readiness check had to wait for mergeability, as when the Base branch
+/// keeps moving. Without it a busy Base branch could keep the run going forever.
+const MAX_SIGN_OFF_READINESS_ROUNDS: usize = 5;
+
 pub(super) struct Delivery<'a> {
     pub git: &'a Git,
     pub github: &'a GitHub,
@@ -152,6 +157,7 @@ impl Delivery<'_> {
         let mut watch = Watch::for_review(&pr.issue, self.sign_off_hold);
         let mut pull_request = self.pull_request();
         let mut repairs = 0;
+        let mut sign_off_rounds = 0;
         loop {
             guard.unchanged(&expected)?;
             let ci = watch
@@ -184,6 +190,13 @@ impl Delivery<'_> {
                         pull_request.review_sign_off_is_ready(&expected.head, &hold.label)?;
                     guard.unchanged(&expected)?;
                     if !ready {
+                        ensure!(
+                            sign_off_rounds < MAX_SIGN_OFF_READINESS_ROUNDS,
+                            "Sign-off hold readiness kept changing: watched CI again \
+                             {MAX_SIGN_OFF_READINESS_ROUNDS} times on {}",
+                            ci::short(&expected.head),
+                        );
+                        sign_off_rounds += 1;
                         continue;
                     }
                     report.push_str(&format!(
