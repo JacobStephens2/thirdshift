@@ -3248,6 +3248,135 @@ fn an_unchanged_base_skips_after_a_completed_audit_and_resumes_when_origin_moves
 }
 
 #[test]
+fn two_completed_misses_close_the_private_record_across_security_runs() {
+    for private in [false, true] {
+        let scenario = Scenario::new();
+        let mut github = scenario.gh_state();
+        github["private"] = json!(private);
+        scenario.write_gh_state(&github);
+        scenario.user_config_is("[security]\nclose_unreproduced = true\n");
+        scenario.agent_does_in_session(
+            1,
+            &audit_script(&json!([finding("input-size")]).to_string()),
+        );
+        scenario.agent_does_in_session(
+            2,
+            &reproduction_script("not reproduced").replace("Local command:", "First attempt:"),
+        );
+        scenario.agent_does_in_session(3, &audit_script("[]"));
+        scenario.agent_does_in_session(
+            4,
+            &reproduction_script("not reproduced").replace("Local command:", "Second attempt:"),
+        );
+
+        let first = scenario.run(&["secure"]);
+        assert_eq!(first.code, Some(0), "{}", first.stderr);
+        let state = scenario.gh_state();
+        if private {
+            assert_eq!(state["issues"]["8"], "OPEN");
+        } else {
+            assert_eq!(state["advisories"][0]["state"], "draft");
+        }
+
+        // The next run is on the same Base branch and its audit finds nothing new.
+        let second = scenario.run(&["secure"]);
+        assert_eq!(second.code, Some(0), "{}", second.stderr);
+        let state = scenario.gh_state();
+        let body = if private {
+            assert_eq!(state["issues"]["8"], "CLOSED");
+            &state["bodies"]["8"]
+        } else {
+            assert_eq!(state["advisories"][0]["state"], "closed");
+            &state["advisories"][0]["description"]
+        };
+        let body = body.as_str().unwrap();
+        assert!(body.contains("First attempt: bounded-fixture"), "{body}");
+        assert!(body.contains("Second attempt: bounded-fixture"), "{body}");
+        let traces = scenario.log_files(
+            "home/.thirdshift/logs/acme/widgets/commands/secure",
+            "jsonl",
+        );
+        let reproductions: Vec<_> = traces
+            .iter()
+            .filter(|path| path.ends_with("security-reproduction-1.logs.jsonl"))
+            .collect();
+        assert_eq!(reproductions.len(), 2, "{traces:?}");
+        for trace in reproductions {
+            assert!(body.contains(trace), "missing {trace} in {body}");
+        }
+    }
+}
+
+#[test]
+fn incomplete_security_reproductions_leave_the_first_miss_and_record_open() {
+    let completed_message = reproduction_script("not reproduced");
+    let refused = format!("{}\n{}", completed_message, safeguard_refusals()[0].1);
+    let limited = format!(
+        r#"{completed_message}
+printf '%s\n' '{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000000000}}}}'
+exit 1
+"#
+    );
+    let crashed = format!("{completed_message}\nexit 42\n");
+    for (script, cause) in [
+        (refused, "safeguard refusal"),
+        (limited, "Plan usage"),
+        (crashed, "42"),
+    ] {
+        let scenario = Scenario::new();
+        scenario.user_config_is("[security]\nclose_unreproduced = true\n");
+        scenario.agent_does_in_session(
+            1,
+            &audit_script(&json!([finding("input-size")]).to_string()),
+        );
+        scenario.agent_does_in_session(2, &completed_message);
+        scenario.agent_does_in_session(3, &audit_script("[]"));
+        scenario.agent_does_in_session(4, &script);
+        scenario.agent_does_in_session(5, &script);
+
+        let first = scenario.run(&["secure"]);
+        assert_eq!(first.code, Some(0), "{}", first.stderr);
+        let open = scenario.gh_state()["advisories"][0].clone();
+        assert_eq!(open["state"], "draft");
+
+        let next = scenario.run(&["secure"]);
+        assert!(
+            next.stderr.contains(cause),
+            "missing {cause}: {}",
+            next.stderr
+        );
+        assert_eq!(scenario.gh_state()["advisories"][0], open);
+    }
+}
+
+#[test]
+fn a_reproduced_second_attempt_grades_the_record_and_keeps_it_open() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[security]\nclose_unreproduced = true\n");
+    scenario.agent_does_in_session(
+        1,
+        &audit_script(&json!([finding("input-size")]).to_string()),
+    );
+    scenario.agent_does_in_session(2, &reproduction_script("not reproduced"));
+    scenario.agent_does_in_session(3, &audit_script("[]"));
+    scenario.agent_does_in_session(4, &reproduction_script("reproduced high single"));
+
+    for _ in 0..2 {
+        let result = scenario.run(&["secure"]);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+    }
+    let advisory = &scenario.gh_state()["advisories"][0];
+    assert_eq!(advisory["state"], "draft");
+    assert_eq!(advisory["severity"], "high");
+    assert!(
+        advisory["description"]
+            .as_str()
+            .unwrap()
+            .contains("Outcome: reproduced high single")
+    );
+}
+
+#[test]
 fn waiting_findings_hold_off_no_audit_and_keep_their_completed_reproductions() {
     for private in [false, true] {
         let scenario = Scenario::new();

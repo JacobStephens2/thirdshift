@@ -2,6 +2,7 @@
 //! private repositories whose advisory endpoint is unavailable use issues.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -14,7 +15,7 @@ use crate::security::fixing::has_fix_blocking_label;
 use crate::security::reproduction::{FixSize, Outcome, Reproduction, Severity};
 
 mod description;
-use description::Description;
+use description::{Description, UnreproducedAttempt};
 
 const SECURITY_FINDING: Label = Label::new(
     "security-finding",
@@ -109,6 +110,21 @@ impl SecurityRecords {
     /// already read the repository, so the Security run need not read it again.
     pub(crate) fn issues_enabled(&self) -> Option<bool> {
         self.has_issues
+    }
+
+    /// Untriaged records with a first completed miss written by a Security run.
+    pub(crate) fn awaiting_unreproduced_retry(&self) -> Result<Vec<SecurityRecord>> {
+        let (records, field, _) = self.entries();
+        records
+            .iter()
+            .filter(|value| {
+                self.untriaged(value)
+                    && value[field]
+                        .as_str()
+                        .is_some_and(|body| Description(body).first_miss().is_some())
+            })
+            .map(|value| self.decode_created(value.clone()))
+            .collect()
     }
 
     /// Reuse every state without changing its grade or write-up. Remember a
@@ -835,6 +851,19 @@ impl GitHub {
         record: &SecurityRecord,
         reproduction: &Reproduction,
     ) -> Result<()> {
+        self.save_security_reproduction(repo, record, reproduction, None)?;
+        Ok(())
+    }
+
+    /// Save a completed reproduction. A trace on a miss opts into counting
+    /// it toward closure. Returns whether this update also closed the record.
+    pub(crate) fn save_security_reproduction(
+        &self,
+        repo: &str,
+        record: &SecurityRecord,
+        reproduction: &Reproduction,
+        unreproduced_trace: Option<&Path>,
+    ) -> Result<bool> {
         if !record.untriaged() {
             bail!("refusing to replace a triaged Security finding record");
         }
@@ -882,12 +911,33 @@ impl GitHub {
                 "informational severity has no GitHub advisory field; the Day shift must decide its representation; leaving the record unchanged"
             );
         }
-        let description = record.with_reproduction(reproduction);
-        let body = match &record.data {
-            RecordData::Advisory { .. } => {
+        let current = Description(description);
+        let (description, closed) = match unreproduced_trace {
+            Some(trace) if reproduction.outcome == Outcome::NotReproduced => {
+                let attempt = UnreproducedAttempt {
+                    trace: trace.to_string_lossy().into_owned(),
+                    reason: reproduction.notes.clone(),
+                };
+                if let Some(first) = current.first_miss() {
+                    if first.trace == attempt.trace {
+                        return Ok(false);
+                    }
+                    (current.with_unreproduced_close(&first, &attempt), true)
+                } else {
+                    (current.with_first_miss(reproduction, &attempt)?, false)
+                }
+            }
+            _ => (record.with_reproduction(reproduction), false),
+        };
+        let body = match (&record.data, closed) {
+            (RecordData::Advisory { .. }, true) => {
+                json!({"description": description, "state": "closed"})
+            }
+            (RecordData::Advisory { .. }, false) => {
                 json!({"description": description, "severity": reproduction.severity()})
             }
-            RecordData::Issue { .. } => json!({"body": description}),
+            (RecordData::Issue { .. }, true) => json!({"body": description, "state": "closed"}),
+            (RecordData::Issue { .. }, false) => json!({"body": description}),
         };
         let body = serde_json::to_vec(&body)?;
         let output = self.output_with_input(
@@ -900,7 +950,7 @@ impl GitHub {
                 output.status
             );
         }
-        Ok(())
+        Ok(closed)
     }
 
     /// The create endpoint creates a draft. No severity or version claim.

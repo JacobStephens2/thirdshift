@@ -133,8 +133,14 @@ impl findings::Outside for Sessions<'_> {
         &mut self,
         record: &SecurityRecord,
         reproduction: &reproduction::Reproduction,
-    ) -> Result<()> {
-        GitHub::new().update_security_record(&self.repo.slug(), record, reproduction)
+        unreproduced_trace: Option<&Path>,
+    ) -> Result<bool> {
+        GitHub::new().save_security_reproduction(
+            &self.repo.slug(),
+            record,
+            reproduction,
+            unreproduced_trace,
+        )
     }
 
     fn step(&mut self, line: String) {

@@ -19,9 +19,10 @@ pub(crate) struct SecurityRun<'a> {
     pub closing: bool,
     pub offer_command: Option<&'a str>,
     pub pending: Option<(SecurityRecord, RecordedFinding)>,
+    pub close_unreproduced: bool,
+    pub retries: Vec<SecurityRecord>,
 }
 
-#[derive(Default)]
 struct Audit {
     findings: findings::Findings,
     started: bool,
@@ -60,7 +61,11 @@ pub(crate) fn run(outside: &mut impl Outside, run: SecurityRun<'_>) -> Outcome {
     };
     let skip_audit = run.pending.is_some();
     let mut pending = run.pending;
-    let mut audit = Audit::default();
+    let mut retries = run.retries;
+    let mut audit = Audit {
+        findings: findings::Findings::with_close_unreproduced(run.close_unreproduced),
+        started: false,
+    };
     let mut fixed: Option<Fix> = None;
     let result = (|| -> Result<()> {
         for step in steps {
@@ -75,6 +80,9 @@ pub(crate) fn run(outside: &mut impl Outside, run: SecurityRun<'_>) -> Outcome {
                     audit
                         .findings
                         .record(outside, attempt.outcome?, run.offer_command)?;
+                    audit
+                        .findings
+                        .retry_unreproduced(std::mem::take(&mut retries));
                 }
                 DraftKind::ReproduceFindings { .. } if !skip_audit => {
                     audit.findings.reproduce(outside, run.offer_command)?;

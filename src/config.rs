@@ -103,6 +103,8 @@ pub struct UserConfig {
     /// `security.close`: on by default; None leaves the decision unmade.
     /// It takes effect only when fixing is also allowed.
     pub security_close: Option<bool>,
+    /// `security.close_unreproduced`: close after two completed attempts.
+    pub security_close_unreproduced: bool,
     pub security_review: bool,
     /// `triage.allow_ready_for_agent`: filing may keep recommended readiness.
     pub triage_allow_ready_for_agent: bool,
@@ -278,6 +280,7 @@ impl UserConfig {
             routing: crate::plan_usage::Routing::default(),
             security_fix: None,
             security_close: None,
+            security_close_unreproduced: false,
             security_review: false,
             triage_allow_ready_for_agent: false,
             triage_read_machine: BTreeSet::new(),
@@ -544,6 +547,12 @@ impl UserConfig {
                     }
                     ("security", "close", _) => {
                         bail!("security.close must be true or false in {file}")
+                    }
+                    ("security", "close_unreproduced", Value::Boolean(close)) => {
+                        config.security_close_unreproduced = *close
+                    }
+                    ("security", "close_unreproduced", _) => {
+                        bail!("security.close_unreproduced must be true or false in {file}")
                     }
                     ("security", "harness", Value::String(name)) => {
                         let name = name.trim();
@@ -1443,6 +1452,7 @@ author_triage_roles = {}          # allowed roles keyed by "owner/repo"; default
 [security]
 fix = false   # Security runs may fix reproduced findings; default false
 close = true   # Security runs may close a finding their fix merged, when fixing is allowed; default true
+close_unreproduced = false  # close after two completed Security runs fail to reproduce a finding; default false
 review = false   # Ticket runs review their change for Security findings; default false
 harness = ""   # the Harness for Security runs, unless the command names one, and for every Security review; default blank; blank or missing leaves Security runs on harness.default, or Claude Code if that is missing, and Security reviews on their Command's Harness
 routes = []   # ordered routes for Security runs and Security reviews after security.harness, as harness.routes takes them; default [], falling back through harness.routes
@@ -1814,6 +1824,7 @@ mod tests {
                 "trust.author_triage_roles",
                 "security.fix",
                 "security.close",
+                "security.close_unreproduced",
                 "security.review",
                 "security.harness",
                 "security.routes",

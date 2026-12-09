@@ -253,7 +253,16 @@ fn run_through(
     } else {
         None
     };
-    if pending.is_none() {
+    let close_unreproduced = outside.close_unreproduced_security_findings();
+    let retries = if close_unreproduced && pending.is_none() {
+        match records.awaiting_unreproduced_retry() {
+            Ok(retries) => retries,
+            Err(error) => return Outcome::Audited(error.into()),
+        }
+    } else {
+        Vec::new()
+    };
+    if pending.is_none() && retries.is_empty() {
         match outside.base_unchanged_since_security_audit() {
             Ok(true) => {
                 let skipped = Skipped::UnchangedBase(base.to_string());
@@ -287,6 +296,8 @@ fn run_through(
             closing,
             offer_command,
             pending,
+            close_unreproduced,
+            retries,
         },
     )
 }
