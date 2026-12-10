@@ -145,6 +145,7 @@
 //! own `rateLimit`. An alias for a pull request the state does not know, or
 //! for another repository, answers a null `pullRequest` and a scoped GraphQL
 //! error. Like `gh`, the fake prints the partial data and exits 1.
+//! A PR's `inboxLabels` supplies the GraphQL label connection when requested.
 //! `PrOpeningBody` returns the creation revision of a PR created by `gh pr create`
 //! when its body has since changed.
 //! `rate_limits` supplies the resources from `gh api rate_limit` (otherwise
@@ -2798,6 +2799,14 @@ fn inbox_states(state: &Json, query: &str) {
                                 "mergeable",
                                 if subject.contains("mergeable") {
                                     at("mergeable")
+                                } else {
+                                    Null
+                                },
+                            ),
+                            (
+                                "labels",
+                                if subject.contains("labels(") {
+                                    at("inboxLabels")
                                 } else {
                                     Null
                                 },

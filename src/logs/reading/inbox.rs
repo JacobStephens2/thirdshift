@@ -786,7 +786,14 @@ pub(super) fn evaluate<'a>(
                 }),
                 github: github_selector
                     .as_deref()
-                    .map(|row| github.command_answer(row, record_pull_request(&command), urls))
+                    .map(|row| {
+                        github.command_answer(
+                            row,
+                            record_pull_request(&command),
+                            urls,
+                            facts.cause.filter(|_| group == Group::ReadyForReview),
+                        )
+                    })
                     .unwrap_or_default(),
                 dismissal,
             },

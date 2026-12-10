@@ -2313,6 +2313,86 @@ fn age_cache_file(scenario: &Scenario, seconds: u64) {
     }
 }
 
+#[test]
+fn ready_for_review_reports_a_sign_off_hold_lifted_after_the_label_is_removed() {
+    let scenario = Scenario::new();
+    let cause = r#"Sign-off hold for "stakeholder-review-gate" (label "needs-stakeholder-review")"#;
+    let lifted = r#"Sign-off hold lifted: label "needs-stakeholder-review" removed"#;
+    ready_record_with_pr(&scenario, 7, &hours_ago(2), Some(7));
+    change_record(&scenario, 7, |record| record["cause"] = cause.into());
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["mergeable"] = "CONFLICTING".into();
+    gh["prs"][0]["commits"] =
+        serde_json::json!({"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]});
+    let status = || {
+        let output = scenario.run(&["status", "--group", "ready-for-review"]);
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        output.stdout
+    };
+    let status_row = || {
+        let output = scenario.run(&["status", "--group", "ready-for-review", "--json"]);
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        serde_json::from_str::<Value>(&output.stdout).unwrap()["commands"][0].clone()
+    };
+    let fact = "github_sign_off_hold_label_present";
+    gh["prs"][0]["inboxLabels"] = serde_json::json!({
+        "nodes": [{"name": "Needs-Stakeholder-Review"}],
+        "pageInfo": {"hasNextPage": false}
+    });
+    scenario.write_gh_state(&gh);
+    let before = status();
+    assert!(before.contains(cause), "{before}");
+    assert!(!before.contains(lifted), "{before}");
+    assert_eq!(status_row()[fact], true);
+
+    gh["prs"][0]["inboxLabels"]["nodes"] = serde_json::json!([{"name": "approved"}]);
+    scenario.write_gh_state(&gh);
+    age_cache_file(&scenario, 600);
+    let after = status();
+    assert!(after.contains(lifted), "{after}");
+    assert!(!after.contains(cause), "{after}");
+    assert!(
+        after.contains("CI red") && after.contains("Merge conflict"),
+        "{after}"
+    );
+    let row = status_row();
+    assert_eq!(row[fact], false);
+    assert_eq!(row["cause"], cause);
+    assert_eq!(row["github_ci"], "red");
+    assert_eq!(row["github_mergeable"], "conflicting");
+    assert_eq!(graphql_calls(&scenario).len(), 2);
+    assert!(
+        scenario.gh_calls().iter().all(|call| call[0] == "api"
+            && matches!(call[1].as_str(), "graphql" | "rate_limit" | "user"))
+    );
+
+    let shown = scenario.run(&["show", "widgets#7", "--json"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.stderr);
+    let shown: Value = serde_json::from_str(&shown.stdout).unwrap();
+    assert_eq!(shown["command"]["cause"], cause);
+
+    scenario.gh_fails("api graphql");
+    age_cache_file(&scenario, 600);
+    let stale = status();
+    assert!(stale.contains(cause), "{stale}");
+    assert!(!stale.contains(lifted), "{stale}");
+    assert!(status_row().get(fact).is_none());
+
+    for labels in [
+        Value::Null,
+        serde_json::json!({"nodes": [], "pageInfo": {"hasNextPage": true}}),
+    ] {
+        gh["prs"][0]["inboxLabels"] = labels;
+        scenario.write_gh_state(&gh);
+        age_cache_file(&scenario, 600);
+        let unknown = status();
+        assert!(unknown.contains(cause), "{unknown}");
+        assert!(!unknown.contains(lifted), "{unknown}");
+        assert!(status_row().get(fact).is_none());
+    }
+}
+
 fn hours_ago(hours: i64) -> String {
     (chrono::Local::now() - chrono::Duration::hours(hours)).to_rfc3339()
 }

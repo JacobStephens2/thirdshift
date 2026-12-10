@@ -851,7 +851,7 @@ impl Reader {
             .strip_prefix("PR ")?
             .split_once(REVIEW_WAITING)?;
         (url == pr_url
-            && (hold.starts_with("Sign-off hold for ")
+            && (hold.starts_with(crate::config::SignOffHold::CAUSE_PREFIX)
                 || hold.starts_with(crate::self_merge_check::HOLD_PREFIX)))
         .then_some(hold)
     }

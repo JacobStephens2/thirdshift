@@ -160,12 +160,37 @@ pub struct SignOffHold {
     pub label: String,
 }
 
+impl SignOffHold {
+    pub(crate) const CAUSE_PREFIX: &'static str = "Sign-off hold for ";
+
+    /// Read the quoted check and label written to existing Command records.
+    pub(crate) fn from_cause(cause: &str) -> Option<Self> {
+        use syn::parse::Parser;
+        let parse = |input: syn::parse::ParseStream<'_>| {
+            let check = input.parse::<syn::LitStr>()?.value();
+            let details;
+            syn::parenthesized!(details in input);
+            if details.parse::<syn::Ident>()? != "label" {
+                return Err(details.error("expected the Sign-off hold label"));
+            }
+            let label = details.parse::<syn::LitStr>()?.value();
+            Ok(Self { check, label })
+        };
+        let hold = parse
+            .parse_str(cause.strip_prefix(Self::CAUSE_PREFIX)?)
+            .ok()?;
+        (hold.to_string() == cause).then_some(hold)
+    }
+}
+
 impl std::fmt::Display for SignOffHold {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Sign-off hold for {:?} (label {:?})",
-            self.check, self.label
+            "{}{:?} (label {:?})",
+            Self::CAUSE_PREFIX,
+            self.check,
+            self.label
         )
     }
 }

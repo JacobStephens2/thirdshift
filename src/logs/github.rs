@@ -15,7 +15,7 @@ use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::reading::{Snapshot, pull_request_key};
-use crate::config::UserConfig;
+use crate::config::{SignOffHold, UserConfig};
 use crate::github::{GitHub, InboxState, IssueState, PullRequestState, QuotaWait};
 
 /// How long `status` reuses the kept answer before reading GitHub again.
@@ -108,7 +108,7 @@ pub(super) struct CommandAnswer {
     observation: Option<RowAnswer>,
 }
 
-/// The CI and mergeability facts shown together on Ready for review rows.
+/// The pull request facts shown together on Ready for review rows.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct PullRequestChecks {
     #[serde(rename = "github_ci", skip_serializing_if = "Option::is_none")]
@@ -117,6 +117,11 @@ pub(crate) struct PullRequestChecks {
     mergeable: Option<crate::github::InboxMergeable>,
     #[serde(rename = "github_stale_ci", skip_serializing_if = "Option::is_none")]
     pub stale_ci: Option<String>,
+    #[serde(
+        rename = "github_sign_off_hold_label_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sign_off_hold_label_present: Option<bool>,
 }
 
 impl PullRequestChecks {
@@ -152,14 +157,26 @@ impl Kept {
         row: &str,
         pull_request: Option<&str>,
         urls: Vec<&str>,
+        ready_cause: Option<&str>,
     ) -> CommandAnswer {
         let state = pull_request.and_then(|url| self.pull_request(row, url));
+        let sign_off_hold_label_present = ready_cause.and_then(|cause| {
+            let key = self.subject_key(row, pull_request?);
+            let at: DateTime<Utc> = self.answered_at.get(key)?.parse().ok()?;
+            if !self.age.is_some_and(|age| age < FRESH_FOR)
+                || !(Utc::now() - at).to_std().is_ok_and(|age| age < FRESH_FOR)
+            {
+                return None;
+            }
+            state?.label_presence(&SignOffHold::from_cause(cause)?.label)
+        });
         CommandAnswer {
             state: state.map(|state| state.state.to_string()),
             checks: PullRequestChecks {
                 ci: state.map(|state| state.ci),
                 mergeable: state.map(|state| state.mergeable),
                 stale_ci: state.and_then(PullRequestState::stale_ci),
+                sign_off_hold_label_present,
             },
             at: state
                 .and_then(PullRequestState::event_time)
@@ -600,11 +617,13 @@ pub(super) fn refresh(
     // make its stale facts look freshly read.
     let refreshed = answered && !read_failed;
     if refreshed {
-        kept.age = Some(Duration::ZERO);
         kept.last_answered = Some(Utc::now());
         kept.failure = None;
     }
     save(&config.logs_dir, &kept, refreshed)?;
+    if refreshed {
+        kept.age = Some(Duration::ZERO);
+    }
     Ok(kept)
 }
 
@@ -648,7 +667,8 @@ fn save(logs_dir: &Path, kept: &Kept, answered: bool) -> Result<()> {
         let freshness = std::fs::File::create(freshness_path)?;
         freshness.set_modified(at.into())?;
     }
-    if facts_changed {
+    // The same labels can change the row again when a stale answer is renewed.
+    if facts_changed || (answered && kept.age.is_some_and(|age| age >= FRESH_FOR)) {
         std::fs::write(path.with_extension("changed"), [])?;
     }
     Ok(())

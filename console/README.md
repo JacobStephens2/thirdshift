@@ -258,6 +258,10 @@ GitHub refresh, including Review runs without an issue. Until a title is known,
 the PR link stays usable with “(title unavailable)”. Without a PR, rows keep
 the issue subject and title, or the Command subject when neither exists.
 Clicking the subject link opens GitHub directly; clicking elsewhere opens Details.
+A fresh GitHub answer that the Sign-off hold label is gone makes the row and
+its Copy context name the removed label and say the hold has lifted. If the
+label is present or its status is unknown or stale, the row shows the recorded
+cause. Command details and `thirdshift show` retain that cause as history.
 A Release run with a published GitHub Release links its bump PR as the row's
 main subject link and shows a second `Release v<version>` link beside it across
 Inbox and History, while rows without `release_url` render as before.

@@ -331,7 +331,12 @@ pub(in crate::logs) fn details(
     {
         let mut urls = Vec::new();
         collect_subject_urls(command_record, &mut urls, 0);
-        kept.command_answer(&row, command_record.record.pull_request.as_deref(), urls)
+        kept.command_answer(
+            &row,
+            command_record.record.pull_request.as_deref(),
+            urls,
+            None,
+        )
     } else {
         Default::default()
     };

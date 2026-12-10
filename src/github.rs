@@ -978,7 +978,7 @@ impl GitHub {
 
     /// What GitHub last showed for one batch of up to a hundred issues and pull requests.
     /// The Inbox checks the shared quota before asking for another batch. Each
-    /// alias asks for state and settlement times (plus issue triage labels),
+    /// alias asks for state, settlement times and labels,
     /// and for the query's own `rateLimit`. A subject GitHub can't
     /// resolve answers null and stays out of the map, without failing the
     /// rest of the read. Only reads; nothing here writes to GitHub.
@@ -1042,10 +1042,17 @@ impl GitHub {
         let quota = Quota::graphql(&data["rateLimit"])?;
         self.observe_quota(quota::Resource::Graphql, quota)?;
         for (alias, url, subject) in aliases {
-            if json["errors"]
+            let mut errors = json["errors"]
                 .as_array()
-                .is_some_and(|errors| errors.iter().any(|error| error["path"][0] == alias))
-            {
+                .into_iter()
+                .flatten()
+                .filter(|error| error["path"][0] == alias);
+            let pr_labels_error = |error: &Value| {
+                matches!(subject, InboxSubject::PullRequest)
+                    && error["path"][1] == "pullRequest"
+                    && error["path"][2] == "labels"
+            };
+            if errors.clone().any(|error| !pr_labels_error(error)) {
                 continue;
             }
             let (field, _) = subject.selection();
@@ -1053,7 +1060,13 @@ impl GitHub {
             if pull.is_null() {
                 continue;
             }
-            states.insert(url.clone(), subject.read(&url, pull)?);
+            let mut state = subject.read(&url, pull)?;
+            if errors.any(pr_labels_error)
+                && let InboxState::PullRequest(pull) = &mut state
+            {
+                pull.labels = None;
+            }
+            states.insert(url, state);
         }
         Ok(states)
     }
@@ -2118,7 +2131,7 @@ impl InboxSubject {
             ),
             Self::PullRequest => (
                 "pullRequest",
-                "url title state mergedAt closedAt mergeable headRefOid baseRefName baseRef { target { oid } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }",
+                "url title state mergedAt closedAt mergeable headRefOid baseRefName baseRef { target { oid } } commits(last: 1) { nodes { commit { statusCheckRollup { state } } } } labels(first: 100) { nodes { name } pageInfo { hasNextPage } }",
             ),
         }
     }
@@ -2187,8 +2200,42 @@ pub(crate) struct PullRequestState {
     pub ci: InboxCi,
     #[serde(default)]
     pub mergeable: InboxMergeable,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels: Option<PullRequestLabels>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     base_comparison: Option<base_comparison::BaseComparison>,
+}
+
+/// A partial label page can prove presence, while absence needs every name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct PullRequestLabels {
+    names: Vec<String>,
+    complete: bool,
+}
+
+impl PullRequestLabels {
+    fn from_json(value: &Value) -> Option<Self> {
+        let nodes = value["nodes"].as_array()?;
+        let names: Vec<_> = nodes
+            .iter()
+            .filter_map(|node| node["name"].as_str().map(str::to_owned))
+            .collect();
+        let complete =
+            names.len() == nodes.len() && value["pageInfo"]["hasNextPage"].as_bool() == Some(false);
+        Some(Self { names, complete })
+    }
+
+    fn contains(&self, label: &str) -> Option<bool> {
+        if self
+            .names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(label))
+        {
+            Some(true)
+        } else {
+            self.complete.then_some(false)
+        }
+    }
 }
 
 /// Mergeability is independent of head CI. Old or computing answers imply no conflict.
@@ -2257,6 +2304,10 @@ impl PullRequestState {
         self.base_comparison.as_ref()?.stale_ci()
     }
 
+    pub fn label_presence(&self, label: &str) -> Option<bool> {
+        self.labels.as_ref()?.contains(label)
+    }
+
     fn from_json(url: &str, json: &Value) -> Result<Self> {
         let state = parse_pr_state(json["state"].as_str(), url)?;
         let ci = InboxCi::from_json(json);
@@ -2268,6 +2319,7 @@ impl PullRequestState {
             closed_at: at("closedAt"),
             ci,
             mergeable: InboxMergeable::from_json(json),
+            labels: PullRequestLabels::from_json(&json["labels"]),
             base_comparison: (state == PrState::Open && ci == InboxCi::Green)
                 .then(|| base_comparison::BaseComparison::from_json(json))
                 .flatten(),
