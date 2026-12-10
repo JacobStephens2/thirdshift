@@ -763,6 +763,25 @@ pub(super) fn evaluate<'a>(
             || dismissal
                 .as_ref()
                 .is_some_and(|row| row.kind == NeedsYouKind::Failed.title());
+        let github_answer = github_selector
+            .as_deref()
+            .map(|row| {
+                let pull_request = record_pull_request(&command);
+                let mut answer = github.command_answer(row, pull_request, urls);
+                if group == Group::ReadyForReview
+                    && let Some((url, cause)) = pull_request.zip(facts.cause)
+                    && let Some((present, expiry)) =
+                        github.sign_off_hold_label(row, url, cause, now)
+                {
+                    answer.checks.sign_off_hold_label_present = Some(present);
+                    if !present {
+                        evaluation.next_change =
+                            evaluation.next_change.into_iter().chain(Some(expiry)).min();
+                    }
+                }
+                answer
+            })
+            .unwrap_or_default();
         evaluation.rows.push(Row {
             order: group.row_order(needs_you_kind, facts.ended_at.or(Some(facts.started_at))),
             failure: facts
@@ -784,17 +803,7 @@ pub(super) fn evaluate<'a>(
                     left_reason: reason,
                     left_at: at.to_rfc3339(),
                 }),
-                github: github_selector
-                    .as_deref()
-                    .map(|row| {
-                        github.command_answer(
-                            row,
-                            record_pull_request(&command),
-                            urls,
-                            facts.cause.filter(|_| group == Group::ReadyForReview),
-                        )
-                    })
-                    .unwrap_or_default(),
+                github: github_answer,
                 dismissal,
             },
         });

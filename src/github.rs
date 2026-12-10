@@ -896,17 +896,15 @@ impl GitHub {
             return Ok(None);
         };
         let has_required_label = if let Some(label) = label {
-            let label = label.to_lowercase();
             let labels = json["labels"]
                 .as_array()
                 .context(CommandFailure::InvalidResponse(
                     "gh output has no labels array".into(),
                 ))?;
-            labels.iter().any(|entry| {
-                entry["name"]
-                    .as_str()
-                    .is_some_and(|name| name.to_lowercase() == label)
-            })
+            contains_label(
+                labels.iter().filter_map(|entry| entry["name"].as_str()),
+                label,
+            )
         } else {
             true
         };
@@ -2226,16 +2224,18 @@ impl PullRequestLabels {
     }
 
     fn contains(&self, label: &str) -> Option<bool> {
-        if self
-            .names
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(label))
-        {
+        if contains_label(self.names.iter().map(String::as_str), label) {
             Some(true)
         } else {
             self.complete.then_some(false)
         }
     }
+}
+
+/// Configured Sign-off hold labels match the same way in Delivery and the Inbox.
+fn contains_label<'a>(mut names: impl Iterator<Item = &'a str>, label: &str) -> bool {
+    let label = label.to_lowercase();
+    names.any(|name| name.to_lowercase() == label)
 }
 
 /// Mergeability is independent of head CI. Old or computing answers imply no conflict.
@@ -2306,6 +2306,10 @@ impl PullRequestState {
 
     pub fn label_presence(&self, label: &str) -> Option<bool> {
         self.labels.as_ref()?.contains(label)
+    }
+
+    pub fn has_label_observation(&self) -> bool {
+        self.labels.is_some()
     }
 
     fn from_json(url: &str, json: &Value) -> Result<Self> {

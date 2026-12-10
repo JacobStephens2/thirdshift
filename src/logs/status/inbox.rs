@@ -305,8 +305,8 @@ impl Timing {
 impl Row {
     pub fn inbox_cause(&self) -> Cow<'_, str> {
         match &self.pr_checks {
-            Some(checks) => ready::cause(&self.cause, checks, self.stale || self.stale_github),
-            None => Cow::Borrowed(&self.cause),
+            Some(checks) if !self.stale => ready::cause(&self.cause, checks),
+            _ => Cow::Borrowed(&self.cause),
         }
     }
 

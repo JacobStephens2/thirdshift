@@ -167,7 +167,8 @@ fn fleet_renders_only_a_fresh_lift_observed_by_the_owning_machine() {
         ("fresh", 30, Some(false), false),
         ("held", 30, Some(true), false),
         ("old-version", 30, None, false),
-        ("old-answer", 360, Some(false), false),
+        ("expired-label-answer", 360, None, false),
+        ("stale-ci-facts", 360, Some(false), false),
         ("unavailable", 30, Some(false), true),
     ] {
         let mut wire = read.json(&config, false).unwrap();
@@ -189,11 +190,12 @@ fn fleet_renders_only_a_fresh_lift_observed_by_the_owning_machine() {
     let [DisplayRow::PullRequest(_, members)] = ready.rows.as_slice() else {
         panic!("the peer Commands should contribute to one PR heading");
     };
+    assert_eq!(members.len(), 7);
     for row in members.iter().filter(|row| !row.machine.is_empty()) {
         assert_eq!(row.cause, recorded);
         assert_eq!(
             row.inbox_cause(),
-            if row.machine == "fresh" {
+            if matches!(row.machine.as_str(), "fresh" | "stale-ci-facts") {
                 lifted
             } else {
                 recorded

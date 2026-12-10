@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
-use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
+use chrono::{DateTime, FixedOffset, Local, SecondsFormat, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::reading::{Snapshot, pull_request_key};
@@ -157,32 +157,38 @@ impl Kept {
         row: &str,
         pull_request: Option<&str>,
         urls: Vec<&str>,
-        ready_cause: Option<&str>,
     ) -> CommandAnswer {
         let state = pull_request.and_then(|url| self.pull_request(row, url));
-        let sign_off_hold_label_present = ready_cause.and_then(|cause| {
-            let key = self.subject_key(row, pull_request?);
-            let at: DateTime<Utc> = self.answered_at.get(key)?.parse().ok()?;
-            if !self.age.is_some_and(|age| age < FRESH_FOR)
-                || !(Utc::now() - at).to_std().is_ok_and(|age| age < FRESH_FOR)
-            {
-                return None;
-            }
-            state?.label_presence(&SignOffHold::from_cause(cause)?.label)
-        });
         CommandAnswer {
             state: state.map(|state| state.state.to_string()),
             checks: PullRequestChecks {
                 ci: state.map(|state| state.ci),
                 mergeable: state.map(|state| state.mergeable),
                 stale_ci: state.and_then(PullRequestState::stale_ci),
-                sign_off_hold_label_present,
+                sign_off_hold_label_present: None,
             },
             at: state
                 .and_then(PullRequestState::event_time)
                 .map(str::to_owned),
             observation: self.row_answer(row, urls),
         }
+    }
+
+    pub(super) fn sign_off_hold_label(
+        &self,
+        row: &str,
+        url: &str,
+        cause: &str,
+        now: DateTime<Local>,
+    ) -> Option<(bool, DateTime<Local>)> {
+        let hold = SignOffHold::from_cause(cause)?;
+        let key = self.subject_key(row, url);
+        let expires = label_fresh_until(self.answered_at.get(key)?)?.with_timezone(&Local);
+        if expires <= now {
+            return None;
+        }
+        let present = self.pull_request(row, url)?.label_presence(&hold.label)?;
+        Some((present, expires))
     }
 
     pub(super) fn row_answer(&self, row: &str, urls: Vec<&str>) -> Option<RowAnswer> {
@@ -617,14 +623,35 @@ pub(super) fn refresh(
     // make its stale facts look freshly read.
     let refreshed = answered && !read_failed;
     if refreshed {
+        kept.age = Some(Duration::ZERO);
         kept.last_answered = Some(Utc::now());
         kept.failure = None;
     }
     save(&config.logs_dir, &kept, refreshed)?;
-    if refreshed {
-        kept.age = Some(Duration::ZERO);
-    }
     Ok(kept)
+}
+
+fn label_fresh_until(answered_at: &str) -> Option<DateTime<Utc>> {
+    answered_at
+        .parse::<DateTime<Utc>>()
+        .ok()?
+        .checked_add_signed(TimeDelta::from_std(FRESH_FOR).ok()?)
+}
+
+impl File {
+    fn renewed_labels(&self, previous: &Self, now: DateTime<Utc>) -> bool {
+        let fresh = |file: &Self, url: &str| {
+            file.answered_at
+                .get(url)
+                .and_then(|at| label_fresh_until(at))
+                .is_some_and(|expiry| expiry > now)
+        };
+        self.subjects.iter().any(|(url, state)| {
+            matches!(state, Some(InboxState::PullRequest(pr)) if pr.has_label_observation())
+                && fresh(self, url)
+                && !fresh(previous, url)
+        })
+    }
 }
 
 fn save(logs_dir: &Path, kept: &Kept, answered: bool) -> Result<()> {
@@ -648,6 +675,7 @@ fn save(logs_dir: &Path, kept: &Kept, answered: bool) -> Result<()> {
                 || previous.subjects != file.subjects
                 || previous.findings != file.findings
                 || previous.warning != file.warning
+                || file.renewed_labels(&previous, Utc::now())
         });
     // Keep History freezes too, without waking pages for bookkeeping.
     if previous.as_deref() != Some(bytes.as_slice()) {
@@ -667,8 +695,7 @@ fn save(logs_dir: &Path, kept: &Kept, answered: bool) -> Result<()> {
         let freshness = std::fs::File::create(freshness_path)?;
         freshness.set_modified(at.into())?;
     }
-    // The same labels can change the row again when a stale answer is renewed.
-    if facts_changed || (answered && kept.age.is_some_and(|age| age >= FRESH_FOR)) {
+    if facts_changed {
         std::fs::write(path.with_extension("changed"), [])?;
     }
     Ok(())

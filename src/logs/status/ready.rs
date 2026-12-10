@@ -42,13 +42,8 @@ pub(super) fn title<'a>(value: &'a serde_json::Value, pull_request: &str) -> Opt
     )
 }
 
-pub(super) fn cause<'a>(
-    recorded: &'a str,
-    checks: &PullRequestChecks,
-    stale: bool,
-) -> Cow<'a, str> {
-    if !stale
-        && checks.sign_off_hold_label_present == Some(false)
+pub(super) fn cause<'a>(recorded: &'a str, checks: &PullRequestChecks) -> Cow<'a, str> {
+    if checks.sign_off_hold_label_present == Some(false)
         && let Some(hold) = SignOffHold::from_cause(recorded)
     {
         Cow::Owned(format!(

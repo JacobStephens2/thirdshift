@@ -101,7 +101,7 @@ impl Row {
             if let Cli::Record(record) = self.command().facts
                 && let Some(cause) = &record.facts.cause
             {
-                let cause = ready::cause(cause, &meta.github_checks, self.stale_github);
+                let cause = ready::cause(cause, &meta.github_checks);
                 println!("{indent}  {}", crate::cronjobs::report_line(&cause));
             }
             if meta.github_checks.has_merge_conflict() {
