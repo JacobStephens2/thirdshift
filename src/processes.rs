@@ -68,6 +68,7 @@ mod catalog;
 mod findings;
 pub(crate) mod fix;
 mod identity;
+mod results;
 pub(crate) mod source;
 use source::{
     execute_issue_steps, prepare_for_session, preserve_step_failure, require_issue,
@@ -82,12 +83,13 @@ mod spec_review;
 pub(crate) use identity::Identity;
 pub(crate) mod ticket;
 use catalog::Catalog;
+use results::{StepResultPaths, StepResults};
 use sequence::{Entry, Sequence};
 
 /// The issue URL when the Process has an issue; unset otherwise.
 const ISSUE_URL: &str = "THIRDSHIFT_ISSUE_URL";
 const PULL_REQUEST_URL: &str = "THIRDSHIFT_PULL_REQUEST_URL";
-/// The folder of Step result files, beside the Command log.
+/// The folder of Step result files for this execution.
 const RESULTS_DIR: &str = "THIRDSHIFT_RESULTS_DIR";
 /// The path thirdshift writes this Step's combined output to when it finishes.
 const STEP_RESULT: &str = "THIRDSHIFT_STEP_RESULT";
@@ -610,19 +612,6 @@ impl Prepared {
     }
 }
 
-struct StepObservation {
-    result_index: usize,
-    began_at: DateTime<Utc>,
-}
-
-#[derive(Default)]
-struct StepResults {
-    directory: PathBuf,
-    earlier: Vec<(String, PathBuf)>,
-    observed: BTreeMap<usize, StepObservation>,
-    last: String,
-}
-
 struct StepFailure<'a> {
     step: &'a ResolvedStep,
     error: anyhow::Error,
@@ -631,41 +620,6 @@ struct StepFailure<'a> {
 impl StepFailure<'_> {
     fn skip(self, steps: &[ResolvedStep]) -> anyhow::Error {
         skip_remaining(steps, &self.step.name, self.error)
-    }
-}
-
-impl StepResults {
-    fn result(&self, position: usize) -> Option<(&Path, DateTime<Utc>)> {
-        let observed = self.observed.get(&position)?;
-        Some((&self.earlier[observed.result_index].1, observed.began_at))
-    }
-
-    fn finish<'a>(
-        &mut self,
-        step: &'a ResolvedStep,
-        elapsed: Duration,
-        began_at: DateTime<Utc>,
-        outcome: Result<String>,
-    ) -> Result<(), StepFailure<'a>> {
-        let result_index = finish_step(
-            step,
-            elapsed,
-            outcome,
-            &self.directory,
-            &mut self.earlier,
-            &mut self.last,
-        )
-        .map_err(|error| StepFailure { step, error })?;
-        if let Some(result_index) = result_index {
-            self.observed.insert(
-                step.position,
-                StepObservation {
-                    result_index,
-                    began_at,
-                },
-            );
-        }
-        Ok(())
     }
 }
 
@@ -1107,17 +1061,14 @@ fn execute_groups(
     if let Some(checkout) = issue_run.as_ref().and_then(|run| run.checkout.as_ref()) {
         link_harnesses(checkout.path(), &prepared.steps)?;
     }
-    let mut results = StepResults {
-        directory: prepared
-            .source
-            .results_dir(prepared.dispatched.as_ref().map(|_| {
-                prepared
-                    .issue
-                    .as_ref()
-                    .expect("a dispatched Ticket has an issue")
-            }))?,
-        ..StepResults::default()
-    };
+    let mut results = prepared
+        .source
+        .step_results(prepared.dispatched.as_ref().map(|_| {
+            prepared
+                .issue
+                .as_ref()
+                .expect("a dispatched Ticket has an issue")
+        }))?;
     for entry in prepared.sequence.entries() {
         let range = entry.steps();
         let group = &prepared.steps[range.clone()];
@@ -1147,7 +1098,7 @@ fn execute_groups(
                         step.log_context(),
                     ));
                 }
-                return Ok(results.last);
+                return Ok(results.into_last());
             }
             continue;
         }
@@ -1219,7 +1170,7 @@ fn execute_groups(
         let early_end = completed
             .architecture_end
             .as_ref()
-            .map(|message| (message.clone(), results.last.as_str()))
+            .map(|message| (message.clone(), results.last()))
             .or_else(|| {
                 completed
                     .unreproduced_bug
@@ -1238,7 +1189,7 @@ fn execute_groups(
             return Ok(result.to_string());
         }
     }
-    Ok(results.last)
+    Ok(results.into_last())
 }
 
 /// Account for Steps that cannot start after a required Step failed.
@@ -1283,74 +1234,6 @@ fn run_parallel(
             .map(|handle| handle.join().expect("a step thread panicked"))
             .collect()
     })
-}
-
-/// All Process executors retain Step results under the owning Command log.
-fn step_results_dir(dispatched_issue: Option<&IssueUrl>) -> Result<PathBuf> {
-    let owner = logs::captured_owner().map_err(anyhow::Error::msg)?;
-    let mut results = owner
-        .log_path()
-        .context("a Process has no Command log")?
-        .with_extension("steps");
-    if let Some(issue) = dispatched_issue {
-        results = results.join(format!("issue-{}", issue.number));
-    }
-    fs::create_dir_all(&results)
-        .with_context(|| format!("could not create {}", results.display()))?;
-    Ok(results)
-}
-
-fn finish_step(
-    step: &ResolvedStep,
-    elapsed: Duration,
-    outcome: Result<String>,
-    results: &Path,
-    earlier: &mut Vec<(String, PathBuf)>,
-    last: &mut String,
-) -> Result<Option<usize>> {
-    let duration = progress::duration(elapsed);
-    let (message, path) = match outcome {
-        Ok(message) => {
-            progress::step(format_args!(
-                "step {}: {duration} succeeded ({})",
-                step.log_name(),
-                step.log_context()
-            ));
-            let path = results.join(format!("{}.txt", step.name));
-            fs::write(&path, &message)
-                .with_context(|| format!("could not write {}", path.display()))?;
-            (message, path)
-        }
-        Err(error) => {
-            progress::step(format_args!(
-                "step {}: {duration} {}: {} ({})",
-                step.log_name(),
-                failure_outcome(&error),
-                one_line(&error),
-                step.log_context()
-            ));
-            // A file cannot loosen a catalogue review's trust gate. Review
-            // failures are retained as holds; an untrusted edit stops here.
-            if step.optional
-                && !matches!(step.kind, StepKind::SecurityReview)
-                && !interrupt::requested()
-            {
-                let path = results.join(format!("{}.txt", step.name));
-                if !path.is_file() {
-                    return Ok(None);
-                }
-                let message = fs::read_to_string(&path)
-                    .with_context(|| format!("could not read {}", path.display()))?;
-                (message, path)
-            } else {
-                return Err(error);
-            }
-        }
-    };
-    let index = earlier.len();
-    earlier.push((step.name.clone(), path));
-    *last = message;
-    Ok(Some(index))
 }
 
 fn run_step(
@@ -1524,10 +1407,7 @@ fn run_step_in(
                 &step.name,
                 name,
                 path,
-                prompt::EarlierSteps {
-                    results: &prior.earlier,
-                    first: step.position == 0,
-                },
+                prior.earlier(step),
                 run.issue,
                 if run.issue_branch {
                     prompt::ProcessWorktree::IssueBranch(
@@ -1546,12 +1426,10 @@ fn run_step_in(
         StepKind::SelfMerge => bail!("self-merge must be directly after delivery"),
         StepKind::Command(command) => {
             progress::step(format_args!("running step {}", step.name));
-            let result_file = prior.directory.join(format!("{}.txt", step.name));
             run.source.command(
                 cwd,
                 command,
-                &prior.directory,
-                &result_file,
+                prior.paths(step),
                 run.issue.map(|issue| CommandInput::Issue(&issue.url)),
             )
         }
@@ -1722,15 +1600,17 @@ enum CommandInput<'a> {
 fn run_command(
     worktree: &Path,
     command: &str,
-    results: &Path,
-    result_file: &Path,
+    results: StepResultPaths<'_>,
     input: Option<CommandInput<'_>>,
     sandbox: Option<&crate::sandbox::Launch>,
 ) -> Result<String> {
     let mut launched: Box<dyn process::Invocation> = if let Some(sandbox) = sandbox {
-        let mut shell = sandbox.clone().shell().with_writable_directory(results);
-        shell.set_env(RESULTS_DIR, results);
-        shell.set_env(STEP_RESULT, result_file);
+        let mut shell = sandbox
+            .clone()
+            .shell()
+            .with_writable_directory(results.directory);
+        shell.set_env(RESULTS_DIR, results.directory);
+        shell.set_env(STEP_RESULT, &results.file);
         match &input {
             Some(CommandInput::Issue(url)) => shell.set_env(ISSUE_URL, url),
             Some(CommandInput::PullRequest(url)) => shell.set_env(PULL_REQUEST_URL, url),
@@ -1743,8 +1623,8 @@ fn run_command(
     let child = launched.command();
     child
         .current_dir(worktree)
-        .env(RESULTS_DIR, results)
-        .env(STEP_RESULT, result_file);
+        .env(RESULTS_DIR, results.directory)
+        .env(STEP_RESULT, &results.file);
     if sandbox.is_none() {
         child.args(["-c", command]);
     }
@@ -1767,25 +1647,7 @@ fn run_command(
             stop: &|child| process::stop(child, &[libc::SIGTERM]),
         },
     )?;
-    if !output.status.success() {
-        fs::write(result_file, combined(&output.stdout, &output.stderr))
-            .with_context(|| format!("could not write {}", result_file.display()))?;
-        bail!("{}", exit_status(output.status));
-    }
-    Ok(combined(&output.stdout, &output.stderr))
-}
-
-fn combined(stdout: &[u8], stderr: &[u8]) -> String {
-    let mut text = String::from_utf8_lossy(stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(stderr));
-    text
-}
-
-fn exit_status(status: std::process::ExitStatus) -> String {
-    match status.code() {
-        Some(code) => format!("exit status {code}"),
-        None => format!("exit status {status}"),
-    }
+    results.command_output(output)
 }
 
 fn worktree_path<'a>(worktrees: &'a [OwnedWorktree], name: Option<&str>) -> &'a Path {

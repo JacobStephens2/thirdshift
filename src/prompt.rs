@@ -253,10 +253,10 @@ pub enum ProcessWorktree<'a> {
     },
 }
 
-/// Finished Steps named in a later Step's prompt, and whether that Step is
-/// the Process's first. A later Step with no finished result is not the first.
+/// Accepted Step results named in a later Step's prompt, and whether that
+/// Step is the Process's first. A later Step can have no accepted results.
 pub struct EarlierSteps<'a> {
-    pub results: &'a [(String, std::path::PathBuf)],
+    pub results: Vec<(&'a str, &'a std::path::Path)>,
     pub first: bool,
 }
 
@@ -1262,7 +1262,7 @@ mod tests {
                 crate::review::Mode::RecommendOnly,
                 &[],
                 EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
             ),
@@ -1354,7 +1354,7 @@ mod tests {
         let pr =
             crate::review::PullRequestUrl::parse("https://github.com/acme/widgets/pull/8").unwrap();
         let earlier = || EarlierSteps {
-            results: &[],
+            results: Vec::new(),
             first: true,
         };
         for prompt in [
@@ -1405,7 +1405,7 @@ mod tests {
                     mode,
                     &[],
                     EarlierSteps {
-                        results: &[],
+                        results: Vec::new(),
                         first: true,
                     },
                 );
@@ -1444,7 +1444,7 @@ mod tests {
                     crate::review::Mode::Address,
                     &[],
                     EarlierSteps {
-                        results: &[],
+                        results: Vec::new(),
                         first: true,
                     },
                 ),
@@ -1454,7 +1454,7 @@ mod tests {
                     crate::review::Mode::RecommendOnly,
                     &[],
                     EarlierSteps {
-                        results: &[],
+                        results: Vec::new(),
                         first: true,
                     },
                 ),
@@ -1497,7 +1497,7 @@ mod tests {
             on_base: Vec::new(),
         };
         let earlier = || EarlierSteps {
-            results: &[],
+            results: Vec::new(),
             first: true,
         };
         for prompt in [
@@ -1592,7 +1592,7 @@ mod tests {
                 mode,
                 &[],
                 EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
             );
@@ -1720,7 +1720,7 @@ mod tests {
                 "to-spec",
                 std::path::Path::new("skills/to-spec/SKILL.md"),
                 EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
                 Some(&issue),
@@ -1746,7 +1746,7 @@ mod tests {
             "to-spec",
             std::path::Path::new("skills/to-spec/SKILL.md"),
             EarlierSteps {
-                results: &[],
+                results: Vec::new(),
                 first: true,
             },
             Some(&issue),
@@ -1762,7 +1762,7 @@ mod tests {
             "to-spec",
             std::path::Path::new("skills/to-spec/SKILL.md"),
             EarlierSteps {
-                results: &[],
+                results: Vec::new(),
                 first: true,
             },
             None,
@@ -2052,7 +2052,7 @@ mod tests {
             on_base: Vec::new(),
         };
         let earlier = EarlierSteps {
-            results: &[],
+            results: Vec::new(),
             first: true,
         };
         let local = local_implement(&issue, "main", "issue-7");
@@ -2064,7 +2064,7 @@ mod tests {
                 crate::review::Mode::Address,
                 &[],
                 EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
             ),

@@ -560,7 +560,7 @@ fn prompts() -> Vec<Prompt> {
                 SKILL_NAME,
                 std::path::Path::new(SKILL_PATH),
                 prompt::EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
                 None,
@@ -581,7 +581,7 @@ fn prompts() -> Vec<Prompt> {
                 crate::review::Mode::Address,
                 &[],
                 prompt::EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
             ),
@@ -600,7 +600,7 @@ fn prompts() -> Vec<Prompt> {
                 crate::review::Mode::RecommendOnly,
                 &[],
                 prompt::EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
             ),
@@ -686,10 +686,7 @@ fn prompts() -> Vec<Prompt> {
                 SKILL_NAME,
                 std::path::Path::new(SKILL_PATH),
                 prompt::EarlierSteps {
-                    results: &[(
-                        EARLIER_STEP.to_string(),
-                        std::path::PathBuf::from(EARLIER_RESULT),
-                    )],
+                    results: vec![(EARLIER_STEP, std::path::Path::new(EARLIER_RESULT))],
                     first: false,
                 },
                 None,
@@ -707,7 +704,7 @@ fn prompts() -> Vec<Prompt> {
                 SKILL_NAME,
                 std::path::Path::new(SKILL_PATH),
                 prompt::EarlierSteps {
-                    results: &[],
+                    results: Vec::new(),
                     first: true,
                 },
                 Some(&issue),

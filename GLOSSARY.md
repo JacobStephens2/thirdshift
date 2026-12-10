@@ -197,6 +197,9 @@ _Avoid_: workflow, pipeline
 One entry in a **Process**: a skill session, a command, or a catalogue Step whose rules stay in thirdshift, such as the implement session, the **Security review** or **Delivery**. Every catalogue Step is open to a **Custom process** as well as a **Built-in process**.
 _Avoid_: task, stage
 
+**Step result**:
+The retained output of a **Step**, which can be a session's final message, a command's stdout followed by stderr, or the result reported by a catalogue Step. Later Steps receive the files of earlier Steps whose results the **Process** accepted.
+
 ### Architecture
 
 **Architecture review**:

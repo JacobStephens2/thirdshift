@@ -1761,7 +1761,7 @@ fn recommend_only_preserves_an_existing_local_head_branch() {
 fn custom_pr_steps_keep_results_and_pass_their_paths_to_later_sessions() {
     let scenario = Scenario::new();
     let url = pull_request(&scenario);
-    let note = scenario.path("result-directory.txt");
+    let note = scenario.path("result-paths.txt");
     let process = format!(
         r#"version = 1
 description = "Keep Step results"
@@ -1769,7 +1769,11 @@ description = "Keep Step results"
 kind = "pull-request"
 [[steps]]
 name = "preflight"
-command = '''printf '%s' "$THIRDSHIFT_RESULTS_DIR" > '{}'; printf 'preflight output' '''
+command = '''
+printf '%s\n' "$THIRDSHIFT_RESULTS_DIR" "$THIRDSHIFT_STEP_RESULT" > '{}'
+printf 'preflight output\n'
+printf 'preflight stderr\n' >&2
+'''
 worktree = "review"
 [[steps]]
 name = "inspect"
@@ -1795,15 +1799,23 @@ worktree = "review"
 
     let result = scenario.run(&["process", "result-review", "pull-request", &url]);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
-    let results = std::fs::read_to_string(note).unwrap();
-    let retained = std::path::Path::new(&results)
-        .join("preflight.txt")
-        .is_file();
+    let paths = std::fs::read_to_string(note).unwrap();
+    let [directory, file] = paths.lines().collect::<Vec<_>>()[..] else {
+        panic!("expected a result directory and file, got {paths:?}");
+    };
+    let retained = std::path::Path::new(directory).join("preflight.txt");
+    assert_eq!(std::path::Path::new(file), retained);
+    assert_eq!(
+        std::fs::read_to_string(&retained).unwrap(),
+        "preflight output\npreflight stderr\n"
+    );
     let prompt = scenario.first_prompt();
-    let informed = prompt.contains("preflight.txt");
-    assert!(
-        retained && informed,
-        "retained Step result: {retained}; later session received result path: {informed}; results directory: {results}; prompt: {prompt}"
+    assert_eq!(
+        prompt
+            .lines()
+            .find_map(|line| line.strip_prefix("Earlier Step result preflight: ")),
+        Some(file),
+        "{prompt}"
     );
 }
 
