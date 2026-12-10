@@ -269,14 +269,10 @@ impl TicketSource {
         Ok(())
     }
 
-    pub(super) fn results_dir(&self, dispatched: Option<&IssueUrl>) -> Result<PathBuf> {
+    pub(super) fn step_results(&self, dispatched: Option<&IssueUrl>) -> Result<StepResults> {
         match self {
-            Self::Factory => step_results_dir(dispatched),
-            Self::Local(local) => {
-                let path = local.output.join("steps");
-                fs::create_dir_all(&path)?;
-                Ok(path)
-            }
+            Self::Factory => StepResults::for_command(dispatched),
+            Self::Local(local) => StepResults::for_trial(&local.output),
         }
     }
 
@@ -650,8 +646,7 @@ impl TicketSource {
         &self,
         worktree: &Path,
         command: &str,
-        results: &Path,
-        result_file: &Path,
+        results: StepResultPaths<'_>,
         input: Option<CommandInput<'_>>,
     ) -> Result<String> {
         let sandbox = match self {
@@ -661,14 +656,7 @@ impl TicketSource {
                 .map(|launch| launch.with_writable_directory(worktree)),
             Self::Factory => None,
         };
-        run_command(
-            worktree,
-            command,
-            results,
-            result_file,
-            input,
-            sandbox.as_ref(),
-        )
+        run_command(worktree, command, results, input, sandbox.as_ref())
     }
 
     pub(super) fn record_step(

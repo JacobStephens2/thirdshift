@@ -332,12 +332,10 @@ impl ReviewProcess {
                 &checkout.path().join(".thirdshift-review-input.md"),
                 &input.markdown,
             )?;
-            let results = step_results_dir(None)?;
-            let mut earlier = Vec::new();
+            let mut results = StepResults::for_command(None)?;
             let mut findings = None;
             let mut validation_head = None;
             let mut security_outcomes = Vec::new();
-            let mut last = String::new();
             // Captured before any session. A session can read a private
             // Security report and delete it, and its final message is posted.
             let earlier_private_reports = crate::security::review::private_report_material(&repo);
@@ -360,6 +358,7 @@ impl ReviewProcess {
                     before_each()?;
                 }
                 let started = Instant::now();
+                let began_at = Utc::now();
                 progress::step(format_args!(
                     "running step {} with {}",
                     step.name, step.choice
@@ -401,10 +400,7 @@ impl ReviewProcess {
                                     &step.name,
                                     name,
                                     path,
-                                    prompt::EarlierSteps {
-                                        results: &earlier,
-                                        first: index == 0,
-                                    },
+                                    results.earlier(step),
                                     None,
                                     prompt::ProcessWorktree::PullRequest {
                                         url: pr,
@@ -417,10 +413,7 @@ impl ReviewProcess {
                                     &snapshot.base_head,
                                     mode,
                                     config.review.commands_for(&repo),
-                                    prompt::EarlierSteps {
-                                        results: &earlier,
-                                        first: index == 0,
-                                    },
+                                    results.earlier(step),
                                 )
                             };
                             let logs = session::Logs::of_process_review(&repo, index + 1);
@@ -470,8 +463,7 @@ impl ReviewProcess {
                             let output = run_command(
                                 checkout.path(),
                                 text,
-                                &results,
-                                &results.join(format!("{}.txt", step.name)),
+                                results.paths(step),
                                 Some(CommandInput::PullRequest(&pr.url)),
                                 None,
                             )?;
@@ -696,19 +688,14 @@ impl ReviewProcess {
                         }
                     })
                 })();
-                finish_step(
-                    step,
-                    started.elapsed(),
-                    outcome,
-                    &results,
-                    &mut earlier,
-                    &mut last,
-                )?;
+                results
+                    .finish(step, started.elapsed(), began_at, outcome)
+                    .map_err(|failure| failure.error)?;
             }
             if delivered {
                 checkout.discard_validation_artifacts();
             }
-            Ok(last)
+            Ok(results.into_last())
         })();
         skills::remove_written();
         let held = result
