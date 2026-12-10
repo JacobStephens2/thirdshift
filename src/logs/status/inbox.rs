@@ -344,8 +344,11 @@ impl Row {
             Some(self.pull_request.clone()).filter(|url| url.starts_with("https://"));
         self.title = title.unwrap_or("(title unavailable)").into();
         self.pr_checks = Some(checks.clone());
+        // Command details uses the same accepted URL. A parsed URL that is
+        // not this row's repository stays out of the command.
         self.fix_command = if checks.needs_fix() {
-            pull_request.map(|pr| format!("thirdshift fix {}", pr.url))
+            super::target::validated_pr_url(&self.pull_request, &self.repository)
+                .map(|pr| format!("thirdshift fix {}", pr.url))
         } else {
             None
         };
@@ -1122,6 +1125,36 @@ mod tests {
             "acme/widgets#42",
             Some("https://github.com/acme/widgets/pull/42"),
         ));
+    }
+
+    /// Copy fix command is the accepted URL from `validated_pr_url`, as
+    /// Command details builds it. A URL that still parses, but is not that
+    /// row's repository, must not be copied while CI is red.
+    #[test]
+    fn a_ready_row_omits_copy_fix_when_the_pull_request_url_fails_validation() {
+        let now = chrono::Local::now();
+        let row = present(
+            &serde_json::json!({
+                "source": "command_record",
+                "repository": "acme/widgets",
+                "kind": "Run",
+                "name": "review",
+                "group": "ready for review",
+                "state": "ended",
+                "started_at": "2026-01-05T00:00:00Z",
+                "pull_request": "https://github.com/acme/widgets;id/pull/7",
+                "github_ci": "red",
+            }),
+            now,
+        )
+        .unwrap();
+        assert!(
+            row.pr_checks
+                .as_ref()
+                .is_some_and(|checks| checks.needs_fix()),
+            "CI red still needs a fix"
+        );
+        assert_eq!(row.fix_command, None);
     }
 
     #[test]
