@@ -4,6 +4,8 @@ mod assembly;
 mod local_fleet_tests;
 mod presentation;
 
+use std::borrow::Cow;
+
 use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local};
 
@@ -301,6 +303,13 @@ impl Timing {
 }
 
 impl Row {
+    pub fn inbox_cause(&self) -> Cow<'_, str> {
+        match &self.pr_checks {
+            Some(checks) if !self.stale => ready::cause(&self.cause, checks),
+            _ => Cow::Borrowed(&self.cause),
+        }
+    }
+
     fn needs_fix(&self) -> bool {
         self.pr_checks
             .as_ref()

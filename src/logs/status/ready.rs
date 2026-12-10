@@ -1,7 +1,10 @@
 //! One presentation of the visible Ready for review observations, shared by the CLI and Console.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use crate::config::SignOffHold;
+use crate::logs::github::PullRequestChecks;
 use crate::logs::reading::RowOrder;
 
 use super::target::validated_pr_url;
@@ -37,6 +40,19 @@ pub(super) fn title<'a>(value: &'a serde_json::Value, pull_request: &str) -> Opt
         value["github"]["subjects"][pull_request]["facts"]["title"].as_str(),
         value["pull_request_title"].as_str(),
     )
+}
+
+pub(super) fn cause<'a>(recorded: &'a str, checks: &PullRequestChecks) -> Cow<'a, str> {
+    if checks.sign_off_hold_label_present == Some(false)
+        && let Some(hold) = SignOffHold::from_cause(recorded)
+    {
+        Cow::Owned(format!(
+            "Sign-off hold lifted: label {:?} removed",
+            hold.label
+        ))
+    } else {
+        Cow::Borrowed(recorded)
+    }
 }
 
 /// Group only after the owning machines have evaluated the Inbox and the caller

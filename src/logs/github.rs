@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::Result;
-use chrono::{DateTime, FixedOffset, SecondsFormat, Utc};
+use chrono::{DateTime, FixedOffset, Local, SecondsFormat, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use super::reading::{Snapshot, pull_request_key};
-use crate::config::UserConfig;
+use crate::config::{SignOffHold, UserConfig};
 use crate::github::{GitHub, InboxState, IssueState, PullRequestState, QuotaWait};
 
 /// How long `status` reuses the kept answer before reading GitHub again.
@@ -108,7 +108,7 @@ pub(super) struct CommandAnswer {
     observation: Option<RowAnswer>,
 }
 
-/// The CI and mergeability facts shown together on Ready for review rows.
+/// The pull request facts shown together on Ready for review rows.
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub(crate) struct PullRequestChecks {
     #[serde(rename = "github_ci", skip_serializing_if = "Option::is_none")]
@@ -117,6 +117,11 @@ pub(crate) struct PullRequestChecks {
     mergeable: Option<crate::github::InboxMergeable>,
     #[serde(rename = "github_stale_ci", skip_serializing_if = "Option::is_none")]
     pub stale_ci: Option<String>,
+    #[serde(
+        rename = "github_sign_off_hold_label_present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub sign_off_hold_label_present: Option<bool>,
 }
 
 impl PullRequestChecks {
@@ -160,12 +165,30 @@ impl Kept {
                 ci: state.map(|state| state.ci),
                 mergeable: state.map(|state| state.mergeable),
                 stale_ci: state.and_then(PullRequestState::stale_ci),
+                sign_off_hold_label_present: None,
             },
             at: state
                 .and_then(PullRequestState::event_time)
                 .map(str::to_owned),
             observation: self.row_answer(row, urls),
         }
+    }
+
+    pub(super) fn sign_off_hold_label(
+        &self,
+        row: &str,
+        url: &str,
+        cause: &str,
+        now: DateTime<Local>,
+    ) -> Option<(bool, DateTime<Local>)> {
+        let hold = SignOffHold::from_cause(cause)?;
+        let key = self.subject_key(row, url);
+        let expires = label_fresh_until(self.answered_at.get(key)?)?.with_timezone(&Local);
+        if expires <= now {
+            return None;
+        }
+        let present = self.pull_request(row, url)?.label_presence(&hold.label)?;
+        Some((present, expires))
     }
 
     pub(super) fn row_answer(&self, row: &str, urls: Vec<&str>) -> Option<RowAnswer> {
@@ -608,6 +631,29 @@ pub(super) fn refresh(
     Ok(kept)
 }
 
+fn label_fresh_until(answered_at: &str) -> Option<DateTime<Utc>> {
+    answered_at
+        .parse::<DateTime<Utc>>()
+        .ok()?
+        .checked_add_signed(TimeDelta::from_std(FRESH_FOR).ok()?)
+}
+
+impl File {
+    fn renewed_labels(&self, previous: &Self, now: DateTime<Utc>) -> bool {
+        let fresh = |file: &Self, url: &str| {
+            file.answered_at
+                .get(url)
+                .and_then(|at| label_fresh_until(at))
+                .is_some_and(|expiry| expiry > now)
+        };
+        self.subjects.iter().any(|(url, state)| {
+            matches!(state, Some(InboxState::PullRequest(pr)) if pr.has_label_observation())
+                && fresh(self, url)
+                && !fresh(previous, url)
+        })
+    }
+}
+
 fn save(logs_dir: &Path, kept: &Kept, answered: bool) -> Result<()> {
     let path = path(logs_dir);
     let file = File {
@@ -629,6 +675,7 @@ fn save(logs_dir: &Path, kept: &Kept, answered: bool) -> Result<()> {
                 || previous.subjects != file.subjects
                 || previous.findings != file.findings
                 || previous.warning != file.warning
+                || file.renewed_labels(&previous, Utc::now())
         });
     // Keep History freezes too, without waking pages for bookkeeping.
     if previous.as_deref() != Some(bytes.as_slice()) {

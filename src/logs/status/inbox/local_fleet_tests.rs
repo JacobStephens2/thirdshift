@@ -158,6 +158,55 @@ fn section<'a>(inbox: &'a Inbox, group: &str) -> DisplaySection<'a> {
 }
 
 #[test]
+fn fleet_renders_only_a_fresh_lift_observed_by_the_owning_machine() {
+    let Fixture { config, read, .. } = fixture();
+    let mut inbox = read.inbox(&config).unwrap();
+    let recorded = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
+    let lifted = r#"Sign-off hold lifted: label "needs-sign-off" removed"#;
+    for (machine, age, presence, failed) in [
+        ("fresh", 30, Some(false), false),
+        ("held", 30, Some(true), false),
+        ("old-version", 30, None, false),
+        ("expired-label-answer", 360, None, false),
+        ("stale-ci-facts", 360, Some(false), false),
+        ("unavailable", 30, Some(false), true),
+    ] {
+        let mut wire = read.json(&config, false).unwrap();
+        wire["github_answer_age_seconds"] = json!(age);
+        let ready = wire["commands"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["group"] == "ready for review")
+            .unwrap();
+        ready["cause"] = json!(recorded);
+        if let Some(presence) = presence {
+            ready["github_sign_off_hold_label_present"] = json!(presence);
+        }
+        merge(&mut inbox, wire, machine, failed);
+    }
+
+    let ready = section(&inbox, "ready for review");
+    let [DisplayRow::PullRequest(_, members)] = ready.rows.as_slice() else {
+        panic!("the peer Commands should contribute to one PR heading");
+    };
+    assert_eq!(members.len(), 7);
+    for row in members.iter().filter(|row| !row.machine.is_empty()) {
+        assert_eq!(row.cause, recorded);
+        assert_eq!(
+            row.inbox_cause(),
+            if matches!(row.machine.as_str(), "fresh" | "stale-ci-facts") {
+                lifted
+            } else {
+                recorded
+            },
+            "{}",
+            row.machine
+        );
+    }
+}
+
+#[test]
 fn local_and_fleet_present_the_owners_evaluated_inbox() {
     let Fixture {
         _home,

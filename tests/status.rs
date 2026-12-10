@@ -2313,8 +2313,245 @@ fn age_cache_file(scenario: &Scenario, seconds: u64) {
     }
 }
 
+#[test]
+fn ready_for_review_reports_a_sign_off_hold_lifted_after_the_label_is_removed() {
+    let scenario = Scenario::new();
+    let cause = r#"Sign-off hold for "stakeholder-review-gate" (label "needs-stakeholder-review")"#;
+    let lifted = r#"Sign-off hold lifted: label "needs-stakeholder-review" removed"#;
+    ready_record_with_pr(&scenario, 7, &hours_ago(2), Some(7));
+    change_record(&scenario, 7, |record| record["cause"] = cause.into());
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["mergeable"] = "CONFLICTING".into();
+    gh["prs"][0]["commits"] =
+        serde_json::json!({"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]});
+    let status = || {
+        let output = scenario.run(&["status", "--group", "ready-for-review"]);
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        output.stdout
+    };
+    let status_row = || {
+        let output = scenario.run(&["status", "--group", "ready-for-review", "--json"]);
+        assert_eq!(output.code, Some(0), "{}", output.stderr);
+        serde_json::from_str::<Value>(&output.stdout).unwrap()["commands"][0].clone()
+    };
+    let fact = "github_sign_off_hold_label_present";
+    gh["prs"][0]["inboxLabels"] = serde_json::json!({
+        "nodes": [{"name": "Needs-Stakeholder-Review"}],
+        "pageInfo": {"hasNextPage": false}
+    });
+    scenario.write_gh_state(&gh);
+    let before = status();
+    assert!(before.contains(cause), "{before}");
+    assert!(!before.contains(lifted), "{before}");
+    assert_eq!(status_row()[fact], true);
+
+    gh["prs"][0]["inboxLabels"]["nodes"] = serde_json::json!([{"name": "approved"}]);
+    scenario.write_gh_state(&gh);
+    age_cache_file(&scenario, 600);
+    let after = status();
+    assert!(after.contains(lifted), "{after}");
+    assert!(!after.contains(cause), "{after}");
+    assert!(
+        after.contains("CI red") && after.contains("Merge conflict"),
+        "{after}"
+    );
+    let row = status_row();
+    assert_eq!(row[fact], false);
+    assert_eq!(row["cause"], cause);
+    assert_eq!(row["github_ci"], "red");
+    assert_eq!(row["github_mergeable"], "conflicting");
+    assert_eq!(graphql_calls(&scenario).len(), 2);
+    assert!(
+        scenario.gh_calls().iter().all(|call| call[0] == "api"
+            && matches!(call[1].as_str(), "graphql" | "rate_limit" | "user"))
+    );
+
+    let shown = scenario.run(&["show", "widgets#7", "--json"]);
+    assert_eq!(shown.code, Some(0), "{}", shown.stderr);
+    let shown: Value = serde_json::from_str(&shown.stdout).unwrap();
+    assert_eq!(shown["command"]["cause"], cause);
+
+    scenario.gh_fails("api graphql");
+    age_cache_file(&scenario, 600);
+    let cache = scenario.path(GITHUB_CACHE);
+    let mut kept: Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    kept["answered_at"][github_pr_url(7)] = hours_ago(1).into();
+    fs::write(cache, serde_json::to_vec(&kept).unwrap()).unwrap();
+    let stale = status();
+    assert!(stale.contains(cause), "{stale}");
+    assert!(!stale.contains(lifted), "{stale}");
+    assert!(status_row().get(fact).is_none());
+
+    for labels in [
+        Value::Null,
+        serde_json::json!({"nodes": [], "pageInfo": {"hasNextPage": true}}),
+    ] {
+        gh["prs"][0]["inboxLabels"] = labels;
+        scenario.write_gh_state(&gh);
+        age_cache_file(&scenario, 600);
+        let unknown = status();
+        assert!(unknown.contains(cause), "{unknown}");
+        assert!(!unknown.contains(lifted), "{unknown}");
+        assert!(status_row().get(fact).is_none());
+    }
+}
+
 fn hours_ago(hours: i64) -> String {
     (chrono::Local::now() - chrono::Duration::hours(hours)).to_rfc3339()
+}
+
+#[test]
+fn ready_for_review_uses_the_same_label_comparison_as_delivery() {
+    let scenario = Scenario::new();
+    let cause = r#"Sign-off hold for "Visual" (label "needs-révision")"#;
+    ready_record_with_pr(&scenario, 7, &hours_ago(2), Some(7));
+    change_record(&scenario, 7, |record| record["cause"] = cause.into());
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["inboxLabels"] = serde_json::json!({
+        "nodes": [{"name": "needs-RÉVISION"}],
+        "pageInfo": {"hasNextPage": false}
+    });
+    scenario.write_gh_state(&gh);
+    let output = scenario.run(&["status", "--group", "ready-for-review", "--json"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let status: Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(
+        status["commands"][0]["github_sign_off_hold_label_present"],
+        true
+    );
+    let output = scenario.run(&["status", "--group", "ready-for-review"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stdout.contains(cause), "{}", output.stdout);
+}
+
+#[test]
+fn ready_for_review_preserves_a_hold_with_a_unicode_label_case_difference() {
+    let scenario = Scenario::new();
+    let cause = r#"Sign-off hold for "Visual sign-off" (label "validation-équipe")"#;
+    ready_record_with_pr(&scenario, 7, &hours_ago(2), Some(7));
+    change_record(&scenario, 7, |record| record["cause"] = cause.into());
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["inboxLabels"] = serde_json::json!({
+        "nodes": [{"name": "VALIDATION-ÉQUIPE"}],
+        "pageInfo": {"hasNextPage": false}
+    });
+    scenario.write_gh_state(&gh);
+
+    let output = scenario.run(&["status", "--group", "ready-for-review", "--json"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let status: Value = serde_json::from_str(&output.stdout).unwrap();
+    assert_eq!(
+        status["commands"][0]["github_sign_off_hold_label_present"],
+        true
+    );
+    let output = scenario.run(&["status", "--group", "ready-for-review"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(output.stdout.contains(cause), "{}", output.stdout);
+}
+
+#[test]
+fn ready_for_review_reports_a_fresh_lift_when_base_comparison_fails() {
+    let scenario = Scenario::new();
+    let cause = r#"Sign-off hold for "Visual sign-off" (label "needs-sign-off")"#;
+    ready_record_with_pr(&scenario, 7, &hours_ago(2), Some(7));
+    change_record(&scenario, 7, |record| record["cause"] = cause.into());
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["headRefOid"] = serde_json::json!(head);
+    gh["prs"][0]["baseRef"] = serde_json::json!({"target": {"oid": base}});
+    gh["prs"][0]["commits"] = serde_json::json!({
+        "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+    });
+    gh["prs"][0]["inboxLabels"] = serde_json::json!({
+        "nodes": [],
+        "pageInfo": {"hasNextPage": false}
+    });
+    gh["failing"] = serde_json::json!([format!(
+        "api repos/acme/widgets/compare/{head}...{base}?per_page=1"
+    )]);
+    gh["failing_stderr"] = "HTTP 401: Bad credentials".into();
+    scenario.write_gh_state(&gh);
+
+    let output = scenario.run(&["status", "--group", "ready-for-review", "--json"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    let status: Value = serde_json::from_str(&output.stdout).unwrap();
+    assert!(
+        status["github_failure"]
+            .as_str()
+            .unwrap()
+            .contains("/compare/")
+    );
+    assert_eq!(
+        status["commands"][0]["github_sign_off_hold_label_present"],
+        false
+    );
+    let output = scenario.run(&["status", "--group", "ready-for-review"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(
+        output
+            .stdout
+            .contains(r#"Sign-off hold lifted: label "needs-sign-off" removed"#),
+        "{}",
+        output.stdout
+    );
+}
+
+#[test]
+fn fresh_sign_off_hold_evidence_survives_a_failed_ci_comparison() {
+    let scenario = Scenario::new();
+    let cause = r#"Sign-off hold for "Visual" (label "needs-review")"#;
+    ready_record_with_pr(&scenario, 7, &hours_ago(2), Some(7));
+    change_record(&scenario, 7, |record| record["cause"] = cause.into());
+    github_pr_is(&scenario, 7, "OPEN", None, None);
+    let mut gh = scenario.gh_state();
+    gh["prs"][0]["inboxLabels"] = serde_json::json!({
+        "nodes": [{"name": "needs-review"}],
+        "pageInfo": {"hasNextPage": false}
+    });
+    scenario.write_gh_state(&gh);
+    let before = scenario.run(&["status", "--json"]);
+    assert_eq!(before.code, Some(0), "{}", before.stderr);
+    let before: Value = serde_json::from_str(&before.stdout).unwrap();
+    assert_eq!(
+        before["commands"][0]["github_sign_off_hold_label_present"],
+        true
+    );
+    age_cache_file(&scenario, 600);
+    let [head, base] = ['a', 'b'].map(|ch| ch.to_string().repeat(40));
+    gh["prs"][0]["inboxLabels"]["nodes"] = serde_json::json!([]);
+    gh["prs"][0]["headRefOid"] = serde_json::json!(head);
+    gh["prs"][0]["baseRef"] = serde_json::json!({"target": {"oid": base}});
+    gh["prs"][0]["commits"] = serde_json::json!({
+        "nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]
+    });
+    gh["failing"] = serde_json::json!([format!(
+        "api repos/acme/widgets/compare/{head}...{base}?per_page=1"
+    )]);
+    gh["failing_stderr"] = "HTTP 401: CI comparison unavailable".into();
+    scenario.write_gh_state(&gh);
+    let after = scenario.run(&["status", "--json"]);
+    assert_eq!(after.code, Some(0), "{}", after.stderr);
+    let after: Value = serde_json::from_str(&after.stdout).unwrap();
+    assert!(after["github_failure"].as_str().unwrap().contains("401"));
+    assert_eq!(after["commands"][0]["github_ci"], "green");
+    assert_eq!(
+        after["commands"][0]["github_sign_off_hold_label_present"],
+        false
+    );
+    let output = scenario.run(&["status", "--group", "ready-for-review"]);
+    assert_eq!(output.code, Some(0), "{}", output.stderr);
+    assert!(
+        output
+            .stdout
+            .contains(r#"Sign-off hold lifted: label "needs-review" removed"#),
+        "{}",
+        output.stdout
+    );
 }
 
 fn failed_record(scenario: &Scenario, number: u32, ended: &str) {
