@@ -1647,25 +1647,7 @@ fn run_command(
             stop: &|child| process::stop(child, &[libc::SIGTERM]),
         },
     )?;
-    let text = combined(&output.stdout, &output.stderr);
-    if !output.status.success() {
-        results.write(&text)?;
-        bail!("{}", exit_status(output.status));
-    }
-    Ok(text)
-}
-
-fn combined(stdout: &[u8], stderr: &[u8]) -> String {
-    let mut text = String::from_utf8_lossy(stdout).into_owned();
-    text.push_str(&String::from_utf8_lossy(stderr));
-    text
-}
-
-fn exit_status(status: std::process::ExitStatus) -> String {
-    match status.code() {
-        Some(code) => format!("exit status {code}"),
-        None => format!("exit status {status}"),
-    }
+    results.command_output(output)
 }
 
 fn worktree_path<'a>(worktrees: &'a [OwnedWorktree], name: Option<&str>) -> &'a Path {

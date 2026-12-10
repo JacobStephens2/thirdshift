@@ -2,9 +2,10 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 
 use super::{ResolvedStep, StepFailure, StepKind, failure_outcome, one_line};
@@ -30,7 +31,20 @@ pub(super) struct StepResultPaths<'a> {
 }
 
 impl StepResultPaths<'_> {
-    pub(super) fn write(&self, text: &str) -> Result<()> {
+    pub(super) fn command_output(&self, output: Output) -> Result<String> {
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        if !output.status.success() {
+            self.write(&text)?;
+            match output.status.code() {
+                Some(code) => bail!("exit status {code}"),
+                None => bail!("exit status {}", output.status),
+            }
+        }
+        Ok(text)
+    }
+
+    fn write(&self, text: &str) -> Result<()> {
         fs::write(&self.file, text)
             .with_context(|| format!("could not write {}", self.file.display()))
     }
