@@ -88,7 +88,13 @@ fn a_selected_ticket_process_preserves_an_architecture_ideas_successful_early_en
     write_process(
         &scenario,
         "publish",
-        &format!("{PUBLISH_THEN_RUN}process = \"contractor\"\n"),
+        &format!(
+            r#"{PUBLISH_THEN_RUN}process = "contractor"
+[[steps]]
+name = "after"
+command = 'printf "Child: "; cat "$THIRDSHIFT_RESULTS_DIR/run.txt"'
+"#,
+        ),
     );
     write_architecture_ticket_process(&scenario);
     scenario.agent_does_in_session(
@@ -107,7 +113,10 @@ printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
         result.stderr
     );
     assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert_eq!(result.stdout.trim(), scenario.issue_url(9));
+    assert_eq!(
+        result.stdout.trim(),
+        format!("Child: {}", scenario.issue_url(9))
+    );
     assert!(scenario.gh_state()["prs"].as_array().unwrap().is_empty());
     assert_eq!(
         scenario.issue_labels(8),
@@ -115,6 +124,75 @@ printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
         "a successful Architecture review must release the Claim without adding needs-info or agent-failed"
     );
     scenario.assert_cleaned_up("issue-8");
+}
+
+#[test]
+fn an_architecture_ending_after_delivery_keeps_the_selected_tickets_own_pr() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["needs-triage", "architect-idea"]);
+    write_process(
+        &scenario,
+        "publish",
+        &format!("{PUBLISH_THEN_RUN}process = \"contractor\"\n"),
+    );
+    write_process(
+        &scenario,
+        "contractor",
+        r#"version = 1
+description = "Deliver the Ticket, then review architecture"
+[worktrees.ticket]
+kind = "issue-branch"
+[worktrees.notes]
+kind = "throwaway"
+[[steps]]
+name = "edit"
+skill = "code-review"
+worktree = "ticket"
+[[steps]]
+name = "deliver"
+catalogue = "delivery"
+worktree = "ticket"
+[[steps]]
+name = "architecture"
+catalogue = "architecture-review"
+worktree = "notes"
+[[steps]]
+name = "after"
+command = "exit 99"
+worktree = "notes"
+"#,
+    );
+    scenario.agent_does_in_session(
+        1,
+        r#"url=$(gh issue create --title Ticket --body 'Do the thing')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for_in_session(
+        8,
+        1,
+        &format!(
+            "{}\nprintf 'implemented' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"\n",
+            agent_lands_ticket(8, "main")
+        ),
+    );
+    scenario.agent_does_in_session(3, PUBLISH_IDEA);
+
+    let result = scenario.run(&["process", "publish"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        result.stdout.trim(),
+        "https://github.com/acme/widgets/pull/1"
+    );
+    assert!(
+        result.stderr.contains("step after: 0s skipped"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(9), ["needs-triage", "architect-idea"]);
+    assert_eq!(pr_from(&scenario, "issue-8")["isDraft"], false);
+    assert!(scenario.issue_labels(8).is_empty());
 }
 
 #[test]
@@ -159,6 +237,62 @@ worktree = "spec"
     assert!(scenario.gh_state()["prs"].as_array().unwrap().is_empty());
     assert_eq!(scenario.gh_state()["issues"]["8"], "OPEN");
     scenario.assert_cleaned_up("issue-8");
+}
+
+#[test]
+fn an_unreproduced_custom_ticket_keeps_its_spec_and_dependents_undelivered() {
+    let scenario = Scenario::new();
+    scenario.spec_has_tickets(7, &[(8, &[]), (9, &[8])]);
+    scenario.issue_labelled(8, &["bug"]);
+    write_process(
+        &scenario,
+        "contractor",
+        include_str!("../../processes/ticket-run.toml"),
+    );
+    write_process(
+        &scenario,
+        "gather",
+        r#"version = 1
+description = "Gather Tickets"
+[worktrees.spec]
+kind = "spec-branch"
+[[steps]]
+name = "land"
+catalogue = "land-tickets"
+process = "contractor"
+worktree = "spec"
+"#,
+    );
+    scenario.agent_does_for(
+        8,
+        r#"
+gh issue comment 8 --body '## Triage Notes: could not reproduce'
+gh fake labels 8 '["bug", "needs-info"]'
+echo 'Bug not reproduced: https://github.com/acme/widgets/issues/8#issuecomment-42' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+
+    let result = scenario.run(&["process", "gather", "issue", "7"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("#8 bug not reproduced"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("#9 blocked by #8"),
+        "{}",
+        result.stderr
+    );
+    assert!(!result.stderr.contains("#8 landed"), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert!(scenario.gh_state()["prs"].as_array().unwrap().is_empty());
+    assert_eq!(scenario.issue_labels(8), ["bug", "needs-info"]);
+    assert_eq!(
+        scenario.issue_comments(8),
+        ["## Triage Notes: could not reproduce"]
+    );
 }
 
 #[test]
