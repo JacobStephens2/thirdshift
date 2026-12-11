@@ -532,6 +532,40 @@ impl EarlyEnding {
     }
 }
 
+enum ProcessEnding<'a> {
+    Succeeded(Option<&'a EarlyEnding>),
+    Failed {
+        outcome: &'static str,
+        cause: String,
+    },
+}
+
+impl<'a> ProcessEnding<'a> {
+    fn of(result: Result<&'a StepOutcome, &anyhow::Error>) -> Self {
+        match result {
+            Ok(outcome) => Self::Succeeded(outcome.ending()),
+            Err(error) => Self::Failed {
+                outcome: failure_outcome(error),
+                cause: one_line(error),
+            },
+        }
+    }
+
+    fn outcome(&self) -> &'static str {
+        match self {
+            Self::Succeeded(_) => "succeeded",
+            Self::Failed { outcome, .. } => outcome,
+        }
+    }
+
+    fn command_cause(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match self {
+            Self::Succeeded(ending) => ending.map(EarlyEnding::reason),
+            Self::Failed { cause, .. } => Some(cause.as_str().into()),
+        }
+    }
+}
+
 /// The Issue branch a run is delivering, beside the throwaway worktrees.
 struct IssueRun<'a> {
     checkout: &'a mut Option<Worktree>,
@@ -906,31 +940,20 @@ fn run(command: &ProcessRun) -> Result<String> {
 
 /// A stop after the email check and before any Step is still a failed Process.
 fn failed_before_steps(notification: RunNotification, error: anyhow::Error) -> anyhow::Error {
-    let cause = format!("{error:#}");
-    let outcome = failure_outcome(&error);
-    logs::ended(outcome);
-    logs::complete(outcome, Some(&cause));
-    notify(
-        notification,
-        outcome,
-        Some(&cause),
-        &CompletedRuns::default(),
-        None,
-    );
+    let ending = ProcessEnding::of(Err(&error));
+    logs::ended(ending.outcome());
+    logs::complete(ending.outcome(), ending.command_cause().as_deref());
+    notify(notification, &CompletedRuns::default(), &ending);
     error
 }
 
 /// Save and, when asked, send the Run notification. A skipped Process sends none.
-fn notify(
-    notification: RunNotification,
-    outcome: &'static str,
-    cause: Option<&str>,
-    completed: &CompletedRuns,
-    ending: Option<&EarlyEnding>,
-) {
-    if outcome == "skipped" {
-        return;
-    }
+fn notify(notification: RunNotification, completed: &CompletedRuns, ending: &ProcessEnding<'_>) {
+    let outcome = ending.outcome();
+    let (early, failure) = match ending {
+        ProcessEnding::Succeeded(early) => (*early, None),
+        ProcessEnding::Failed { cause, .. } => (None, Some(cause)),
+    };
     let merged = outcome == "succeeded"
         && !completed.failed
         && !completed.resolutions.is_empty()
@@ -938,7 +961,7 @@ fn notify(
             .resolutions
             .iter()
             .all(|resolution| resolution.goal() == Some(Goal::Merged));
-    let (review, triage_comment) = match ending {
+    let (review, triage_comment) = match early {
         Some(EarlyEnding::ArchitectureReview { reason, .. }) => {
             (Some(crate::run_ending::Review::OutcomeLine(reason)), None)
         }
@@ -958,13 +981,13 @@ fn notify(
     } else {
         outcome
     };
-    let ended = if outcome == "succeeded" {
-        Ok(ending.map_or_else(
+    let ended = if let Some(cause) = failure {
+        Err(Cause::of(&anyhow!("{cause}")))
+    } else {
+        Ok(early.map_or_else(
             || account_outcome.to_string(),
             |ending| ending.reason().into_owned(),
         ))
-    } else {
-        Err(Cause::of(&anyhow!("{}", cause.unwrap_or(outcome))))
     };
     let failed = completed.failed_run.as_ref();
     let account = Account {
@@ -1026,14 +1049,12 @@ fn finish_run(
     logs::started(Work::Process { repo, name }, &prepared.choice);
     notification.built_with(&prepared.choice);
     let result = execute_steps(name, &prepared);
-    let (outcome, cause) = classify(&result);
-    let ending = result.as_ref().ok().and_then(StepOutcome::ending);
-    let reason = ending.map(EarlyEnding::reason);
+    let ending = ProcessEnding::of(result.as_ref());
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
-    logs::ended(outcome);
-    logs::complete(outcome, cause.as_deref().or(reason.as_deref()));
-    notify(notification, outcome, cause.as_deref(), &completed, ending);
+    logs::ended(ending.outcome());
+    logs::complete(ending.outcome(), ending.command_cause().as_deref());
+    notify(notification, &completed, &ending);
     result.map(StepOutcome::into_text)
 }
 
@@ -1699,13 +1720,6 @@ fn worktree_path<'a>(worktrees: &'a [OwnedWorktree], name: Option<&str>) -> &'a 
         })
         .checkout
         .path()
-}
-
-fn classify(result: &Result<StepOutcome>) -> (&'static str, Option<String>) {
-    match result {
-        Ok(_) => ("succeeded", None),
-        Err(error) => (failure_outcome(error), Some(one_line(error))),
-    }
 }
 
 /// `interrupted`, `paused` for a Paused Command, or `failed`.

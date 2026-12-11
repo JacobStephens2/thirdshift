@@ -53,12 +53,7 @@ catalogue = "delivery"
 worktree = "fix"
 "#,
     );
-    scenario.agent_does_in_session(
-        1,
-        &PUBLISH_PLAN
-            .replace("Strong", "Worth exploring")
-            .replace("review plan:", "review idea:"),
-    );
+    scenario.agent_does_in_session(1, &publish_idea());
 
     let result = scenario.run(&["process", "unsafe-review", "issue", "7"]);
 
@@ -107,12 +102,7 @@ catalogue = "delivery"
 worktree = "fix"
 "#,
     );
-    scenario.agent_does_in_session(
-        1,
-        &PUBLISH_PLAN
-            .replace("Strong", "Worth exploring")
-            .replace("review plan:", "review idea:"),
-    );
+    scenario.agent_does_in_session(1, &publish_idea());
 
     let result = scenario.run(&["process", "architecture", "issue", "7"]);
     let marker = scenario.path("home/edited-checkout");
@@ -169,12 +159,7 @@ catalogue = "delivery"
 worktree = "fix"
 "#,
     );
-    scenario.agent_does_in_session(
-        1,
-        &PUBLISH_PLAN
-            .replace("Strong", "Worth exploring")
-            .replace("review plan:", "review idea:"),
-    );
+    scenario.agent_does_in_session(1, &publish_idea());
 
     let result = scenario.run(&["process", "architecture", "issue", "7"]);
 
@@ -212,6 +197,12 @@ const PUBLISH_PLAN: &str = r#"
 url=$(gh issue create --title "Deepen sessions" --body "The plan" --label needs-triage)
 printf 'Recommendation strength: Strong\nArchitecture review plan: %s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
 "#;
+
+fn publish_idea() -> String {
+    PUBLISH_PLAN
+        .replace("Strong", "Worth exploring")
+        .replace("review plan:", "review idea:")
+}
 
 fn architecture_process() -> Scenario {
     let scenario = Scenario::new();
@@ -262,9 +253,7 @@ fn an_idea_ends_successfully_and_skips_every_later_step() {
             )
         } else {
             (
-                PUBLISH_PLAN
-                    .replace("Strong", "Worth exploring")
-                    .replace("review plan:", "review idea:"),
+                publish_idea(),
                 8,
                 format!(
                     "no Strong candidate: the Architecture review filed the idea {}",
@@ -314,12 +303,7 @@ command = 'mkdir "$THIRDSHIFT_RESULTS_DIR/architecture.txt"'
         1,
     );
     write_process(&scenario, "architecture", &body);
-    scenario.agent_does_in_session(
-        1,
-        &PUBLISH_PLAN
-            .replace("Strong", "Worth exploring")
-            .replace("review plan:", "review idea:"),
-    );
+    scenario.agent_does_in_session(1, &publish_idea());
 
     let result = scenario.run(&["process", "architecture"]);
 
@@ -377,12 +361,7 @@ worktree = "fix"
     );
     scenario.agent_does_in_session(
         1,
-        &format!(
-            "{}\ngh fake fails 'pr view issue-7'\n",
-            PUBLISH_PLAN
-                .replace("Strong", "Worth exploring")
-                .replace("review plan:", "review idea:")
-        ),
+        &format!("{}\ngh fake fails 'pr view issue-7'\n", publish_idea()),
     );
 
     let result = scenario.run(&["process", "architecture", "issue", "7"]);

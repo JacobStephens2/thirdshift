@@ -991,9 +991,7 @@ pub(super) fn run_issue_branch(
     // Earlier task descriptions belong in the Command diagnostic, after
     // constructing the public Recovery comment from the failure cause.
     let result = with_killed_step_work(&prepared, result);
-    let (outcome, cause) = classify(&result);
-    let ending = result.as_ref().ok().and_then(StepOutcome::ending);
-    let reason = ending.map(EarlyEnding::reason);
+    let ending = ProcessEnding::of(result.as_ref());
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
     drop(held);
@@ -1006,17 +1004,17 @@ pub(super) fn run_issue_branch(
         logs::ended(&line);
         logs::complete_held(delivered.url(), hold);
     } else {
-        logs::ended(outcome);
+        logs::ended(ending.outcome());
         logs::complete(
             if not_reproduced {
                 "bug not reproduced"
             } else {
-                outcome
+                ending.outcome()
             },
-            cause.as_deref().or(reason.as_deref()),
+            ending.command_cause().as_deref(),
         );
     }
-    notify(notification, outcome, cause.as_deref(), &completed, ending);
+    notify(notification, &completed, &ending);
     result.map(StepOutcome::into_text)
 }
 

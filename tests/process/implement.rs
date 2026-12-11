@@ -196,6 +196,43 @@ fn a_required_sibling_failure_takes_precedence_over_an_unreproduced_bug() {
 }
 
 #[test]
+fn an_optional_sibling_result_write_failure_beats_an_unreproduced_bug() {
+    let scenario = Scenario::new();
+    let body = with_parallel_sibling(
+        &implementing_process(),
+        r#"mkdir "$THIRDSHIFT_STEP_RESULT"; exit 23"#,
+    )
+    .replace(
+        "name = \"sibling\"\n",
+        "name = \"sibling\"\noptional = true\n",
+    );
+    write_process(&scenario, "ship", &body);
+    scenario.origin_has_branch("issue-7", "main", &["Earlier work"]);
+    scenario.issue_labelled(7, &["bug", "in-progress"]);
+    scenario.agent_does_for_in_session(7, 1, UNREPRODUCED_BUG);
+
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    let record = process_record(&scenario);
+    assert_eq!(record["outcome"], "failed");
+    assert!(
+        record["cause"]
+            .as_str()
+            .unwrap()
+            .contains("could not write")
+    );
+    let (_, notification) = saved_notification(&scenario, "process");
+    assert!(notification.contains("could not write"), "{notification}");
+    assert!(!notification.contains("Triage notes:"), "{notification}");
+    assert_eq!(
+        scenario.issue_comments(7)[0],
+        "## Triage Notes: could not reproduce"
+    );
+}
+
+#[test]
 fn an_unreproduced_bug_notification_keeps_triage_notes_and_an_earlier_child_pr() {
     let scenario = Scenario::new();
     let body = implementing_process().replacen(
