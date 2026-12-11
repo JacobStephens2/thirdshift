@@ -475,10 +475,6 @@ struct CompletedRuns {
     failed: bool,
     /// Direct branch Processes retain the same failure facts as dispatched Runs.
     failed_run: Option<crate::failed_run::FailedRun>,
-    /// The implement Step's early successful end.
-    unreproduced_bug: Option<String>,
-    /// Why architecture-review ended successfully without a child run.
-    architecture_end: Option<String>,
     /// Presence keeps private Security diagnostics out of Run notifications.
     security_findings: Option<Vec<crate::security::RecordedFinding>>,
 }
@@ -489,6 +485,50 @@ impl CompletedRuns {
             .iter()
             .rev()
             .find(|resolution| resolution.goal().is_some())
+    }
+}
+
+enum StepOutcome {
+    Text(String),
+    Ended(EarlyEnding),
+}
+
+impl StepOutcome {
+    fn into_text(self) -> String {
+        match self {
+            Self::Text(text) => text,
+            Self::Ended(ending) => ending.url().to_owned(),
+        }
+    }
+
+    fn ending(&self) -> Option<&EarlyEnding> {
+        match self {
+            Self::Text(_) => None,
+            Self::Ended(ending) => Some(ending),
+        }
+    }
+}
+
+enum EarlyEnding {
+    ArchitectureReview { url: String, reason: String },
+    NotReproduced { comment_url: String },
+}
+
+impl EarlyEnding {
+    fn url(&self) -> &str {
+        match self {
+            Self::ArchitectureReview { url, .. } => url,
+            Self::NotReproduced { comment_url } => comment_url,
+        }
+    }
+
+    fn reason(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::ArchitectureReview { reason, .. } => reason.as_str().into(),
+            Self::NotReproduced { comment_url } => {
+                format!("bug not reproduced: {comment_url}").into()
+            }
+        }
     }
 }
 
@@ -875,6 +915,7 @@ fn failed_before_steps(notification: RunNotification, error: anyhow::Error) -> a
         outcome,
         Some(&cause),
         &CompletedRuns::default(),
+        None,
     );
     error
 }
@@ -885,6 +926,7 @@ fn notify(
     outcome: &'static str,
     cause: Option<&str>,
     completed: &CompletedRuns,
+    ending: Option<&EarlyEnding>,
 ) {
     if outcome == "skipped" {
         return;
@@ -896,12 +938,18 @@ fn notify(
             .resolutions
             .iter()
             .all(|resolution| resolution.goal() == Some(Goal::Merged));
-    let not_reproduced = completed.unreproduced_bug.as_ref();
+    let (review, triage_comment) = match ending {
+        Some(EarlyEnding::ArchitectureReview { reason, .. }) => {
+            (Some(crate::run_ending::Review::OutcomeLine(reason)), None)
+        }
+        Some(EarlyEnding::NotReproduced { comment_url }) => (None, Some(comment_url.as_str())),
+        None => (None, None),
+    };
     let delivered = completed.last_delivery();
     let review_hold = delivered
         .and_then(crate::run::Resolution::review_hold)
         .filter(|_| outcome == "succeeded");
-    let account_outcome = if outcome == "succeeded" && not_reproduced.is_some() {
+    let account_outcome = if triage_comment.is_some() {
         "bug not reproduced"
     } else if merged {
         Goal::Merged.outcome()
@@ -911,13 +959,10 @@ fn notify(
         outcome
     };
     let ended = if outcome == "succeeded" {
-        Ok(match not_reproduced {
-            Some(url) => format!("bug not reproduced: {url}"),
-            None => completed
-                .architecture_end
-                .clone()
-                .unwrap_or_else(|| account_outcome.to_string()),
-        })
+        Ok(ending.map_or_else(
+            || account_outcome.to_string(),
+            |ending| ending.reason().into_owned(),
+        ))
     } else {
         Err(Cause::of(&anyhow!("{}", cause.unwrap_or(outcome))))
     };
@@ -937,10 +982,7 @@ fn notify(
         merge_labels: &completed.merge_labels,
         ticket_lines: failed.map_or(&[], |failed| failed.ticket_lines.as_slice()),
         triage: None,
-        review: completed
-            .architecture_end
-            .as_deref()
-            .map(crate::run_ending::Review::OutcomeLine),
+        review,
         failed_reproduction: None,
         review_hold,
         pre_audit_failure: None,
@@ -948,11 +990,10 @@ fn notify(
         security_findings_waiting: false,
         security_fix: None,
         security_close: None,
-        urls: completed
-            .resolutions
-            .iter()
-            .map(|resolution| resolution.url())
-            .collect(),
+        urls: match triage_comment {
+            Some(url) => vec![url],
+            None => completed.resolutions.iter().map(|run| run.url()).collect(),
+        },
     };
     // Dispatched Runs rely on this notification. Keep a check hold even if a
     // later Step fails or delivers another PR.
@@ -986,15 +1027,14 @@ fn finish_run(
     notification.built_with(&prepared.choice);
     let result = execute_steps(name, &prepared);
     let (outcome, cause) = classify(&result);
+    let ending = result.as_ref().ok().and_then(StepOutcome::ending);
+    let reason = ending.map(EarlyEnding::reason);
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
     logs::ended(outcome);
-    logs::complete(
-        outcome,
-        cause.as_deref().or(completed.architecture_end.as_deref()),
-    );
-    notify(notification, outcome, cause.as_deref(), &completed);
-    result
+    logs::complete(outcome, cause.as_deref().or(reason.as_deref()));
+    notify(notification, outcome, cause.as_deref(), &completed, ending);
+    result.map(StepOutcome::into_text)
 }
 
 /// Link every distinct Harness's Factory skills before any session starts.
@@ -1034,11 +1074,11 @@ fn refuse_unstartable(prepared: &Prepared) -> Result<()> {
     ))
 }
 
-fn execute_steps(process: &str, prepared: &Prepared) -> Result<String> {
+fn execute_steps(process: &str, prepared: &Prepared) -> Result<StepOutcome> {
     with_killed_step_work(prepared, execute_groups(process, prepared, None))
 }
 
-fn with_killed_step_work(prepared: &Prepared, result: Result<String>) -> Result<String> {
+fn with_killed_step_work(prepared: &Prepared, result: Result<StepOutcome>) -> Result<StepOutcome> {
     let endings: Vec<_> = prepared
         .killed_work
         .lock()
@@ -1054,7 +1094,7 @@ fn execute_groups(
     process: &str,
     prepared: &Prepared,
     mut issue_run: Option<&mut IssueRun<'_>>,
-) -> Result<String> {
+) -> Result<StepOutcome> {
     for worktree in &prepared.worktrees {
         link_harnesses(worktree.checkout.path(), &prepared.steps)?;
     }
@@ -1098,7 +1138,7 @@ fn execute_groups(
                         step.log_context(),
                     ));
                 }
-                return Ok(results.into_last());
+                return Ok(StepOutcome::Text(results.into_last()));
             }
             continue;
         }
@@ -1122,6 +1162,7 @@ fn execute_groups(
                 StepKind::SecurityAudit | StepKind::ReproduceFindings
             ) {
                 security_audit::run(prepared, &group[0], range.start)
+                    .map(StepOutcome::Text)
                     .map_err(findings::private_failure)
             } else if matches!(group[0].kind, StepKind::SpecReview) {
                 spec_review::run(
@@ -1132,13 +1173,12 @@ fn execute_groups(
                         .as_deref_mut()
                         .context("spec-review has no Spec branch")?,
                 )
+                .map(StepOutcome::Text)
             } else if matches!(group[0].kind, StepKind::SecurityReview) {
-                prepared.source.security_review(
-                    prepared,
-                    &group[0],
-                    range.start,
-                    issue_run.as_deref_mut(),
-                )
+                prepared
+                    .source
+                    .security_review(prepared, &group[0], range.start, issue_run.as_deref_mut())
+                    .map(StepOutcome::Text)
             } else {
                 run_step(process, prepared, &group[0], &results, issue_run.as_deref())
             };
@@ -1147,12 +1187,18 @@ fn execute_groups(
             run_parallel(process, prepared, group, &results, issue_run.as_deref())
         };
         let mut group_error = None;
+        let mut early_end = None;
         for (step, (elapsed, began_at, outcome)) in group.iter().zip(outcomes) {
+            let (outcome, ending) = match outcome {
+                Ok(StepOutcome::Text(text)) => (Ok(text), None),
+                Ok(StepOutcome::Ended(ending)) => (Ok(ending.url().to_owned()), Some(ending)),
+                Err(error) => (Err(error), None),
+            };
             prepared
                 .source
                 .record_step(step, began_at, elapsed, &outcome)?;
             match results.finish(step, elapsed, began_at, outcome) {
-                Ok(()) => {}
+                Ok(()) => early_end = early_end.or(ending),
                 Err(failure) if group_error.is_none() => group_error = Some(failure),
                 Err(_) => {}
             }
@@ -1166,30 +1212,20 @@ fn execute_groups(
         {
             run.pull_request.observe_start_body()?;
         }
-        let completed = prepared.completed.lock().expect("completed Runs");
-        let early_end = completed
-            .architecture_end
-            .as_ref()
-            .map(|message| (message.clone(), results.last()))
-            .or_else(|| {
-                completed
-                    .unreproduced_bug
-                    .as_ref()
-                    .map(|url| (format!("bug not reproduced: {url}"), url.as_str()))
-            });
-        if let Some((message, result)) = early_end {
-            progress::step(&message);
+        if let Some(ending) = early_end {
+            let reason = ending.reason();
+            progress::step(&reason);
             for step in &prepared.steps[range.end..] {
                 progress::step(format_args!(
-                    "step {}: 0s skipped: {message} ({})",
+                    "step {}: 0s skipped: {reason} ({})",
                     step.log_name(),
                     step.log_context()
                 ));
             }
-            return Ok(result.to_string());
+            return Ok(StepOutcome::Ended(ending));
         }
     }
-    Ok(results.into_last())
+    Ok(StepOutcome::Text(results.into_last()))
 }
 
 /// Account for Steps that cannot start after a required Step failed.
@@ -1211,7 +1247,7 @@ fn run_parallel(
     group: &[ResolvedStep],
     prior: &StepResults,
     issue_run: Option<&IssueRun<'_>>,
-) -> Vec<(Duration, DateTime<Utc>, Result<String>)> {
+) -> Vec<(Duration, DateTime<Utc>, Result<StepOutcome>)> {
     let (checkout, continuing) = held_issue_branch(issue_run);
     let selection = issue_run.map(|run| run.selection);
     let scope = issue_run.map_or(prompt::TicketScope::Standard, |run| run.scope);
@@ -1242,7 +1278,7 @@ fn run_step(
     step: &ResolvedStep,
     prior: &StepResults,
     issue_run: Option<&IssueRun<'_>>,
-) -> Result<String> {
+) -> Result<StepOutcome> {
     let (checkout, continuing) = held_issue_branch(issue_run);
     let run = prepared.step_run(
         process,
@@ -1380,12 +1416,12 @@ fn run_step_in(
     cwd: &Path,
     step: &ResolvedStep,
     prior: &StepResults,
-) -> Result<String> {
+) -> Result<StepOutcome> {
     crate::resources::wait()?;
-    match &step.kind {
+    let text = match &step.kind {
         StepKind::ReviewAndAddress => bail!("review-and-address needs a pull-request worktree"),
-        StepKind::Implement => run.source.implement(run, cwd, step),
-        StepKind::ArchitectureReview => architecture::run(run, step),
+        StepKind::Implement => return run.source.implement(run, cwd, step),
+        StepKind::ArchitectureReview => return architecture::run(run, step),
         StepKind::SecurityAudit | StepKind::ReproduceFindings => {
             bail!("Security audit Steps cannot be in a parallel group")
         }
@@ -1433,7 +1469,8 @@ fn run_step_in(
                 run.issue.map(|issue| CommandInput::Issue(&issue.url)),
             )
         }
-    }
+    }?;
+    Ok(StepOutcome::Text(text))
 }
 
 /// Record a Step through the shared session lifecycle, including resource
@@ -1460,12 +1497,12 @@ fn run_skill(
     })
 }
 
-fn run_session_step(
+fn run_session_step<T>(
     run: &StepRun<'_>,
     worktree: &Path,
     step: &ResolvedStep,
-    action: impl FnOnce(&session::Sessions<'_>, usize) -> Result<String>,
-) -> Result<String> {
+    action: impl FnOnce(&session::Sessions<'_>, usize) -> Result<T>,
+) -> Result<T> {
     run.source.session(run, worktree, step, |sessions, index| {
         let result = action(sessions, index);
         retain_killed_work(run.killed_work, index, sessions);
@@ -1664,7 +1701,7 @@ fn worktree_path<'a>(worktrees: &'a [OwnedWorktree], name: Option<&str>) -> &'a 
         .path()
 }
 
-fn classify(result: &Result<String>) -> (&'static str, Option<String>) {
+fn classify(result: &Result<StepOutcome>) -> (&'static str, Option<String>) {
     match result {
         Ok(_) => ("succeeded", None),
         Err(error) => (failure_outcome(error), Some(one_line(error))),

@@ -8,6 +8,34 @@ fn implementation_with_security_review() -> String {
     implementing_process().replace("name = \"ship\"", "name = \"security\"\ncatalogue = \"security-review\"\nworktree = \"fix\"\n\n[[steps]]\nname = \"ship\"")
 }
 
+const UNREPRODUCED_BUG: &str = r#"
+gh issue comment 7 --body '## Triage Notes: could not reproduce'
+gh fake labels 7 '["bug", "needs-info", "in-progress"]'
+echo 'Bug not reproduced: https://github.com/acme/widgets/issues/7#issuecomment-42' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#;
+
+fn with_parallel_sibling(body: &str, command: &str) -> String {
+    body.replace(
+        "[worktrees.fix]",
+        "[worktrees.notes]\nkind = \"throwaway\"\n\n[worktrees.fix]",
+    )
+    .replace(
+        "catalogue = \"implement\"\nworktree = \"fix\"\n",
+        &format!(
+            r#"catalogue = "implement"
+worktree = "fix"
+parallel = "diagnose"
+
+[[steps]]
+name = "sibling"
+worktree = "notes"
+parallel = "diagnose"
+command = '{command}'
+"#,
+        ),
+    )
+}
+
 #[test]
 fn implement_and_security_review_share_the_delivery_path() {
     let scenario = prepare_ship(&implementation_with_security_review());
@@ -57,17 +85,10 @@ fn an_unreproduced_bug_ends_the_process_and_claim_without_delivery() {
     write_process(
         &scenario,
         "ship",
-        &body.replace(
-            "[worktrees.fix]",
-            "[worktrees.notes]\nkind = \"throwaway\"\n\n[worktrees.fix]",
-        ),
+        &with_parallel_sibling(&body, "printf sibling-output"),
     );
     scenario.issue_labelled(7, &["bug", "ready-for-agent"]);
-    scenario.agent_does_for_in_session(7, 1, r#"
-gh issue comment 7 --body '## Triage Notes: could not reproduce'
-gh fake labels 7 '["bug", "needs-info", "in-progress"]'
-echo 'Bug not reproduced: https://github.com/acme/widgets/issues/7#issuecomment-42' > "$FAKE_CLAUDE_FINAL_MESSAGE"
-"#);
+    scenario.agent_does_for_in_session(7, 1, UNREPRODUCED_BUG);
 
     let result = scenario.run(&["process", "ship", "issue", "7", "--security-review"]);
 
@@ -75,6 +96,15 @@ echo 'Bug not reproduced: https://github.com/acme/widgets/issues/7#issuecomment-
     assert_eq!(
         result.stdout,
         "https://github.com/acme/widgets/issues/7#issuecomment-42\n"
+    );
+    let results = command_log(&scenario).0.with_extension("steps");
+    assert_eq!(
+        fs::read_to_string(results.join("implement.txt")).unwrap(),
+        "https://github.com/acme/widgets/issues/7#issuecomment-42"
+    );
+    assert_eq!(
+        fs::read_to_string(results.join("sibling.txt")).unwrap(),
+        "sibling-output"
     );
     assert!(
         scenario
@@ -114,6 +144,111 @@ echo 'Bug not reproduced: https://github.com/acme/widgets/issues/7#issuecomment-
         notification.contains("issues/7#issuecomment-42"),
         "{notification}"
     );
+}
+
+#[test]
+fn a_required_sibling_failure_takes_precedence_over_an_unreproduced_bug() {
+    let scenario = Scenario::new();
+    write_process(
+        &scenario,
+        "ship",
+        &with_parallel_sibling(&implementing_process(), "exit 23"),
+    );
+    scenario.origin_has_branch("issue-7", "main", &["Earlier work"]);
+    scenario.issue_labelled(7, &["bug", "in-progress"]);
+    scenario.agent_does_for_in_session(7, 1, UNREPRODUCED_BUG);
+
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    assert!(
+        result.stderr.contains("exit status 23"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result
+            .stderr
+            .contains("step ship: 0s skipped: Step sibling did not complete"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_state()["prs"], serde_json::json!([]));
+    let labels = scenario.issue_labels(7);
+    assert!(
+        labels.iter().any(|label| label == "agent-failed"),
+        "{labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "in-progress"),
+        "{labels:?}"
+    );
+    let comments = scenario.issue_comments(7);
+    assert_eq!(comments[0], "## Triage Notes: could not reproduce");
+    assert!(comments[1].contains("exit status 23"), "{comments:?}");
+    let record = process_record(&scenario);
+    assert_eq!(record["outcome"], "failed");
+    assert!(record["cause"].as_str().unwrap().contains("exit status 23"));
+    let (_, notification) = saved_notification(&scenario, "process");
+    assert!(notification.contains("exit status 23"), "{notification}");
+    assert!(!notification.contains("Triage notes:"), "{notification}");
+}
+
+#[test]
+fn an_unreproduced_bug_notification_keeps_triage_notes_and_an_earlier_child_pr() {
+    let scenario = Scenario::new();
+    let body = implementing_process().replacen(
+        "[[steps]]",
+        r#"[worktrees.notes]
+kind = "throwaway"
+
+[[steps]]
+name = "publish"
+skill = "to-spec"
+worktree = "notes"
+
+[[steps]]
+name = "run"
+catalogue = "run-published-issue"
+worktree = "notes"
+
+[[steps]]"#,
+        1,
+    );
+    write_process(&scenario, "ship", &body);
+    scenario.issue_labelled(7, &["bug", "ready-for-agent"]);
+    scenario.agent_does_in_session(
+        1,
+        r#"url=$(gh issue create --title 'Independent Ticket' --body 'Deliver this first')
+printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
+"#,
+    );
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "main"));
+    scenario.agent_does_in_session(3, UNREPRODUCED_BUG);
+
+    let result = scenario.run(&["process", "ship", "issue", "7"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        result.stdout.trim(),
+        "https://github.com/acme/widgets/issues/7#issuecomment-42"
+    );
+    let (_, notification) = saved_notification(&scenario, "process");
+    assert!(
+        notification.contains("Result:       bug not reproduced"),
+        "{notification}"
+    );
+    assert!(
+        notification.contains("Pull request: https://github.com/acme/widgets/pull/1"),
+        "{notification}"
+    );
+    assert!(
+        notification
+            .contains("Triage notes: https://github.com/acme/widgets/issues/7#issuecomment-42"),
+        "{notification}"
+    );
+    assert_eq!(scenario.issue_labels(7), ["bug", "needs-info"]);
 }
 
 #[test]

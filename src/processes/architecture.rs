@@ -4,7 +4,7 @@
 use super::*;
 use crate::worktree::ReviewWorktree;
 
-pub(super) fn run(run: &StepRun<'_>, step: &ResolvedStep) -> Result<String> {
+pub(super) fn run(run: &StepRun<'_>, step: &ResolvedStep) -> Result<StepOutcome> {
     let launch = Git::new(std::env::current_dir()?);
     let repo = launch::repo()?;
     let checkout = ReviewWorktree::create(
@@ -43,13 +43,11 @@ pub(super) fn run(run: &StepRun<'_>, step: &ResolvedStep) -> Result<String> {
             crate::architect::Reviewed::IdeaFiled(..)
             | crate::architect::Reviewed::AlreadyFiled(..) => Some(reviewed.to_string()),
         };
-        if let Some(ending) = ending {
-            run.completed
-                .lock()
-                .expect("completed Runs")
-                .architecture_end = Some(ending);
-        }
-        Ok(reviewed.url().to_string())
+        let url = reviewed.url().to_string();
+        Ok(match ending {
+            Some(reason) => StepOutcome::Ended(EarlyEnding::ArchitectureReview { url, reason }),
+            None => StepOutcome::Text(url),
+        })
     })
 }
 

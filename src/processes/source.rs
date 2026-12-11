@@ -13,7 +13,7 @@ pub(super) fn execute_issue_steps(
     process: &str,
     prepared: &Prepared,
     issue_run: &mut IssueRun<'_>,
-) -> Result<String> {
+) -> Result<StepOutcome> {
     if issue_run.child_asks.self_merge_check.is_some() {
         issue_run.pull_request.before_opening_session()?;
     }
@@ -281,7 +281,7 @@ impl TicketSource {
         run: &StepRun<'_>,
         worktree: &Path,
         step: &ResolvedStep,
-    ) -> Result<String> {
+    ) -> Result<StepOutcome> {
         match self {
             Self::Factory => run_implement(run, worktree, step),
             Self::Local(local) => {
@@ -290,7 +290,7 @@ impl TicketSource {
                     let message = sessions.run(session::Kind::ProcessStep(index), &text)?;
                     crate::trial::check_question(message.as_deref())?;
                     local.ensure_actionable()?;
-                    Ok(message.unwrap_or_default())
+                    Ok(StepOutcome::Text(message.unwrap_or_default()))
                 })
             }
         }
@@ -524,7 +524,7 @@ pub(crate) fn run_local(
         if result.is_ok() {
             progress::step(format!("stopped before publishing Step {publishing}"));
         }
-        result
+        result.map(StepOutcome::into_text)
     })();
     (result, last_log, steps)
 }
@@ -943,14 +943,16 @@ pub(super) fn run_issue_branch(
             .failed_run = issue_run.failure.take();
         result
     };
-    let completed = prepared.completed.lock().expect("completed Runs");
-    let not_reproduced = completed.unreproduced_bug.is_some();
+    let ending = result.as_ref().ok().and_then(StepOutcome::ending);
+    let not_reproduced = matches!(ending, Some(EarlyEnding::NotReproduced { .. }));
     // An Architecture review that ends before Delivery did not publish the
     // Issue branch. Release the Claim, as a run that published nothing does,
     // instead of removing it the way a finished Delivery does.
-    let ended_before_delivery = completed.architecture_end.is_some() && !delivered;
+    let ended_before_delivery =
+        matches!(ending, Some(EarlyEnding::ArchitectureReview { .. })) && !delivered;
     // A land-tickets Step whose Spec only waits ends the Claim as a waiting
     // Spec run does, matching its comment.
+    let completed = prepared.completed.lock().expect("completed Runs");
     let (comment, failed_ending) = match (&completed.failed_run, &result) {
         (Some(failed), _) if failed.waiting() => {
             (Some(failed.comment(Some(&branch))), claim::Ending::Waiting)
@@ -972,7 +974,7 @@ pub(super) fn run_issue_branch(
         (None, Ok(_)) => (None, claim::Ending::Failed),
     };
     drop(completed);
-    if result.is_ok() && not_reproduced {
+    if not_reproduced {
         claim.end(claim::Ending::NotReproduced, None);
     } else if delivered && merged && result.is_ok() {
         // A Self-merge that merged ends the Claim as a Ticket run's does:
@@ -990,6 +992,8 @@ pub(super) fn run_issue_branch(
     // constructing the public Recovery comment from the failure cause.
     let result = with_killed_step_work(&prepared, result);
     let (outcome, cause) = classify(&result);
+    let ending = result.as_ref().ok().and_then(StepOutcome::ending);
+    let reason = ending.map(EarlyEnding::reason);
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
     drop(prepared);
     drop(held);
@@ -1001,23 +1005,19 @@ pub(super) fn run_issue_branch(
         progress::step(&line);
         logs::ended(&line);
         logs::complete_held(delivered.url(), hold);
-    } else if let Ok(comment_url) = &result
-        && not_reproduced
-    {
-        logs::ended(outcome);
-        logs::complete(
-            "bug not reproduced",
-            Some(&format!("bug not reproduced: {comment_url}")),
-        );
     } else {
         logs::ended(outcome);
         logs::complete(
-            outcome,
-            cause.as_deref().or(completed.architecture_end.as_deref()),
+            if not_reproduced {
+                "bug not reproduced"
+            } else {
+                outcome
+            },
+            cause.as_deref().or(reason.as_deref()),
         );
     }
-    notify(notification, outcome, cause.as_deref(), &completed);
-    result
+    notify(notification, outcome, cause.as_deref(), &completed, ending);
+    result.map(StepOutcome::into_text)
 }
 
 pub(super) fn run_security_review(
@@ -1100,7 +1100,7 @@ pub(super) fn run_implement(
     run: &StepRun<'_>,
     worktree: &Path,
     step: &ResolvedStep,
-) -> Result<String> {
+) -> Result<StepOutcome> {
     let issue = run.issue.context("implement needs an issue")?;
     let checkout = run
         .checkout
@@ -1130,17 +1130,14 @@ pub(super) fn run_implement(
             Ok(message)
         })?;
         match completed {
-            crate::implement::Completed::Implemented(message) => Ok(message.unwrap_or_default()),
+            crate::implement::Completed::Implemented(message) => {
+                Ok(StepOutcome::Text(message.unwrap_or_default()))
+            }
             crate::implement::Completed::NotReproduced(comment_url) => {
                 crate::implement::confirm_needs_info(&GitHub::new().issue_labels(issue)?)?;
-                let mut completed = run.completed.lock().expect("completed Runs");
-                completed.unreproduced_bug = Some(comment_url.clone());
-                completed
-                    .resolutions
-                    .push(crate::run::Resolution::NotReproduced {
-                        comment_url: comment_url.clone(),
-                    });
-                Ok(comment_url)
+                Ok(StepOutcome::Ended(EarlyEnding::NotReproduced {
+                    comment_url,
+                }))
             }
         }
     })

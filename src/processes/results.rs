@@ -103,10 +103,6 @@ impl StepResults {
         Some((&result.path, result.began_at))
     }
 
-    pub(super) fn last(&self) -> &str {
-        &self.last
-    }
-
     pub(super) fn into_last(self) -> String {
         self.last
     }

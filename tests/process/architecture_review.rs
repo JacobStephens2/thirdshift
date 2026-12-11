@@ -302,6 +302,112 @@ fn an_idea_ends_successfully_and_skips_every_later_step() {
 }
 
 #[test]
+fn an_architecture_result_write_failure_reports_failure_even_after_publishing() {
+    let scenario = architecture_process();
+    let body = ARCHITECTURE.replacen(
+        "[[steps]]",
+        r#"[[steps]]
+name = "block-result-write"
+command = 'mkdir "$THIRDSHIFT_RESULTS_DIR/architecture.txt"'
+
+[[steps]]"#,
+        1,
+    );
+    write_process(&scenario, "architecture", &body);
+    scenario.agent_does_in_session(
+        1,
+        &PUBLISH_PLAN
+            .replace("Strong", "Worth exploring")
+            .replace("review plan:", "review idea:"),
+    );
+
+    let result = scenario.run(&["process", "architecture"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    assert!(
+        result.stderr.contains("step run: 0s skipped"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
+    assert_eq!(scenario.issue_labels(8), ["needs-triage", "architect-idea"]);
+    let record = process_record(&scenario);
+    assert_eq!(record["outcome"], "failed");
+    let cause = record["cause"].as_str().unwrap();
+    assert!(
+        cause.contains("could not write") && cause.contains("architecture.txt"),
+        "{cause}"
+    );
+    let (_, ending) = saved_notification(&scenario, "process");
+    assert!(
+        ending.contains("could not write") && ending.contains("architecture.txt"),
+        "{ending}"
+    );
+    assert!(
+        !ending.contains("Architecture review filed the idea"),
+        "{ending}"
+    );
+}
+
+#[test]
+fn a_failed_pr_observation_takes_precedence_over_an_architecture_ending() {
+    let scenario = architecture_process();
+    scenario.user_config_is("[merge]\nself_merge_check = { 'acme/widgets' = 'check' }\n");
+    scenario.origin_has_branch("issue-7", "main", &["Earlier work"]);
+    scenario.issue_labelled(7, &["in-progress"]);
+    write_process(
+        &scenario,
+        "architecture",
+        r#"version = 1
+description = "Review architecture before Delivery"
+[worktrees.notes]
+kind = "throwaway"
+[worktrees.fix]
+kind = "issue-branch"
+[[steps]]
+name = "architecture"
+catalogue = "architecture-review"
+worktree = "notes"
+[[steps]]
+name = "ship"
+catalogue = "delivery"
+worktree = "fix"
+"#,
+    );
+    scenario.agent_does_in_session(
+        1,
+        &format!(
+            "{}\ngh fake fails 'pr view issue-7'\n",
+            PUBLISH_PLAN
+                .replace("Strong", "Worth exploring")
+                .replace("review plan:", "review idea:")
+        ),
+    );
+
+    let result = scenario.run(&["process", "architecture", "issue", "7"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    assert_eq!(scenario.issue_labels(8), ["needs-triage", "architect-idea"]);
+    let results = command_log(&scenario).0.with_extension("steps");
+    assert_eq!(
+        fs::read_to_string(results.join("architecture.txt")).unwrap(),
+        scenario.issue_url(8)
+    );
+    assert!(!results.join("ship.txt").exists());
+    let record = process_record(&scenario);
+    assert_eq!(record["outcome"], "failed");
+    assert!(record["cause"].as_str().unwrap().contains("502"));
+    let (_, ending) = saved_notification(&scenario, "process");
+    assert!(ending.contains("502"), "{ending}");
+    assert!(
+        !ending.contains("Architecture review filed the idea"),
+        "{ending}"
+    );
+}
+
+#[test]
 fn plan_only_marks_the_plan_ready_and_ends_without_dispatch() {
     let scenario = architecture_process();
     scenario.agent_does_in_session(1, PUBLISH_PLAN);
