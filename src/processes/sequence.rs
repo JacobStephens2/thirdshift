@@ -7,20 +7,14 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::{
-    Catalog, DraftKind, ProcessFile, StepDraft, WorktreeKind, architecture, file_has_issue_branch,
-    findings, parse, refuse_implement, refuse_security_review, refuse_spec_branch, rule,
-    security_audit, spec_review,
+    AdmittedSource, Catalog, DraftKind, ProcessFile, StepDraft, WorktreeKind, architecture,
+    file_has_issue_branch, findings, parse, refuse_implement, refuse_security_review,
+    refuse_spec_branch, rule, security_audit, spec_review,
 };
 
 pub(super) struct Sequence {
     entries: Vec<Entry>,
     publishers: Vec<Option<usize>>,
-}
-
-/// How a Trial resolved the definition it is validating.
-pub(super) enum AdmittedSource<'a> {
-    Named(&'a str),
-    ExplicitFile,
 }
 
 pub(super) enum Entry {
@@ -467,22 +461,16 @@ fn validate_published(
         let (name, line) = step.child_process(line);
         let catalog = Catalog::installed()?;
         // A dispatch can name the very definition this Trial is admitting.
-        let same_source = match &admitted {
-            Some(AdmittedSource::Named(parent)) => {
-                name == *parent
-                    || (catalog.names_custom_file(parent, path)
-                        && catalog.names_custom_file(name, path))
-            }
-            Some(AdmittedSource::ExplicitFile) => catalog.names_custom_file(name, path),
-            None => false,
-        };
+        let same_source = admitted
+            .as_ref()
+            .is_some_and(|source| catalog.names_source(name, source));
         let child_has_issue_branch = if same_source {
             file_has_issue_branch(file)
         } else {
-            let (child_path, text) = catalog
+            let child = catalog
                 .source(name)
                 .map_err(|error| rule(path, line, "process", format!("{error:#}")))?;
-            file_has_issue_branch(&parse(&child_path, &text)?)
+            file_has_issue_branch(&parse(&child.path, &child.text)?)
         };
         if !child_has_issue_branch {
             return Err(rule(

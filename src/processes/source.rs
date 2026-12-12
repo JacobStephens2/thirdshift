@@ -449,14 +449,14 @@ impl Local {
 
 /// One admitted Process definition, including the declarations after the Trial's cutoff.
 pub(crate) struct TrialProcess {
-    name: String,
-    path: PathBuf,
+    requested_process: String,
+    diagnostic_path: PathBuf,
     text: String,
     file: ProcessFile,
 }
 
 pub(crate) struct ArmInputs {
-    pub name: String,
+    pub file_stem: String,
     pub text: String,
     pub steps: Vec<(String, Choice)>,
     pub skills: Vec<String>,
@@ -465,29 +465,35 @@ pub(crate) struct ArmInputs {
 impl TrialProcess {
     /// Admit the full definition from the selected Arm build or the local source.
     pub(crate) fn admit(process: &str, compiled: Option<&str>) -> Result<Self> {
-        let (path, text, admitted) = match compiled {
+        let (definition, name) = match compiled {
             Some(text) => (
-                PathBuf::from("processes").join(format!("{process}.toml")),
-                text.to_owned(),
-                AdmittedSource::Named(process),
+                ProcessText::compiled(
+                    PathBuf::from("processes").join(format!("{process}.toml")),
+                    text.to_owned(),
+                ),
+                Some(process),
             ),
             None if process.ends_with(".toml") => {
                 let path = PathBuf::from(process);
-                let text = fs::read_to_string(&path)
+                let definition = ProcessText::read(&path)
                     .with_context(|| format!("could not read Process {}", path.display()))?;
-                (path, text, AdmittedSource::ExplicitFile)
+                (definition, None)
             }
-            None => {
-                let (path, text) = Catalog::installed()?.source(process)?;
-                (path, text, AdmittedSource::Named(process))
-            }
+            None => (Catalog::installed()?.source(process)?, Some(process)),
         };
-        let file = validated(&path, &text, Some(admitted))?;
+        let file = validated(
+            &definition.path,
+            &definition.text,
+            Some(AdmittedSource {
+                name,
+                definition: &definition,
+            }),
+        )?;
         validate_trial_prefix(process, &file)?;
         Ok(Self {
-            name: process.into(),
-            path,
-            text,
+            requested_process: process.into(),
+            diagnostic_path: definition.path,
+            text: definition.text,
             file,
         })
     }
@@ -503,8 +509,8 @@ impl TrialProcess {
         sandbox: Option<crate::sandbox::Launch>,
     ) -> (Result<String>, Option<PathBuf>, Vec<crate::trial::Step>) {
         let Self {
-            name,
-            path,
+            requested_process,
+            diagnostic_path,
             mut file,
             ..
         } = self;
@@ -544,7 +550,7 @@ impl TrialProcess {
                 .retain_trial_prefix()
                 .context("Ticket Process has no publishing Step")?;
             let prepared = prepare_from(
-                &path,
+                &diagnostic_path,
                 &UserConfig::load()?,
                 &Asked {
                     harness: Some(choice.harness),
@@ -564,7 +570,7 @@ impl TrialProcess {
                     base: &inputs.base,
                 },
             )?;
-            let result = execute_steps(&name, &prepared);
+            let result = execute_steps(&requested_process, &prepared);
             if let TicketSource::Local(local) = &prepared.source {
                 last_log = local.last_log.lock().expect("local session log").clone();
                 steps = std::mem::take(&mut *local.steps.lock().expect("local Steps"));
@@ -616,8 +622,8 @@ impl TrialProcess {
             })
             .collect();
         Ok(ArmInputs {
-            name: self
-                .path
+            file_stem: self
+                .diagnostic_path
                 .file_stem()
                 .and_then(|name| name.to_str())
                 .context("Process name must be UTF-8")?
@@ -1232,7 +1238,7 @@ worktree = "ticket"
         let output = artifacts.path().join("first");
         let (ended, _, steps) =
             original.execute(repository.path(), &inputs, &choice, &output, None);
-        ended.unwrap();
+        assert_eq!(ended.unwrap(), "before\n");
         assert_eq!(
             steps
                 .iter()
@@ -1240,27 +1246,19 @@ worktree = "ticket"
                 .collect::<Vec<_>>(),
             ["original"]
         );
-        assert_eq!(
-            fs::read_to_string(output.join("steps/original.txt")).unwrap(),
-            "before\n"
-        );
 
         let replacement = admit();
         fs::remove_file(&path).unwrap();
         let output = artifacts.path().join("second");
         let (ended, _, steps) =
             replacement.execute(repository.path(), &inputs, &choice, &output, None);
-        ended.unwrap();
+        assert_eq!(ended.unwrap(), "after\n");
         assert_eq!(
             steps
                 .iter()
                 .map(|step| step.name.as_str())
                 .collect::<Vec<_>>(),
             ["replacement"]
-        );
-        assert_eq!(
-            fs::read_to_string(output.join("steps/replacement.txt")).unwrap(),
-            "after\n"
         );
     }
 

@@ -83,7 +83,7 @@ impl Process {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(Some(Self {
-            name: inputs.name,
+            name: inputs.file_stem,
             directory: directory.to_path_buf(),
             files: hashes(directory)?,
             steps,
@@ -104,7 +104,7 @@ impl Process {
         let process_dir = directory.join(".thirdshift/processes");
         fs::create_dir_all(&process_dir)?;
         fs::write(
-            process_dir.join(format!("{}.toml", inputs.name)),
+            process_dir.join(format!("{}.toml", inputs.file_stem)),
             &inputs.text,
         )?;
         for name in &inputs.skills {
