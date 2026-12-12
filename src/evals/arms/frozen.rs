@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{FixedHarness, Requested, checked, fixed_harness};
 use crate::harness::{Choice, ChosenBy, Harness};
+use crate::processes::source::{ArmInputs, TrialProcess};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct Process {
@@ -89,21 +90,17 @@ impl Process {
         }))
     }
 
-    fn capture(
-        request: &Requested,
-        directory: &Path,
-        compiled: Option<&str>,
-    ) -> Result<crate::processes::source::LocalInputs> {
-        let inputs = crate::processes::source::local_inputs(
+    fn capture(request: &Requested, directory: &Path, compiled: Option<&str>) -> Result<ArmInputs> {
+        let inputs = TrialProcess::admit(
             request.process.as_deref().context("missing Arm Process")?,
-            &Choice {
-                harness: request.harness,
-                model: request.model.clone(),
-                effort: request.effort.clone(),
-                chosen_by: ChosenBy::Command,
-            },
             compiled,
-        )?;
+        )?
+        .into_arm_inputs(&Choice {
+            harness: request.harness,
+            model: request.model.clone(),
+            effort: request.effort.clone(),
+            chosen_by: ChosenBy::Command,
+        })?;
         let process_dir = directory.join(".thirdshift/processes");
         fs::create_dir_all(&process_dir)?;
         fs::write(
