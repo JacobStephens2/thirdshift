@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn trial_admission_reuses_an_installed_process_that_names_itself() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    let scenario = Scenario::new();
+    let request = request(&scenario);
+    let mut document: Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+    document["session_kind"] = json!("process");
+    document["process"] = json!("repeatable");
+    // Stop as soon as admission succeeds, before creating any Trial output.
+    document["repository"] = json!("relative");
+    fs::write(&request, serde_json::to_vec(&document).unwrap()).unwrap();
+    let path = scenario.path("home/.thirdshift/processes/repeatable.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(
+        Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let trial = scenario.start(&["--trial", request.to_str().unwrap()], &[]);
+    let deadline = Instant::now() + support::WAIT_BOUND;
+    let mut writer = loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&path)
+        {
+            Ok(writer) => break writer,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                assert!(Instant::now() < deadline, "Trial never read the Process");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("could not open Process fixture: {error}"),
+        }
+    };
+    // The Trial is already reading the open file. A second open would fail.
+    fs::remove_file(&path).unwrap();
+    writer
+        .write_all(
+            br#"version = 1
+description = "Local prefix plus follow-up dispatch"
+[worktrees.ticket]
+kind = "issue-branch"
+[worktrees.followup]
+kind = "throwaway"
+[[steps]]
+name = "local"
+command = "printf local"
+worktree = "ticket"
+[[steps]]
+name = "publish"
+catalogue = "delivery"
+worktree = "ticket"
+[[steps]]
+name = "prepare-followup"
+skill = "to-spec"
+worktree = "followup"
+[[steps]]
+name = "dispatch"
+catalogue = "run-published-issue"
+process = "repeatable"
+worktree = "followup"
+"#,
+        )
+        .unwrap();
+    drop(writer);
+
+    let result = trial.finish();
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Trial repository path must be absolute"),
+        "{}",
+        result.stderr
+    );
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    assert!(!scenario.path("trial-output").exists());
+}
+
+#[test]
 fn built_in_ticket_steps_run_locally_without_publication() {
     let scenario = Scenario::new();
     let request = prepare_local_process(&scenario);

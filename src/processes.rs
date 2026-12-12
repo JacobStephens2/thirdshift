@@ -84,7 +84,7 @@ pub(crate) use identity::Identity;
 pub(crate) mod ticket;
 use catalog::Catalog;
 use results::{StepResultPaths, StepResults};
-use sequence::{Entry, Sequence};
+use sequence::{AdmittedSource, Entry, Sequence};
 
 /// The issue URL when the Process has an issue; unset otherwise.
 const ISSUE_URL: &str = "THIRDSHIFT_ISSUE_URL";
@@ -729,7 +729,7 @@ fn check(command: &ProcessRun) -> Result<String> {
     interrupt::install()?;
     let config = UserConfig::load()?;
     let (path, text) = Catalog::installed()?.source(name)?;
-    let mut file = validated(&path, &text)?;
+    let mut file = validated(&path, &text, None)?;
     file.security_review = config.security_review;
     let issue = resolve_process_issue(command.issue.clone())?;
     require_issue(&path, &file, issue.as_ref())?;
@@ -1864,15 +1864,15 @@ fn step_plan(step: &ResolvedStep, named: bool) -> String {
 
 fn load(name: &str) -> Result<(PathBuf, ProcessFile, Identity)> {
     let (path, text) = Catalog::installed()?.custom(name)?;
-    let file = validated(&path, &text)?;
+    let file = validated(&path, &text, None)?;
     Ok((path, file, Identity::custom(name, Some(&text))))
 }
 
-fn validated(path: &Path, text: &str) -> Result<ProcessFile> {
+fn validated(path: &Path, text: &str, admitted: Option<AdmittedSource<'_>>) -> Result<ProcessFile> {
     let mut file = parse(path, text)?;
     review::validate(path, &file)?;
     if !review::has_pull_request(&file) {
-        file.sequence = Some(Sequence::validate(path, &file)?);
+        file.sequence = Some(Sequence::validate(path, &file, admitted)?);
     }
     Ok(file)
 }
@@ -1887,7 +1887,7 @@ fn load_inherited_builtin(name: &str) -> Result<ProcessFile> {
         // Custom pull-request Processes retain their review requirement.
         parse(&path, &text)?
     } else {
-        validated(&path, &text)?
+        validated(&path, &text, None)?
     };
     ensure!(
         file.limits.repair_cap == delivery::MAX_REPAIRS

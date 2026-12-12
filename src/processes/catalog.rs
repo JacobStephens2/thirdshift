@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use include_dir::{Dir, include_dir};
@@ -57,7 +57,7 @@ impl Catalog<'_> {
     }
 
     pub(super) fn custom(&self, name: &str) -> Result<(PathBuf, String)> {
-        let path = self.custom_dir.join(format!("{name}.toml"));
+        let path = self.custom_path(name);
         if self.reserved(name) {
             return Err(rule(
                 &path,
@@ -86,6 +86,23 @@ impl Catalog<'_> {
             }
         };
         Ok((path, text))
+    }
+
+    pub(super) fn names_custom_file(&self, name: &str, path: &Path) -> bool {
+        if self.reserved(name) {
+            return false;
+        }
+        let installed = self.custom_path(name);
+        installed == path
+            || installed
+                .canonicalize()
+                .ok()
+                .zip(path.canonicalize().ok())
+                .is_some_and(|(installed, path)| installed == path)
+    }
+
+    fn custom_path(&self, name: &str) -> PathBuf {
+        self.custom_dir.join(format!("{name}.toml"))
     }
 
     pub(super) fn list(&self) -> Result<String> {

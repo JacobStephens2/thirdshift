@@ -465,20 +465,24 @@ pub(crate) struct ArmInputs {
 impl TrialProcess {
     /// Admit the full definition from the selected Arm build or the local source.
     pub(crate) fn admit(process: &str, compiled: Option<&str>) -> Result<Self> {
-        let (path, text) = match compiled {
+        let (path, text, admitted) = match compiled {
             Some(text) => (
                 PathBuf::from("processes").join(format!("{process}.toml")),
                 text.to_owned(),
+                AdmittedSource::Named(process),
             ),
             None if process.ends_with(".toml") => {
                 let path = PathBuf::from(process);
                 let text = fs::read_to_string(&path)
                     .with_context(|| format!("could not read Process {}", path.display()))?;
-                (path, text)
+                (path, text, AdmittedSource::ExplicitFile)
             }
-            None => Catalog::installed()?.source(process)?,
+            None => {
+                let (path, text) = Catalog::installed()?.source(process)?;
+                (path, text, AdmittedSource::Named(process))
+            }
         };
-        let file = validated(&path, &text)?;
+        let file = validated(&path, &text, Some(admitted))?;
         validate_trial_prefix(process, &file)?;
         Ok(Self {
             name: process.into(),
