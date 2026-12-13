@@ -112,8 +112,7 @@ pub(crate) fn run_custom(
         failure: None,
     };
     let result = execute_issue_steps(name, &prepared, &mut issue_run);
-    let result = with_killed_step_work(&prepared, result);
-    if let Err(error) = result {
+    let outcome = with_killed_step_work(&prepared, result).map_err(|error| {
         let mut failed = match issue_run.failure.take() {
             Some(mut failed) => {
                 // The result writer can fail before the held Self-merge Step
@@ -130,23 +129,24 @@ pub(crate) fn run_custom(
         if failed.pr_url.is_none() {
             failed.pr_url = issue_run.pull_request.info().map(|pr| pr.url.clone());
         }
-        return Err(failed);
-    }
+        failed
+    })?;
     let own_pr = issue_run.pull_request.info().map(|pr| pr.url.clone());
     let completed = std::mem::take(&mut *prepared.completed.lock().expect("completed Runs"));
-    let resolution = if let Some(reason) = completed.architecture_end.filter(|_| own_pr.is_none()) {
-        crate::run::Resolution::ArchitectureReview {
-            url: result.expect("the Process completed successfully"),
-            reason,
+    let resolution = match outcome {
+        StepOutcome::Ended(EarlyEnding::ArchitectureReview { url, reason }) if own_pr.is_none() => {
+            crate::run::Resolution::ArchitectureReview { url, reason }
         }
-    } else if let Some(comment_url) = completed.unreproduced_bug {
-        crate::run::Resolution::NotReproduced { comment_url }
-    } else {
-        completed
-            .resolutions
-            .into_iter()
-            .find(|resolution| Some(resolution.url()) == own_pr.as_deref())
-            .context("the Ticket Process ended without delivery")?
+        StepOutcome::Ended(EarlyEnding::NotReproduced { comment_url }) => {
+            crate::run::Resolution::NotReproduced { comment_url }
+        }
+        StepOutcome::Text(_) | StepOutcome::Ended(EarlyEnding::ArchitectureReview { .. }) => {
+            completed
+                .resolutions
+                .into_iter()
+                .find(|resolution| Some(resolution.url()) == own_pr.as_deref())
+                .context("the Ticket Process ended without delivery")?
+        }
     };
     Ok(crate::run::Reached {
         resolution,

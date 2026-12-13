@@ -575,11 +575,12 @@ fn body(
             crate::merge_label::requested_by(&notification_field(&label.actor))
         );
     }
-    if let Some(pr_url) = account.pr_url {
-        if input.is_none_or(|input| input.url != pr_url) {
-            text += &format!("Pull request: {pr_url}\n");
-        }
-    } else if account.outcome == "bug not reproduced" {
+    if let Some(pr_url) = account.pr_url
+        && input.is_none_or(|input| input.url != pr_url)
+    {
+        text += &format!("Pull request: {pr_url}\n");
+    }
+    if account.outcome == "bug not reproduced" {
         for url in &account.urls {
             text += &format!("Triage notes: {url}\n");
         }

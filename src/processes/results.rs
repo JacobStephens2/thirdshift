@@ -30,6 +30,15 @@ pub(super) struct StepResultPaths<'a> {
     pub(super) file: PathBuf,
 }
 
+#[derive(Debug)]
+struct StepResultWriteError(PathBuf);
+
+impl std::fmt::Display for StepResultWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "could not write {}", self.0.display())
+    }
+}
+
 impl StepResultPaths<'_> {
     pub(super) fn command_output(&self, output: Output) -> Result<String> {
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
@@ -45,8 +54,7 @@ impl StepResultPaths<'_> {
     }
 
     fn write(&self, text: &str) -> Result<()> {
-        fs::write(&self.file, text)
-            .with_context(|| format!("could not write {}", self.file.display()))
+        fs::write(&self.file, text).with_context(|| StepResultWriteError(self.file.clone()))
     }
 }
 
@@ -103,10 +111,6 @@ impl StepResults {
         Some((&result.path, result.began_at))
     }
 
-    pub(super) fn last(&self) -> &str {
-        &self.last
-    }
-
     pub(super) fn into_last(self) -> String {
         self.last
     }
@@ -140,9 +144,10 @@ impl StepResults {
                     one_line(&error),
                     step.log_context()
                 ));
-                // A file cannot loosen a catalogue review's trust gate. Review
-                // failures are retained as holds; an untrusted edit stops here.
+                // A result write failure stops even an optional Step. A file
+                // cannot loosen a catalogue review's trust gate either.
                 if !step.optional
+                    || error.is::<StepResultWriteError>()
                     || matches!(step.kind, StepKind::SecurityReview)
                     || interrupt::requested()
                 {
