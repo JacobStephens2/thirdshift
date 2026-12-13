@@ -38,6 +38,12 @@ sleep() { :; }
 
 
 class IssueProjectStatus(unittest.TestCase):
+    def test_only_eligible_sync_jobs_enter_concurrency_group(self):
+        self.assertNotRegex(SYNC.read_text(), r"(?m)^concurrency:")
+        sync_job = job_blocks(SYNC)["sync-status"]
+        self.assertIn("github.event.label.name == 'in-progress'", sync_job)
+        self.assertRegex(sync_job, r"(?m)^    concurrency:$")
+
     def test_public_pr_events_use_a_secretless_relay(self):
         sync = SYNC.read_text()
         self.assertNotRegex(sync, r"(?m)^  pull_request_target:")
