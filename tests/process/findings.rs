@@ -34,6 +34,15 @@ fn stage_fix(record: usize) -> String {
     )
 }
 
+fn stage_fix_after_ticket(record: usize, previous_ticket: usize) -> String {
+    // The previous Ticket has already been accepted. Give it a stable
+    // timestamp before this publishing session's whole-second window.
+    format!(
+        "gh fake created {previous_ticket} 2020-01-01T00:00:00Z\n{}",
+        stage_fix(record)
+    )
+}
+
 fn select_finding_ticket(scenario: &Scenario, catalogue: &str, ticket: usize) {
     write_process(
         scenario,
@@ -166,12 +175,7 @@ fn selected_ticket_finding_steps_inherit_command_fix_permission() {
 printf '%s\n' "$url" > "$FAKE_CLAUDE_FINAL_MESSAGE"
 "#,
         );
-        // Dispatch already accepted the outer Ticket's fresh publication.
-        // Keep it outside the next publisher's second-granularity window.
-        scenario.agent_does_in_session(
-            2,
-            &format!("gh fake created 8 2020-01-01T00:00:00Z\n{}", stage_fix(0)),
-        );
+        scenario.agent_does_in_session(2, &stage_fix_after_ticket(0, 8));
         scenario.agent_does_for(9, &implement(9));
         let result = scenario.run(&["process", "publish", flag]);
         assert_eq!(result.code, Some(0), "flag={flag}: {}", result.stderr);
@@ -307,7 +311,7 @@ fn fixing_dispatches_each_reproduced_finding_and_keeps_unreproduced_findings_pri
     scenario.user_config_is("[security]\nfix = true\n");
     scenario.agent_does_in_session(1, &stage_fix(0));
     scenario.agent_does_for(8, &implement(8));
-    scenario.agent_does_in_session(3, &stage_fix(2));
+    scenario.agent_does_in_session(3, &stage_fix_after_ticket(2, 8));
     scenario.agent_does_for(9, &implement(9));
 
     let result = scenario.run(&["process", "findings"]);
@@ -391,7 +395,7 @@ fn closing_rechecks_each_merged_base_and_leaves_a_failing_finding_for_the_day_sh
     scenario.user_config_is("[security]\nfix = false\n");
     scenario.agent_does_in_session(1, &stage_fix(0));
     scenario.agent_does_for(8, &implement(8));
-    scenario.agent_does_in_session(3, &stage_fix(2));
+    scenario.agent_does_in_session(3, &stage_fix_after_ticket(2, 8));
     scenario.agent_does_for(9, &implement(9));
     for (issue, outcome) in [(8, "passes"), (9, "fails: the fixture still fails")] {
         scenario.agent_does_for_in_session(issue, 2, &format!(r#"
@@ -676,7 +680,7 @@ fn merged_fix_is_rechecked_after_a_later_fix_fails() {
     let scenario = findings();
     scenario.agent_does_in_session(1, &stage_fix(0));
     scenario.agent_does_for(8, &implement(8));
-    scenario.agent_does_in_session(3, &stage_fix(2));
+    scenario.agent_does_in_session(3, &stage_fix_after_ticket(2, 8));
     scenario.agent_does_for(9, "exit 1");
     scenario.agent_does_in_session(
         5,
