@@ -295,6 +295,47 @@ fn optional_records_removed_before_sampling_and_logs_removed_before_canonicaliza
 }
 
 #[test]
+fn running_experiment_usage_reads_only_complete_spans_during_an_append() {
+    let root = tempfile::tempdir().unwrap();
+    let mut stored = stored(root.path());
+    let key = trial_key("code-review", "fixture", Arm::Baseline, 0);
+    let session = root
+        .path()
+        .join("trials")
+        .join(key)
+        .join("attempt-new/session");
+    fs::create_dir_all(&session).unwrap();
+    let spans = session.join("stdout.spans.jsonl");
+    let record = |id: u64, tokens: u64| {
+        json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+            "spanId": format!("{id:016x}"),
+            "name": "turn 1",
+            "attributes": [{"key": "gen_ai.usage.input_tokens",
+                            "value": {"intValue": tokens.to_string()}}]
+        }]}]}]})
+        .to_string()
+    };
+    let first = record(1, 11);
+    let second = record(2, 3);
+    let cutoff = second.find("turn 1").unwrap() + 4;
+    fs::write(&spans, format!("{first}\n{}", &second[..cutoff])).unwrap();
+    let observed = read(&stored).unwrap();
+    assert_eq!(observed.usage.baseline.tokens(), Some(11));
+
+    stored.state = State::Completed;
+    assert!(read(&stored).is_err(), "retained spans must be complete");
+    stored.state = State::Running;
+    fs::write(&spans, format!("{first}\n{}\n", &second[..cutoff])).unwrap();
+    assert!(
+        read(&stored).is_err(),
+        "a terminated malformed line is an error"
+    );
+
+    fs::write(&spans, format!("{first}\n{second}\n")).unwrap();
+    assert_eq!(read(&stored).unwrap().usage.baseline.tokens(), Some(14));
+}
+
+#[test]
 fn corrupt_metadata_spans_and_permission_errors_remain_errors() {
     let root = tempfile::tempdir().unwrap();
     let stored = stored(root.path());
