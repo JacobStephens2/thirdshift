@@ -253,7 +253,8 @@ impl<W: Write, R: Request> Writer<W, R> {
 /// incomplete tails; create a fresh reader at that offset when tailing live data.
 pub struct Reader<B, R> {
     input: B,
-    line: String,
+    line: Vec<u8>,
+    live: bool,
     request: PhantomData<R>,
 }
 
@@ -261,8 +262,18 @@ impl<B: BufRead, R: Request> Reader<B, R> {
     pub fn new(input: B) -> Self {
         Self {
             input,
-            line: String::new(),
+            line: Vec::new(),
+            live: false,
             request: PhantomData,
+        }
+    }
+
+    /// A snapshot of a growing file can end inside a request. A later
+    /// snapshot will see the rest once the writer completes the line.
+    pub fn live(input: B) -> Self {
+        Self {
+            live: true,
+            ..Self::new(input)
         }
     }
 }
@@ -272,45 +283,47 @@ impl<B: BufRead, R: Request> Iterator for Reader<B, R> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.line.clear();
-        match self.input.read_line(&mut self.line) {
+        match self.input.read_until(b'\n', &mut self.line) {
             Ok(0) => None,
-            Ok(_) => Some(
-                (|| {
-                    use serde::de::Error;
-                    let mut value = serde_json::from_str(&self.line)?;
-                    #[expect(
-                        clippy::wildcard_enum_match_arm,
-                        reason = "an OTLP export request is a JSON object; any other JSON value is an error"
-                    )]
-                    let fields = match &value {
-                        serde_json::Value::Object(fields) => fields,
-                        _ => {
-                            return Err(serde_json::Error::custom(
-                                "expected OTLP export request object",
-                            ));
-                        }
-                    };
-                    if [
-                        "resourceLogs",
-                        "resourceSpans",
-                        "resourceMetrics",
-                        "resourceProfiles",
-                    ]
-                    .iter()
-                    .any(|key| *key != R::KEY && fields.contains_key(*key))
-                    {
-                        return Err(serde_json::Error::custom("wrong signal in OTLP file"));
-                    }
-                    // ProtoJSON null means "unset" for message fields. Leave array
-                    // elements intact: null elements of repeated fields are invalid.
-                    remove_null_fields(&mut value);
-                    serde_json::from_value(value)
-                })()
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
-            ),
+            Ok(_) => match decode(&self.line) {
+                Err(error) if self.live && error.is_eof() && !self.line.ends_with(b"\n") => None,
+                result => Some(result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))),
+            },
             Err(e) => Some(Err(e)),
         }
     }
+}
+
+fn decode<R: Request>(line: &[u8]) -> serde_json::Result<R> {
+    use serde::de::Error;
+    let mut value = serde_json::from_slice(line)?;
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "an OTLP export request is a JSON object; any other JSON value is an error"
+    )]
+    let fields = match &value {
+        serde_json::Value::Object(fields) => fields,
+        _ => {
+            return Err(serde_json::Error::custom(
+                "expected OTLP export request object",
+            ));
+        }
+    };
+    if [
+        "resourceLogs",
+        "resourceSpans",
+        "resourceMetrics",
+        "resourceProfiles",
+    ]
+    .iter()
+    .any(|key| *key != R::KEY && fields.contains_key(*key))
+    {
+        return Err(serde_json::Error::custom("wrong signal in OTLP file"));
+    }
+    // ProtoJSON null means "unset" for message fields. Leave array
+    // elements intact: null elements of repeated fields are invalid.
+    remove_null_fields(&mut value);
+    serde_json::from_value(value)
 }
 
 fn remove_null_fields(value: &mut serde_json::Value) {

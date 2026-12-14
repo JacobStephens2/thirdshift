@@ -1,7 +1,7 @@
 //! Session usage from normalized facts or retained spans. Acquisition and
 //! consumer grouping stay with callers; precedence and cache conventions live here.
 use std::collections::BTreeMap;
-use std::io::BufRead;
+use std::io::{self, BufRead};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -116,9 +116,17 @@ pub(crate) fn from_events(events: &[Event], input_excludes_cache: bool) -> Summa
 /// Read already selected evidence once, retaining the latest span for each ID.
 /// This operation does no filesystem discovery or writes.
 pub(crate) fn from_spans(reader: impl BufRead) -> Result<Summary> {
+    summarize_spans(Reader::new(reader))
+}
+
+pub(crate) fn from_live_spans(reader: impl BufRead) -> Result<Summary> {
+    summarize_spans(Reader::live(reader))
+}
+
+fn summarize_spans(requests: impl Iterator<Item = io::Result<Spans>>) -> Result<Summary> {
     let mut spans = BTreeMap::new();
     let mut excludes_cache = false;
-    for request in Reader::<_, Spans>::new(reader) {
+    for request in requests {
         for resource in request?.resource_spans {
             if let Some(resource) = resource.resource {
                 excludes_cache |= text(&resource.attributes, "thirdshift.harness")

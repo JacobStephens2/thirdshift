@@ -22,12 +22,17 @@ pub(crate) struct Arm {
 }
 
 impl Arms {
-    pub(super) fn include(&mut self, arm: TrialArm, spans: impl BufRead) -> Result<()> {
+    pub(super) fn include(&mut self, arm: TrialArm, spans: impl BufRead, live: bool) -> Result<()> {
         let arm = match arm {
             TrialArm::Baseline => &mut self.baseline,
             TrialArm::Candidate => &mut self.candidate,
         };
-        arm.include(usage::from_spans(spans)?);
+        let session = if live {
+            usage::from_live_spans(spans)?
+        } else {
+            usage::from_spans(spans)?
+        };
+        arm.include(session);
         Ok(())
     }
 
