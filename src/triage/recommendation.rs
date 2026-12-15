@@ -25,6 +25,7 @@ pub(super) struct Captured<'a> {
 const INCOMPLETE: &str = "the Triage recommendation needs a category, triage state, investigation and complete proposed issues or comments";
 const CATEGORY_ERROR: &str = "the Triage category must be a repository category label, not a triage state or another factory label";
 const ONE_ISSUE: &str = "existing-issue Triage requires exactly one recommendation issue; propose splits in a ready-for-human issue body";
+const STAFF_PREFIX: &str = "For staff:";
 
 /// The recommendation line as the session writes it.
 #[derive(Deserialize)]
@@ -54,6 +55,8 @@ struct ProposedIssue {
     confirmation_blocked: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     questionnaire: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    for_staff: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -210,6 +213,32 @@ impl<'a> Recommendation<'a> {
             issue.filing.state = labels::READY_FOR_HUMAN;
             issue.filing.author_role_held = true;
             issue.proposed.questionnaire = None;
+            issue.proposed.for_staff = None;
+        }
+    }
+
+    /// Tourbot reads the staff sentence from the comment. Check only outcomes
+    /// that will have such a comment after the author's role is applied.
+    pub fn check_staff_comments(&self, author_allows: impl FnOnce(Label) -> bool) -> Result<()> {
+        let require_sentence = |issue: &Issue| {
+            ensure!(
+                issue.staff_sentence().is_some(),
+                "the Triage recommendation needs a single staff-facing sentence in for_staff: {}",
+                issue.title()
+            );
+            Ok(())
+        };
+        match &self.proposals {
+            Proposals::Report { issues, .. } => issues
+                .iter()
+                .filter(|issue| issue.filing.state == labels::WONTFIX)
+                .try_for_each(require_sentence),
+            Proposals::Existing { issue, .. }
+                if issue.has_staff_outcome() && author_allows(issue.filing.state) =>
+            {
+                require_sentence(issue)
+            }
+            Proposals::Existing { .. } => Ok(()),
         }
     }
 
@@ -320,6 +349,44 @@ impl Issue {
         &self.proposed.body
     }
 
+    fn has_staff_outcome(&self) -> bool {
+        matches!(self.filing.state, labels::NEEDS_INFO | labels::WONTFIX)
+    }
+
+    fn staff_sentence(&self) -> Option<&str> {
+        if let Some(text) = &self.proposed.for_staff {
+            return plain_staff_sentence(text.strip_prefix(STAFF_PREFIX).unwrap_or(text));
+        }
+        // Older recommendations place the line in the body or questionnaire.
+        self.body()
+            .lines()
+            .chain(self.proposed.questionnaire.as_deref().unwrap_or("").lines())
+            .filter_map(|line| line.strip_prefix(STAFF_PREFIX))
+            .find_map(plain_staff_sentence)
+    }
+
+    pub fn staff_paragraph(&self) -> String {
+        if self.has_staff_outcome()
+            && let Some(sentence) = self.staff_sentence()
+        {
+            return format!("{STAFF_PREFIX} {sentence}\n\n");
+        }
+        String::new()
+    }
+
+    /// Lift the staff sentence above the engineering explanation and publish
+    /// it once, even if the recommendation also included it in the prose.
+    pub fn in_place_comment(&self) -> String {
+        let engineering_text = format!("{}{}", self.body(), self.notes());
+        let mut comment = self.staff_paragraph();
+        comment.extend(
+            engineering_text
+                .split_inclusive('\n')
+                .filter(|line| !line.starts_with(STAFF_PREFIX)),
+        );
+        comment
+    }
+
     /// What publication adds after the proposed body: a held readiness, a
     /// confirmation only the Day shift can make and any questionnaire.
     pub fn notes(&self) -> String {
@@ -366,6 +433,13 @@ impl Issue {
         self.proposed.category = Some(category);
         self.proposed.state = Some(self.filing.state.name().into());
     }
+}
+
+fn plain_staff_sentence(text: &str) -> Option<&str> {
+    let text = text.trim();
+    (!text.is_empty()
+        && !text.contains(|ch: char| ch.is_control() || matches!(ch, '\u{2028}' | '\u{2029}')))
+    .then_some(text)
 }
 
 impl Filing {

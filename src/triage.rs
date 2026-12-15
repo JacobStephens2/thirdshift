@@ -226,10 +226,14 @@ fn publish(
         let state = filing.state();
         let url =
             github.create_triaged_issue(repo, issue.title(), &body, filing.category(), state)?;
-        issue.record_filed(&url, body);
         if state == labels::WONTFIX {
-            wontfix.push(url.clone());
+            let staff = issue.staff_paragraph();
+            wontfix.push((
+                url.clone(),
+                format!("{GENERATED}\n\n{staff}Closed as wontfix, as the Triage run recommended. The issue body says why."),
+            ));
         }
+        issue.record_filed(&url, body);
         published.push(url);
     }
     if published.len() > 1 {
@@ -247,11 +251,8 @@ fn publish(
         }
     }
     // The Day shift's triage closes a wontfix issue; so does a Triage run.
-    for issue in &wontfix {
-        github.close_issue(
-            issue,
-            &format!("{GENERATED}\n\nClosed as wontfix, as the Triage run recommended. The issue body says why."),
-        )?;
+    for (issue, comment) in &wontfix {
+        github.close_issue(issue, comment)?;
     }
     for comment in comments {
         let body = format!("{GENERATED}\n\n{}\n\n{original_report}", comment.body());
@@ -419,15 +420,27 @@ fn investigate(
         )?;
         let github = GitHub::new();
         let publication = check_comment_targets(&recommendation, repo, &github).and_then(|()| {
-            if let Investigation::Issue { target, .. } = &mut investigation {
+            let target = if let Investigation::Issue { target, .. } = &mut investigation {
                 target.check_open(&github)?;
                 target.check(&github)?;
-                if !options.recommend_only {
-                    recommendation.limit_author_role(|role| target.allows(role));
-                }
+                Some(target)
+            } else {
+                None
+            };
+            if repo
+                .owner
+                .eq_ignore_ascii_case("Educational-Travel-Adventures")
+                && repo.name.eq_ignore_ascii_case("tourbot")
+            {
+                recommendation.check_staff_comments(|role| {
+                    target.as_ref().is_none_or(|target| target.allows(role))
+                })?;
             }
             if options.recommend_only {
                 return Ok(());
+            }
+            if let Some(target) = target {
+                recommendation.limit_author_role(|role| target.allows(role));
             }
             match recommendation.publishing() {
                 Publishing::Report {

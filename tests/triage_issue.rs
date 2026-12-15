@@ -147,7 +147,7 @@ fn a_held_needs_info_role_does_not_publish_a_questionnaire() {
     scenario.write_gh_state(&state);
     recommend(
         &scenario,
-        r#"{"category":"bug","state":"needs-info","issues":[{"title":"Investigate cache","body":"The logs do not identify the cache.","questionnaire":"Which cache is affected?"}],"investigation":"The trace lacks a cache identifier."}"#,
+        r#"{"category":"bug","state":"needs-info","issues":[{"title":"Investigate cache","body":"The logs do not identify the cache.\n\nFor staff: What did you click before the screen froze?","questionnaire":"Which cache is affected?"}],"investigation":"The trace lacks a cache identifier."}"#,
     );
     let result = scenario.run(&["triage", "7", "--trust-author", "intake[bot]"]);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
@@ -158,6 +158,7 @@ fn a_held_needs_info_role_does_not_publish_a_questionnaire() {
         "{comments}"
     );
     assert!(!comments.contains("## Questionnaire"), "{comments}");
+    assert!(!comments.contains("For staff:"), "{comments}");
     let (_, notification) = support::resend::saved_notification(&scenario, "triage");
     assert!(
         !notification.contains("Which cache is affected?"),
@@ -610,16 +611,35 @@ fn issue_outcomes_preserve_the_target_body_and_publish_one_comment() {
         scenario.write_gh_state(&before);
         let mut recommendation: serde_json::Value = serde_json::from_str(RECOMMENDATION).unwrap();
         recommendation["state"] = json!(state);
-        if state == "needs-info" {
-            recommendation["issues"][0]["questionnaire"] = json!("Which cache is affected?");
-        }
-        if state == "wontfix" {
-            recommendation["issues"][0]["body"] = json!("Duplicate of #8.");
-            recommendation["comments"] =
-                json!([{"url":scenario.issue_url(8), "body":"Duplicate report in #7."}]);
-        }
+        let staff_line = match state {
+            "needs-info" => {
+                let question = "What did you click before the screen froze?";
+                recommendation["issues"][0]["for_staff"] = json!(question);
+                recommendation["issues"][0]["questionnaire"] =
+                    json!(format!("Which cache is affected?\n\nFor staff: {question}"));
+                Some("For staff: What did you click before the screen froze?")
+            }
+            "wontfix" => {
+                recommendation["issues"][0]["body"] = json!(
+                    "Duplicate of #8.\n\nFor staff: We’re already looking into this problem and will share updates there."
+                );
+                recommendation["comments"] =
+                    json!([{"url":scenario.issue_url(8), "body":"Duplicate report in #7."}]);
+                Some(
+                    "For staff: We’re already looking into this problem and will share updates there.",
+                )
+            }
+            _ => None,
+        };
         scenario.user_config_is("[triage]\nallow_ready_for_agent = true\n");
         recommend(&scenario, &recommendation.to_string());
+        let result = scenario.run(&["triage", "7", "--recommend-only"]);
+        assert_eq!(result.code, Some(0), "{state}: {}", result.stderr);
+        assert_eq!(scenario.gh_state(), before, "{state}");
+        for action in ["comment", "close", "edit", "create"] {
+            assert!(scenario.gh_calls_of("issue", action).is_empty(), "{state}");
+        }
+
         let result = scenario.run(&["triage", "7"]);
         assert_eq!(result.code, Some(0), "{state}: {}", result.stderr);
         assert_eq!(scenario.issue_labels(7), [state, "bug"]);
@@ -630,8 +650,15 @@ fn issue_outcomes_preserve_the_target_body_and_publish_one_comment() {
             after["issues"]["7"],
             if state == "wontfix" { "CLOSED" } else { "OPEN" }
         );
+        let body = after["comments"]["7"][0].as_str().unwrap();
+        assert_eq!(
+            body.lines()
+                .filter(|line| line.starts_with("For staff:"))
+                .collect::<Vec<_>>(),
+            staff_line.into_iter().collect::<Vec<_>>(),
+            "{body}"
+        );
         if state == "needs-info" {
-            let body = after["comments"]["7"][0].as_str().unwrap();
             assert!(
                 body.contains("## Questionnaire\n\nWhich cache is affected?"),
                 "{body}"
