@@ -157,6 +157,19 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--test", "zeta"],
         ])
 
+    def test_changed_integration_modules_select_their_owning_target_once(self):
+        self.change("tests/console.rs", "tests/console/api.rs", "tests/console/admin.rs")
+        self.git("branch", "-f", "base", "HEAD")
+        for name in ("api", "admin"):
+            (self.root / f"tests/console/{name}.rs").write_text("modified\n")
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "console"],
+        ])
+        self.assertNotIn("CI covers integration tests affected by", result.stdout)
+
     def test_removed_integration_target_is_not_run(self):
         self.change("tests/old.rs")
         self.git("branch", "-f", "base", "HEAD")
@@ -169,6 +182,8 @@ class AffectedTests(unittest.TestCase):
         ])
 
     def test_ci_covers_integration_consumers_of_shared_test_changes(self):
+        self.change("tests/fakes.rs")
+        self.git("branch", "-f", "base", "HEAD")
         self.change("tests/support/mod.rs", "tests/fakes/gh.rs", "tests/fixtures/example.json")
         result, calls = self.run_selector()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -432,13 +447,19 @@ class AffectedTests(unittest.TestCase):
                 self.calls.unlink(missing_ok=True)
 
     def test_docs_consumers_and_non_markdown_keep_checks(self):
-        for path in ["docs/experiment-results.md",
-                     "docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md",
+        for path in ["docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md",
                      "docs/research/go-vs-rust-prototype.md",
                      "docs/research/replay.py", "README.md", "AGENTS.md"]:
             with self.subTest(path=path):
                 _, calls = self.select_for_only(path)
                 self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
+
+    def test_experiment_results_doc_runs_its_integration_consumer(self):
+        _, calls = self.select_for_only("docs/experiment-results.md")
+        self.assertEqual(calls, [
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "experiments"],
+        ])
 
     def test_console_split_report_runs_its_consumers_checks(self):
         _, calls = self.select_for_only("docs/research/console-core-split.md")

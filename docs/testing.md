@@ -33,6 +33,7 @@ CI runs the full suite.
 
 Focused Rust checks run `cargo test --bin thirdshift` and
 `cargo test --test <name>` for each changed `tests/<name>.rs` that still exists.
+Changes to split test modules under `tests/<name>/` select the same target.
 The selector prints a note when CI covers the integration tests that use
 changed support, fakes and fixtures under `tests/`.
 
@@ -43,7 +44,7 @@ changed support, fakes and fixtures under `tests/`.
 | `prototypes/console-split/**` | `python3 -m unittest discover -s prototypes/console-split -p 'test_*.py'` and focused Rust checks |
 | `docs/research/console-core-split.md` | The Console/core prototype's Python tests |
 | `site/**`, `docs/guide.md` | `npm test --prefix site`, `cargo test --test share_card --test site_deploy` and `cargo test --bin thirdshift prompts_page` |
-| `docs/**/*.md`, `GLOSSARY.md`, `CODING_STANDARDS.md` | No checks for ordinary Markdown. The selector prints `No checks for docs-only '<path>'.` The guide and glossary select site checks. `docs/research/console-core-split.md` selects the prototype's Python tests. `docs/experiment-results.md`, `docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md`, `docs/research/go-vs-rust-prototype.md` and non-Markdown files under `docs/` select focused Rust checks. |
+| `docs/**/*.md`, `GLOSSARY.md`, `CODING_STANDARDS.md` | No checks for ordinary Markdown. The selector prints `No checks for docs-only '<path>'.` The guide and glossary select site checks. `docs/research/console-core-split.md` selects the prototype's Python tests. `docs/experiment-results.md` selects focused Rust checks and `cargo test --test experiments`. `docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md`, `docs/research/go-vs-rust-prototype.md` and non-Markdown files under `docs/` select focused Rust checks. |
 | `console/**`: the Console browser tests, their fixtures and packages | Console browser tests: `cargo build --locked`, then `npm test --prefix console` |
 | `src/console.rs`, `src/console/**` (including templates and served assets), `src/config/console.rs`, `src/config/console/**`, and the shared fixtures the Console browser tests read: `tests/console/scoring_fixture.py`, `tests/fixtures/waterfall-{logs,spans}.jsonl` | Console browser tests and focused Rust checks |
 | `scripts/release*`, `scripts/generate-release.py`, `scripts/test_generate_release.py` | `cargo test --test release`; `python3 -m unittest discover -s scripts -p test_generate_release.py` |

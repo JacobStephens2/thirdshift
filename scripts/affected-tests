@@ -16,15 +16,15 @@ if sys.version_info < (3, 11):
              f"{'.'.join(map(str, sys.version_info[:3]))} at {sys.executable}")
 
 
-# Assign Markdown read by builds or tests to the matching check area.
+# Assign Markdown inputs to a check area and any specific Rust test targets.
 # scripts/test_affected_tests.py guards this list against new code references.
 DOC_CHECKS = {
-    b"docs/guide.md": "site",
-    b"GLOSSARY.md": "site",
-    b"docs/experiment-results.md": "rust",
-    b"docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md": "rust",
-    b"docs/research/go-vs-rust-prototype.md": "rust",
-    b"docs/research/console-core-split.md": "console-split",
+    b"docs/guide.md": ("site",),
+    b"GLOSSARY.md": ("site",),
+    b"docs/experiment-results.md": ("rust", "experiments"),
+    b"docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md": ("rust",),
+    b"docs/research/go-vs-rust-prototype.md": ("rust",),
+    b"docs/research/console-core-split.md": ("console-split",),
 }
 
 
@@ -107,6 +107,25 @@ def run(*command, cwd=None):
     result.check_returncode()
 
 
+def integration_target(path):
+    if path.suffix != ".rs":
+        return None
+    _, name, *module = path.parts
+    if not module:
+        return path.stem if path.is_file() else None
+    # Split integration targets keep their modules beside the entry point.
+    if name != "fakes" and Path("tests", f"{name}.rs").is_file():
+        return name
+    return None
+
+
+def run_integration_tests(*names):
+    command = ["cargo", "test"]
+    for name in names:
+        command.extend(("--test", name))
+    run(*command)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", help="base ref, e.g. main")
@@ -138,12 +157,11 @@ def run_affected_checks(base_ref, use_full_suite):
     for path in sorted(paths):
         name = os.fsdecode(path)
         if path.startswith(b"tests/") and not use_full_suite:
-            test_file = Path(name)
-            is_target = path.count(b"/") == 1 and test_file.suffix == ".rs" and test_file.is_file()
-            if is_target:
-                integration_tests.add(test_file.stem)
+            target = integration_target(Path(name))
+            if target:
+                integration_tests.add(target)
             # fakes.rs is both a Cargo target and support for other targets.
-            if not is_target or path == b"tests/fakes.rs":
+            if not target or path == b"tests/fakes.rs":
                 print(f"CI covers integration tests affected by {name!r}.", flush=True)
 
         if path.startswith(b"prototype/go/"):
@@ -162,7 +180,9 @@ def run_affected_checks(base_ref, use_full_suite):
             areas.add("console")
             print(f"Console browser tests for {name!r}.", flush=True)
         elif path in DOC_CHECKS:
-            areas.add(DOC_CHECKS[path])
+            area, *targets = DOC_CHECKS[path]
+            areas.add(area)
+            integration_tests.update(targets)
         elif (path.startswith(b"docs/") and path.endswith(b".md")) or path in {
             b"GLOSSARY.md", b"CODING_STANDARDS.md",
         }:
@@ -179,6 +199,9 @@ def run_affected_checks(base_ref, use_full_suite):
     rust_areas = areas - {"go", "console-split"}
     broad_rust = "rust" in rust_areas or len(rust_areas) > 1
     full = broad_rust and use_full_suite
+    site_tests = ("share_card", "site_deploy") if "site" in areas else ()
+    release_tests = ("release",) if "release" in areas else ()
+    integration_tests.difference_update(site_tests, release_tests)
     if "go" in areas:
         run("go", "test", "./...", cwd="prototype/go")
     if "console-split" in areas:
@@ -189,8 +212,7 @@ def run_affected_checks(base_ref, use_full_suite):
     if "site" in areas:
         run("npm", "test", "--prefix", "site")
         if not full:
-            run("cargo", "test", "--test", "share_card", "--test", "site_deploy")
-            integration_tests.difference_update({"share_card", "site_deploy"})
+            run_integration_tests(*site_tests)
             if not broad_rust:
                 run("cargo", "test", "--bin", "thirdshift", "prompts_page")
     if "console" in areas:
@@ -206,13 +228,11 @@ def run_affected_checks(base_ref, use_full_suite):
             run("cargo", "test")
     elif broad_rust:
         run("cargo", "test", "--bin", "thirdshift")
-        if "release" in areas:
-            integration_tests.discard("release")
         for name in sorted(integration_tests):
-            run("cargo", "test", "--test", name)
+            run_integration_tests(name)
     if "release" in areas:
         if not full:
-            run("cargo", "test", "--test", "release")
+            run_integration_tests(*release_tests)
         run("python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release.py")
 
 
