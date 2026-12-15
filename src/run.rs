@@ -340,9 +340,7 @@ fn run(
         ..
     } = started_by
         && *choice != asks.harness
-        && github
-            .issue_labels(issue)?
-            .has(crate::security::fixing::SECURITY_FIX)
+        && crate::asks::issue_uses_security_routes(&github.issue_labels(issue)?)
     {
         asks.harness = choice.clone();
     }

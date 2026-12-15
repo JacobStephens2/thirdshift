@@ -196,6 +196,7 @@ enum Failure {
         status: ExitStatus,
         diagnostic: Option<String>,
         refusal: Option<SafeguardRefusal>,
+        typed_refusal: Option<SafeguardRefusal>,
         safeguard_refused: bool,
         before_first_turn: bool,
         session_id: Option<String>,
@@ -218,8 +219,15 @@ pub struct SessionFailure {
     pub session_id: Option<String>,
     /// Kernel or manager evidence supplied by the Session's execution owner.
     pub oom_killed: bool,
-    /// Structured refusal evidence blocks routing even on ordinary sessions.
+    /// Structured refusal evidence. A Step with another route starts again;
+    /// one with none fails as this refusal.
     pub safeguard_refused: bool,
+    /// The typed refusal, when the Harness reported one. The private
+    /// diagnostic stays in [`SessionFailure::diagnostic`].
+    pub refusal: Option<SafeguardRefusal>,
+    /// Every configured route refused. The Claim stays `agent-failed` even
+    /// when nothing of the run is on origin.
+    pub every_route_refused: bool,
     /// The Harness's own structured execution error ended the session.
     harness_error: bool,
     /// A structured Harness wire frame, never agent-writable text, said the
@@ -285,6 +293,8 @@ impl SessionFailure {
             session_id: None,
             oom_killed: self.oom_killed,
             safeguard_refused: self.safeguard_refused,
+            refusal: self.refusal,
+            every_route_refused: self.every_route_refused,
             harness_error: self.harness_error,
             plan_usage_exhausted: self.plan_usage_exhausted,
             plan_usage_limit: None,
@@ -312,6 +322,8 @@ impl SessionFailure {
             session_id: None,
             oom_killed: false,
             safeguard_refused: false,
+            refusal: None,
+            every_route_refused: false,
             harness_error: false,
             plan_usage_exhausted: false,
             plan_usage_limit: None,
@@ -339,6 +351,7 @@ impl Failure {
                 status,
                 diagnostic,
                 refusal,
+                typed_refusal,
                 safeguard_refused,
                 before_first_turn,
                 session_id,
@@ -354,6 +367,8 @@ impl Failure {
                     session_id,
                     oom_killed: false,
                     safeguard_refused,
+                    refusal: typed_refusal,
+                    every_route_refused: false,
                     harness_error,
                     plan_usage_exhausted,
                     plan_usage_limit: plan_usage_limit.map(|limit| *limit),
@@ -555,11 +570,12 @@ impl Interpretation {
         let mut facts = self.decoder.complete();
         facts.report.events = self.events.unwrap_or_default();
         facts.report.models = self.models.into_names();
-        // Security reporting exposes a typed refusal and can fail a
-        // successful result. Elsewhere refusal evidence blocks routing of
-        // failed sessions without changing how they are reported.
-        let refused = self.safeguard_refusal.is_some();
-        let refusal = self.security.and(self.safeguard_refusal);
+        // Security reporting can fail a successful result on a typed refusal.
+        // Elsewhere the session's own exit stands, and the typed refusal is
+        // kept so a later route can name it without the private diagnostic.
+        let typed_refusal = self.safeguard_refusal;
+        let refused = typed_refusal.is_some();
+        let refusal = self.security.and(typed_refusal);
         if refusal.is_some() {
             facts.outcome = TurnOutcome::Failed;
         }
@@ -578,6 +594,7 @@ impl Interpretation {
                         status,
                         diagnostic: facts.diagnostic,
                         refusal,
+                        typed_refusal,
                         safeguard_refused: refused,
                         before_first_turn: !self.work_started
                             && !facts.report.events.iter().any(work_started),
