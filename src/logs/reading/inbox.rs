@@ -414,7 +414,10 @@ pub(in crate::logs) type RowOrder = (Group, Option<u8>, Reverse<Option<DateTime<
 struct Row<'a> {
     item: InboxItem<'a>,
     order: RowOrder,
-    failure: Option<(&'a str, bool, Option<&'a str>)>,
+    /// Failures collapse by cause, Dismissal, account and whether the
+    /// Command belongs to the machine: an older Fleet machine is not sent the
+    /// machine's rows, so a repository's failure must never sit under one.
+    failure: Option<(&'a str, bool, Option<&'a str>, bool)>,
 }
 
 /// One operation's retained Inbox decisions. Projections read only this value;
@@ -788,7 +791,14 @@ pub(super) fn evaluate<'a>(
             failure: facts
                 .cause
                 .filter(|cause| failed && !cause.is_empty())
-                .map(|cause| (cause, dismissal.is_some(), command.account())),
+                .map(|cause| {
+                    (
+                        cause,
+                        dismissal.is_some(),
+                        command.account(),
+                        command.belongs_to_machine(),
+                    )
+                }),
             item: InboxItem {
                 command,
                 group,

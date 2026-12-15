@@ -215,7 +215,7 @@ impl Snapshot {
         let pass_starts = starts_in(&inventory, now)?;
         for repo in inventory.repositories() {
             let mut covered = HashSet::new();
-            if repo.name().is_some() {
+            if !repo.is_machine() {
                 idle_passes.extend(read_idle_passes(&repo.path)?);
             }
             for folder in &repo.folders {
@@ -235,7 +235,7 @@ impl Snapshot {
                 }
             }
             // Commands that belong to the machine always kept a record.
-            if repo.name().is_none() {
+            if repo.is_machine() {
                 continue;
             }
             commands.extend(

@@ -121,6 +121,11 @@ impl<'a> Observation<'a> {
         }
     }
 
+    /// Its record names no repository.
+    pub(in crate::logs) fn belongs_to_machine(self) -> bool {
+        self.repository().is_none()
+    }
+
     /// The canonical log directory discovery accepted for another account.
     pub(in crate::logs) fn accepted_log_directory(self) -> Option<&'a Path> {
         match self {

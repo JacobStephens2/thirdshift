@@ -384,7 +384,6 @@ fn stale_github_answer(age_seconds: Option<u64>, failed: bool) -> bool {
     age_seconds.map_or(failed, |age| age >= super::github::FRESH_FOR.as_secs())
 }
 
-/// The Inbox's total of outer Command trees with live work, in every group.
 /// Leave out the rows of Commands that belong to the machine: a Fleet
 /// machine on an older version reads every row's repository as text and
 /// would refuse the whole Inbox. Only the outer rows can be such Commands.
@@ -398,6 +397,7 @@ pub(crate) fn omit_machine_commands(document: &mut serde_json::Value) {
     }
 }
 
+/// The Inbox's total of outer Command trees with live work, in every group.
 pub(crate) fn active_runs_text(count: usize) -> String {
     format!("{count} active run{}", if count == 1 { "" } else { "s" })
 }

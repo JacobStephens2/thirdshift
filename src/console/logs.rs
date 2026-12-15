@@ -45,13 +45,11 @@ impl LogGroup {
 fn by_repository(logs: Vec<Log>) -> Vec<LogGroup> {
     let mut groups: Vec<LogGroup> = Vec::new();
     for log in logs {
-        match groups
-            .iter_mut()
-            .find(|group| group.repository == crate::logs::place(log.repository.as_deref()))
-        {
+        let place = crate::logs::place(log.repository.as_deref());
+        match groups.iter_mut().find(|group| group.repository == place) {
             Some(group) => group.logs.push(log),
             None => groups.push(LogGroup {
-                repository: crate::logs::place(log.repository.as_deref()).to_owned(),
+                repository: place.to_owned(),
                 logs: vec![log],
             }),
         }

@@ -762,7 +762,7 @@ pub(crate) fn subject(
     let place = crate::logs::place(repository);
     let (subject, title) = match issue {
         Some(issue) => (
-            format!("{}#{}", repository.unwrap_or_default(), issue.number),
+            crate::logs::issue_reference(repository, issue.number),
             issue
                 .title
                 .clone()

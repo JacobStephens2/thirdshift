@@ -230,7 +230,7 @@ fn metrics_count_a_machine_command_unless_filtered_by_repository() {
 }
 
 #[test]
-fn a_paired_machine_shows_its_peers_machine_command_in_status_and_metrics() {
+fn a_paired_machine_shows_its_peers_machine_command_and_still_reads_its_metrics() {
     let local_home = tempfile::tempdir().unwrap();
     let remote_home = tempfile::tempdir().unwrap();
     configure(local_home.path());
@@ -274,5 +274,81 @@ fn a_paired_machine_shows_its_peers_machine_command_in_status_and_metrics() {
         assert!(std::time::Instant::now() < deadline, "{inbox}");
         std::thread::sleep(Duration::from_millis(25));
     }
-    api::cli(local_home.path(), &["metrics", "--fleet", "--json"]);
+    // Fleet metrics count no Custom process, but must still read the peer.
+    let metrics = api::cli(local_home.path(), &["metrics", "--fleet", "--json"]);
+    let machines = metrics["machines"].as_array().unwrap();
+    assert!(
+        machines
+            .iter()
+            .any(|machine| machine["name"] == "remote" && machine["status"] == "ok"),
+        "{metrics}"
+    );
+}
+
+/// `/api/v1/status` is `status --local --json`'s twin once asked for the
+/// machine's Commands, as a newer Fleet machine asks (ADR 0026, amended).
+#[test]
+fn api_status_is_the_twin_of_local_status_json() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    configure(home);
+    machine_record(home, Some("failed"), None);
+    let cli = api::cli(home, &["status", "--local", "--all", "--json"]);
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home);
+    let api = api::json(console.get("/api/v1/status?all=true&machine_commands=true"));
+    let names = |s: &Value| {
+        s["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&cli), names(&api));
+}
+
+#[test]
+fn an_older_peer_keeps_repository_failures_collapsed_under_a_machine_command() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    configure(home);
+    let mut repository = machine_record(home, Some("failed"), None);
+    let earlier = (chrono::Local::now() - chrono::Duration::hours(2)).to_rfc3339();
+    repository["repository"] = json!("acme/widgets");
+    repository["name"] = json!("process-20261214T100000-0500");
+    repository["started_at"] = json!(earlier);
+    repository["ended_at"] = json!(earlier);
+    repository["stages"][0]["began_at"] = json!(earlier);
+    let folder = home.join(".thirdshift/logs/acme/widgets/commands/process");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("process-20261214T100000-0500.command.json"),
+        serde_json::to_vec(&repository).unwrap(),
+    )
+    .unwrap();
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home);
+    let older = api::json(console.get("/api/v1/status?all=true"));
+    let rows: Vec<&Value> = older["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|row| {
+            std::iter::once(row).chain(row["collapsed"].as_array().into_iter().flatten())
+        })
+        .collect();
+    assert!(
+        rows.iter().any(|row| row["repository"] == "acme/widgets"),
+        "{older}"
+    );
+}
+
+#[test]
+fn the_history_api_lists_a_machine_command_like_its_cli_twin() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    configure(home);
+    machine_record(home, Some("failed"), None);
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home);
+    let history = api::json(console.get("/api/v1/history"));
+    machine_row(&history);
 }

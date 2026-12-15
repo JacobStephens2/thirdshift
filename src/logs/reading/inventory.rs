@@ -154,6 +154,11 @@ impl Repository {
     pub(super) fn name(&self) -> Option<String> {
         (!self.machine).then(|| name(&self.path))
     }
+
+    /// The machine's own folder, not a repository's.
+    pub(super) fn is_machine(&self) -> bool {
+        self.machine
+    }
 }
 
 pub(super) fn name(repo: &Path) -> String {
@@ -239,18 +244,14 @@ impl Inventory {
 
     fn capture_matching(files: Arc<dyn Files>, root: &Path, repo: Option<&Repo>) -> Result<Self> {
         let mut inventory = Self::new(files);
+        let mut found = Vec::new();
         for owner in inventory.directories(root)? {
             if owner
                 .file_name()
                 .is_some_and(|name| name == crate::logs::MACHINE)
             {
                 if repo.is_none() {
-                    let folders = inventory.command_folders(&owner)?;
-                    inventory.repositories.push(Repository {
-                        path: owner,
-                        folders,
-                        machine: true,
-                    });
+                    found.push((owner, true));
                 }
                 continue;
             }
@@ -258,16 +259,18 @@ impl Inventory {
                 continue;
             }
             for path in inventory.directories(&owner)? {
-                if repo.is_some_and(|repo| !has_name(&path, &repo.name)) {
-                    continue;
+                if repo.is_none_or(|repo| has_name(&path, &repo.name)) {
+                    found.push((path, false));
                 }
-                let folders = inventory.command_folders(&path)?;
-                inventory.repositories.push(Repository {
-                    path,
-                    folders,
-                    machine: false,
-                });
             }
+        }
+        for (path, machine) in found {
+            let folders = inventory.command_folders(&path)?;
+            inventory.repositories.push(Repository {
+                path,
+                folders,
+                machine,
+            });
         }
         Ok(inventory)
     }

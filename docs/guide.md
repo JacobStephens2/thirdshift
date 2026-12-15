@@ -218,7 +218,7 @@ On the Fleet schedules page, repository headings and **Other** start folded clos
 
 The Fleet result's `repositories` contain `repository` and `machines` (each with `name` and `jobs`); its separate `machines` inventory lists `name`, Console `address`, `status` and nullable `error`. Successful empty inventories say so. Unavailable, refused, incompatible and link-only machines stay visible alongside healthy results. Link-only entries receive no requests. The overview inspects configured schedules only; use each machine's local view for separate **Run Passes now** controls and **Last fired** observations. Reads use the owning machine's effective `read` authorization and forward the signed-in person; CLI reads use the token holder. `/api/v1/cronjobs` stays local and refuses Fleet or remote-machine selection, so API callers cannot borrow saved Fleet credentials.
 
-`thirdshift status --json` is the versioned API for agents. It runs outside a repository too. Version 2 adds each Command's `machine` (the owning machine's hostname) and `machine_name` (its Fleet entry name, or the local hostname), including nested and collapsed Commands, and a `machines` section. The Command's recorded `hostname` remains unchanged. The Console combines those same Fleet groups in its Inbox. Its `/api/v1/status` is the twin of `status --local --json`, which reads only this machine and never traverses its Fleet. Version 2 has this shape:
+`thirdshift status --json` is the versioned API for agents. It runs outside a repository too. Version 2 adds each Command's `machine` (the owning machine's hostname) and `machine_name` (its Fleet entry name, or the local hostname), including nested and collapsed Commands, and a `machines` section. The Command's recorded `hostname` remains unchanged. The Console combines those same Fleet groups in its Inbox. Its `/api/v1/status` is the twin of `status --local --json`, which reads only this machine and never traverses its Fleet; it lists a Command that belongs to the machine only when asked with `machine_commands=true`. Version 2 has this shape:
 
 ```json
 {
@@ -827,7 +827,7 @@ curl -H "Authorization: Bearer $THIRDSHIFT_TOKEN" https://console.example.com/ap
 Each response equals its CLI twin's `--json` output. A caller with `read` sees
 Security run rows and stages, with finding records withheld. Security run
 details, the Security page and Security Session traces need `security`.
-For example, `GET /api/v1/status` equals
+For example, `GET /api/v1/status?machine_commands=true` equals
 `thirdshift status --local --json`, and `GET /api/v1/peek?command=widgets%237` equals
 `thirdshift show widgets#7 --json`, subject to those scope checks.
 Query arguments use the CLI flag names without `--`; positional Command

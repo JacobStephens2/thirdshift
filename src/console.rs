@@ -1781,7 +1781,8 @@ async fn render_page(
         if format == api::Format::Json {
             let all = archive_page.is_some() || query_value(&query, "all") == "true";
             let mut document = read.json_with_groups(&config, all, &groups)?;
-            if query_value(&query, "machine_commands") != "true" {
+            // Only the Inbox is what an older Fleet machine reads.
+            if archive_page.is_none() && query_value(&query, "machine_commands") != "true" {
                 status::omit_machine_commands(&mut document);
             }
             return Ok(axum::Json(document).into_response());

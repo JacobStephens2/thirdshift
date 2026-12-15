@@ -106,9 +106,8 @@ fn subject(kind: &str, repository: Option<&str>, issue: Option<&Issue>) -> Strin
         || format!("{kind} on {}", crate::logs::place(repository)),
         |issue| {
             format!(
-                "{kind} · {}#{}",
-                repository.unwrap_or_default(),
-                issue.number
+                "{kind} · {}",
+                crate::logs::issue_reference(repository, issue.number)
             )
         },
     )

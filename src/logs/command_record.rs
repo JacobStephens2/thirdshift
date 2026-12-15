@@ -193,6 +193,11 @@ pub(crate) fn place(repository: Option<&str>) -> &str {
     repository.unwrap_or("the machine")
 }
 
+/// `owner/repo#n`, or `#n` for a Command that belongs to the machine.
+pub(crate) fn issue_reference(repository: Option<&str>, number: u64) -> String {
+    format!("{}#{number}", repository.unwrap_or_default())
+}
+
 /// How a failure ending stopped, decided from its typed error, never from
 /// its cause's text. A Command that died never ended, so it has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -479,12 +484,9 @@ impl CommandRecord {
         }
     }
 
-    /// `owner/repo#n`, or `#n` when the Command belongs to the machine.
+    /// See [`issue_reference`].
     pub(super) fn issue_reference(&self, number: u64) -> String {
-        format!(
-            "{}#{number}",
-            self.repository.as_deref().unwrap_or_default()
-        )
+        issue_reference(self.repository.as_deref(), number)
     }
 
     /// The next transition closes a stage; only a recorded outcome closes the
