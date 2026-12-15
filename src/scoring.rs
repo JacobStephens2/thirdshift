@@ -1,5 +1,6 @@
 //! The weekly Scoring sample. A single machine-wide lock protects window
 //! advancement; an atomic private sample file is the successful checkpoint.
+use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 
 use anyhow::{Context, Result, bail};
@@ -75,15 +76,29 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
     if start > end {
         bail!("the previous Scoring window ends in the future");
     }
-    let github = GitHub::new();
+    let github = GitHub::for_scoring();
     let candidates = github.scoring_pull_requests(&config.scoring.owners, start, end)?;
+    let mut eligibility = HashMap::new();
+    let mut eligible = |pr: &PullRequest| {
+        if let Some(&eligible) = eligibility.get(&pr.url) {
+            return Ok(eligible);
+        }
+        let eligible = github.scoring_eligible(pr)?;
+        eligibility.insert(pr.url.clone(), eligible);
+        Ok(eligible)
+    };
     let seed = OsRng.next_u64();
-    let mut sample = sample::draw(candidates, config.scoring.sample_size.get(), seed);
+    let mut sample = sample::draw(
+        candidates,
+        config.scoring.sample_size.get(),
+        seed,
+        &mut eligible,
+    )?;
     let initial_calibration = previous.is_empty();
     if initial_calibration {
         let history =
             github.scoring_pull_requests(&config.scoring.owners, DateTime::UNIX_EPOCH, end)?;
-        for mut pr in sample::draw(history, 20, seed) {
+        for mut pr in sample::draw(history, 20, seed, eligible)? {
             if let Some(existing) = sample.iter_mut().find(|existing| existing.url == pr.url) {
                 existing.for_you = true;
             } else {
@@ -131,6 +146,7 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         .map(|week| week.window_end)
         .unwrap_or_else(|| end - TimeDelta::days(90));
     week.bug_origins = Some(origins::propose(
+        &github,
         config,
         origin_start,
         end,

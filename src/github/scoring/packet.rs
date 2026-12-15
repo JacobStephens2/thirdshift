@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{Connection, GitHub, PullRequest, issue_branch};
+use super::{Connection, GitHub, PullRequest, issue_of_branch, scoring_identity};
 use crate::issue::IssueUrl;
 use crate::scoring::packet::{Check, Text};
 
@@ -39,10 +39,7 @@ struct LinkedIssue {
 
 impl GitHub {
     pub(crate) fn scoring_packet(&self, pr: &PullRequest) -> Result<PacketInput> {
-        let identity = IssueUrl::parse(&format!(
-            "https://github.com/{}/issues/{}",
-            pr.repository, pr.number
-        ))?;
+        let identity = scoring_identity(pr)?;
         let json = self.issue_query(&identity, METADATA, None)?;
         let metadata: Metadata =
             serde_json::from_value(json["data"]["repository"]["pullRequest"].clone())
@@ -56,7 +53,7 @@ impl GitHub {
             .into_iter()
             .map(|issue| IssueUrl::parse(&issue.url))
             .collect::<Result<_>>()?;
-        if let Some(issue) = issue_branch(&pr.repository, &metadata.head_ref_name)?
+        if let Some(issue) = issue_of_branch(&identity.repo(), &metadata.head_ref_name)
             && !linked
                 .iter()
                 .any(|other| other.identity() == issue.identity())
