@@ -6,7 +6,7 @@ const { tmpdir, hostname } = require('node:os');
 const { join } = require('node:path');
 const { testFixtures } = require('./console-fixture.cjs');
 const { consoleBinary } = require('./console-binary.cjs');
-const { chromium } = require('./playwright.cjs');
+const { chromium, keepInboxSubscribed } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 
 test('Working identifies live Review and Fix targets locally and across the Fleet', { skip: process.platform !== 'linux' }, async t => {
@@ -53,14 +53,11 @@ test('Working identifies live Review and Fix targets locally and across the Flee
   const token = cli(homes[1], ['console', 'token', 'create', 'caller', '--scopes', 'read']).trim();
   cli(homes[0], ['console', 'fleet', 'add', 'remote', children[1].origin], `${token}\n`);
   browser = await chromium.launch({ headless: true });
-  // Navigating closes the old page's live stream before the new one opens.
-  // A Fleet poll in that gap drops the idle Fleet answer, and the new page's
-  // first refresh renders only local rows until the next read (#2522). A
-  // second open page keeps the Fleet subscribed throughout.
-  const keeper = await browser.newPage();
-  await keeper.goto(`${children[0].origin}/?section=working`);
-  await keeper.locator('.command[data-machine="remote"]').first().waitFor();
   const page = await browser.newPage();
+  // A Fleet poll between one page's live stream closing and the next one's
+  // opening drops the idle answer, and the new page shows only local rows
+  // until its catch-up read (#2522).
+  await keepInboxSubscribed(page, children[0].origin);
   for (const [width, height, capture] of [[1440, 900, 'DESKTOP'], [390, 844, 'MOBILE']]) {
     await page.setViewportSize({ width, height });
     for (const section of ['overview', 'working']) {
