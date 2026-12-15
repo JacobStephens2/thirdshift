@@ -1,17 +1,19 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
+const { consoleTests } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
 const { createServer } = require('node:http');
 const { chromium } = require('./playwright.cjs');
 
 const remoteName = 'R'.repeat(140);
 const remoteCommand = 'cd /remote/widgets && thirdshift secure base main';
-let home, server, owner, exited, browser, origin, widgetsCommand, toolsCommand;
+const { test, before, startConsole } = consoleTests();
+let home, owner, browser, origin, widgetsCommand, toolsCommand;
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-cronjobs-'));
   await mkdir(join(home, '.thirdshift'));
@@ -37,26 +39,17 @@ before(async () => {
     response.end(JSON.stringify(value));
   });
   await new Promise(resolve => owner.listen(0, '127.0.0.1', resolve));
-  const pairing = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', 'fleet', 'add', remoteName, `http://127.0.0.1:${owner.address().port}`], {
+  const pairing = spawn(consoleBinary(), ['console', 'fleet', 'add', remoteName, `http://127.0.0.1:${owner.address().port}`], {
     env: { ...process.env, HOME: home }, stdio: ['pipe', 'ignore', 'inherit']
   });
   const paired = once(pairing, 'exit');
   pairing.stdin.end('fixture-token\n');
   assert.equal((await paired)[0], 0);
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], {
-    env: { ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}` },
-    stdio: ['ignore', 'pipe', 'inherit']
-  });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}` } }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (owner) await new Promise(resolve => owner.close(resolve));
   if (home) await rm(home, { recursive: true, force: true });
 });

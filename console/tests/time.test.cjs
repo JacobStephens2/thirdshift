@@ -1,16 +1,16 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { consoleTests } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
 const { chromium } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 
-let home, server, exited, browser, origin;
-const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin;
 // By repository folds each grid to its name; a reader opens each one.
 async function openSections(page) {
   for (const summary of await page.locator('details.stage-section > summary').all()) if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
@@ -75,17 +75,11 @@ before(async () => {
   }
   await writeFile(join(home, '.thirdshift/logs/acme/widgets/activity.log'),
     '2026-10-01 12:00:00 Run #9 started: commands/issue/9-20261001T120000+0000.log\n2026-10-01 12:20:00 Run #9 ended: merged\n');
-  server = spawn(binary, ['console', '--no-sign-in'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home } }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 
@@ -255,7 +249,7 @@ test('Stages groups runs, scrolls in both views and remembers the view at phone 
   t.after(() => context.close());
   const page = await context.newPage();
   await page.goto(`${origin}/?page=stages`);
-  const status = JSON.parse(execFileSync(binary, ['status', '--all', '--json'], { env: { ...process.env, HOME: home } }));
+  const status = JSON.parse(execFileSync(consoleBinary(), ['status', '--all', '--json'], { env: { ...process.env, HOME: home } }));
   const flatten = command => [command, ...(command.dispatched ?? []).flatMap(flatten), ...(command.children ?? []).flatMap(flatten)];
   const runs = status.commands.flatMap(flatten);
   const subjects = runs.map(run => {

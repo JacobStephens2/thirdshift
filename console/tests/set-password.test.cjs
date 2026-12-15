@@ -1,15 +1,15 @@
-const { test, before, after } = require("node:test");
+const { after } = require("node:test");
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { consoleTests } = require("./console-fixture.cjs");
 const { once } = require("node:events");
 const { createServer } = require("node:http");
 const { mkdtemp, mkdir, writeFile, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { createInterface } = require("node:readline");
+const { join } = require("node:path");
 const { chromium } = require("./playwright.cjs");
 
-let home, resend, server, exited, browser, origin;
+const { test, before, startConsole } = consoleTests();
+let home, resend, browser, origin;
 before(async () => {
   home = await mkdtemp(join(tmpdir(), "thirdshift-console-set-password-"));
   const root = join(home, ".thirdshift");
@@ -19,20 +19,11 @@ before(async () => {
   resend = createServer((request, response) => { request.resume(); response.end("{}"); });
   resend.listen(0, "127.0.0.1");
   await once(resend, "listening");
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift"), ["console"], {
-    env: { ...process.env, HOME: home, RESEND_API_KEY: "re_browser_test", THIRDSHIFT_RESEND_URL: `http://127.0.0.1:${resend.address().port}` },
-    stdio: ["ignore", "pipe", "inherit"]
-  });
-  exited = once(server, "exit");
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, "line", { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home, RESEND_API_KEY: "re_browser_test", THIRDSHIFT_RESEND_URL: `http://127.0.0.1:${resend.address().port}` }, signIn: true }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   resend?.close();
   if (home) await rm(home, { recursive: true, force: true });
 });

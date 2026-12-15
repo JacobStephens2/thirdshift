@@ -1,14 +1,13 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
+const { consoleTests } = require('./console-fixture.cjs');
 const { mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { delimiter, join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { delimiter, join } = require('node:path');
 const { chromium } = require('./playwright.cjs');
 
-let home, server, exited, browser, origin;
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin;
 const settings = '[console]\nport = 0\n';
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-resources-'));
@@ -18,19 +17,11 @@ before(async () => {
   // Visit Cron jobs with a fixture crontab so the page can render on any runner.
   await writeFile(join(bin, 'crontab'), '#!/bin/sh\n[ "$1" = -l ]\n', { mode: 0o755 });
   await writeFile(join(home, '.thirdshift/config.toml'), `${settings}[resources]\nmin_available_memory_mb = 9007199254740991\n`);
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], {
-    env: { ...process.env, HOME: home, PATH: [bin, process.env.PATH].join(delimiter) }, stdio: ['ignore', 'pipe', 'inherit']
-  });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home, PATH: [bin, process.env.PATH].join(delimiter) } }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 
