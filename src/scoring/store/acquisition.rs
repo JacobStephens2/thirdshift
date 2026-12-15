@@ -9,7 +9,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, Week};
+use super::{PullRequest, Store, Week};
 use crate::config::scoring::Settings;
 use crate::github::{GitHub, scoring::CandidateSearch};
 use crate::{progress, scoring::sample};
@@ -62,9 +62,14 @@ impl<Searches: Serialize> Acquisition<Searches> {
 }
 
 impl Selection {
-    fn draw(self, weekly: Vec<super::PullRequest>, historical: Vec<super::PullRequest>) -> Week {
-        let mut sample = sample::draw(weekly, self.sample_size.get(), self.seed);
-        for mut pr in sample::draw(historical, 20, self.seed) {
+    fn draw(
+        self,
+        weekly: Vec<PullRequest>,
+        historical: Vec<PullRequest>,
+        mut eligible: impl FnMut(&PullRequest) -> Result<bool>,
+    ) -> Result<Week> {
+        let mut sample = sample::draw(weekly, self.sample_size.get(), self.seed, &mut eligible)?;
+        for mut pr in sample::draw(historical, 20, self.seed, eligible)? {
             if let Some(existing) = sample.iter_mut().find(|existing| existing.url == pr.url) {
                 existing.for_you = true;
             } else {
@@ -72,7 +77,13 @@ impl Selection {
                 sample.push(pr);
             }
         }
-        Week::new(self.window_start, self.window_end, self.seed, sample, true)
+        Ok(Week::new(
+            self.window_start,
+            self.window_end,
+            self.seed,
+            sample,
+            true,
+        ))
     }
 }
 
@@ -82,6 +93,7 @@ impl Store {
         github: &GitHub,
         settings: &Settings,
         end: DateTime<Utc>,
+        eligible: impl FnMut(&PullRequest) -> Result<bool>,
     ) -> Result<Week> {
         let path = self.root.join(CHECKPOINT);
         let Acquisition {
@@ -111,7 +123,7 @@ impl Store {
             .save(&path, &self.root)
             .context("could not save Scoring calibration checkpoint")
         })?;
-        Ok(selection.draw(weekly, historical))
+        selection.draw(weekly, historical, eligible)
     }
 
     pub(in crate::scoring) fn clear_calibration(&self) {

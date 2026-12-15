@@ -3,7 +3,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{Connection, GitHub, PullRequest, issue_branch, loosely_named_issue};
+use super::{
+    Connection, GitHub, PullRequest, issue_of_branch, loosely_named_issue, scoring_identity,
+};
 use crate::issue::IssueUrl;
 use crate::scoring::packet::{Check, Text};
 use crate::security::fixing::SECURITY_FIX;
@@ -45,13 +47,10 @@ struct Label {
 }
 
 impl GitHub {
-    /// `Ok(None)` keeps the pull request out of the sample. A calibration
-    /// checkpoint can admit it before its issue gains `security-fix`.
+    /// `Ok(None)` keeps the pull request out of the sample if its issue
+    /// gained `security-fix` after the draw checked eligibility.
     pub(crate) fn scoring_packet(&self, pr: &PullRequest) -> Result<Option<PacketInput>> {
-        let identity = IssueUrl::parse(&format!(
-            "https://github.com/{}/issues/{}",
-            pr.repository, pr.number
-        ))?;
+        let identity = scoring_identity(pr)?;
         let json = self.issue_query(&identity, METADATA, None)?;
         let metadata: Metadata =
             serde_json::from_value(json["data"]["repository"]["pullRequest"].clone())
@@ -90,7 +89,7 @@ impl GitHub {
             .iter()
             .map(|issue| IssueUrl::parse(&issue.url))
             .collect::<Result<_>>()?;
-        let branch_issue = issue_branch(&pr.repository, &metadata.head_ref_name)?;
+        let branch_issue = issue_of_branch(&identity.repo(), &metadata.head_ref_name);
         if let Some(issue) = &branch_issue
             && !linked
                 .iter()
@@ -137,7 +136,7 @@ impl GitHub {
         }))
     }
 
-    /// The same exclusion as candidate search, applied to the branch named now.
+    /// Apply the draw's branch exclusion again when preparing the packet.
     fn branch_names_security_fix(
         &self,
         repository: &str,
@@ -147,10 +146,8 @@ impl GitHub {
         if branch_issue.is_none()
             && let Some(issue) = loosely_named_issue(repository, head_ref_name)
         {
-            // A missing loose name is not an originating issue. Search keeps
-            // the candidate; only a confirmed label removes it. An unreadable
-            // issue still fails this packet, and preparation skips that one
-            // pull request.
+            // A missing loosely named issue leaves eligibility unchanged.
+            // An unreadable issue fails only this packet.
             return match self.scoring_branch_labels(&issue) {
                 Ok(Some(labels)) => Ok(labels.has(SECURITY_FIX)),
                 Ok(None) => Ok(false),

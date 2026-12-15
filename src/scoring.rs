@@ -1,5 +1,6 @@
 //! The weekly Scoring sample. A single machine-wide lock protects window
 //! advancement and candidate acquisition. Only published samples carry Scores.
+use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 
 use anyhow::{Context, Result, bail};
@@ -93,7 +94,16 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
     for retained in &mut previous {
         grade(config, retained, &mut ordinal)?;
     }
-    let github = GitHub::new();
+    let github = GitHub::for_scoring();
+    let mut eligibility = HashMap::new();
+    let eligible = |pr: &PullRequest| {
+        if let Some(&eligible) = eligibility.get(&pr.url) {
+            return Ok(eligible);
+        }
+        let eligible = github.scoring_eligible(pr)?;
+        eligibility.insert(pr.url.clone(), eligible);
+        Ok(eligible)
+    };
     let mut week = if let Some(last) = previous.last() {
         let start = last.week.window_end;
         if start > end {
@@ -101,10 +111,10 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         }
         let candidates = github.scoring_pull_requests(&config.scoring.owners, start, end)?;
         let seed = OsRng.next_u64();
-        let sample = sample::draw(candidates, config.scoring.sample_size.get(), seed);
+        let sample = sample::draw(candidates, config.scoring.sample_size.get(), seed, eligible)?;
         Week::new(start, end, seed, sample, false)
     } else {
-        store.calibrate(&github, &config.scoring, end)?
+        store.calibrate(&github, &config.scoring, end, eligible)?
     };
 
     let packets = store.stage_packets()?;
@@ -138,6 +148,7 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         .map(|week| week.window_end)
         .unwrap_or_else(|| end - TimeDelta::days(90));
     week.bug_origins = Some(origins::propose(
+        &github,
         config,
         origin_start,
         end,

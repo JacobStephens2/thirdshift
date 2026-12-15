@@ -2,6 +2,7 @@
 //! pairs. Hash ranks make the draw independent of GitHub's response ordering.
 use std::collections::{BTreeMap, BTreeSet};
 
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -69,7 +70,12 @@ impl PullRequest {
     }
 }
 
-pub(super) fn draw(prs: Vec<PullRequest>, size: usize, seed: u64) -> Vec<PullRequest> {
+pub(super) fn draw(
+    prs: Vec<PullRequest>,
+    size: usize,
+    seed: u64,
+    mut eligible: impl FnMut(&PullRequest) -> Result<bool>,
+) -> Result<Vec<PullRequest>> {
     let rank = |value: &str| -> [u8; 32] {
         let mut hash = Sha256::new();
         hash.update(seed.to_le_bytes());
@@ -95,8 +101,13 @@ pub(super) fn draw(prs: Vec<PullRequest>, size: usize, seed: u64) -> Vec<PullReq
     while sample.len() < size {
         let before = sample.len();
         for (_, group) in &mut pairs {
-            if let Some(pr) = group.pop() {
-                sample.push(pr);
+            // Take the next eligible candidate in this pair before moving to
+            // the next pair, as if exclusions happened before ranking.
+            while let Some(pr) = group.pop() {
+                if eligible(&pr)? {
+                    sample.push(pr);
+                    break;
+                }
             }
             if sample.len() == size {
                 break;
@@ -106,5 +117,59 @@ pub(super) fn draw(prs: Vec<PullRequest>, size: usize, seed: u64) -> Vec<PullReq
             break;
         }
     }
-    sample
+    Ok(sample)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seeded_draw_replaces_exclusions_within_each_harness_and_model_pair() {
+        let candidates = || {
+            [
+                ("claude", "opus", 1..=3),
+                ("codex", "model", 4..=6),
+                ("claude", "opus", 7..=8),
+                ("codex", "model", 9..=10),
+                ("claude", "sonnet", 11..=12),
+            ]
+            .into_iter()
+            .flat_map(|(harness, model, numbers)| {
+                numbers.map(move |number| {
+                    PullRequest::from_body(
+                        "acme/widgets".into(),
+                        number,
+                        format!("https://github.com/acme/widgets/pull/{number}"),
+                        DateTime::UNIX_EPOCH,
+                        &format!(
+                            "Built with {harness} · {model} · high <!-- thirdshift:built-with -->"
+                        ),
+                    )
+                    .unwrap()
+                })
+            })
+            .collect::<Vec<_>>()
+        };
+        let eligible = |pr: &PullRequest| ![1, 5].contains(&pr.number);
+        let numbers =
+            |prs: Vec<PullRequest>| prs.into_iter().map(|pr| pr.number).collect::<Vec<_>>();
+        let eager = draw(
+            candidates().into_iter().filter(eligible).collect(),
+            6,
+            42,
+            |_| Ok(true),
+        )
+        .unwrap();
+        let mut checked = Vec::new();
+        let lazy = draw(candidates(), 6, 42, |pr| {
+            checked.push(pr.number);
+            Ok(eligible(pr))
+        })
+        .unwrap();
+
+        assert_eq!(numbers(eager), [7, 12, 9, 8, 11, 4]);
+        assert_eq!(numbers(lazy), [7, 12, 9, 8, 11, 4]);
+        assert_eq!(checked, [1, 7, 12, 5, 9, 8, 11, 4]);
+    }
 }

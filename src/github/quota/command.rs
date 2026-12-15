@@ -83,8 +83,7 @@ impl Command {
 }
 
 /// The ordinary sleep and the completion sleep share accounting but preserve
-/// their caller's interruption policy. A rejected reservation leaves the
-/// caller's original GitHub failure intact.
+/// their caller's interruption policy. An inactive Command cannot wait.
 pub(in crate::github) fn wait(
     reset: DateTime<Utc>,
     resource: Resource,
@@ -96,8 +95,7 @@ pub(in crate::github) fn wait(
             return Ok(false);
         };
         command.update(|totals| totals.budget.next(reset.max(Utc::now())))?
-    };
-    let Ok(delay) = delay else { return Ok(false) };
+    }?;
     let until = (Utc::now() + chrono::Duration::from_std(delay)?)
         .to_rfc3339_opts(SecondsFormat::Secs, true);
     logs::quota_wait(Some(&until));

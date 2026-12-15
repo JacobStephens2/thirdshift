@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::{GitHub, check_read::ReadFailure, named};
+use super::{GitHub, check_read::ReadFailure, named, quota};
 use crate::branch::issue_of_branch;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::Labels;
@@ -23,8 +23,6 @@ struct MergedPullRequest {
     identity: CandidateIdentity,
     url: String,
     body: String,
-    head_ref_name: String,
-    closing_issues_references: Connection<LinkedIssue>,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +46,13 @@ impl CandidateIdentity {
             merged_at: self.merged_at,
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Eligibility {
+    head_ref_name: String,
+    closing_issues_references: Connection<LinkedIssue>,
 }
 
 #[derive(Deserialize)]
@@ -89,7 +94,7 @@ struct Label {
 }
 
 /// A depth-first search over the configured owners and date partitions.
-/// Advancing one page leaves the remaining requests and eligible candidates
+/// Advancing one page leaves the remaining requests and attributed candidates
 /// together so an interrupted calibration can resume at the next request.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CandidateSearch {
@@ -104,7 +109,7 @@ struct Partition {
     end: DateTime<Utc>,
     after: Option<String>,
     screened: BTreeSet<ScreenedCandidate>,
-    // Previously screened by an ancestor range and not yet seen in this one.
+    // Previously fetched by an ancestor range and not yet seen in this one.
     overlap: BTreeSet<ScreenedCandidate>,
 }
 
@@ -167,7 +172,7 @@ impl CandidateSearch {
         match github.scoring_page(partition)? {
             Page::SplitAt(middle) => {
                 // A count can grow past the cap mid-search. Both child ranges
-                // keep the screening decisions from the parent's saved pages.
+                // keep the identities from the parent's saved pages.
                 let (earlier_overlap, later_overlap) = std::mem::take(&mut partition.screened)
                     .into_iter()
                     .chain(std::mem::take(&mut partition.overlap))
@@ -210,17 +215,25 @@ const SEARCH: &str = r#"query ScoringPullRequests($search: String!, $after: Stri
   search(query: $search, type: ISSUE, first: 50, after: $after) {
     issueCount pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number url body mergedAt headRefName repository { nameWithOwner }
-      closingIssuesReferences(first: 50) {
-        pageInfo { hasNextPage }
-        nodes { url labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
-      }
+      number url body mergedAt repository { nameWithOwner }
     } }
   }
 }"#;
 
+const ELIGIBILITY: &str = r#"query ScoringEligibility($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      headRefName
+      closingIssuesReferences(first: 50) {
+        pageInfo { hasNextPage }
+        nodes { labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
+      }
+    }
+  }
+}"#;
+
 // A split can overlap previously completed pages. Identify their nodes
-// without fetching the candidate bodies and linked issues a second time.
+// without fetching the candidate bodies a second time.
 const SEARCH_IDENTITIES: &str = r#"query ScoringCandidateIdentities($partition: String!, $after: String) {
   search(query: $partition, type: ISSUE, first: 50, after: $after) {
     issueCount pageInfo { hasNextPage endCursor }
@@ -239,6 +252,13 @@ const BRANCH_LABELS: &str = r#"query ScoringBranchIssue($owner: String!, $repo: 
 }"#;
 
 impl GitHub {
+    pub(crate) fn for_scoring() -> Self {
+        Self {
+            quota_policy: quota::Policy::Scoring,
+            ..Self::new()
+        }
+    }
+
     pub fn scoring_pull_requests(
         &self,
         owners: &[String],
@@ -305,7 +325,13 @@ impl GitHub {
                     }
                     let key = pr.identity.screened();
                     if !partition.has_screened(&key)
-                        && let Some(pr) = self.scoring_candidate(pr)?
+                        && let Some(pr) = PullRequest::from_body(
+                            pr.identity.repository.name_with_owner,
+                            pr.identity.number,
+                            pr.url,
+                            pr.identity.merged_at,
+                            &pr.body,
+                        )
                     {
                         candidates.push(pr);
                     }
@@ -350,10 +376,18 @@ impl GitHub {
         serde_json::from_value(found.take()).context("invalid Scoring search result")
     }
 
-    fn scoring_candidate(&self, pr: MergedPullRequest) -> Result<Option<PullRequest>> {
-        if pr.closing_issues_references.page_info.has_next_page
-            || pr
-                .closing_issues_references
+    pub(crate) fn scoring_eligible(&self, pr: &PullRequest) -> Result<bool> {
+        let identity = scoring_identity(pr)?;
+        let json = self.issue_query(&identity, ELIGIBILITY, None)?;
+        if json.get("errors").is_some() {
+            bail!("Scoring eligibility returned GraphQL errors for {}", pr.url);
+        }
+        let details: Eligibility =
+            serde_json::from_value(json["data"]["repository"]["pullRequest"].clone())
+                .with_context(|| format!("invalid Scoring eligibility for {}", pr.url))?;
+        let links = details.closing_issues_references;
+        if links.page_info.has_next_page
+            || links
                 .nodes
                 .iter()
                 .any(|issue| issue.labels.page_info.has_next_page)
@@ -363,63 +397,47 @@ impl GitHub {
                 pr.url
             );
         }
-        if pr.closing_issues_references.nodes.iter().any(|issue| {
+        if links.nodes.iter().any(|issue| {
             issue
                 .labels
                 .nodes
                 .iter()
                 .any(|label| SECURITY_FIX.is_named(&label.name))
         }) {
-            return Ok(None);
+            return Ok(false);
         }
-        // GitHub does not infer closing links for every non-default
-        // Base branch. A factory Issue branch still names its issue.
-        let repository = &pr.identity.repository.name_with_owner;
-        let branch_issue = issue_branch(repository, &pr.head_ref_name)?;
-        if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
-            return Ok(None);
-        }
-        // A noncanonical branch supplies no originating issue, but
-        // exclusion keeps the wider reading: work whose branch
-        // still names a security-fix issue stays out of the sample,
-        // as it did before branch inference required the canonical
-        // shape. An issue named only this way that cannot be read
-        // keeps its candidate out rather than failing the run.
-        if branch_issue.is_none()
-            && let Some(issue) = loosely_named_issue(repository, &pr.head_ref_name)
-        {
-            match self.scoring_branch_labels(&issue) {
-                Ok(Some(labels)) if labels.has(SECURITY_FIX) => return Ok(None),
-                Ok(_) => {}
-                Err(error) => {
-                    progress::step(format_args!(
-                        "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
-                        pr.url, issue.url
-                    ));
-                    return Ok(None);
-                }
-            }
-        }
-        if let Some(issue) = branch_issue {
-            match self.scoring_branch_labels(&issue)? {
-                Some(labels) if labels.has(SECURITY_FIX) => return Ok(None),
-                Some(_) => {}
+        // GitHub does not infer closing links for every non-default Base branch.
+        if let Some(issue) = issue_of_branch(&identity.repo(), &details.head_ref_name) {
+            return match self.scoring_branch_labels(&issue)? {
+                Some(labels) => Ok(!labels.has(SECURITY_FIX)),
                 None => {
                     progress::step(format_args!(
                         "skipping Scoring candidate {}: no originating issue at {}",
                         pr.url, issue.url
                     ));
-                    return Ok(None);
+                    Ok(false)
                 }
-            }
+            };
         }
-        Ok(PullRequest::from_body(
-            pr.identity.repository.name_with_owner,
-            pr.identity.number,
-            pr.url,
-            pr.identity.merged_at,
-            &pr.body,
-        ))
+        if links.nodes.is_empty() {
+            return Ok(false);
+        }
+        // A noncanonical branch can only exclude work whose branch names a
+        // Security fix or whose loosely named issue cannot be verified.
+        if let Some(issue) = loosely_named_issue(&pr.repository, &details.head_ref_name) {
+            return match self.scoring_branch_labels(&issue) {
+                Ok(labels) => Ok(!labels.is_some_and(|labels| labels.has(SECURITY_FIX))),
+                Err(error) if error.is::<quota::wait::WaitCapExceeded>() => Err(error),
+                Err(error) => {
+                    progress::step(format_args!(
+                        "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
+                        pr.url, issue.url
+                    ));
+                    Ok(false)
+                }
+            };
+        }
+        Ok(true)
     }
 
     fn scoring_branch_labels(&self, issue: &IssueUrl) -> Result<Option<Labels>> {
@@ -456,6 +474,13 @@ fn loosely_named_issue(repository: &str, branch: &str) -> Option<IssueUrl> {
         return None;
     }
     IssueUrl::parse(&format!("https://github.com/{repository}/issues/{number}")).ok()
+}
+
+fn scoring_identity(pr: &PullRequest) -> Result<IssueUrl> {
+    IssueUrl::parse(&format!(
+        "https://github.com/{}/issues/{}",
+        pr.repository, pr.number
+    ))
 }
 
 /// GitHub does not always supply closing links for a non-default Base branch.

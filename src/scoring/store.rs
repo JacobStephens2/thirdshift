@@ -160,8 +160,13 @@ impl PacketStaging {
             .prefix(".scoring-packet-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(self.store_root()?)?;
-        let included = match packet::write(github, pr, staged.path()) {
+        let result = packet::write(github, pr, staged.path());
+        interrupt::check()?;
+        let included = match result {
             Ok(included) => included,
+            Err(error) if error.is::<crate::github::quota::wait::WaitCapExceeded>() => {
+                return Err(error);
+            }
             Err(error) => {
                 progress::step(format_args!(
                     "skipping Scoring packet for {}: {error:#}",
@@ -176,7 +181,6 @@ impl PacketStaging {
                 return Ok(false);
             }
         };
-        interrupt::check()?;
         if !included {
             if let Err(error) = staged.close() {
                 progress::step(format_args!(

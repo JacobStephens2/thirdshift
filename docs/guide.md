@@ -4788,6 +4788,14 @@ looks back seven days. Each later window starts at the previous saved window's
 end and ends at this Command's start. Boundaries are inclusive at the start and
 exclusive at the end, so work is sampled once.
 
+Scoring checks the shared 500-point GraphQL reserve before bulk reads and
+between pages. Below the reserve, the Command enters an interruptible
+[Quota wait](#delivery-and-pull-request-identity) and retries the same read.
+If the wait would exceed the two-hour Command cap, Scoring reports that cause
+and leaves the window at its previous checkpoint. The candidate search reads
+identity, merge time and Built-with attribution. The seeded draw checks closing
+issues and labels only as it considers candidates.
+
 Configure the owners before the first run. Setup writes these defaults and
 preserves existing values; it does not ask Scoring questions:
 
