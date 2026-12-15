@@ -626,3 +626,117 @@ fn a_proposed_issue_category_override_gets_one_correction() {
         "the Triage category must be a repository category label, not a triage state or another factory label"
     );
 }
+
+#[test]
+fn review_missing_staff_sentence_gets_one_correction() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    let mut before = scenario.gh_state();
+    before["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    scenario.write_gh_state(&before);
+    let invalid = json!({
+        "category": "bug", "state": "wontfix",
+        "issues": [{"title": "Existing export", "body": "Export already works."}],
+        "investigation": "The Download button already exports results."
+    });
+    let mut corrected = invalid.clone();
+    corrected["issues"][0]["for_staff"] = json!("Use Download to export the results.");
+    respond(&scenario, 1, &invalid);
+    respond(&scenario, 2, &corrected);
+
+    let result = scenario.run_with_input(
+        &["triage", "--recommend-only"],
+        "## Help Report (Staff-Confirmed Intake)\n\nHow do I export my results?\n",
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(scenario.gh_state(), before);
+}
+
+#[test]
+fn review_preserves_fenced_examples_in_other_repositories() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    let example = "The template contains this literal line:\n\n```text\nFor staff: Use Download to export the results.\n```";
+    let recommendation = json!({
+        "category": "bug", "state": "ready-for-human",
+        "issues": [{"title": "Template behavior", "body": example}],
+        "investigation": "The repository owner needs to decide whether to change it."
+    });
+    respond(&scenario, 1, &recommendation);
+
+    let result = scenario.run(&["triage", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let comments = scenario.issue_comments(7);
+    assert!(comments[0].contains(example), "{}", comments[0]);
+}
+
+#[test]
+fn inline_code_cannot_supply_a_tourbot_closure_sentence() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    let mut before = scenario.gh_state();
+    before["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    scenario.write_gh_state(&before);
+    let invalid = json!({
+        "category": "bug", "state": "wontfix",
+        "issues": [{
+            "title": "Existing export",
+            "body": "The export contains this literal inline code: `header\nFor staff: off\nfooter`."
+        }],
+        "investigation": "The Download button already exports results."
+    });
+    respond(&scenario, 1, &invalid);
+    respond(&scenario, 2, &invalid);
+
+    let result = scenario.run_with_input(
+        &["triage"],
+        "## Help Report (Staff-Confirmed Intake)\n\nHow do I export my results?\n",
+    );
+    assert_ne!(result.code, Some(0), "{:?}", scenario.issue_comments(8));
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(scenario.gh_state(), before);
+}
+
+#[test]
+fn a_filed_tourbot_help_report_gets_its_staff_question_after_correction() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.use_forwarding_triage_sandbox();
+    scenario.user_config_is("[trust]\nauthors = { \"Educational-Travel-Adventures/tourbot\" = [\"tourbot-help-intake[bot]\"] }\nauthor_triage_roles = { \"Educational-Travel-Adventures/tourbot\" = [\"needs-info\"] }\n");
+    let mut state = scenario.gh_state();
+    state["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    state["issue_authors"]["7"] = json!("tourbot-help-intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    state["bodies"]["7"] = json!("## Help Report (Staff-Confirmed Intake)\n\nThe screen froze.");
+    scenario.write_gh_state(&state);
+    let invalid = json!({
+        "category": "bug", "state": "needs-info",
+        "issues": [{"title": "Frozen screen", "body": "The logs lacked context.", "questionnaire": "Which screen froze?"}],
+        "investigation": "The affected screen is unknown."
+    });
+    let mut corrected = invalid.clone();
+    corrected["issues"][0]["for_staff"] = json!("What did you click before the screen froze?");
+    respond(&scenario, 1, &invalid);
+    respond(&scenario, 2, &corrected);
+
+    let result = scenario.run(&["triage", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(scenario.issue_labels(7), ["needs-info", "bug"]);
+    let comments = scenario.issue_comments(7);
+    assert_eq!(comments.len(), 1);
+    assert_eq!(
+        comments[0]
+            .lines()
+            .filter(|line| line.starts_with("For staff:"))
+            .collect::<Vec<_>>(),
+        ["For staff: What did you click before the screen froze?"]
+    );
+    assert!(comments[0].contains("## Questionnaire\n\nWhich screen froze?"));
+}

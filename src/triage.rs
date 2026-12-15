@@ -116,6 +116,10 @@ impl Report {
     }
 }
 
+fn is_tourbot_help_report(body: &str) -> bool {
+    body.trim_start().lines().next() == Some("## Help Report (Staff-Confirmed Intake)")
+}
+
 /// Guidance, correction and publication share the same usable repository categories.
 fn repository_categories(repo: &Repo, github: &GitHub) -> Result<Vec<String>> {
     Ok(github
@@ -226,10 +230,14 @@ fn publish(
         let state = filing.state();
         let url =
             github.create_triaged_issue(repo, issue.title(), &body, filing.category(), state)?;
-        issue.record_filed(&url, body);
         if state == labels::WONTFIX {
-            wontfix.push(url.clone());
+            let staff = issue.staff_paragraph();
+            wontfix.push((
+                url.clone(),
+                format!("{GENERATED}\n\n{staff}Closed as wontfix, as the Triage run recommended. The issue body says why."),
+            ));
         }
+        issue.record_filed(&url, body);
         published.push(url);
     }
     if published.len() > 1 {
@@ -247,11 +255,8 @@ fn publish(
         }
     }
     // The Day shift's triage closes a wontfix issue; so does a Triage run.
-    for issue in &wontfix {
-        github.close_issue(
-            issue,
-            &format!("{GENERATED}\n\nClosed as wontfix, as the Triage run recommended. The issue body says why."),
-        )?;
+    for (issue, comment) in &wontfix {
+        github.close_issue(issue, comment)?;
     }
     for comment in comments {
         let body = format!("{GENERATED}\n\n{}\n\n{original_report}", comment.body());
@@ -389,27 +394,63 @@ fn investigate(
     let mut published = Vec::new();
     let investigate = |sessions: &session::Sessions<'_>| {
         let skill = crate::skills::find(checkout.path(), "thirdshift-triage")?;
-        let (subject, session_prompt, categories) = match &mut investigation {
+        let github = GitHub::new();
+        let tourbot = repo
+            .owner
+            .eq_ignore_ascii_case("Educational-Travel-Adventures")
+            && repo.name.eq_ignore_ascii_case("tourbot");
+        let (subject, session_prompt, categories, staff_comment_roles) = match &mut investigation {
             Investigation::Report(report) => {
-                let categories = repository_categories(repo, &GitHub::new())?;
+                let categories = repository_categories(repo, &github)?;
                 let session_prompt =
                     prompt::triage(&skill.path, &report.text, &categories, options.read_machine);
-                (Subject::Report(report), session_prompt, categories)
+                let staff_comment_roles = if tourbot && is_tourbot_help_report(&report.text) {
+                    vec![labels::WONTFIX]
+                } else {
+                    Vec::new()
+                };
+                (
+                    Subject::Report(report),
+                    session_prompt,
+                    categories,
+                    staff_comment_roles,
+                )
             }
             Investigation::Issue { target, .. } => {
                 let issue = target.issue;
-                let author = target.check(&GitHub::new())?;
-                images::hand_over(issue, checkout.path(), author.as_deref())?;
-                let categories = repository_categories(repo, &GitHub::new())?;
+                let author = target.check(&github)?;
+                let mut input = github.session_issue(issue, author.as_deref())?;
+                // The original issue body is first; the other sources are comments.
+                let engineering_report = tourbot
+                    && input
+                        .trusted_bodies
+                        .first()
+                        .is_some_and(|body| is_tourbot_help_report(body));
+                images::hand_over(&mut input.markdown, &input.trusted_bodies, checkout.path())?;
+                let categories = repository_categories(repo, &github)?;
                 let session_prompt =
                     prompt::triage_issue(&skill.path, issue, &categories, options.read_machine);
-                (Subject::Issue(issue), session_prompt, categories)
+                let staff_comment_roles = if engineering_report {
+                    [labels::NEEDS_INFO, labels::WONTFIX]
+                        .into_iter()
+                        .filter(|&role| target.allows(role))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (
+                    Subject::Issue(issue),
+                    session_prompt,
+                    categories,
+                    staff_comment_roles,
+                )
             }
         };
         let captured = recommendation::Captured {
             categories: &categories,
             subject,
             allow_ready_for_agent: options.allow_ready_for_agent,
+            staff_comment_roles: &staff_comment_roles,
         };
         let mut recommendation = correction::recommendation(
             sessions,
@@ -417,7 +458,6 @@ fn investigate(
             &captured,
             options.read_token_files.for_repo(repo),
         )?;
-        let github = GitHub::new();
         let publication = check_comment_targets(&recommendation, repo, &github).and_then(|()| {
             if let Investigation::Issue { target, .. } = &mut investigation {
                 target.check_open(&github)?;

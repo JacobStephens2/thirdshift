@@ -310,7 +310,7 @@ pub(super) fn publish(
         .copied()
         .unwrap_or(filing.category())
         .to_string();
-    let body = format!("{AI_TRIAGE}{}{}", issue.body(), issue.notes());
+    let body = format!("{AI_TRIAGE}{}", issue.in_place_comment());
     github.comment_issue(target, &body)?;
     published.push(target.clone());
     let state = filing.state();
