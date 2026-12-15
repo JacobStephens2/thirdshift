@@ -70,7 +70,7 @@ Research: run data from two hosts, 2026-11-10 to 12-15 (see "Research results")
 
 *Answer:* agreed
 
-## Round 3 (open)
+## Round 3 (answered)
 
 The Day shift's fleet steward (`.agents/skills/fleet-steward`) ran as a Claude Code `/loop` in an open session, and its hourly ticks stopped. On 2026-12-15 the Day shift agreed it should start from cron, and suggested a `thirdshift steward` command for that.
 
@@ -80,7 +80,7 @@ The Day shift's fleet steward (`.agents/skills/fleet-steward`) ran as a Claude C
 
 *Recommended:* (a), as a Spec. A bare cron line repeats what failed here: nothing notices when it hangs, is refused or reaches a plan limit. It keeps ADR 0009, because the operating system still does the scheduling. A steward covers a machine or Fleet, and every other Command belongs to one repository, so the Spec has to say where its records live.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q3.2 - Keeping context between ticks.** A loop keeps everything it has seen. A fresh session has only what was written down. The options:
 - (a) A fresh session each tick, with the memory in files: `fleet.md` for standing facts, a new `open.md` that each tick rewrites with open threads, what each one waits on and what has been tried, and dated `notes/`.
@@ -88,7 +88,7 @@ The Day shift's fleet steward (`.agents/skills/fleet-steward`) ran as a Claude C
 
 *Recommended:* (a). It survives a reboot, a Harness change and compaction, and the Day shift can read and correct it. Before switching, the loop session writes what it knows into those files.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q3.3 - What an unattended tick may do.** The options:
 - (a) Routine recovery only: retry, reroute, dismiss resolved rows, fix labels, file or comment on issues with evidence. It proposes anything else: User config, crontabs, deletions, ending processes.
@@ -97,7 +97,7 @@ The Day shift's fleet steward (`.agents/skills/fleet-steward`) ran as a Claude C
 
 *Recommended:* (a). It covers most ticks, and each action can be undone. The hang limit removes the main reason to end a process.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q3.4 - How the Day shift hears from it.** The options:
 - (a) One email when a tick has a new question or a failure it could not resolve, with the same item in Needs you. Quiet ticks send nothing. Needs you also shows a steward that has missed three ticks.
@@ -106,7 +106,7 @@ The Day shift's fleet steward (`.agents/skills/fleet-steward`) ran as a Claude C
 
 *Recommended:* (a). A missed tick has to be noticed by something other than the steward.
 
-*Answer:* 
+*Answer:* agreed
 
 ## Settled by earlier answers (shout if any is wrong)
 
@@ -119,6 +119,9 @@ The Day shift's fleet steward (`.agents/skills/fleet-steward`) ran as a Claude C
 
 - Issues labelled `security-finding` or `security-fix` start on the Security routes; an issue refused on every route is `agent-failed`, waits for the Day shift and counts toward the Failure limit (Q2.1, Q2.2).
 - A session Silent for 120 minutes is ended and treated as a Harness error. The setting is in the User config, and 0 turns it off (Q2.3, Q2.4).
+- `thirdshift steward` does one tick and exits, started by cron, with the steward skill shipped in the binary. It walks `[harness] routes` like any Command unless the command names a Harness. It is shaped as a Spec (Q3.1).
+- Each tick is a fresh session. `fleet.md` holds standing facts, `open.md` open threads and `notes/` history (Q3.2).
+- An unattended tick does routine recovery and proposes the rest (Q3.3). It emails only a new question or an unresolved failure, and Needs you shows those and a steward that has missed three ticks (Q3.4).
 
 ## Research results (2026-12-15)
 
