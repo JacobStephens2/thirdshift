@@ -23,14 +23,16 @@ dependent tests with its `test` function. For fixtures owned by one test,
 use `testFixtures(t).startConsole({ env })`. Supply an isolated `HOME` with
 `port = 0` in its Console config, and pass `signIn: true` when needed.
 The helper stops each Console at teardown. Call the returned fixture's
-`close()` to stop it deliberately during a test.
+`close()` to stop it deliberately during a test. A fixture's stderr reaches
+the test output as it is written.
 
 If a fixture exits or announces a different address unexpectedly, its file
 fails with one report per fixture, including its PID, exit status, addresses,
 binary identity and bounded stderr tail. Later tests that share that fixture
 skip and point to the report. Tests of executable replacement use a separate,
 disposable executable for the Console they intend to restart. A suite test
-checks that other test files use the helper.
+checks that other test files use the helper. It also rejects tests that run a
+script from `reproductions/` other than a `.cjs` module, which it checks too.
 
 Node and npm are test tools only. The release build embeds its assets.
 

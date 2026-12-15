@@ -7,7 +7,7 @@ const { chromium } = require('playwright');
 const { replaceRecord } = require('../tests/records.cjs');
 const { testFixtures } = require('../tests/console-fixture.cjs');
 
-async function reproduce(mode, fixtures) {
+async function reproduce(fixtures, mode) {
   const home = await mkdtemp(join(tmpdir(), 'spec-996-'));
   let server, browser;
   try {
@@ -68,5 +68,5 @@ async function reproduce(mode, fixtures) {
 module.exports = reproduce;
 if (require.main === module) {
   const mode = process.argv[2];
-  test(`Span tree: ${mode}`, t => reproduce(mode, testFixtures(t)));
+  test(`Span tree: ${mode}`, t => reproduce(testFixtures(t), mode));
 }

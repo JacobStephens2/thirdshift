@@ -4,6 +4,9 @@ const { constants: { signals }, tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 
 const SNAPSHOT_ENV = 'THIRDSHIFT_TEST_CONSOLE_SNAPSHOT';
+// Tests may point TMPDIR at a directory they later remove. Keep the snapshot
+// in the temporary directory the process started with.
+const SNAPSHOT_PARENT = tmpdir();
 
 function buildBinary() {
   const configured = process.env.THIRDSHIFT_BINARY;
@@ -15,7 +18,7 @@ function buildBinary() {
 
 function snapshotBinary() {
   const source = buildBinary();
-  const directory = mkdtempSync(join(tmpdir(), 'thirdshift-console-binary-'));
+  const directory = mkdtempSync(join(SNAPSHOT_PARENT, 'thirdshift-console-binary-'));
   const path = join(directory, 'thirdshift');
   const dispose = () => rmSync(directory, { recursive: true, force: true });
   try {

@@ -1,4 +1,4 @@
-const { after, test: standaloneTest } = require('node:test');
+const { after, test: independentTest } = require('node:test');
 const assert = require('node:assert/strict');
 const { consoleTests, testFixtures } = require('./console-fixture.cjs');
 const { consoleBinary } = require('./console-binary.cjs');
@@ -11,8 +11,8 @@ const { replaceRecord } = require('./records.cjs');
 const reproduceReviewFinding = require('../reproductions/span-tree-review.cjs');
 
 for (const mode of ['empty', 'chips', 'totals']) {
-  standaloneTest(`Spec regression: ${mode}`, { skip: process.platform !== 'linux' }, async t => {
-    await reproduceReviewFinding(mode, testFixtures(t));
+  independentTest(`Spec regression: ${mode}`, { skip: process.platform !== 'linux' }, async t => {
+    await reproduceReviewFinding(testFixtures(t), mode);
   });
 }
 

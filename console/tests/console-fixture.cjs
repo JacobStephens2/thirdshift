@@ -46,23 +46,25 @@ function launch({ env, signIn = false }) {
   running.add(child);
   let origin, current, failure, stopping, exitCode, exitSignal;
   let stderr = Buffer.alloc(0);
-  const remember = reason => { failure ??= reason; };
+  const recordFailure = reason => { failure ??= reason; };
   const closed = new Promise(resolve => child.once('close', resolve));
   child.once('exit', (code, signal) => {
     running.delete(child);
     if (!stopping || (signal !== 'SIGTERM' && signal !== 'SIGKILL')) {
-      remember('exited unexpectedly');
+      recordFailure('exited unexpectedly');
       exitCode = code;
       exitSignal = signal;
     }
   });
+  // Forward stderr as an inherited stream would, and keep a tail for reports.
   child.stderr.on('data', chunk => {
+    process.stderr.write(chunk);
     stderr = Buffer.concat([stderr, chunk]).subarray(-STDERR_BYTES);
   });
   const lines = createInterface({ input: child.stdout });
   const ready = new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      remember(`did not announce its address within ${STARTUP_TIMEOUT_MS} ms`);
+      recordFailure(`did not announce its address within ${STARTUP_TIMEOUT_MS} ms`);
       reject(new FixtureUnavailable());
     }, STARTUP_TIMEOUT_MS);
     lines.on('line', line => {
@@ -73,11 +75,11 @@ function launch({ env, signIn = false }) {
         clearTimeout(timer);
         resolve();
       } else if (current !== origin && !stopping) {
-        remember('announced a different address');
+        recordFailure('announced a different address');
       }
     });
     child.once('error', error => {
-      remember(`could not start: ${error.message}`);
+      recordFailure(`could not start: ${error.message}`);
     });
     closed.then(() => {
       running.delete(child);
