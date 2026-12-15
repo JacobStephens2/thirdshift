@@ -12,6 +12,7 @@ use super::{PullRequest, Week, packet};
 use crate::github::GitHub;
 use crate::{config, interrupt, progress};
 
+mod acquisition;
 mod confirmed;
 mod scores;
 pub(crate) use confirmed::read_confirmed_origins;
@@ -82,11 +83,16 @@ impl Store {
         Ok(samples)
     }
 
-    pub fn stage_packets(&self) -> Result<PacketStaging> {
+    fn create_root(&self) -> Result<()> {
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(&self.root)?;
+        Ok(())
+    }
+
+    pub fn stage_packets(&self) -> Result<PacketStaging> {
+        self.create_root()?;
         let directory = tempfile::Builder::new()
             .prefix("packets-")
             .permissions(fs::Permissions::from_mode(0o700))

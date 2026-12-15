@@ -4840,6 +4840,12 @@ and graded too. They can predate the weekly window; overlaps with that week's
 draw are graded once. Later runs mark two from each ISO week's samples for you
 (or as many as available); reruns in the same week do not add another two.
 
+If the first Scoring run stops before publishing its Week, the next
+`thirdshift score` keeps the original window and seed and continues both
+candidate searches from their saved pages and date partitions. The Scoring
+lock protects this private checkpoint. Scores shows only published Weeks, and
+publishing the first Week clears the checkpoint.
+
 Use `thirdshift scores <pull request> --mine [--json]` with a sampled pull request URL,
 or a number that identifies only one sampled repository's pull request. It asks
 for pass or fail and a nonempty reason for Correct, Scoped, Tested, Honest and
@@ -4944,10 +4950,9 @@ The Command record and Command log live under
 in that repository's Activity log. The Command appears in the Inbox, can be
 Stopped with `thirdshift stop <command>`, and a failure lands in Needs you.
 Another Scoring run on the machine is skipped without recording a Command.
-A failed or interrupted search advances no window. Pull-request searches
-exceeding GitHub's 1,000-result limit fail visibly rather than saving an incomplete
-window. Closed-bug searches split their time ranges to cover larger backfills;
-more than 1,000 closures in one second fail visibly without advancing the window.
+A failed or interrupted search advances no window. Pull-request and closed-bug
+searches split their time ranges when they exceed GitHub's 1,000-result limit.
+More than 1,000 results in one second fail visibly without advancing the window.
 
 Your operating system can schedule it weekly, for example:
 

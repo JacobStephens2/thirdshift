@@ -1,7 +1,7 @@
 //! GitHub's merged factory PR search for the Scoring sample.
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{GitHub, check_read::ReadFailure, named};
 use crate::branch::issue_of_branch;
@@ -55,6 +55,81 @@ struct Label {
     name: String,
 }
 
+/// A depth-first search over the configured owners and date partitions.
+/// Advancing one page leaves the remaining requests and eligible candidates
+/// together so an interrupted calibration can resume at the next request.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct CandidateSearch {
+    pending: Vec<Partition>,
+    candidates: Vec<PullRequest>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Partition {
+    owner: String,
+    start: DateTime<Utc>,
+    end: DateTime<Utc>,
+    after: Option<String>,
+}
+
+enum Page {
+    SplitAt(DateTime<Utc>),
+    Candidates {
+        candidates: Vec<PullRequest>,
+        after: Option<String>,
+    },
+}
+
+impl CandidateSearch {
+    pub(crate) fn new(owners: &[String], start: DateTime<Utc>, end: DateTime<Utc>) -> Self {
+        Self {
+            pending: owners
+                .iter()
+                .rev()
+                .map(|owner| Partition {
+                    owner: owner.clone(),
+                    start,
+                    end,
+                    after: None,
+                })
+                .collect(),
+            candidates: Vec::new(),
+        }
+    }
+
+    pub(crate) fn advance(&mut self, github: &GitHub) -> Result<bool> {
+        let Some(partition) = self.pending.last_mut() else {
+            return Ok(false);
+        };
+        match github.scoring_page(partition)? {
+            Page::SplitAt(middle) => {
+                let earlier = Partition {
+                    owner: partition.owner.clone(),
+                    start: partition.start,
+                    end: middle,
+                    after: None,
+                };
+                partition.start = middle;
+                partition.after = None;
+                self.pending.push(earlier);
+            }
+            Page::Candidates { candidates, after } => {
+                self.candidates.extend(candidates);
+                if after.is_some() {
+                    partition.after = after;
+                } else {
+                    self.pending.pop();
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn into_candidates(self) -> Vec<PullRequest> {
+        self.candidates
+    }
+}
+
 const SEARCH: &str = r#"query ScoringPullRequests($search: String!, $after: String) {
   search(query: $search, type: ISSUE, first: 50, after: $after) {
     issueCount pageInfo { hasNextPage endCursor }
@@ -85,151 +160,157 @@ impl GitHub {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<Vec<PullRequest>> {
-        let mut prs = Vec::new();
-        for owner in owners {
-            let search = format!(
-                "is:pr is:merged user:{owner} in:body \"thirdshift:built-with\" merged:{}..{}",
-                start.to_rfc3339_opts(SecondsFormat::Secs, true),
-                end.to_rfc3339_opts(SecondsFormat::Secs, true)
-            );
-            let mut after = None;
-            loop {
-                let query_arg = format!("query={SEARCH}");
-                let search_arg = format!("search={search}");
-                let cursor_arg = format!("after={}", after.as_deref().unwrap_or(""));
-                let mut args = vec!["api", "graphql", "-f", &query_arg, "-f", &search_arg];
-                if after.is_some() {
-                    args.extend(["-f", &cursor_arg]);
-                }
-                let value = self.gh_json(&args)?;
-                if value.get("errors").is_some() {
-                    bail!("Scoring search returned GraphQL errors");
-                }
-                let found = &value["data"]["search"];
-                if found["issueCount"]
-                    .as_u64()
-                    .context("Scoring search has no issueCount")?
-                    > 1000
-                {
-                    // Historical calibration spans years. Partition before
-                    // paging so GitHub's search cap never truncates the draw.
-                    let seconds = (end - start).num_seconds();
-                    if seconds <= 1 {
-                        bail!(
-                            "Scoring search exceeds GitHub's 1000-result limit within one second; window was not advanced"
-                        );
-                    }
-                    let middle = start + chrono::TimeDelta::seconds(seconds / 2);
-                    prs.extend(self.scoring_pull_requests(
-                        std::slice::from_ref(owner),
-                        start,
-                        middle,
-                    )?);
-                    prs.extend(self.scoring_pull_requests(
-                        std::slice::from_ref(owner),
-                        middle,
-                        end,
-                    )?);
-                    break;
-                }
-                for value in found["nodes"]
-                    .as_array()
-                    .context("Scoring search has no nodes")?
-                {
-                    let pr: MergedPullRequest = serde_json::from_value(value.clone())
-                        .context("invalid Scoring pull request")?;
-                    if pr.merged_at < start || pr.merged_at >= end {
-                        continue;
-                    }
-                    if pr.closing_issues_references.page_info.has_next_page
-                        || pr
-                            .closing_issues_references
-                            .nodes
-                            .iter()
-                            .any(|issue| issue.labels.page_info.has_next_page)
-                    {
-                        bail!(
-                            "Scoring cannot verify all linked issue labels for {}; window was not advanced",
-                            pr.url
-                        );
-                    }
-                    if pr.closing_issues_references.nodes.iter().any(|issue| {
-                        issue
-                            .labels
-                            .nodes
-                            .iter()
-                            .any(|label| SECURITY_FIX.is_named(&label.name))
-                    }) {
-                        continue;
-                    }
-                    // GitHub does not infer closing links for every non-default
-                    // Base branch. A factory Issue branch still names its issue.
-                    let branch_issue =
-                        issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?;
-                    if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
-                        continue;
-                    }
-                    // A noncanonical branch supplies no originating issue, but
-                    // exclusion keeps the wider reading: work whose branch
-                    // still names a security-fix issue stays out of the sample,
-                    // as it did before branch inference required the canonical
-                    // shape. An issue named only this way that cannot be read
-                    // keeps its candidate out rather than failing the run.
-                    if branch_issue.is_none()
-                        && let Some(issue) =
-                            loosely_named_issue(&pr.repository.name_with_owner, &pr.head_ref_name)
-                    {
-                        match self.scoring_branch_labels(&issue) {
-                            Ok(Some(labels)) if labels.has(SECURITY_FIX) => continue,
-                            Ok(_) => {}
-                            Err(error) => {
-                                progress::step(format_args!(
-                                    "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
-                                    pr.url, issue.url
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                    if let Some(issue) = branch_issue {
-                        match self.scoring_branch_labels(&issue)? {
-                            Some(labels) if labels.has(SECURITY_FIX) => continue,
-                            Some(_) => {}
-                            None => {
-                                progress::step(format_args!(
-                                    "skipping Scoring candidate {}: no originating issue at {}",
-                                    pr.url, issue.url
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                    if let Some(pr) = PullRequest::from_body(
-                        pr.repository.name_with_owner,
-                        pr.number,
-                        pr.url,
-                        pr.merged_at,
-                        &pr.body,
-                    ) {
-                        prs.push(pr);
-                    }
-                }
-                if !found["pageInfo"]["hasNextPage"]
-                    .as_bool()
-                    .context("Scoring search has no pageInfo")?
-                {
-                    break;
-                }
-                let cursor = found["pageInfo"]["endCursor"]
-                    .as_str()
-                    .context("Scoring search has no cursor")?;
-                if after.as_deref() == Some(cursor) {
-                    bail!("Scoring search cursor did not advance");
-                }
-                after = Some(cursor.to_string());
+        let mut search = CandidateSearch::new(owners, start, end);
+        while search.advance(self)? {}
+        Ok(search.into_candidates())
+    }
+
+    fn scoring_page(&self, partition: &Partition) -> Result<Page> {
+        let Partition {
+            owner,
+            start,
+            end,
+            after,
+        } = partition;
+        let search = format!(
+            "is:pr is:merged user:{owner} in:body \"thirdshift:built-with\" merged:{}..{}",
+            start.to_rfc3339_opts(SecondsFormat::Secs, true),
+            end.to_rfc3339_opts(SecondsFormat::Secs, true)
+        );
+        let query_arg = format!("query={SEARCH}");
+        let search_arg = format!("search={search}");
+        let mut args = vec!["api", "graphql", "-f", &query_arg, "-f", &search_arg];
+        let cursor_arg;
+        if let Some(after) = after {
+            cursor_arg = format!("after={after}");
+            args.extend(["-f", &cursor_arg]);
+        }
+        let value = self.gh_json(&args)?;
+        if value.get("errors").is_some() {
+            bail!("Scoring search returned GraphQL errors");
+        }
+        let found = &value["data"]["search"];
+        if found["issueCount"]
+            .as_u64()
+            .context("Scoring search has no issueCount")?
+            > 1000
+        {
+            // Historical calibration spans years. Partition before
+            // paging so GitHub's search cap never truncates the draw.
+            let seconds = (*end - *start).num_seconds();
+            if seconds <= 1 {
+                bail!(
+                    "Scoring search exceeds GitHub's 1000-result limit within one second; window was not advanced"
+                );
+            }
+            return Ok(Page::SplitAt(
+                *start + chrono::TimeDelta::seconds(seconds / 2),
+            ));
+        }
+        let mut candidates = Vec::new();
+        for value in found["nodes"]
+            .as_array()
+            .context("Scoring search has no nodes")?
+        {
+            let pr: MergedPullRequest =
+                serde_json::from_value(value.clone()).context("invalid Scoring pull request")?;
+            if pr.merged_at >= *start
+                && pr.merged_at < *end
+                && let Some(pr) = self.scoring_candidate(pr)?
+            {
+                candidates.push(pr);
             }
         }
-        Ok(prs)
+        let next = if found["pageInfo"]["hasNextPage"]
+            .as_bool()
+            .context("Scoring search has no pageInfo")?
+        {
+            let cursor = found["pageInfo"]["endCursor"]
+                .as_str()
+                .context("Scoring search has no cursor")?;
+            if after.as_deref() == Some(cursor) {
+                bail!("Scoring search cursor did not advance");
+            }
+            Some(cursor.to_owned())
+        } else {
+            None
+        };
+        Ok(Page::Candidates {
+            candidates,
+            after: next,
+        })
+    }
+
+    fn scoring_candidate(&self, pr: MergedPullRequest) -> Result<Option<PullRequest>> {
+        if pr.closing_issues_references.page_info.has_next_page
+            || pr
+                .closing_issues_references
+                .nodes
+                .iter()
+                .any(|issue| issue.labels.page_info.has_next_page)
+        {
+            bail!(
+                "Scoring cannot verify all linked issue labels for {}; window was not advanced",
+                pr.url
+            );
+        }
+        if pr.closing_issues_references.nodes.iter().any(|issue| {
+            issue
+                .labels
+                .nodes
+                .iter()
+                .any(|label| SECURITY_FIX.is_named(&label.name))
+        }) {
+            return Ok(None);
+        }
+        // GitHub does not infer closing links for every non-default
+        // Base branch. A factory Issue branch still names its issue.
+        let branch_issue = issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?;
+        if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
+            return Ok(None);
+        }
+        // A noncanonical branch supplies no originating issue, but
+        // exclusion keeps the wider reading: work whose branch
+        // still names a security-fix issue stays out of the sample,
+        // as it did before branch inference required the canonical
+        // shape. An issue named only this way that cannot be read
+        // keeps its candidate out rather than failing the run.
+        if branch_issue.is_none()
+            && let Some(issue) =
+                loosely_named_issue(&pr.repository.name_with_owner, &pr.head_ref_name)
+        {
+            match self.scoring_branch_labels(&issue) {
+                Ok(Some(labels)) if labels.has(SECURITY_FIX) => return Ok(None),
+                Ok(_) => {}
+                Err(error) => {
+                    progress::step(format_args!(
+                        "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
+                        pr.url, issue.url
+                    ));
+                    return Ok(None);
+                }
+            }
+        }
+        if let Some(issue) = branch_issue {
+            match self.scoring_branch_labels(&issue)? {
+                Some(labels) if labels.has(SECURITY_FIX) => return Ok(None),
+                Some(_) => {}
+                None => {
+                    progress::step(format_args!(
+                        "skipping Scoring candidate {}: no originating issue at {}",
+                        pr.url, issue.url
+                    ));
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(PullRequest::from_body(
+            pr.repository.name_with_owner,
+            pr.number,
+            pr.url,
+            pr.merged_at,
+            &pr.body,
+        ))
     }
 
     fn scoring_branch_labels(&self, issue: &IssueUrl) -> Result<Option<Labels>> {

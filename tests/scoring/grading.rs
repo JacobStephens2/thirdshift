@@ -197,6 +197,7 @@ fn bug_origins_survive_a_grader_limit_stop_and_scores_resume_without_repeating_a
     assert!(stopped.stderr.contains("plan-limit warning"));
     assert_eq!(scenario.command_record(LOGS)["outcome"], "paused");
     let pending = saved_weeks(&scenario).remove(0);
+    assert!(!scenario.path(CALIBRATION_CHECKPOINT).exists());
     assert_eq!(pending["bug_origins"][0]["state"], "proposed");
     assert!(pending["sample"][0]["assessment"].is_null());
     assert_eq!(scenario.claude_calls().len(), 2);
@@ -204,6 +205,7 @@ fn bug_origins_survive_a_grader_limit_stop_and_scores_resume_without_repeating_a
     let resumed = scenario.run(&["score"]);
     assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
     let saved = saved_weeks(&scenario);
+    assert_eq!(saved[0]["seed"], pending["seed"]);
     assert_eq!(saved[0]["bug_origins"], pending["bug_origins"]);
     assert_eq!(
         saved[0]["sample"][0]["assessment"]["scores"]

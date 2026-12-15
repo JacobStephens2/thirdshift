@@ -4451,6 +4451,11 @@ pairs, or all eligible work if fewer than 20 exist. They are marked <code>for_yo
 and graded too. They can predate the weekly window; overlaps with that week&#39;s
 draw are graded once. Later runs mark two from each ISO week&#39;s samples for you
 (or as many as available); reruns in the same week do not add another two.</p>
+<p>If the first Scoring run stops before publishing its Week, the next
+<code>thirdshift score</code> keeps the original window and seed and continues both
+candidate searches from their saved pages and date partitions. The Scoring
+lock protects this private checkpoint. Scores shows only published Weeks, and
+publishing the first Week clears the checkpoint.</p>
 <p>Use <code>thirdshift scores &lt;pull request&gt; --mine [--json]</code> with a sampled pull request URL,
 or a number that identifies only one sampled repository&#39;s pull request. It asks
 for pass or fail and a nonempty reason for Correct, Scoped, Tested, Honest and
@@ -4544,10 +4549,9 @@ stay in private Eval storage on this host.</p>
 in that repository&#39;s Activity log. The Command appears in the Inbox, can be
 Stopped with <code>thirdshift stop &lt;command&gt;</code>, and a failure lands in Needs you.
 Another Scoring run on the machine is skipped without recording a Command.
-A failed or interrupted search advances no window. Pull-request searches
-exceeding GitHub&#39;s 1,000-result limit fail visibly rather than saving an incomplete
-window. Closed-bug searches split their time ranges to cover larger backfills;
-more than 1,000 closures in one second fail visibly without advancing the window.</p>
+A failed or interrupted search advances no window. Pull-request and closed-bug
+searches split their time ranges when they exceed GitHub&#39;s 1,000-result limit.
+More than 1,000 results in one second fail visibly without advancing the window.</p>
 <p>Your operating system can schedule it weekly, for example:</p>
 <pre><code class="language-cron">0 3 * * 1 /usr/local/bin/thirdshift score &gt;&gt; ~/.thirdshift/cron.log 2&gt;&amp;1
 </code></pre>
