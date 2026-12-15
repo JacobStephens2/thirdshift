@@ -2,9 +2,7 @@
 
 use std::collections::HashMap;
 
-use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-
-use super::tree::descendants_of;
+use super::tree::{descendants_of, host_processes};
 
 #[derive(Default)]
 pub(super) struct Snapshot {
@@ -23,29 +21,15 @@ struct CpuTime {
     reaped_ms: u64,
 }
 
-pub(super) struct Usage<'a> {
+#[derive(Default)]
+pub(super) struct Usage {
     pub milliseconds: u64,
-    pub busiest: Option<(libc::pid_t, &'a str)>,
-    pub active: usize,
+    active: HashMap<(libc::pid_t, u64), (String, u64)>,
 }
 
 impl Snapshot {
     pub(super) fn read(root: u32) -> Option<Self> {
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        let mut children = HashMap::<_, Vec<_>>::new();
-        for (&pid, process) in system.processes() {
-            if let Some(parent) = process.parent() {
-                children
-                    .entry(parent.as_u32() as libc::pid_t)
-                    .or_default()
-                    .push(pid.as_u32() as libc::pid_t);
-            }
-        }
+        let (system, children) = host_processes();
         let root = libc::pid_t::try_from(root).ok()?;
         let reaped_by_launcher = cpu_time(root)?.reaped_ms;
         let descendants = descendants_of([root], &children)
@@ -68,11 +52,20 @@ impl Snapshot {
         })
     }
 
-    pub(super) fn used_since(&self, previous: &Self) -> Usage<'_> {
+    fn total_ms(&self) -> u64 {
+        self.reaped_by_launcher
+            + self
+                .descendants
+                .values()
+                .map(|process| process.time.own_ms + process.time.reaped_ms)
+                .sum::<u64>()
+    }
+}
+
+impl Usage {
+    pub(super) fn add_sample(&mut self, previous: &Snapshot, current: &Snapshot) {
         let mut direct = 0;
-        let mut active = 0;
-        let mut busiest = None;
-        for (&pid, process) in &self.descendants {
+        for (&pid, process) in &current.descendants {
             let old = previous
                 .descendants
                 .get(&pid)
@@ -83,34 +76,26 @@ impl Snapshot {
                 .saturating_sub(old.map_or(0, |old| old.time.own_ms));
             if used > 0 {
                 direct += used;
-                active += 1;
-                let rank = (used, pid);
-                if busiest.is_none_or(|(best, _)| rank > best) {
-                    busiest = Some((rank, process.name.as_str()));
-                }
+                let (_, total) = self
+                    .active
+                    .entry((pid, process.time.started))
+                    .or_insert_with(|| (process.name.clone(), 0));
+                *total += used;
             }
         }
-        // Child CPU moves to the waiting parent's reaped total. Comparing tree
-        // totals preserves work that finished between checks without charging
-        // the same CPU twice. Deltas of still-live processes also count when
-        // another descendant has left the tree without being reaped there.
-        let total = self.total_ms().saturating_sub(previous.total_ms());
-        Usage {
-            milliseconds: total.max(direct),
-            busiest: busiest
-                .filter(|((used, _), _)| *used >= total.saturating_sub(direct))
-                .map(|((_, pid), name)| (pid, name)),
-            active,
-        }
+        // Reaped CPU migrates into the waiting parent's counters. Tree
+        // totals capture work between samples without double-counting it.
+        // Known live deltas also count when other processes leave the tree.
+        let total = current.total_ms().saturating_sub(previous.total_ms());
+        self.milliseconds += total.max(direct);
     }
 
-    fn total_ms(&self) -> u64 {
-        self.reaped_by_launcher
-            + self
-                .descendants
-                .values()
-                .map(|process| process.time.own_ms + process.time.reaped_ms)
-                .sum::<u64>()
+    pub(super) fn busiest(&self) -> Option<(libc::pid_t, &str, usize)> {
+        let (&(pid, _), (name, _)) = self
+            .active
+            .iter()
+            .max_by_key(|(identity, (_, used))| (*used, **identity))?;
+        Some((pid, name, self.active.len() - 1))
     }
 }
 

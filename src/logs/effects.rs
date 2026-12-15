@@ -57,9 +57,11 @@ impl owner::Files for OnMachine {
 
 impl Outside for OnMachine {
     fn suspension_line(&mut self, writer: &mut File, line: &str) -> io::Result<()> {
-        let modified = writer.metadata()?.modified()?;
-        owner::write_line(writer, line)?;
-        writer.set_modified(modified)
+        owner::with_log_lock(writer, |writer| {
+            let modified = writer.metadata()?.modified()?;
+            owner::write_line(writer, line)?;
+            writer.set_modified(modified)
+        })
     }
 
     fn session_signals(&mut self, log: &Path) -> Option<super::session_signals::SessionSignals> {

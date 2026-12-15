@@ -197,6 +197,18 @@ pub(crate) fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> 
     writer.write_all(format!("{line}\n").as_bytes())
 }
 
+/// Keep a Session's append and the recorder's suspension timestamp update
+/// from overlapping, including when they run in different processes.
+pub(crate) fn with_log_lock<T>(
+    file: &mut File,
+    operation: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
+    file.lock()?;
+    let result = operation(file);
+    let unlocked = file.unlock();
+    result.and_then(|value| unlocked.map(|()| value))
+}
+
 pub(super) fn child_record(parent: &Path, dispatch: Option<&str>, issue: u64) -> PathBuf {
     let dispatch = dispatch
         .and_then(|issue| crate::issue::IssueUrl::parse(issue).ok())

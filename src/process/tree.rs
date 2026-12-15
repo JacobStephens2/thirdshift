@@ -103,15 +103,7 @@ impl OwnedGroup {
     }
 
     fn snapshot(&mut self, launcher_running: bool) {
-        // Read the host process table directly so a CLI on PATH cannot hold
-        // up deadline checks or stopping the owned work.
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        let mut children = HashMap::<_, Vec<_>>::new();
+        let (system, children) = host_processes();
         let mut starts = HashMap::new();
         let mut roots = Vec::new();
         if launcher_running {
@@ -121,12 +113,6 @@ impl OwnedGroup {
             let pid = id.as_u32() as libc::pid_t;
             if pid <= 0 || pid == self.group {
                 continue;
-            }
-            if let Some(parent) = process.parent() {
-                children
-                    .entry(parent.as_u32() as libc::pid_t)
-                    .or_default()
-                    .push(pid);
             }
             let start = process.start_time();
             starts.insert(pid, start);
@@ -212,9 +198,32 @@ impl ProcessTree {
     }
 }
 
+type Children = HashMap<libc::pid_t, Vec<libc::pid_t>>;
+
+pub(super) fn host_processes() -> (System, Children) {
+    // Read the host process table directly so a CLI on PATH cannot hold
+    // up deadline checks or stopping the owned work.
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    let mut children = Children::new();
+    for (&pid, process) in system.processes() {
+        if let Some(parent) = process.parent() {
+            children
+                .entry(parent.as_u32() as libc::pid_t)
+                .or_default()
+                .push(pid.as_u32() as libc::pid_t);
+        }
+    }
+    (system, children)
+}
+
 pub(super) fn descendants_of(
     roots: impl IntoIterator<Item = libc::pid_t>,
-    children: &HashMap<libc::pid_t, Vec<libc::pid_t>>,
+    children: &Children,
 ) -> BTreeSet<libc::pid_t> {
     let mut pending: Vec<_> = roots.into_iter().collect();
     let mut seen = BTreeSet::new();

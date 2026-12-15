@@ -5,6 +5,36 @@ use crate::logs::effects::OnMachine;
 const STAMP: &str = "20261003T120000-0400";
 
 #[test]
+fn working_appends_cannot_overlap_the_suspension_mtime_restore() {
+    use std::fs::{FileTimes, TryLockError};
+    use std::time::{Duration, SystemTime};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("command.log");
+    let mut recorder = create(&path).unwrap();
+    let mut session = OpenOptions::new().append(true).open(&path).unwrap();
+    recorder
+        .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(900)))
+        .unwrap();
+    let original = recorder.metadata().unwrap().modified().unwrap();
+    with_log_lock(&mut recorder, |recorder| {
+        write_line(recorder, "host was suspended")?;
+        assert!(matches!(session.try_lock(), Err(TryLockError::WouldBlock)));
+        recorder.set_modified(original)
+    })
+    .unwrap();
+    with_log_lock(&mut session, |session| {
+        write_line(session, "implement: still working")
+    })
+    .unwrap();
+    assert!(recorder.metadata().unwrap().modified().unwrap() > original);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "host was suspended\nimplement: still working\n"
+    );
+}
+
+#[test]
 fn real_files_keep_interleaved_command_output_and_records_separate() {
     let root = tempfile::tempdir().unwrap();
     let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();

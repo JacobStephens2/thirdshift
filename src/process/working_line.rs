@@ -1,11 +1,12 @@
 //! Keep a quiet, CPU-busy Session visible through ordinary Command log growth.
 
+use std::fs::OpenOptions;
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::{poll::WaitingLine, progress};
+use crate::{logs::owner, poll, progress};
 
-use super::cpu::Snapshot;
+use super::cpu::{Snapshot, Usage};
 
 #[derive(Clone, Copy)]
 pub(crate) struct WorkingLogs<'a> {
@@ -26,56 +27,79 @@ impl WorkingLogs<'_> {
 
 pub(super) struct WorkingLine<'a> {
     logs: WorkingLogs<'a>,
-    waiting: WaitingLine<()>,
-    last_check: Instant,
+    interval: Duration,
+    next_sample: Instant,
+    quiet_since: Instant,
     lengths: Option<(u64, u64)>,
     cpu: Option<Snapshot>,
+    usage: Usage,
 }
 
 impl<'a> WorkingLine<'a> {
     pub(super) fn new(logs: WorkingLogs<'a>) -> Self {
+        let now = Instant::now();
         Self {
             logs,
-            waiting: WaitingLine::already_reported(()),
-            last_check: Instant::now(),
+            interval: poll::waiting_line_interval(),
+            next_sample: now,
+            quiet_since: now,
             lengths: logs.lengths(),
-            // Every descendant of this freshly spawned launcher starts with
-            // zero CPU time. No process-table scan is needed at launch.
+            // A freshly spawned launcher's descendants start with zero CPU.
             cpu: Some(Snapshot::default()),
+            usage: Usage::default(),
         }
     }
 
     pub(super) fn observe(&mut self, launcher: u32) {
-        if !self.waiting.should_report(()) {
+        self.sample(Instant::now(), || Snapshot::read(launcher));
+    }
+
+    fn sample(&mut self, now: Instant, read_cpu: impl FnOnce() -> Option<Snapshot>) {
+        if now < self.next_sample {
             return;
         }
-        let elapsed = self.last_check.elapsed();
-        self.last_check = Instant::now();
-        let previous = std::mem::replace(&mut self.cpu, Snapshot::read(launcher));
+        // Sample quiet trees between working lines so an exiting worker's
+        // last observed command and CPU time are still available to the line.
+        self.next_sample = now + (self.interval / 4).min(Duration::from_secs(1));
         let lengths = self.logs.lengths();
-        let quiet = lengths.is_some() && lengths == self.lengths;
-        self.lengths = lengths;
-        if !quiet {
+        if lengths.is_none() || lengths != self.lengths {
+            self.lengths = lengths;
+            self.quiet_since = now;
+            self.cpu = None;
+            self.usage = Usage::default();
             return;
         }
-        let (Some(current), Some(previous)) = (&self.cpu, previous) else {
-            return;
-        };
-        let usage = current.used_since(&previous);
+
+        let current = read_cpu();
+        if let (Some(previous), Some(current)) = (&self.cpu, &current) {
+            self.usage.add_sample(previous, current);
+        } else if current.is_none() {
+            self.usage = Usage::default();
+        }
+        self.cpu = current;
+        let elapsed = now.duration_since(self.quiet_since);
+        if elapsed >= self.interval {
+            self.quiet_since = now;
+            let usage = std::mem::take(&mut self.usage);
+            self.append(usage, elapsed);
+        }
+    }
+
+    fn append(&mut self, usage: Usage, elapsed: Duration) {
         let seconds = usage.milliseconds / 1_000;
         if seconds == 0 {
             return;
         }
-        let subject = match usage.busiest {
-            Some((pid, name)) => {
+        let subject = match usage.busiest() {
+            Some((pid, name, others)) => {
                 let name = if self.logs.private || name.is_empty() {
                     "child process"
                 } else {
                     name
                 };
                 let mut subject = format!("{name} (pid {pid})");
-                if usage.active > 1 {
-                    subject.push_str(&format!(" and {} more", usage.active - 1));
+                if others > 0 {
+                    subject.push_str(&format!(" and {others} more"));
                 }
                 subject
             }
@@ -86,12 +110,50 @@ impl<'a> WorkingLine<'a> {
             self.logs.kind,
             progress::duration(elapsed)
         ));
-        if let Ok(mut log) = std::fs::OpenOptions::new()
-            .append(true)
-            .open(self.logs.command)
-        {
-            let _ = crate::logs::owner::write_line(&mut log, &line);
-            self.lengths = self.logs.lengths();
+        if let Ok(mut log) = OpenOptions::new().append(true).open(self.logs.command) {
+            let _ = owner::with_log_lock(&mut log, |log| {
+                if self.logs.lengths() == self.lengths {
+                    owner::write_line(log, &line)?;
+                    self.lengths = self.logs.lengths();
+                }
+                Ok(())
+            });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::{self, File};
+    use std::io::Write;
+
+    use super::*;
+
+    #[test]
+    fn growth_in_either_log_suppresses_working_lines() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = directory.path().join("command.log");
+        let session = directory.path().join("session.logs.jsonl");
+        File::create(&command).unwrap();
+        File::create(&session).unwrap();
+        let mut line = WorkingLine::new(WorkingLogs {
+            kind: "implement",
+            command: &command,
+            session: &session,
+            private: false,
+        });
+        let mut now = line.quiet_since;
+        for path in [&command, &session] {
+            let mut log = OpenOptions::new().append(true).open(path).unwrap();
+            for _ in 0..2 {
+                writeln!(log, "ordinary growth").unwrap();
+                now += line.interval;
+                line.sample(now, || panic!("a growing log already shows working"));
+            }
+        }
+        assert_eq!(
+            fs::read_to_string(command).unwrap(),
+            "ordinary growth\n".repeat(2)
+        );
     }
 }

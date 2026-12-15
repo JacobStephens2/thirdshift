@@ -25,7 +25,10 @@ impl LiveRun {
     }
 
     fn with_child(child: &str, env: &[(&str, &str)]) -> Self {
-        let scenario = Scenario::new();
+        Self::start(Scenario::new(), child, env)
+    }
+
+    fn start(scenario: Scenario, child: &str, env: &[(&str, &str)]) -> Self {
         scenario.agent_does(&format!(
             "{child}\ntouch '{}'\nwhile ! test -f '{}'; do sleep 0.02; done\nexit 1\n",
             scenario.path("started").display(),
@@ -61,15 +64,19 @@ impl LiveRun {
     }
 
     fn log_ages(&self, command: u64, session: u64) {
-        for (path, minutes) in [(self.command_log(), command), (self.session_log(), session)] {
+        self.age_logs(
+            Duration::from_secs(command * 60),
+            Duration::from_secs(session * 60),
+        );
+    }
+
+    fn age_logs(&self, command: Duration, session: Duration) {
+        for (path, age) in [(self.command_log(), command), (self.session_log(), session)] {
             File::options()
                 .write(true)
                 .open(path)
                 .unwrap()
-                .set_times(
-                    FileTimes::new()
-                        .set_modified(SystemTime::now() - Duration::from_secs(minutes * 60)),
-                )
+                .set_times(FileTimes::new().set_modified(SystemTime::now() - age))
                 .unwrap();
         }
     }
@@ -188,36 +195,81 @@ fn a_quiet_cpu_busy_harness_child_keeps_a_ticket_run_out_of_silent() {
 fn a_quiet_sleeping_harness_child_stays_silent() {
     let mut run = LiveRun::with_child("sleep 60 &", SHORT_WAITING_LINES);
     run.stage_age(12);
-    run.log_ages(12, 12);
-    // Observe absence across two 3.5-second checks.
-    std::thread::sleep(Duration::from_secs(8));
+    // Leave time for multiple producer checks, then observe the reader's
+    // transition using the real Silent threshold.
+    let age = Duration::from_secs(591);
+    run.age_logs(age, age);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut status = run.status();
+    assert_eq!(status["health"]["state"], "ok");
+    while status["health"]["state"] == "ok" && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        status = run.status();
+    }
     assert_eq!(run.working_lines(), 0);
-    assert_eq!(run.status()["health"]["state"], "silent");
+    assert_eq!(status["health"]["state"], "silent");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_busy_ticket_run_stays_working_after_an_initial_log_burst() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[logs]\nwaiting_line_minutes = 2\n[inbox]\nsilent_minutes = 3\n");
+    let library = scenario.path("status-clock.so");
+    support::clock::compile(&library);
+    let offset = scenario.path("status-clock-offset");
+    let run = LiveRun::start(
+        scenario,
+        "yes >/dev/null &",
+        &[("THIRDSHIFT_WAITING_MINUTE_MS", "2500")],
+    );
+    writeln!(
+        File::options()
+            .append(true)
+            .open(run.session_log())
+            .unwrap()
+    )
+    .unwrap();
+    let initial_growth = run.session_log().metadata().unwrap().modified().unwrap();
+    // Wait past the first producer check, with time left before its old
+    // second check. Advance the reader just past the original log's expiry.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline && run.working_lines() == 0 {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let advance = 182_u64.saturating_sub(initial_growth.elapsed().unwrap().as_secs());
+    fs::write(&offset, advance.to_string()).unwrap();
+    let result = run.scenario.run_with_env(
+        &["status", "--json"],
+        &[
+            ("LD_PRELOAD", library.to_str().unwrap()),
+            ("THIRDSHIFT_REVIEW_CLOCK_OFFSET", offset.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let status: Value = serde_json::from_str(&result.stdout).unwrap();
+    let command = status["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["state"] == "live")
+        .unwrap();
+    assert_eq!(command["health"]["state"], "ok", "{}", command["health"]);
+    assert!(run.working_lines() > 0);
 }
 
 #[test]
-fn growth_in_either_log_suppresses_working_lines() {
-    let run = LiveRun::with_child("yes >/dev/null &", SHORT_WAITING_LINES);
-    for path in [run.command_log(), run.session_log()] {
-        let mut log = File::options().append(true).open(path).unwrap();
-        let before = run.working_lines();
-        // Keep this log growing across at least two 3.5-second checks.
-        let until = Instant::now() + Duration::from_secs(8);
-        while Instant::now() < until {
-            writeln!(log).unwrap();
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert_eq!(run.working_lines(), before);
-    }
-    let before = run.working_lines();
+fn a_working_line_names_a_busy_child_that_exits_between_lines() {
+    let run = LiveRun::with_child(
+        "sleep 6.2; yes >/dev/null & worker=$!; sleep 2.6; kill \"$worker\"; wait \"$worker\" || :",
+        &[("THIRDSHIFT_WAITING_MINUTE_MS", "1100")],
+    );
     let deadline = Instant::now() + Duration::from_secs(12);
-    while Instant::now() < deadline && run.working_lines() == before {
+    while Instant::now() < deadline && run.working_lines() == 0 {
         std::thread::sleep(Duration::from_millis(100));
     }
-    assert!(
-        run.working_lines() > before,
-        "working lines resume after log growth stops"
-    );
+    let log = fs::read_to_string(run.command_log()).unwrap();
+    assert!(log.contains("implement: still working: yes (pid "), "{log}");
 }
 
 #[test]
