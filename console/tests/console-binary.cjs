@@ -32,11 +32,11 @@ function consoleBinary() {
   const shared = process.env[SNAPSHOT_ENV];
   if (shared) return shared;
   if (!standalone) {
-    standalone = snapshotBinary();
-    process.once('exit', standalone.dispose);
+    process.once('exit', () => standalone?.dispose());
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
       process.once(signal, () => process.exit(128 + signals[signal]));
     }
+    standalone = snapshotBinary();
   }
   return standalone.path;
 }

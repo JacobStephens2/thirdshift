@@ -19,6 +19,10 @@ test('development assets restyle open pages and reload changed scripts over one 
     await writeFile(join(home, '.thirdshift/config.toml'), '[console]\nport = 0\n');
     server = await testFixtures(t).startConsole({ env: { ...process.env, HOME: home, THIRDSHIFT_CONSOLE_ASSETS: assets } });
     const { origin } = server;
+    if (!(await (await fetch(`${origin}/assets/console.css`)).text()).includes('--asset-test: before')) {
+      t.skip('binary does not enable debug development assets');
+      return;
+    }
     browser = await chromium.launch({ headless: true });
     const paths = ['/', '/logs', '/account', '/console-log'];
     const pages = await Promise.all(paths.map(() => browser.newPage()));

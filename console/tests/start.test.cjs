@@ -1,4 +1,4 @@
-const { after } = require('node:test');
+const { after, test: independentTest } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { join } = require('node:path');
@@ -13,7 +13,7 @@ const { test, before } = consoles;
 before(async () => { fixture = await startFixture(consoles); });
 after(async () => { await fixture?.close(); });
 
-test('Run now confirms and submits the exact Fix Pass threshold', async t => {
+independentTest('Run now confirms and submits the exact Fix Pass threshold', async t => {
   const cron = await startFixture(testFixtures(t));
   t.after(() => cron.close());
   const threshold = '18446744073709551615';
@@ -34,7 +34,7 @@ test('Run now confirms and submits the exact Fix Pass threshold', async t => {
   await page.locator('[data-start-result]').filter({ hasText: 'Pass skipped: no eligible pull request' }).waitFor();
 });
 
-test('Release start requires admin, confirms an explicit version and preserves release options', async t => {
+independentTest('Release start requires admin, confirms an explicit version and preserves release options', async t => {
   const release = await startFixture(testFixtures(t), {}, 'JacobStephens2/thirdshift');
   t.after(() => release.close());
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -91,7 +91,7 @@ test('Release start requires admin, confirms an explicit version and preserves r
   }
 });
 
-test('Release start confirms automatic and pinned Passes and rejects version plus bump', async t => {
+independentTest('Release start confirms automatic and pinned Passes and rejects version plus bump', async t => {
   const release = await startFixture(testFixtures(t), {}, 'JacobStephens2/thirdshift');
   t.after(() => release.close());
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
@@ -303,7 +303,7 @@ test('Start Fix run works after live row and permission changes and preserves un
   await startLink.waitFor({ state: 'detached' });
 });
 
-test('Start Fix run forwards only to the owning machine with its current run permission', async t => {
+independentTest('Start Fix run forwards only to the owning machine with its current run permission', async t => {
   const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
   const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_POLL_MS: '100' });

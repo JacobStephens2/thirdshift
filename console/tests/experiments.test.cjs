@@ -11,6 +11,8 @@ const fixture = require('./fixtures/experiments.cjs');
 const customRunner = require('./fixtures/custom-runner.cjs');
 const { replaceRecord } = require('./records.cjs');
 
+const { test, before, startConsole } = consoleTests();
+
 test('Custom runner Arms render in comparisons, Trial Peek and only after blind calls', async t => {
   const folder = await customRunner.save(home);
   t.after(async () => {
@@ -350,7 +352,6 @@ test('process Trial Peeks show Steps and outcome counts beside the Verdict', asy
 async function openSuites(page) {
   for (const summary of await page.locator('details.trial-suite > summary').all()) if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
 }
-const { test, before, startConsole } = consoleTests();
 let home, browser, origin;
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-experiments-'));

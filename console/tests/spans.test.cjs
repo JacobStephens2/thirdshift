@@ -1,6 +1,6 @@
-const { after } = require('node:test');
+const { after, test: standaloneTest } = require('node:test');
 const assert = require('node:assert/strict');
-const { consoleTests } = require('./console-fixture.cjs');
+const { consoleTests, testFixtures } = require('./console-fixture.cjs');
 const { consoleBinary } = require('./console-binary.cjs');
 const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
@@ -11,8 +11,8 @@ const { replaceRecord } = require('./records.cjs');
 const reproduceReviewFinding = require('../reproductions/span-tree-review.cjs');
 
 for (const mode of ['empty', 'chips', 'totals']) {
-  test(`Spec regression: ${mode}`, { skip: process.platform !== 'linux' }, async () => {
-    await reproduceReviewFinding(mode);
+  standaloneTest(`Spec regression: ${mode}`, { skip: process.platform !== 'linux' }, async t => {
+    await reproduceReviewFinding(mode, testFixtures(t));
   });
 }
 

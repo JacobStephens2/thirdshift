@@ -5,25 +5,33 @@ const { consoleTests } = require('../console-fixture.cjs');
 
 const { before, test, startConsole } = consoleTests();
 const scenario = process.env.FIXTURE_SCENARIO;
-let server;
-before(async () => { server = await startConsole({ env: process.env }); });
+let fixtures;
+before(async () => {
+  const count = scenario === 'kill-three' ? 3 : 1;
+  fixtures = await Promise.all(Array.from({ length: count }, () => startConsole({ env: process.env })));
+});
 
-if (scenario === 'kill') {
+if (scenario !== 'move') {
   test('the active test loses its fixture', async t => {
-    assert.equal(await (await fetch(server.origin)).text(), 'fixture');
-    t.diagnostic(`killing fixture PID ${server.pid} at ${server.origin}`);
-    process.kill(server.pid, 'SIGKILL');
-    const deadline = Date.now() + 10000;
-    for (;;) {
-      try { process.kill(server.pid, 0); }
-      catch (error) {
-        if (error.code === 'ESRCH') break;
-        throw error;
-      }
-      assert.ok(Date.now() < deadline, 'fixture did not exit');
-      await delay(25);
+    const [first] = fixtures;
+    assert.equal(await (await fetch(first.origin)).text(), 'fixture');
+    for (const { pid, origin } of fixtures) {
+      t.diagnostic(`killing fixture PID ${pid} at ${origin}`);
+      process.kill(pid, 'SIGKILL');
     }
-    await fetch(server.origin).catch(error => { throw error.cause; });
+    const deadline = Date.now() + 10000;
+    for (const { pid } of fixtures) {
+      for (;;) {
+        try { process.kill(pid, 0); }
+        catch (error) {
+          if (error.code === 'ESRCH') break;
+          throw error;
+        }
+        assert.ok(Date.now() < deadline, 'fixture did not exit');
+        await delay(25);
+      }
+    }
+    await fetch(first.origin).catch(error => { throw error.cause; });
   });
 }
 

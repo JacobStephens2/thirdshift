@@ -1,17 +1,15 @@
 const assert = require('node:assert/strict');
 const { mkdtemp, mkdir, writeFile, readFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
+const { test } = require('node:test');
 const { chromium } = require('playwright');
 const { replaceRecord } = require('../tests/records.cjs');
-const repo = resolve(__dirname, '../..');
-const binary = process.env.THIRDSHIFT_BINARY || join(repo, 'target/debug/thirdshift');
-async function reproduce(mode) {
+const { testFixtures } = require('../tests/console-fixture.cjs');
+
+async function reproduce(mode, fixtures) {
   const home = await mkdtemp(join(tmpdir(), 'spec-996-'));
-  let server, browser, exited;
+  let server, browser;
   try {
     const folder = join(home, '.thirdshift/logs/acme/widgets/commands/issue');
     await mkdir(folder, { recursive: true });
@@ -29,11 +27,8 @@ async function reproduce(mode) {
       await writeFile(session.replace('.jsonl', '.logs.jsonl'), '');
       await writeFile(session.replace('.jsonl', '.spans.jsonl'), JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [span('1111111111111111', undefined, 'invoke_agent implement', 'invoke_agent', [attr('gen_ai.usage.input_tokens', 100), attr('gen_ai.usage.output_tokens', 25), attr('thirdshift.cost.usd', 0.01)]), ...(mode === 'phone' ? Array.from({ length: 10 }, (_, i) => span((2000+i).toString(16).padStart(16,'0'), '1111111111111111', 'execute_tool Bash', 'execute_tool')) : [span('2222222222222222', '1111111111111111', 'model response', 'chat', [attr('gen_ai.usage.input_tokens', 100), attr('gen_ai.usage.output_tokens', 25)])])] }] }] }) + '\n');
     }
-    server = spawn(binary, ['console', '--no-sign-in'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
-    exited = once(server, 'exit');
-    const lines = createInterface({ input: server.stdout });
-    const [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) });
-    lines.close();
+    server = await fixtures.startConsole({ env: { ...process.env, HOME: home } });
+    const { origin } = server;
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage();
     await page.setViewportSize({ width: 390, height: 844 });
@@ -66,10 +61,12 @@ async function reproduce(mode) {
     console.log(`PASS ${mode}`);
   } finally {
     await browser?.close();
-    if (server?.exitCode === null) server.kill();
-    await exited;
+    await server?.close();
     await rm(home, { recursive: true, force: true });
   }
 }
 module.exports = reproduce;
-if (require.main === module) reproduce(process.argv[2]).catch(error => { console.error(error); process.exitCode = 1; });
+if (require.main === module) {
+  const mode = process.argv[2];
+  test(`Span tree: ${mode}`, t => reproduce(mode, testFixtures(t)));
+}

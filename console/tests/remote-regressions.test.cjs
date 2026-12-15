@@ -63,15 +63,20 @@ for (const [name, utf8] of [
     const logs = join(ownerHome, '.thirdshift/logs/acme/widgets/commands/issue');
     await mkdir(logs, { recursive: true });
     const parentPath = join(logs, '7-fixture.command.json');
+    const childPath = join(logs, '7-fixture.command.issue-99.child.json');
+    const now = new Date().toISOString();
     const base = {
-      version: 1, repository: 'acme/widgets', process_id: 0, process_start: 'gone',
-      started_at: new Date().toISOString(), stages: [], session_log: null, outcome: 'failed',
+      version: 1, repository: 'acme/widgets', hostname: 'fixture', process_id: 0, process_start: 'gone',
+      harness: 'codex', started_at: now, ended_at: now, session_log: null, outcome: 'failed',
     };
     const issue = (number, title) => ({ number, title, url: `https://github.com/acme/widgets/issues/${number}` });
-    await writeFile(parentPath, JSON.stringify({ ...base, name: 'parent', kind: 'Spec run', issue: issue(7, 'Parent issue') }));
-    await writeFile(join(logs, '7-fixture.command.issue-99.child.json'), JSON.stringify({
+    await writeFile(parentPath, JSON.stringify({
+      ...base, name: 'parent', kind: 'Spec run', issue: issue(7, 'Parent issue'),
+      stages: [{ name: 'Tickets', began_at: now }],
+    }));
+    await writeFile(childPath, JSON.stringify({
       ...base, kind: 'Run', name: 'child', parent_record: parentPath, issue: issue(99, 'Child issue'),
-      stages: [{ name: 'Tickets', began_at: base.started_at }],
+      stages: [{ name: 'implement', began_at: now }],
     }));
     const output = utf8
       ? Buffer.concat([Buffer.from('IMPORTANT failure cause: '), Buffer.alloc(2000, 0xff), Buffer.from('\nlast remote line\n')])
@@ -97,14 +102,15 @@ for (const [name, utf8] of [
     for (;;) {
       const inbox = await fetch(caller.origin, { signal: AbortSignal.timeout(5000) });
       assert.equal(inbox.status, 200);
-      const rows = (await inbox.text()).match(/<li class="command[^>]*>/g) ?? [];
+      const html = await inbox.text();
+      const rows = html.match(/<li class="command[^>]*>/g) ?? [];
       row = rows.find(value => value.includes('data-machine="remote"') && value.includes('::child'));
       if (row) break;
-      assert.ok(Date.now() < deadline, 'remote child Ticket row never appeared');
+      assert.ok(Date.now() < deadline, `remote child Ticket row never appeared: ${rows.join('\n')}`);
       await delay(50);
     }
-    const path = row.match(/data-peek="([^"]+)"/)[1].replaceAll('&amp;', '&');
-    const ownerPath = '/peek?' + new URLSearchParams({ command: parentPath + '::child' });
+    const path = row.match(/data-peek="([^"]+)"/)[1].replace(/&(?:amp|#38|#x26);/g, '&');
+    const ownerPath = '/peek?' + new URLSearchParams({ command: childPath + '::child' });
     const local = await fetch(owner.origin + ownerPath, { signal: AbortSignal.timeout(10000) });
     const remote = await fetch(caller.origin + path, { signal: AbortSignal.timeout(10000) });
     assert.equal(local.status, 200);

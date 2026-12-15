@@ -17,10 +17,22 @@ process.once('exit', () => {
 
 // A test's own after-hook error is hidden when the test already failed. Keep
 // the fixture report at file scope so the original failure cannot hide it.
-after(async () => {
+after(async t => {
   await Promise.all(fileFixtures.map(fixture => fixture.close()));
-  const reports = fileFixtures.filter(fixture => fixture.failure).map(fixture => fixture.report());
-  if (reports.length) throw new Error(reports.join('\n\n'));
+  const filtered = [];
+  for (const fixture of fileFixtures.filter(fixture => fixture.failure)) {
+    // The affected-tests summary caps each error block independently.
+    const report = fixture.report();
+    let reported = false;
+    await t.test('lost Console fixture', () => {
+      reported = true;
+      throw new Error(report);
+    });
+    if (!reported) filtered.push(report);
+  }
+  // A test-name filter can skip the diagnostics subtest but cannot hide a
+  // fixture failure or turn the file green.
+  if (filtered.length) throw new Error(filtered.join('\n\n'));
 });
 
 class FixtureUnavailable extends Error {}
