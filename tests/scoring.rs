@@ -1161,6 +1161,65 @@ exec "$SCORING_GH_DELEGATE" "$@"
 }
 
 #[test]
+fn scoring_records_a_wait_for_an_app_identified_through_graphql() {
+    let scenario = scenario();
+    let gh = scenario.path("bin/gh");
+    let delegate = scenario.path("delegate/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&gh, &delegate).unwrap();
+    support::write_executable(
+        &gh,
+        r#"#!/bin/sh
+set -eu
+case "$1 $2" in
+    'api user'|'auth status') exit 1 ;;
+    'api rate_limit')
+        remaining=900
+        if [ -f "$SCORING_SEARCH_RAN" ]; then remaining=499; fi
+        reset=$(($(date +%s) + 10800))
+        printf '{"resources":{"graphql":{"remaining":%s,"reset":%s}}}\n' "$remaining" "$reset"
+        exit 0
+        ;;
+esac
+for arg do
+    case "$arg" in
+        'query={viewer{login}}')
+            printf '%s\n' '{"data":{"viewer":{"login":"scoring-app"}}}'
+            exit 0
+            ;;
+        'query=query ScoringPullRequests('*) touch "$SCORING_SEARCH_RAN" ;;
+    esac
+done
+exec "$SCORING_GH_DELEGATE" "$@"
+"#,
+    );
+    let searched = scenario.path("search-ran");
+    let result = scenario.run_with_env(
+        &["score"],
+        &[
+            ("SCORING_GH_DELEGATE", delegate.to_str().unwrap()),
+            ("SCORING_SEARCH_RAN", searched.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Quota wait would exceed the two-hour Command cap"),
+        "{}",
+        result.stderr
+    );
+    let path = scenario.path("home/.thirdshift/github-quota.json");
+    let record: Value = serde_json::from_slice(
+        &std::fs::read(path).expect("Scoring should record the shared Quota wait"),
+    )
+    .unwrap();
+    assert_eq!(record["waits"][0]["login"], "scoring-app");
+    assert_eq!(record["waits"][0]["resource"], "graphql");
+    assert_eq!(record["waits"][0]["remaining"], 499);
+}
+
+#[test]
 fn cheaper_candidate_pages_keep_the_same_seeded_sample() {
     use sha2::{Digest, Sha256};
     use std::cmp::Reverse;

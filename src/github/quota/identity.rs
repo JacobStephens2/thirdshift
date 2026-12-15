@@ -4,7 +4,6 @@ use anyhow::{Context, Result};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::Policy;
 use super::store::{Account, Store};
 use crate::github::GitHub;
 
@@ -94,7 +93,12 @@ pub(super) fn cached(store: &Store, host: &str) -> Result<Option<Account>> {
     store.account(host, &credential()?)
 }
 
-pub(super) fn resolve(github: &GitHub, store: &Store, host: &str) -> Result<Account> {
+pub(super) fn resolve(
+    github: &GitHub,
+    store: &Store,
+    host: &str,
+    allow_viewer: impl FnOnce() -> bool,
+) -> Result<Account> {
     let credential = credential()?;
     if let Some(account) = store.account(host, &credential)? {
         return Ok(account);
@@ -106,9 +110,7 @@ pub(super) fn resolve(github: &GitHub, store: &Store, host: &str) -> Result<Acco
         .ok()
         .and_then(|json| json["login"].as_str().map(str::to_owned))
         .or_else(|| {
-            // Scoring checks the reserve before GraphQL reads. Quota probes
-            // cannot spend a GraphQL point to identify their own account.
-            if github.quota_policy == Policy::Scoring {
+            if !allow_viewer() {
                 return None;
             }
             github

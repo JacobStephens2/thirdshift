@@ -31,6 +31,10 @@ impl Policy {
     pub(super) fn can_wait(self) -> bool {
         self != Self::RecordOnly
     }
+
+    fn allows_viewer_without_probe(self) -> bool {
+        self != Self::Scoring
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,17 +201,28 @@ impl GitHub {
     pub(crate) fn authenticated_login(&self) -> Result<String> {
         let store = Store::machine()?;
         let host = identity::host(&[]);
-        Ok(identity::resolve(self, &store, &host)?.login().to_string())
+        let account = identity::resolve(self, &store, &host, || {
+            self.quota_policy.allows_viewer_without_probe()
+        })?;
+        Ok(account.login().to_string())
     }
 
     pub(super) fn observe_quota(&self, resource: Resource, quota: Quota) -> Result<()> {
         let host = identity::host(&[]);
-        self.observe_quota_on(&host, resource, quota)
+        self.observe_quota_on(&host, resource, quota, || {
+            self.quota_policy.allows_viewer_without_probe()
+        })
     }
 
-    fn observe_quota_on(&self, host: &str, resource: Resource, quota: Quota) -> Result<()> {
+    fn observe_quota_on(
+        &self,
+        host: &str,
+        resource: Resource,
+        quota: Quota,
+        allow_viewer: impl FnOnce() -> bool,
+    ) -> Result<()> {
         let store = Store::machine()?;
-        let account = identity::resolve(self, &store, host)?;
+        let account = identity::resolve(self, &store, host, allow_viewer)?;
         store.observe(&account, resource, quota, Utc::now())
     }
 
@@ -220,6 +235,7 @@ impl GitHub {
         }
         let host = identity::host(args);
         let resource = Resource::Graphql;
+        let mut viewer_attempted = false;
         loop {
             let reset = match self
                 .quota_probe(&host)
@@ -227,7 +243,18 @@ impl GitHub {
             {
                 Ok(quota) => {
                     let reset = quota.low(Utc::now()).then_some(quota.reset_at);
-                    self.record_observation(&host, resource, quota);
+                    // An uncached App may need GraphQL to identify itself.
+                    // Leave room for that point and probe again if it was used.
+                    let allow_viewer = !viewer_attempted && quota.remaining > RESERVE;
+                    let mut recheck = false;
+                    self.record_observation(&host, resource, quota, || {
+                        recheck = allow_viewer;
+                        allow_viewer
+                    });
+                    if recheck {
+                        viewer_attempted = true;
+                        continue;
+                    }
                     reset
                 }
                 Err(_) => self
@@ -248,9 +275,19 @@ impl GitHub {
         self.quota_json(&["api", "rate_limit", "--hostname", host])
     }
 
-    fn record_observation(&self, host: &str, resource: Resource, quota: Quota) {
+    fn record_observation(
+        &self,
+        host: &str,
+        resource: Resource,
+        quota: Quota,
+        allow_viewer: impl FnOnce() -> bool,
+    ) {
         let low = quota.low(Utc::now());
-        if self.observe_quota_on(host, resource, quota).is_err() && low {
+        if self
+            .observe_quota_on(host, resource, quota, allow_viewer)
+            .is_err()
+            && low
+        {
             // A storage or identity failure must not prevent the wait.
             crate::progress::step("warning: could not record GitHub Quota wait");
         }
@@ -299,7 +336,9 @@ impl GitHub {
         // Command waits even for a reset just passed (to it plus the safety
         // minute), though only a future reset is recorded as a Quota wait.
         let reset = (!quota.reserve_available()).then_some(quota.reset_at);
-        self.record_observation(&host, resource, quota);
+        self.record_observation(&host, resource, quota, || {
+            self.quota_policy.allows_viewer_without_probe()
+        });
         reset
     }
 }
