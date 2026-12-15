@@ -160,16 +160,27 @@ impl PacketStaging {
             .prefix(".scoring-packet-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(self.store_root()?)?;
-        let result = packet::write(github, pr, staged.path());
+        let included = match packet::write(github, pr, staged.path()) {
+            Ok(included) => included,
+            Err(error) => {
+                progress::step(format_args!(
+                    "skipping Scoring packet for {}: {error:#}",
+                    pr.url
+                ));
+                if let Err(error) = staged.close() {
+                    progress::step(format_args!(
+                        "could not remove failed Scoring packet for {}: {error}",
+                        pr.url
+                    ));
+                }
+                return Ok(false);
+            }
+        };
         interrupt::check()?;
-        if let Err(error) = result {
-            progress::step(format_args!(
-                "skipping Scoring packet for {}: {error:#}",
-                pr.url
-            ));
+        if !included {
             if let Err(error) = staged.close() {
                 progress::step(format_args!(
-                    "could not remove failed Scoring packet for {}: {error}",
+                    "could not remove excluded Scoring packet for {}: {error}",
                     pr.url
                 ));
             }

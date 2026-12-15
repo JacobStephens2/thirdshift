@@ -1049,6 +1049,49 @@ fn initial_scoring_resumes_after_a_failed_candidate_page() {
 }
 
 #[test]
+fn resume_omits_a_candidate_whose_issue_gained_security_fix() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=51)
+        .map(|number| pr(number, "acme/widgets", "claude", "opus", false))
+        .collect();
+    let first_page = scenario.path("first-page-requested");
+    state["on_scoring_search"] = format!(
+        "test ! -e '{path}'\ntouch '{path}'",
+        path = first_page.display()
+    )
+    .into();
+    scenario.write_gh_state(&state);
+
+    let failed = scenario.run(&["score"]);
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    assert!(
+        failed.stderr.contains("scoring search hook failed"),
+        "{}",
+        failed.stderr
+    );
+    assert!(weeks(&scenario).is_empty());
+
+    let mut state = scenario.gh_state();
+    for candidate in state["scoring_prs"].as_array_mut().unwrap() {
+        candidate["closingIssuesReferences"]["nodes"][0]["labels"]["nodes"] =
+            serde_json::json!([{"name": "security-fix"}]);
+    }
+    state.as_object_mut().unwrap().remove("on_scoring_search");
+    scenario.write_gh_state(&state);
+
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    let published = saved_weeks(&scenario);
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0]["sample"],
+        serde_json::json!([]),
+        "a security-fix label applied before resume must keep those pull requests out of the sample"
+    );
+}
+
+#[test]
 fn initial_scoring_resumes_at_the_next_historical_partition() {
     let scenario = scenario();
     let mut state = scenario.gh_state();
