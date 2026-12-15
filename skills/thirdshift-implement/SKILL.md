@@ -12,7 +12,7 @@ When the task touches rendered HTML, CSS, templates, frontend routes or interact
 
 Use the `thirdshift-tdd` skill where possible, at pre-agreed seams.
 
-Run typechecking and single test files regularly. For final validation, run the tests the change affects, using the repository's documented test selection when it names one; otherwise run the full test suite once at the end. Before additional validation, check whether the branch's pull request remains open. After it is merged or closed, stop. Do not repeat a full-suite run on the same head already covered by successful CI.
+Run typechecking and single test files regularly. For final validation, run the tests the change affects, using the repository's documented test selection when it names one; otherwise run the full test suite once at the end. Do not repeat a full-suite run on the same head already covered by successful CI.
 
 Once done, use the `thirdshift-code-review` skill to review the work.
 
