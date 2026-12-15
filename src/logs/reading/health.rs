@@ -74,7 +74,7 @@ pub(super) fn observe(
         .iter()
         .filter_map(|stage| {
             ranges
-                .get(&command.record.repository, &stage.name)
+                .get(command.record.repository.as_deref(), &stage.name)
                 .map(|range| (stage.name.clone(), range))
         })
         .collect();
@@ -89,11 +89,9 @@ pub(super) fn observe(
                     .current_stage()
                     .map_or(0, |stage| stage.suspended_seconds),
             );
-            if let Some(range) = command
-                .record
-                .current_stage()
-                .and_then(|underlying| ranges.get(&command.record.repository, &underlying.name))
-            {
+            if let Some(range) = command.record.current_stage().and_then(|underlying| {
+                ranges.get(command.record.repository.as_deref(), &underlying.name)
+            }) {
                 // Step 2 requires both twice the upper range and five minutes
                 // past it. Use the same sampled-second boundary for health and waking.
                 let step_two = (range.upper_seconds * SLOW_ESCALATION_MULTIPLE)

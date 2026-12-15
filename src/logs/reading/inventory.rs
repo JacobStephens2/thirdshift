@@ -139,16 +139,25 @@ pub(super) struct FileActivity {
     pub(super) modified: Option<SystemTime>,
 }
 
-/// An `owner/repository` folder and its real `commands/<kind>` folders.
+/// An `owner/repository` folder, or the machine's own folder, and its real
+/// `commands/<kind>` folders.
 pub(super) struct Repository {
     pub(super) path: PathBuf,
     pub(super) folders: Vec<Arc<Folder>>,
+    /// The folder of Commands that belong to the machine, not a repository.
+    machine: bool,
 }
 
 impl Repository {
-    /// `owner/repository`, from the folder names as spelled.
-    pub(super) fn name(&self) -> String {
-        name(&self.path)
+    /// `owner/repository`, from the folder names as spelled; None for the
+    /// machine's folder.
+    pub(super) fn name(&self) -> Option<String> {
+        (!self.machine).then(|| name(&self.path))
+    }
+
+    /// The machine's own folder, not a repository's.
+    pub(super) fn is_machine(&self) -> bool {
+        self.machine
     }
 }
 
@@ -235,17 +244,33 @@ impl Inventory {
 
     fn capture_matching(files: Arc<dyn Files>, root: &Path, repo: Option<&Repo>) -> Result<Self> {
         let mut inventory = Self::new(files);
+        let mut found = Vec::new();
         for owner in inventory.directories(root)? {
+            if owner
+                .file_name()
+                .is_some_and(|name| name == crate::logs::MACHINE)
+            {
+                if repo.is_none() {
+                    found.push((owner, true));
+                }
+                continue;
+            }
             if repo.is_some_and(|repo| !has_name(&owner, &repo.owner)) {
                 continue;
             }
             for path in inventory.directories(&owner)? {
-                if repo.is_some_and(|repo| !has_name(&path, &repo.name)) {
-                    continue;
+                if repo.is_none_or(|repo| has_name(&path, &repo.name)) {
+                    found.push((path, false));
                 }
-                let folders = inventory.command_folders(&path)?;
-                inventory.repositories.push(Repository { path, folders });
             }
+        }
+        for (path, machine) in found {
+            let folders = inventory.command_folders(&path)?;
+            inventory.repositories.push(Repository {
+                path,
+                folders,
+                machine,
+            });
         }
         Ok(inventory)
     }

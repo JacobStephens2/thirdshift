@@ -49,7 +49,7 @@ impl<'a> Metrics<'a> {
 struct Run<'a> {
     name: &'a str,
     kind: &'a str,
-    repository: &'a str,
+    repository: Option<&'a str>,
     harness: &'a str,
     model: Option<&'a str>,
     effort: Option<&'a str>,
@@ -67,7 +67,7 @@ impl<'a> Run<'a> {
         Self {
             name: &record.name,
             kind: &record.kind,
-            repository: &record.repository,
+            repository: record.repository.as_deref(),
             harness: &record.harness,
             model: record.model.as_deref(),
             effort: record.effort.as_deref(),

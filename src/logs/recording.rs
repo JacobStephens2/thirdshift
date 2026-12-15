@@ -940,11 +940,10 @@ impl<O: Outside> Record<O> {
         let Some((path, tree)) = &self.command_record else {
             return super::usual_range::UsualRanges::default();
         };
-        let root = self
-            .logs_dir
-            .as_ref()
-            .unwrap()
-            .join(&tree.command.repository);
+        let root = super::home_under(
+            self.logs_dir.as_ref().unwrap(),
+            tree.command.repository.as_deref(),
+        );
         match self.outside.command_records(&root) {
             Ok(mut records) => {
                 // The Run being finished must not supply its own comparison times.

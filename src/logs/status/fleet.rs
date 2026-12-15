@@ -153,7 +153,7 @@ fn fetch_wire(
         .map_err(|_| (Refused, "unsafe Fleet address".into()))?;
     let mut request = client
         .get(format!(
-            "{}/api/v1/status?all={all}",
+            "{}/api/v1/status?all={all}&machine_commands=true",
             entry.address.trim_end_matches('/')
         ))
         .bearer_auth(token);

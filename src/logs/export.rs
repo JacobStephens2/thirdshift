@@ -63,12 +63,20 @@ pub fn export(input: &str, directory: &Path) -> Result<()> {
     Writer::new(&mut spans).write(&Spans {
         resource_spans: vec![ResourceSpans {
             resource: Some(Resource {
-                attributes: vec![
-                    attribute("service.name", "thirdshift"),
-                    attribute("service.version", env!("CARGO_PKG_VERSION")),
-                    attribute("thirdshift.repository", &command.record.repository),
-                    attribute("thirdshift.command.identity", &context.identity),
-                ],
+                // A Command that belongs to the machine names no repository.
+                attributes: [
+                    Some(attribute("service.name", "thirdshift")),
+                    Some(attribute("service.version", env!("CARGO_PKG_VERSION"))),
+                    command
+                        .record
+                        .repository
+                        .as_deref()
+                        .map(|repository| attribute("thirdshift.repository", repository)),
+                    Some(attribute("thirdshift.command.identity", &context.identity)),
+                ]
+                .into_iter()
+                .flatten()
+                .collect(),
                 ..Default::default()
             }),
             scope_spans: vec![ScopeSpans {

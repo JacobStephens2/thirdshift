@@ -139,7 +139,8 @@ fn write(record: &Path, file: &DismissalFile) -> Result<()> {
 /// dismissal, the kind a dismissal would cover, and every record-backed row
 /// it stands for. A row read from history stands for no record.
 struct DismissalTarget {
-    repository: String,
+    /// None for a Command that belongs to the machine.
+    repository: Option<String>,
     name: String,
     subject: String,
     group: Group,
@@ -304,8 +305,8 @@ impl Change {
     }
 }
 
-fn activity_write(config: &UserConfig, repository: &str, line: &str) -> Result<()> {
-    let path = config.logs_dir.join(repository).join(super::activity::FILE);
+fn activity_write(config: &UserConfig, repository: Option<&str>, line: &str) -> Result<()> {
+    let path = super::home_under(&config.logs_dir, repository).join(super::activity::FILE);
     let mut file = super::activity::open(&path)?;
     writeln!(
         file,
@@ -348,7 +349,7 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
                 bail!("cannot dismiss {input}: reservation is already dismissed");
             }
             DismissalTarget {
-                repository: row["repository"].as_str().unwrap_or_default().into(),
+                repository: Some(row["repository"].as_str().unwrap_or_default().into()),
                 name: input.into(),
                 subject: format!(
                     "Reservation {}",
@@ -381,7 +382,7 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
         }
         activity_write(
             &config,
-            &target.repository,
+            target.repository.as_deref(),
             &format!("{} dismissal taken back {actor}", target.subject),
         )?;
         return Ok(Change {
@@ -415,7 +416,7 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
     }
     activity_write(
         &config,
-        &target.repository,
+        target.repository.as_deref(),
         &format!("{} dismissed {actor}", target.subject),
     )?;
     Ok(Change {

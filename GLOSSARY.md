@@ -120,7 +120,7 @@ _Avoid_: rate limit (includes transient throttling), quota window
 ### Factory work
 
 **Command**:
-One invocation of thirdshift that does factory work: a **Ticket run** or **Spec run** started on an **Issue URL**, an **Architect run**, a **Pickup run**, a **Security run**, a **Review run**, a **Fix run**, a **Triage run**, a **Release run**, a **Scoring run**, an **Experiment**, or a **Custom process**. A child Ticket run, whether for a **Spec**'s **Ticket** or a **Base fix**, and a **Ticket run** or **Spec run** a Custom process starts, are part of the command that started them, not commands of their own. Interruption stops its ordinary CLI work and prevents more from starting, while Failed ticket run salvage, confirmed Self-merge completion, Claim ending and Spec accounting still finish; finishing never clears the recorded interruption.
+One invocation of thirdshift that does factory work: a **Ticket run** or **Spec run** started on an **Issue URL**, an **Architect run**, a **Pickup run**, a **Security run**, a **Review run**, a **Fix run**, a **Triage run**, a **Release run**, a **Scoring run**, an **Experiment**, or a **Custom process**. Each belongs to a repository, or to the machine when its work covers no one repository. A child Ticket run, whether for a **Spec**'s **Ticket** or a **Base fix**, and a **Ticket run** or **Spec run** a Custom process starts, are part of the command that started them, not commands of their own. Interruption stops its ordinary CLI work and prevents more from starting, while Failed ticket run salvage, confirmed Self-merge completion, Claim ending and Spec accounting still finish; finishing never clears the recorded interruption.
 _Avoid_: invocation, job
 
 **Paused Command**:
@@ -366,7 +366,7 @@ One running record per repository of what the factory did there: a line when a *
 _Avoid_: cron log, pass log, history
 
 **Command record**:
-What a **Command** keeps on its machine about where it is: its process, its issue if it has one, each child **Ticket run** with the stages it has been through and when each began, and, once it ends, its outcome. Kept beside its **Command log** after the Command ends, so the **Console** and the CLI can show live and past Commands alike. A record whose process is gone, with no outcome, belongs to a Command that died at its last stage.
+What a **Command** keeps on its machine about where it is: its repository, its process, its issue if it has one, each child **Ticket run** with the stages it has been through and when each began, and, once it ends, its outcome. Kept beside its **Command log** after the Command ends, so the **Console** and the CLI can show live and past Commands alike. A Command that belongs to the machine has a record with no repository, kept with its Command log and **Session traces** in the machine's own place rather than a repository's; every view shows it without naming a repository, and a filter by repository leaves it out. A record whose process is gone, with no outcome, belongs to a Command that died at its last stage.
 _Avoid_: live record, state file, status file
 
 **Run notification**:
