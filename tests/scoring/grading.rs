@@ -218,6 +218,32 @@ fn bug_origins_survive_a_grader_limit_stop_and_scores_resume_without_repeating_a
 }
 
 #[test]
+fn grading_resumes_even_if_obsolete_acquisition_cleanup_fails() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([pr(1, "acme/widgets", "codex", "gpt", false)]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does("exit 1\n");
+
+    let stopped = scenario.run(&["score"]);
+    assert_eq!(stopped.code, Some(1), "{}", stopped.stderr);
+    let saved = saved_weeks(&scenario);
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0]["sample"][0]["assessment"].is_null());
+
+    std::fs::create_dir(scenario.path(CALIBRATION_CHECKPOINT)).unwrap();
+    grader(&scenario);
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    assert!(
+        resumed
+            .stderr
+            .contains("could not remove Scoring calibration checkpoint")
+    );
+    assert!(saved_weeks(&scenario)[0]["sample"][0]["assessment"].is_object());
+}
+
+#[test]
 fn every_sampled_pull_request_gets_five_scores_and_keeps_attribution() {
     let scenario = scenario();
     grader(&scenario);

@@ -87,7 +87,7 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
     let mut previous = store.load()?;
     if !previous.is_empty() {
         // A Command may stop after publishing the first Week but before cleanup.
-        store.clear_calibration()?;
+        store.clear_calibration();
     }
     let mut ordinal = 0;
     for retained in &mut previous {
@@ -148,7 +148,7 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
     }
     let mut retained = packets.publish(week)?;
     if retained.week.initial_calibration {
-        store.clear_calibration()?;
+        store.clear_calibration();
     }
     grade(config, &mut retained, &mut ordinal)?;
     Ok(retained.week.sample.len())

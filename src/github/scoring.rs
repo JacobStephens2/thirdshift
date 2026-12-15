@@ -1,4 +1,6 @@
 //! GitHub's merged factory PR search for the Scoring sample.
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
@@ -70,6 +72,7 @@ struct Partition {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     after: Option<String>,
+    screened: BTreeSet<(String, u64)>,
 }
 
 enum Page {
@@ -77,6 +80,7 @@ enum Page {
     Candidates {
         candidates: Vec<PullRequest>,
         after: Option<String>,
+        screened: Vec<(String, u64)>,
     },
 }
 
@@ -91,42 +95,61 @@ impl CandidateSearch {
                     start,
                     end,
                     after: None,
+                    screened: BTreeSet::new(),
                 })
                 .collect(),
             candidates: Vec::new(),
         }
     }
 
-    pub(crate) fn advance(&mut self, github: &GitHub) -> Result<bool> {
+    /// Complete each search in order, checkpointing each successful request.
+    pub(crate) fn fetch_all<const N: usize>(
+        github: &GitHub,
+        mut searches: [Self; N],
+        mut checkpoint: impl FnMut(&[Self; N]) -> Result<()>,
+    ) -> Result<[Vec<PullRequest>; N]> {
+        for index in 0..N {
+            while searches[index].fetch_next(github)? {
+                checkpoint(&searches)?;
+            }
+        }
+        Ok(searches.map(|search| search.candidates))
+    }
+
+    fn fetch_next(&mut self, github: &GitHub) -> Result<bool> {
         let Some(partition) = self.pending.last_mut() else {
             return Ok(false);
         };
         match github.scoring_page(partition)? {
             Page::SplitAt(middle) => {
+                // A count can grow past the cap mid-search. Both child ranges
+                // keep the screening decisions from the parent's saved pages.
                 let earlier = Partition {
                     owner: partition.owner.clone(),
                     start: partition.start,
                     end: middle,
                     after: None,
+                    screened: partition.screened.clone(),
                 };
                 partition.start = middle;
                 partition.after = None;
                 self.pending.push(earlier);
             }
-            Page::Candidates { candidates, after } => {
+            Page::Candidates {
+                candidates,
+                after,
+                screened,
+            } => {
                 self.candidates.extend(candidates);
                 if after.is_some() {
                     partition.after = after;
+                    partition.screened.extend(screened);
                 } else {
                     self.pending.pop();
                 }
             }
         }
         Ok(true)
-    }
-
-    pub(crate) fn into_candidates(self) -> Vec<PullRequest> {
-        self.candidates
     }
 }
 
@@ -160,9 +183,11 @@ impl GitHub {
         start: DateTime<Utc>,
         end: DateTime<Utc>,
     ) -> Result<Vec<PullRequest>> {
-        let mut search = CandidateSearch::new(owners, start, end);
-        while search.advance(self)? {}
-        Ok(search.into_candidates())
+        let [candidates] =
+            CandidateSearch::fetch_all(self, [CandidateSearch::new(owners, start, end)], |_| {
+                Ok(())
+            })?;
+        Ok(candidates)
     }
 
     fn scoring_page(&self, partition: &Partition) -> Result<Page> {
@@ -171,6 +196,7 @@ impl GitHub {
             start,
             end,
             after,
+            screened,
         } = partition;
         let search = format!(
             "is:pr is:merged user:{owner} in:body \"thirdshift:built-with\" merged:{}..{}",
@@ -195,8 +221,8 @@ impl GitHub {
             .context("Scoring search has no issueCount")?
             > 1000
         {
-            // Historical calibration spans years. Partition before
-            // paging so GitHub's search cap never truncates the draw.
+            // Historical calibration spans years. Split oversized ranges so
+            // GitHub's search cap never truncates the draw.
             let seconds = (*end - *start).num_seconds();
             if seconds <= 1 {
                 bail!(
@@ -208,16 +234,25 @@ impl GitHub {
             ));
         }
         let mut candidates = Vec::new();
+        let mut checked = Vec::new();
         for value in found["nodes"]
             .as_array()
             .context("Scoring search has no nodes")?
         {
             let pr: MergedPullRequest =
                 serde_json::from_value(value.clone()).context("invalid Scoring pull request")?;
-            if pr.merged_at >= *start
-                && pr.merged_at < *end
-                && let Some(pr) = self.scoring_candidate(pr)?
-            {
+            if pr.merged_at < *start || pr.merged_at >= *end {
+                continue;
+            }
+            let key = (
+                pr.repository.name_with_owner.to_ascii_lowercase(),
+                pr.number,
+            );
+            if screened.contains(&key) {
+                continue;
+            }
+            checked.push(key);
+            if let Some(pr) = self.scoring_candidate(pr)? {
                 candidates.push(pr);
             }
         }
@@ -238,6 +273,7 @@ impl GitHub {
         Ok(Page::Candidates {
             candidates,
             after: next,
+            screened: checked,
         })
     }
 

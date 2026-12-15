@@ -12,35 +12,46 @@ use serde::{Deserialize, Serialize};
 use super::{Store, Week};
 use crate::config::scoring::Settings;
 use crate::github::{GitHub, scoring::CandidateSearch};
-use crate::scoring::sample;
+use crate::{progress, scoring::sample};
 
 // Week readers only load .json entries. The writer holds the Scoring lock
 // from loading or creating this checkpoint through Week publication.
 const CHECKPOINT: &str = ".calibration";
 
-#[derive(Serialize, Deserialize)]
-struct Acquisition {
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct Selection {
     window_start: DateTime<Utc>,
     window_end: DateTime<Utc>,
     seed: u64,
     sample_size: NonZeroUsize,
-    weekly: CandidateSearch,
-    historical: CandidateSearch,
 }
 
-impl Acquisition {
+#[derive(Serialize, Deserialize)]
+struct Acquisition<Searches> {
+    #[serde(flatten)]
+    selection: Selection,
+    searches: Searches,
+}
+
+impl Acquisition<[CandidateSearch; 2]> {
     fn new(settings: &Settings, window_end: DateTime<Utc>) -> Self {
         let window_start = window_end - TimeDelta::days(7);
         Self {
-            window_start,
-            window_end,
-            seed: OsRng.next_u64(),
-            sample_size: settings.sample_size,
-            weekly: CandidateSearch::new(&settings.owners, window_start, window_end),
-            historical: CandidateSearch::new(&settings.owners, DateTime::UNIX_EPOCH, window_end),
+            selection: Selection {
+                window_start,
+                window_end,
+                seed: OsRng.next_u64(),
+                sample_size: settings.sample_size,
+            },
+            searches: [
+                CandidateSearch::new(&settings.owners, window_start, window_end),
+                CandidateSearch::new(&settings.owners, DateTime::UNIX_EPOCH, window_end),
+            ],
         }
     }
+}
 
+impl<Searches: Serialize> Acquisition<Searches> {
     fn save(&self, path: &Path, root: &Path) -> Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(root)?;
         file.write_all(&serde_json::to_vec(self)?)?;
@@ -48,14 +59,12 @@ impl Acquisition {
         file.persist(path)?;
         Ok(())
     }
+}
 
-    fn draw(self) -> Week {
-        let mut sample = sample::draw(
-            self.weekly.into_candidates(),
-            self.sample_size.get(),
-            self.seed,
-        );
-        for mut pr in sample::draw(self.historical.into_candidates(), 20, self.seed) {
+impl Selection {
+    fn draw(self, weekly: Vec<super::PullRequest>, historical: Vec<super::PullRequest>) -> Week {
+        let mut sample = sample::draw(weekly, self.sample_size.get(), self.seed);
+        for mut pr in sample::draw(historical, 20, self.seed) {
             if let Some(existing) = sample.iter_mut().find(|existing| existing.url == pr.url) {
                 existing.for_you = true;
             } else {
@@ -75,39 +84,44 @@ impl Store {
         end: DateTime<Utc>,
     ) -> Result<Week> {
         let path = self.root.join(CHECKPOINT);
-        let save = |acquisition: &Acquisition| {
-            acquisition
-                .save(&path, &self.root)
-                .context("could not save Scoring calibration checkpoint")
-        };
-        let mut acquisition = match fs::read(&path) {
+        let Acquisition {
+            selection,
+            searches,
+        } = match fs::read(&path) {
             Ok(bytes) => {
                 serde_json::from_slice(&bytes).context("invalid Scoring calibration checkpoint")?
             }
             Err(error) if error.kind() == ErrorKind::NotFound => {
                 self.create_root()?;
                 let acquisition = Acquisition::new(settings, end);
-                save(&acquisition)?;
+                acquisition
+                    .save(&path, &self.root)
+                    .context("could not save Scoring calibration checkpoint")?;
                 acquisition
             }
             Err(error) => {
                 return Err(error).context("could not read Scoring calibration checkpoint");
             }
         };
-        while acquisition.weekly.advance(github)? {
-            save(&acquisition)?;
-        }
-        while acquisition.historical.advance(github)? {
-            save(&acquisition)?;
-        }
-        Ok(acquisition.draw())
+        let [weekly, historical] = CandidateSearch::fetch_all(github, searches, |searches| {
+            Acquisition {
+                selection,
+                searches,
+            }
+            .save(&path, &self.root)
+            .context("could not save Scoring calibration checkpoint")
+        })?;
+        Ok(selection.draw(weekly, historical))
     }
 
-    pub(in crate::scoring) fn clear_calibration(&self) -> Result<()> {
-        match fs::remove_file(self.root.join(CHECKPOINT)) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).context("could not remove Scoring calibration checkpoint"),
+    pub(in crate::scoring) fn clear_calibration(&self) {
+        // The published Week supersedes this checkpoint even if removal fails.
+        if let Err(error) = fs::remove_file(self.root.join(CHECKPOINT))
+            && error.kind() != ErrorKind::NotFound
+        {
+            progress::step(format_args!(
+                "could not remove Scoring calibration checkpoint: {error}"
+            ));
         }
     }
 }
