@@ -53,6 +53,13 @@ test('Working identifies live Review and Fix targets locally and across the Flee
   const token = cli(homes[1], ['console', 'token', 'create', 'caller', '--scopes', 'read']).trim();
   cli(homes[0], ['console', 'fleet', 'add', 'remote', children[1].origin], `${token}\n`);
   browser = await chromium.launch({ headless: true });
+  // Navigating closes the old page's live stream before the new one opens.
+  // A Fleet poll in that gap drops the idle Fleet answer, and the new page's
+  // first refresh renders only local rows until the next read (#2522). A
+  // second open page keeps the Fleet subscribed throughout.
+  const keeper = await browser.newPage();
+  await keeper.goto(`${children[0].origin}/?section=working`);
+  await keeper.locator('.command[data-machine="remote"]').first().waitFor();
   const page = await browser.newPage();
   for (const [width, height, capture] of [[1440, 900, 'DESKTOP'], [390, 844, 'MOBILE']]) {
     await page.setViewportSize({ width, height });
