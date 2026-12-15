@@ -444,16 +444,27 @@ fn legacy_staff_lines(markdown: &str) -> impl Iterator<Item = (usize, &str)> {
                 Event::End(TagEnd::Paragraph) => paragraph = None,
                 Event::Start(_) => paragraph = paragraph.map(|depth| depth + 1),
                 Event::End(_) => paragraph = paragraph.map(|depth| depth - 1),
-                Event::Text(_) if paragraph == Some(0) => {
-                    if start == 0 || markdown.as_bytes()[start - 1] == b'\n' {
-                        return markdown[start..]
-                            .lines()
-                            .next()?
-                            .strip_prefix(STAFF_PREFIX)
-                            .map(|text| (start, text));
-                    }
+                Event::Text(_)
+                    if paragraph == Some(0)
+                        && (start == 0 || markdown.as_bytes()[start - 1] == b'\n') =>
+                {
+                    return markdown[start..]
+                        .lines()
+                        .next()?
+                        .strip_prefix(STAFF_PREFIX)
+                        .map(|text| (start, text));
                 }
-                _ => {}
+                Event::Text(_)
+                | Event::Code(_)
+                | Event::InlineMath(_)
+                | Event::DisplayMath(_)
+                | Event::Html(_)
+                | Event::InlineHtml(_)
+                | Event::FootnoteReference(_)
+                | Event::SoftBreak
+                | Event::HardBreak
+                | Event::Rule
+                | Event::TaskListMarker(_) => {}
             }
             None
         })
