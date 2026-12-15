@@ -1,19 +1,17 @@
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
+const { consoleBinary } = require('./console-binary.cjs');
 const { chromium } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 
-async function startFixture(extraEnv = {}, repository = 'acme/widgets') {
+async function startFixture(fixtures, extraEnv = {}, repository = 'acme/widgets') {
   const home = await mkdtemp(join(tmpdir(), 'thirdshift-start-page-'));
-  let server, exited, browser;
+  let server, browser;
   const close = async () => {
     await browser?.close();
-    if (server && server.exitCode === null) server.kill();
-    await exited;
+    await server?.close();
     await rm(home, { recursive: true, force: true });
   };
   try {
@@ -62,14 +60,10 @@ else:
     const shell = join(home, 'login-shell');
     await writeFile(shell, '#!/bin/sh\n[ "$1" = -l ] || exit 91\nshift\nexec /bin/sh "$@"\n', { mode: 0o755 });
     await writeFile(join(home, 'crontab'), `*/5 * * * * cd '${repo}' && thirdshift pickup base main highest-first no-email harness codex\n`);
-    const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+    const binary = consoleBinary();
     const env = { ...process.env, ...extraEnv, HOME: home, SHELL: shell, PATH: `${join(home, 'bin')}:${process.env.PATH}` };
-    server = spawn(binary, ['console'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
-    exited = once(server, 'exit');
-    const lines = createInterface({ input: server.stdout });
-    let origin;
-    try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(15000) }); }
-    finally { lines.close(); }
+    server = await fixtures.startConsole({ env, signIn: true });
+    const { origin } = server;
     browser = await chromium.launch({ headless: true });
     return { home, repo, browser, origin, close,
       async readyPullRequest(number = 42, changes = {}, github = {}) {

@@ -1,23 +1,23 @@
-const { test, before, after } = require('node:test');
+const { after, test: independentTest } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { consoleTests, testFixtures } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
 const { chromium } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 const reproduceReviewFinding = require('../reproductions/span-tree-review.cjs');
 
 for (const mode of ['empty', 'chips', 'totals']) {
-  test(`Spec regression: ${mode}`, { skip: process.platform !== 'linux' }, async () => {
-    await reproduceReviewFinding(mode);
+  independentTest(`Spec regression: ${mode}`, { skip: process.platform !== 'linux' }, async t => {
+    await reproduceReviewFinding(testFixtures(t), mode);
   });
 }
 
-let home, server, exited, browser, origin, folder, recordPath, session;
-const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin, folder, recordPath, session;
 const attr = (key, value) => ({ key, value: typeof value === 'boolean' ? { boolValue: value } : { stringValue: String(value) } });
 const nano = ms => String(BigInt(ms) * 1000000n);
 const span = (id, parent, name, start, end, attributes = [], status) => ({
@@ -58,17 +58,11 @@ before(async () => {
   ];
   await writeFile(session, '');
   await writeFile(session.replace('.logs.jsonl', '.spans.jsonl'), JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans }] }] }) + '\n');
-  server = spawn(binary, ['console', '--no-sign-in'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home } }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 
@@ -102,7 +96,7 @@ test('span tree, summary Peek, zoom and keyboard work at laptop and 390 px', asy
     assert.equal(await page.locator('#peek-content details[open] summary').textContent(), 'Input');
     const copy = page.getByRole('button', { name: 'Copy CLI', exact: true });
     assert.match(await copy.getAttribute('data-copy-cli'), /show .* --span 3333333333333333 --json/);
-    const data = JSON.parse(execFileSync(binary, ['show', 'widgets#7', '--span', ids.tool, '--json'], { env: { ...process.env, HOME: home }, encoding: 'utf8' }));
+    const data = JSON.parse(execFileSync(consoleBinary(), ['show', 'widgets#7', '--span', ids.tool, '--json'], { env: { ...process.env, HOME: home }, encoding: 'utf8' }));
     assert.equal(data.error, 'test failed');
     await page.getByRole('button', { name: 'Zoom timeline around this call', exact: true }).click();
     assert.match(await page.locator('#span-axis').textContent(), /Timeline zoomed around/);

@@ -1,15 +1,17 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
+const { consoleTests } = require('./console-fixture.cjs');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
+const { join } = require('node:path');
 const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 
-let home, server, exited, browser, origin, folder;
+const { test, before, startConsole } = consoleTests();
+let home, server, browser, origin, folder;
 async function firstLine(child) {
   const lines = createInterface({ input: child.stdout });
   try { return (await once(lines, 'line', { signal: AbortSignal.timeout(10000) }))[0]; }
@@ -20,17 +22,12 @@ before(async () => {
   folder = join(home, '.thirdshift/logs/acme/widgets/commands/issue');
   await mkdir(folder, { recursive: true });
   await writeFile(join(home, '.thirdshift/config.toml'), '[console]\nport = 0\n');
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], {
-    env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit']
-  });
-  exited = once(server, 'exit');
-  origin = await firstLine(server);
+  server = await startConsole({ env: { ...process.env, HOME: home } });
+  origin = server.origin;
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 

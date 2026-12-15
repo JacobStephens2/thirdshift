@@ -1,16 +1,15 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, writeFile, readFile, readdir, rm } = require('node:fs/promises');
 const { tmpdir, hostname } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
+const { testFixtures } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
 const { chromium, keepInboxSubscribed } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 const { createServer } = require('node:http');
 
-const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
 async function waitUntil(check, label) {
   const deadline = Date.now() + 15000;
   while (!await check()) {
@@ -57,10 +56,7 @@ async function fleetPair(t, interval, stale, emails = []) {
   let browser;
   t.after(async () => {
     await browser?.close();
-    for (const child of children) {
-      if (child.process.exitCode === null) child.process.kill();
-      await child.exited;
-    }
+    await Promise.all(children.map(child => child.close()));
     await rm(root, { recursive: true, force: true });
   });
   const homes = ['caller', 'remote'].map(name => join(root, name));
@@ -83,18 +79,13 @@ async function fleetPair(t, interval, stale, emails = []) {
       })) : [],
     }));
   }
-  const cli = (home, args, input) => execFileSync(binary, args, { env: { ...process.env, HOME: home }, input, encoding: 'utf8' });
+  const cli = (home, args, input) => execFileSync(consoleBinary(), args, { env: { ...process.env, HOME: home }, input, encoding: 'utf8' });
   async function start(home) {
-    const args = emails.length ? ['console'] : ['console', '--no-sign-in'];
-    const process = spawn(binary, args, {
-      env: { ...global.process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: interval, THIRDSHIFT_FLEET_STALE_MS: stale },
-      stdio: ['ignore', 'pipe', 'inherit'],
+    const child = await testFixtures(t).startConsole({
+      env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: interval, THIRDSHIFT_FLEET_STALE_MS: stale },
+      signIn: emails.length > 0,
     });
-    const child = { process, exited: once(process, 'exit') };
     children.push(child);
-    const lines = createInterface({ input: process.stdout });
-    try { [child.origin] = await once(lines, 'line', { signal: AbortSignal.timeout(15000) }); }
-    finally { lines.close(); }
     return child;
   }
   const remote = await start(homes[1]);
@@ -146,7 +137,7 @@ async function fakeFleet(t, serve, emails = []) {
   // The held reads wait for browser subscriptions and renders, even on a busy runner.
   const env = { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '3600000',
     THIRDSHIFT_FLEET_READ_TIMEOUT_MS: '12000' };
-  const cli = args => execFileSync(binary, args, { env, encoding: 'utf8' });
+  const cli = args => execFileSync(consoleBinary(), args, { env, encoding: 'utf8' });
   const record = join(dir, '1-fixture.command.json');
   await mkdir(dir, { recursive: true });
   const now = new Date().toISOString();
@@ -169,11 +160,10 @@ async function fakeFleet(t, serve, emails = []) {
     }));
     serve(request, response, { waiting, dismissal, done, undo });
   });
-  let server, exited, browser;
+  let server, browser;
   t.after(async () => {
     await browser?.close();
-    if (server?.exitCode === null) server.kill();
-    await exited;
+    await server?.close();
     owner.closeAllConnections();
     await new Promise(resolve => owner.close(resolve));
     await rm(home, { recursive: true, force: true });
@@ -184,15 +174,9 @@ async function fakeFleet(t, serve, emails = []) {
     `[console]\nport = 0\nallowed_emails = ${JSON.stringify(emails)}\nfleet = [{name = "owner", address = "${address}"}]\n`);
   await writeFile(join(config, 'credentials.toml'), '[fleet]\nowner = "fixture"\n', { mode: 0o600 });
   if (emails.length) await seedAccounts(config, emails);
-  const args = emails.length ? ['console'] : ['console', '--no-sign-in'];
-  server = spawn(binary, args, { env, stdio: ['ignore', 'pipe', 'inherit'] });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  let origin;
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(15000) }); }
-  finally { lines.close(); }
+  server = await testFixtures(t).startConsole({ env, signIn: emails.length > 0 });
   browser = await chromium.launch();
-  return { browser, origin };
+  return { browser, origin: server.origin };
 }
 
 test('a Fleet poll failure cannot hide the successful owning Inbox read after Undo', { timeout: 20000 }, async t => {
@@ -467,8 +451,7 @@ test('Fleet Inbox polls with page subscriptions, retains rows, and fits a phone'
   // The folded Fleet machines list still follows each machine's reachability.
   await page.locator('[data-reachability="refused"]').waitFor({ state: 'attached' });
   assert.equal(await remoteRows.count(), 2, 'refused keeps the last good rows');
-  remote.process.kill();
-  await remote.exited;
+  await remote.close();
   await page.locator('[data-reachability="unreachable"]').waitFor({ state: 'attached' });
   await remoteRows.first().locator('.machine-tag').waitFor();
   await waitUntil(() => remoteRows.evaluateAll(rows => rows.every(row => row.classList.contains('stale'))), 'last good rows turn grey');
@@ -480,7 +463,7 @@ test('Fleet makes no requests without a page, a slow or old machine cannot block
   const root = join(home, '.thirdshift');
   await mkdir(root);
   await writeFile(join(root, 'config.toml'), '[console]\nport = 0\n');
-  const cli = args => execFileSync(binary, args, { env: { ...process.env, HOME: home }, encoding: 'utf8' });
+  const cli = args => execFileSync(consoleBinary(), args, { env: { ...process.env, HOME: home }, encoding: 'utf8' });
   const document = JSON.parse(cli(['status', '--local', '--json']));
   document.active_runs = 3;
   let requests = 0;
@@ -495,11 +478,10 @@ test('Fleet makes no requests without a page, a slow or old machine cannot block
     }
   });
   await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
-  let server, exited, browser;
+  let server, browser;
   t.after(async () => {
     await browser?.close();
-    if (server?.exitCode === null) server.kill();
-    await exited;
+    await server?.close();
     fixture.closeAllConnections();
     await new Promise(resolve => fixture.close(resolve));
     await rm(home, { recursive: true, force: true });
@@ -507,14 +489,10 @@ test('Fleet makes no requests without a page, a slow or old machine cannot block
   const address = `http://127.0.0.1:${fixture.address().port}`;
   await writeFile(join(root, 'config.toml'), `[console]\nport = 0\nfleet = [${['good', 'slow', 'old'].map(name => `{name = "${name}", address = "${address}/${name}"}`).join(',')}]\n`);
   await writeFile(join(root, 'credentials.toml'), '[fleet]\ngood = "fixture"\nslow = "fixture"\nold = "fixture"\n', { mode: 0o600 });
-  server = spawn(binary, ['console', '--no-sign-in'], {
-    env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100' }, stdio: ['ignore', 'pipe', 'inherit'],
+  server = await testFixtures(t).startConsole({
+    env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100' },
   });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  let origin;
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(15000) }); }
-  finally { lines.close(); }
+  const { origin } = server;
   await new Promise(resolve => setTimeout(resolve, 400));
   assert.equal(requests, 0, 'no page subscription, no Fleet requests');
   browser = await chromium.launch({ headless: true });

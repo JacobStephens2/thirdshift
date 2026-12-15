@@ -1,16 +1,14 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
-const { join, resolve } = require('node:path');
+const { join } = require('node:path');
 const { tmpdir } = require('node:os');
-const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 const { test } = require('node:test');
-async function reproduce(mode) {
+const { testFixtures } = require('./console-fixture.cjs');
+async function reproduce(t, mode) {
   const home = await mkdtemp(join(tmpdir(), 'thirdshift824-spec-'));
-  let server, browser, exited;
+  let server, browser;
   try {
     const root = join(home, '.thirdshift');
     const records = join(root, 'logs/acme/widgets/commands/issue');
@@ -23,11 +21,8 @@ async function reproduce(mode) {
     const recordPath = join(records, '1-fixture.command.json');
     await replaceRecord(recordPath, JSON.stringify(record));
     await writeFile(join(records, '1-fixture.log'), 'Command output\n');
-    server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], {env: {...process.env, HOME: home}, stdio: ['ignore', 'pipe', 'inherit']});
-    exited = once(server, 'exit');
-    const lines = createInterface({input: server.stdout});
-    const [origin] = await once(lines, 'line', {signal: AbortSignal.timeout(10_000)});
-    lines.close();
+    server = await testFixtures(t).startConsole({ env: {...process.env, HOME: home} });
+    const { origin } = server;
     browser = await chromium.launch({headless: true});
     if (mode === 'tags') {
       const page = await browser.newPage();
@@ -59,11 +54,10 @@ async function reproduce(mode) {
     }
   } finally {
     await browser?.close();
-    if (server && server.exitCode === null) server.kill();
-    if (exited) await exited;
+    await server?.close();
     await rm(home, {recursive: true, force: true});
   }
 }
 
-test('time-page motion stops after the last Command ends', { skip: process.platform !== 'linux' }, () => reproduce('motion'));
-test('served solid tags use their Theme fill and black or white text', { skip: process.platform !== 'linux' }, () => reproduce('tags'));
+test('time-page motion stops after the last Command ends', { skip: process.platform !== 'linux' }, t => reproduce(t, 'motion'));
+test('served solid tags use their Theme fill and black or white text', { skip: process.platform !== 'linux' }, t => reproduce(t, 'tags'));

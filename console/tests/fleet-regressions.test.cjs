@@ -1,15 +1,11 @@
 const { test } = require('node:test');
+const { testFixtures } = require('./console-fixture.cjs');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
 const { mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
 const { createServer } = require('node:http');
 const { chromium } = require('./playwright.cjs');
-const binary = process.env.THIRDSHIFT_BINARY || resolve(__dirname, '../../target/debug/thirdshift');
-
 async function fixture(t, commands) {
   const home = await mkdtemp(join(tmpdir(), 'thirdshift-spec-review-'));
   const root = join(home, '.thirdshift');
@@ -22,11 +18,10 @@ async function fixture(t, commands) {
     }
     res.end(JSON.stringify({version: 2, hostname: 'fixture', active_runs: 0, commands, machines: []}));
   });
-  let child, exited, browser;
+  let server, browser;
   t.after(async () => {
     await browser?.close();
-    if (child?.exitCode === null) child.kill();
-    await exited;
+    await server?.close();
     remote.closeAllConnections();
     await new Promise(resolve => remote.close(resolve));
     await rm(home, {recursive: true, force: true});
@@ -34,14 +29,8 @@ async function fixture(t, commands) {
   await new Promise(resolve => remote.listen(0, '127.0.0.1', resolve));
   await writeFile(join(root, 'config.toml'), `[console]\nport = 0\nfleet = [{ name = "remote", address = "http://127.0.0.1:${remote.address().port}" }]\n`);
   await writeFile(join(root, 'credentials.toml'), '[fleet]\nremote = "fixture"\n', {mode: 0o600});
-  child = spawn(binary, ['console', '--no-sign-in'], {
-    env: {...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100'}, stdio: ['ignore', 'pipe', 'inherit']
-  });
-  exited = once(child, 'exit').catch(error => { if (error.code !== 'ENOENT') throw error; });
-  const lines = createInterface({input: child.stdout});
-  let origin;
-  try { [origin] = await once(lines, 'line', {signal: AbortSignal.timeout(15000)}); }
-  finally { lines.close(); }
+  server = await testFixtures(t).startConsole({ env: {...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100'} });
+  const { origin } = server;
   browser = await chromium.launch({headless: true});
   return { page: await browser.newPage(), origin };
 }
