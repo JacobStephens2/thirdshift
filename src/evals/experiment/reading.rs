@@ -7,7 +7,7 @@ use super::session_evidence::{Inventory, SessionLog};
 use super::store::{Minutes, State, Stored, TaskName, View, Voids};
 use super::trial_results::files::{Files, Native, metadata};
 use super::{Arm, TrialResult, trial_results, trial_sessions, usage};
-use anyhow::Result;
+use anyhow::{Context, Result};
 
 #[derive(Default)]
 struct Observation {
@@ -36,8 +36,8 @@ impl Observation {
         for trial in capture.trials() {
             let id = &trial.id;
             let pending = &trial.pending;
-            if stored.state == State::Running
-                && trial.active_eligible()
+            let live = stored.state == State::Running && trial.active_eligible();
+            if live
                 && let Some(started) = metadata::<Started>(files, &trial.path.join("active.json"))?
             {
                 observation.running_trials.push(RunningTrial {
@@ -67,7 +67,10 @@ impl Observation {
                         if let Some(path) = &session.spans {
                             observation
                                 .usage
-                                .include(arm, BufReader::new(files.open(path)?))?;
+                                .include(arm, BufReader::new(files.open(path)?), live)
+                                .with_context(|| {
+                                    format!("can't read Session spans {}", path.display())
+                                })?;
                         }
                     }
                 }
