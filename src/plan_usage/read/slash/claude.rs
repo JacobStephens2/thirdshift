@@ -73,8 +73,10 @@ fn window(line: &str, now: DateTime<Utc>) -> Option<Window> {
     window.duration_minutes = Some(duration);
     if !suffix.is_empty() {
         let mut segments = suffix.strip_prefix(" · ")?.split(" · ");
-        let segment =
-            segments.find(|segment| *segment == "resets" || segment.starts_with("resets "))?;
+        let segment = segments
+            .by_ref()
+            .take_while(|segment| !segment.trim().is_empty())
+            .find(|segment| *segment == "resets" || segment.starts_with("resets "))?;
         if segments.next().is_some() {
             return None;
         }

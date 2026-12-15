@@ -622,6 +622,33 @@ fn claude_usage_test_case(scenario: &Scenario, answer: &Value, exit: u8) -> Valu
 }
 
 #[test]
+fn malformed_claude_usage_segment_keeps_saved_plan_windows() {
+    let scenario = Scenario::new();
+    let view = claude_usage_test_case(
+        &scenario,
+        &json!({
+            "type": "result",
+            "subtype": "success",
+            "num_turns": 0,
+            "result": "Current session: 76% used ·  · resets 9:00pm (UTC)"
+        }),
+        0,
+    );
+    let claude = row(&view, "claude");
+    assert_eq!(
+        window(claude, "five_hour")["used_percent"],
+        12.0,
+        "{claude:#}"
+    );
+    assert!(
+        claude["read_error"]
+            .as_str()
+            .is_some_and(|error| error.contains("unrecognized claude /usage window text")),
+        "{claude:#}"
+    );
+}
+
+#[test]
 fn slash_read_rejects_claude_model_activity() {
     let scenario = Scenario::new();
     let view = claude_usage_test_case(
