@@ -3,7 +3,7 @@
 Issue: https://github.com/JacobStephens2/thirdshift/issues/2501
 Research: the Triage run's investigation on the issue (2026-12-15), and the 2026-12-15 retro's Session traces
 
-## Round 1 (open)
+## Round 1 (answered)
 
 **Q1.1 - Fix first or diagnose first.** Nobody knows what took the fixture Consoles away in the nine recorded runs. The options:
 - (a) Make the fixtures robust and able to report what happened, in one Ticket. It closes #2501. If it happens again, the report names the cause and gets its own issue.
@@ -11,7 +11,7 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 
 *Recommended:* (a). The old logs are gone, and Triage could not reproduce it with one or seven workers.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q1.2 - Protecting fixtures from a rebuild.** A Console re-executes when its binary changes, and with `port = 0` it comes back on another port. A build during the suite would therefore break every fixture. The options:
 - (a) Each suite run copies the binary once, and every fixture starts from that copy.
@@ -20,7 +20,7 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 
 *Recommended:* (a). It tests the real binary with no test-only switch. The cost is one copy of the debug binary per suite run.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q1.3 - When a fixture still goes away.** The options:
 - (a) Report it once, with the exit status or new address and the last lines of stderr. Skip the rest of that file's tests that need it. The suite still fails.
@@ -28,7 +28,7 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 
 *Recommended:* (a). A restart could hide a real Console crash.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q1.4 - Fewer workers for local runs.** Some sessions got past it by lowering concurrency. The options:
 - (a) Leave the worker count alone until a report points to load.
@@ -36,7 +36,7 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 
 *Recommended:* (a). There is no evidence that load is the cause, and a cap makes every run slower.
 
-*Answer:* 
+*Answer:* agreed
 
 **Q1.5 - How many test files change.** About 25 test files each start their own Console. The options:
 - (a) One shared helper that starts, watches and stops a fixture, used by all of them. A test that checks restarting on purpose keeps its own copy of the binary.
@@ -44,7 +44,7 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 
 *Recommended:* (a). Otherwise the unprotected files can still fail the same way.
 
-*Answer:* 
+*Answer:* agreed
 
 ## Settled by earlier answers (shout if any is wrong)
 
@@ -59,3 +59,7 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 ## Waiting on research
 
 - Nothing.
+
+## Outcome (2026-12-15)
+
+- Agent Brief posted on #2501, labelled `ready-for-agent`. No decisions are left.
