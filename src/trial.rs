@@ -13,6 +13,7 @@ use crate::harness::interpretation::SessionFailure;
 use crate::harness::interpretation::event::ErrorKind;
 use crate::harness::{Choice, ChosenBy, Harness};
 use crate::issue::IssueUrl;
+use crate::processes::source::TrialProcess;
 use crate::session::{Kind, Logs, Purpose, Sessions};
 use crate::{config::UserConfig, git::Git, interrupt, prompt, skills};
 
@@ -250,11 +251,14 @@ pub fn run(path: &Path) -> Result<String> {
         "unsupported Trial request version {version}; supported version: 1"
     );
     let request: Request = serde_json::from_value(document).context("invalid Trial request")?;
-    if matches!(request.session_kind, SessionKind::Process) {
-        crate::processes::source::validate_local(
+    let process = if matches!(request.session_kind, SessionKind::Process) {
+        Some(TrialProcess::admit(
             request.process.as_deref().unwrap_or("ticket-run"),
-        )?;
-    }
+            None,
+        )?)
+    } else {
+        None
+    };
     ensure!(
         request.repository.is_absolute(),
         "Trial repository path must be absolute"
@@ -300,9 +304,8 @@ pub fn run(path: &Path) -> Result<String> {
     };
     let session_started = Instant::now();
     let mut steps = Vec::new();
-    let (ended, log) = if matches!(request.session_kind, SessionKind::Process) {
-        let (ended, log, recorded_steps) = crate::processes::source::run_local(
-            request.process.as_deref().unwrap_or("ticket-run"),
+    let (ended, log) = if let Some(process) = process {
+        let (ended, log, recorded_steps) = process.execute(
             &repository,
             &request.inputs,
             &choice,

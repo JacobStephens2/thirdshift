@@ -1,6 +1,154 @@
 use super::*;
 
 #[test]
+fn trial_admission_reuses_an_installed_process_that_names_itself() {
+    use std::io::Write;
+
+    for explicit_path in [false, true] {
+        let scenario = Scenario::new();
+        let path = scenario.path("home/.thirdshift/processes/repeatable.toml");
+        let aliased_path = scenario.path("home/.thirdshift/processes/../processes/repeatable.toml");
+        let selector = if explicit_path {
+            aliased_path.to_str().unwrap()
+        } else {
+            "repeatable"
+        };
+        let request = admission_request(&scenario, selector);
+        make_admission_fifo(&path);
+
+        let trial = scenario.start(&["--trial", request.to_str().unwrap()], &[]);
+        let mut writer = wait_for_admission_read(&path);
+        // The Trial is already reading the open file. A second open would fail.
+        fs::remove_file(&path).unwrap();
+        writer
+            .write_all(definition_with_child("repeatable").as_bytes())
+            .unwrap();
+        drop(writer);
+
+        let result = trial.finish();
+        assert_ne!(result.code, Some(0), "{}", result.stderr);
+        assert!(
+            result
+                .stderr
+                .contains("Trial repository path must be absolute"),
+            "{selector}: {}",
+            result.stderr
+        );
+        assert!(result.stdout.is_empty(), "{}", result.stdout);
+        assert!(!scenario.path("trial-output").exists());
+    }
+}
+
+#[test]
+fn trial_admission_validates_a_distinct_child_after_the_source_symlink_moves() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+
+    let scenario = Scenario::new();
+    let fifo = scenario.path("original");
+    make_admission_fifo(&fifo);
+    let source = scenario.path("selected.toml");
+    symlink(&fifo, &source).unwrap();
+    let child = scenario.path("home/.thirdshift/processes/followup.toml");
+    fs::create_dir_all(child.parent().unwrap()).unwrap();
+    fs::write(&child, "version = [\n").unwrap();
+    let request = admission_request(&scenario, source.to_str().unwrap());
+
+    let trial = scenario.start(&["--trial", request.to_str().unwrap()], &[]);
+    let mut writer = wait_for_admission_read(&fifo);
+    let replacement = scenario.path("replacement-link");
+    symlink(&child, &replacement).unwrap();
+    fs::rename(&replacement, &source).unwrap();
+    writer
+        .write_all(definition_with_child("followup").as_bytes())
+        .unwrap();
+    drop(writer);
+
+    let result = trial.finish();
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains(&format!("{}:", child.display()))
+            && result.stderr.contains("syntax"),
+        "{}",
+        result.stderr
+    );
+    assert!(result.stdout.is_empty(), "{}", result.stdout);
+    assert!(!scenario.path("trial-output").exists());
+}
+
+fn admission_request(scenario: &Scenario, process: &str) -> PathBuf {
+    let request = request(scenario);
+    let mut document: Value = serde_json::from_slice(&fs::read(&request).unwrap()).unwrap();
+    document["session_kind"] = json!("process");
+    document["process"] = json!(process);
+    // Stop as soon as admission succeeds, before creating any Trial output.
+    document["repository"] = json!("relative");
+    fs::write(&request, serde_json::to_vec(&document).unwrap()).unwrap();
+    request
+}
+
+fn make_admission_fifo(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn wait_for_admission_read(path: &Path) -> fs::File {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + support::WAIT_BOUND;
+    loop {
+        match fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+        {
+            Ok(writer) => return writer,
+            Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                assert!(Instant::now() < deadline, "Trial never read the Process");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("could not open Process fixture: {error}"),
+        }
+    }
+}
+
+fn definition_with_child(process: &str) -> String {
+    format!(
+        r#"version = 1
+description = "Local prefix plus follow-up dispatch"
+[worktrees.ticket]
+kind = "issue-branch"
+[worktrees.followup]
+kind = "throwaway"
+[[steps]]
+name = "local"
+command = "printf local"
+worktree = "ticket"
+[[steps]]
+name = "publish"
+catalogue = "delivery"
+worktree = "ticket"
+[[steps]]
+name = "prepare-followup"
+skill = "to-spec"
+worktree = "followup"
+[[steps]]
+name = "dispatch"
+catalogue = "run-published-issue"
+process = "{process}"
+worktree = "followup"
+"#
+    )
+}
+
+#[test]
 fn built_in_ticket_steps_run_locally_without_publication() {
     let scenario = Scenario::new();
     let request = prepare_local_process(&scenario);

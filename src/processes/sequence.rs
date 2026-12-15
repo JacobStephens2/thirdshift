@@ -7,9 +7,9 @@ use std::path::Path;
 use anyhow::Result;
 
 use super::{
-    Catalog, DraftKind, ProcessFile, StepDraft, WorktreeKind, architecture, file_has_issue_branch,
-    findings, parse, refuse_implement, refuse_security_review, refuse_spec_branch, rule,
-    security_audit, spec_review,
+    AdmittedSource, Catalog, DraftKind, ProcessFile, StepDraft, WorktreeKind, architecture,
+    file_has_issue_branch, findings, parse, refuse_implement, refuse_security_review,
+    refuse_spec_branch, rule, security_audit, spec_review,
 };
 
 pub(super) struct Sequence {
@@ -35,7 +35,11 @@ impl Entry {
 }
 
 impl Sequence {
-    pub(super) fn validate(path: &Path, file: &ProcessFile) -> Result<Self> {
+    pub(super) fn validate(
+        path: &Path,
+        file: &ProcessFile,
+        admitted: Option<AdmittedSource<'_>>,
+    ) -> Result<Self> {
         let groups = groups(&file.steps);
         refuse_spec_branch(path, file)?;
         spec_review::validate(path, file)?;
@@ -47,7 +51,7 @@ impl Sequence {
         security_audit::validate(path, file)?;
         let self_merge = validate_self_merge(path, file, &groups)?;
         let delivery = validate_delivery(path, file)?;
-        let publishers = validate_published(path, &file.steps, &groups)?;
+        let publishers = validate_published(path, file, &groups, admitted)?;
 
         let entries = groups
             .into_iter()
@@ -400,9 +404,11 @@ fn validate_delivery(path: &Path, file: &ProcessFile) -> Result<Option<usize>> {
 
 fn validate_published(
     path: &Path,
-    steps: &[StepDraft],
+    file: &ProcessFile,
     groups: &[Range<usize>],
+    admitted: Option<AdmittedSource<'_>>,
 ) -> Result<Vec<Option<usize>>> {
+    let steps = &file.steps;
     let mut publishers = vec![None; steps.len()];
     for (index, previous) in declarations(groups) {
         let step = &steps[index];
@@ -453,11 +459,20 @@ fn validate_published(
             );
         }
         let (name, line) = step.child_process(line);
-        let (child_path, text) = Catalog::installed()?
-            .source(name)
-            .map_err(|error| rule(path, line, "process", format!("{error:#}")))?;
-        let child = parse(&child_path, &text)?;
-        if !file_has_issue_branch(&child) {
+        let catalog = Catalog::installed()?;
+        // A dispatch can name the very definition this Trial is admitting.
+        let same_source = admitted
+            .as_ref()
+            .is_some_and(|source| catalog.names_source(name, source));
+        let child_has_issue_branch = if same_source {
+            file_has_issue_branch(file)
+        } else {
+            let child = catalog
+                .source(name)
+                .map_err(|error| rule(path, line, "process", format!("{error:#}")))?;
+            file_has_issue_branch(&parse(&child.path, &child.text)?)
+        };
+        if !child_has_issue_branch {
             return Err(rule(
                 path,
                 line,

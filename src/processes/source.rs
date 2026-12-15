@@ -447,108 +447,195 @@ impl Local {
     }
 }
 
-/// Execute a Process's non-publishing prefix in a repository
-/// the Trial caller already prepared, with its local origin and issue file.
-pub(crate) fn run_local(
-    process: &str,
-    repository: &Path,
-    inputs: &crate::trial::Inputs,
-    choice: &Choice,
-    output: &Path,
-    sandbox: Option<crate::sandbox::Launch>,
-) -> (Result<String>, Option<PathBuf>, Vec<crate::trial::Step>) {
-    let mut last_log = None;
-    let mut steps = Vec::new();
-    let result = (|| {
-        validate_local(process)?;
-        let git = Git::new(repository);
-        let origin = git.run(&["remote", "get-url", "origin"])?;
-        ensure!(
-            Path::new(&origin).is_absolute() && Path::new(&origin).is_dir(),
-            "local Ticket source requires a local origin directory"
-        );
-        let reports = output.join("security-reviews");
-        fs::create_dir_all(&reports)?;
-        let sandbox = sandbox.map(|sandbox| sandbox.with_writable_directory(&reports));
-        // Sample before any session. The Security review diffs against this
-        // commit, not against whatever the base ref names afterwards.
-        let commit = git.run(&["rev-parse", &inputs.base])?;
-        let source = Local {
-            choice: choice.clone(),
-            repository: repository.to_path_buf(),
-            issue_text: read_regular_issue(repository)?,
-            issue: IssueUrl::parse(&inputs.issue_url)?,
-            base: inputs.base.clone(),
-            base_commit: commit.clone(),
-            branch: inputs.branch.clone(),
-            output: output.to_path_buf(),
-            sandbox,
-            last_log: Mutex::default(),
-            steps: Mutex::default(),
+/// One admitted Process definition, including the declarations after the Trial's cutoff.
+pub(crate) struct TrialProcess {
+    requested_process: String,
+    diagnostic_path: PathBuf,
+    text: String,
+    file: ProcessFile,
+}
+
+pub(crate) struct ArmInputs {
+    pub file_stem: String,
+    pub text: String,
+    pub steps: Vec<(String, Choice)>,
+    pub skills: Vec<String>,
+}
+
+impl TrialProcess {
+    /// Admit the full definition from the selected Arm build or the local source.
+    pub(crate) fn admit(process: &str, compiled: Option<&str>) -> Result<Self> {
+        let (definition, name) = match compiled {
+            Some(text) => (
+                ProcessText::compiled(
+                    PathBuf::from("processes").join(format!("{process}.toml")),
+                    text.to_owned(),
+                ),
+                Some(process),
+            ),
+            None if process.ends_with(".toml") => {
+                let path = PathBuf::from(process);
+                let definition = ProcessText::read(&path)
+                    .with_context(|| format!("could not read Process {}", path.display()))?;
+                (definition, None)
+            }
+            None => (Catalog::installed()?.source(process)?, Some(process)),
         };
-        source.ensure_actionable()?;
-        skills::exclude(&git, &format!("/{}", prompt::ISSUE_FILE))?;
-        let (path, _, mut file) = local_file(process)?;
-        file.security_review = true;
-        // Stopping is the caller's policy; the source still refuses a publishing
-        // Step if another caller tries to execute one.
-        let publishing = file
-            .retain_trial_prefix()
-            .context("Ticket Process has no publishing Step")?;
-        let prepared = prepare_from(
-            &path,
-            &UserConfig::load()?,
-            &Asked {
-                harness: Some(choice.harness),
-                model_and_effort: harness::ModelAndEffort {
-                    model: choice.model.clone(),
-                    effort: choice.effort.clone(),
-                },
-            },
-            file,
-            Some(source.issue.clone()),
-            Utc::now(),
-            WorktreeSource {
-                ticket: TicketSource::Local(Box::new(source)),
-                git: &git,
-                commit: &commit,
-                issue_checkout: Some(repository),
-                base: &inputs.base,
-            },
+        let file = validated(
+            &definition.path,
+            &definition.text,
+            Some(AdmittedSource {
+                name,
+                definition: &definition,
+            }),
         )?;
-        let result = execute_steps(process, &prepared);
-        if let TicketSource::Local(local) = &prepared.source {
-            last_log = local.last_log.lock().expect("local session log").clone();
-            steps = std::mem::take(&mut *local.steps.lock().expect("local Steps"));
-        }
-        if result.is_ok() {
-            progress::step(format!("stopped before publishing Step {publishing}"));
-        }
-        result.map(StepOutcome::into_text)
-    })();
-    (result, last_log, steps)
+        validate_trial_prefix(process, &file)?;
+        Ok(Self {
+            requested_process: process.into(),
+            diagnostic_path: definition.path,
+            text: definition.text,
+            file,
+        })
+    }
+
+    /// Execute the non-publishing prefix in the Trial's prepared repository
+    /// with its local origin and issue file.
+    pub(crate) fn execute(
+        self,
+        repository: &Path,
+        inputs: &crate::trial::Inputs,
+        choice: &Choice,
+        output: &Path,
+        sandbox: Option<crate::sandbox::Launch>,
+    ) -> (Result<String>, Option<PathBuf>, Vec<crate::trial::Step>) {
+        let Self {
+            requested_process,
+            diagnostic_path,
+            mut file,
+            ..
+        } = self;
+        let mut last_log = None;
+        let mut steps = Vec::new();
+        let result = (|| {
+            let git = Git::new(repository);
+            let origin = git.run(&["remote", "get-url", "origin"])?;
+            ensure!(
+                Path::new(&origin).is_absolute() && Path::new(&origin).is_dir(),
+                "local Ticket source requires a local origin directory"
+            );
+            let reports = output.join("security-reviews");
+            fs::create_dir_all(&reports)?;
+            let sandbox = sandbox.map(|sandbox| sandbox.with_writable_directory(&reports));
+            // Sample before any session. The Security review diffs against this
+            // commit, not against whatever the base ref names afterwards.
+            let commit = git.run(&["rev-parse", &inputs.base])?;
+            let source = Local {
+                choice: choice.clone(),
+                repository: repository.to_path_buf(),
+                issue_text: read_regular_issue(repository)?,
+                issue: IssueUrl::parse(&inputs.issue_url)?,
+                base: inputs.base.clone(),
+                base_commit: commit.clone(),
+                branch: inputs.branch.clone(),
+                output: output.to_path_buf(),
+                sandbox,
+                last_log: Mutex::default(),
+                steps: Mutex::default(),
+            };
+            source.ensure_actionable()?;
+            skills::exclude(&git, &format!("/{}", prompt::ISSUE_FILE))?;
+            file.security_review = true;
+            // The local Ticket source also guards publication during execution.
+            let publishing = file
+                .retain_trial_prefix()
+                .context("Ticket Process has no publishing Step")?;
+            let prepared = prepare_from(
+                &diagnostic_path,
+                &UserConfig::load()?,
+                &Asked {
+                    harness: Some(choice.harness),
+                    model_and_effort: harness::ModelAndEffort {
+                        model: choice.model.clone(),
+                        effort: choice.effort.clone(),
+                    },
+                },
+                file,
+                Some(source.issue.clone()),
+                Utc::now(),
+                WorktreeSource {
+                    ticket: TicketSource::Local(Box::new(source)),
+                    git: &git,
+                    commit: &commit,
+                    issue_checkout: Some(repository),
+                    base: &inputs.base,
+                },
+            )?;
+            let result = execute_steps(&requested_process, &prepared);
+            if let TicketSource::Local(local) = &prepared.source {
+                last_log = local.last_log.lock().expect("local session log").clone();
+                steps = std::mem::take(&mut *local.steps.lock().expect("local Steps"));
+            }
+            if result.is_ok() {
+                progress::step(format!("stopped before publishing Step {publishing}"));
+            }
+            result.map(StepOutcome::into_text)
+        })();
+        (result, last_log, steps)
+    }
+
+    /// Capture all declared Step choices and referenced skills without probes.
+    pub(crate) fn into_arm_inputs(self, choice: &Choice) -> Result<ArmInputs> {
+        let command = CommandChoice {
+            choice: choice.clone(),
+            sources: Sources {
+                harness: Source::Command,
+                model: Source::Command,
+                effort: Source::Command,
+            },
+        };
+        let steps = self
+            .file
+            .steps
+            .iter()
+            .map(|step| (step.name.clone(), command.step(step).0))
+            .collect();
+        let skills = self
+            .file
+            .steps
+            .iter()
+            .filter_map(|step| match &step.kind {
+                DraftKind::Skill { skill, .. } => Some(skill.clone()),
+                DraftKind::ReviewAndAddress { .. }
+                | DraftKind::Command { .. }
+                | DraftKind::Implement { .. }
+                | DraftKind::ArchitectureReview { .. }
+                | DraftKind::SpecReview { .. }
+                | DraftKind::SecurityReview { .. }
+                | DraftKind::SecurityAudit { .. }
+                | DraftKind::ReproduceFindings { .. }
+                | DraftKind::Delivery { .. }
+                | DraftKind::SelfMerge { .. }
+                | DraftKind::RunPublishedIssue { .. }
+                | DraftKind::LandTickets { .. }
+                | DraftKind::FixFindings { .. }
+                | DraftKind::CloseFindings { .. } => None,
+            })
+            .collect();
+        Ok(ArmInputs {
+            file_stem: self
+                .diagnostic_path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .context("Process name must be UTF-8")?
+                .into(),
+            text: self.text,
+            steps,
+            skills,
+        })
+    }
 }
 
-fn local_file(process: &str) -> Result<(PathBuf, String, ProcessFile)> {
-    let (path, text) = if process.ends_with(".toml") {
-        let path = PathBuf::from(process);
-        let text = fs::read_to_string(&path)
-            .with_context(|| format!("could not read Process {}", path.display()))?;
-        (path, text)
-    } else {
-        Catalog::installed()?.source(process)?
-    };
-    let file = validated(&path, &text)?;
-    Ok((path, text, file))
-}
-
-/// Refuse factory acquisition before building Arms or starting sessions.
-pub(crate) fn validate_local(process: &str) -> Result<()> {
-    let (_, _, file) = local_file(process)?;
-    validate_local_file(process, &file)
-}
-
-fn validate_local_file(process: &str, file: &ProcessFile) -> Result<()> {
+fn validate_trial_prefix(process: &str, file: &ProcessFile) -> Result<()> {
     ensure!(
         file.worktrees
             .iter()
@@ -571,74 +658,6 @@ fn validate_local_file(process: &str, file: &ProcessFile) -> Result<()> {
     }
     ensure!(prefix.is_some(), "Process {process} has no publishing Step");
     Ok(())
-}
-
-pub(crate) struct LocalInputs {
-    pub name: String,
-    pub text: String,
-    pub steps: Vec<(String, Choice)>,
-    pub skills: Vec<String>,
-}
-
-/// Capture the same Step choices used by the local engine, without probes.
-pub(crate) fn local_inputs(
-    process: &str,
-    choice: &Choice,
-    compiled: Option<&str>,
-) -> Result<LocalInputs> {
-    let (path, text, file) = match compiled {
-        Some(text) => {
-            let path = PathBuf::from("processes").join(format!("{process}.toml"));
-            let file = validated(&path, text)?;
-            (path, text.to_owned(), file)
-        }
-        None => local_file(process)?,
-    };
-    validate_local_file(process, &file)?;
-    let command = CommandChoice {
-        choice: choice.clone(),
-        sources: Sources {
-            harness: Source::Command,
-            model: Source::Command,
-            effort: Source::Command,
-        },
-    };
-    let steps = file
-        .steps
-        .iter()
-        .map(|step| (step.name.clone(), command.step(step).0))
-        .collect();
-    let skills = file
-        .steps
-        .iter()
-        .filter_map(|step| match &step.kind {
-            DraftKind::Skill { skill, .. } => Some(skill.clone()),
-            DraftKind::ReviewAndAddress { .. }
-            | DraftKind::Command { .. }
-            | DraftKind::Implement { .. }
-            | DraftKind::ArchitectureReview { .. }
-            | DraftKind::SpecReview { .. }
-            | DraftKind::SecurityReview { .. }
-            | DraftKind::SecurityAudit { .. }
-            | DraftKind::ReproduceFindings { .. }
-            | DraftKind::Delivery { .. }
-            | DraftKind::SelfMerge { .. }
-            | DraftKind::RunPublishedIssue { .. }
-            | DraftKind::LandTickets { .. }
-            | DraftKind::FixFindings { .. }
-            | DraftKind::CloseFindings { .. } => None,
-        })
-        .collect();
-    Ok(LocalInputs {
-        name: path
-            .file_stem()
-            .and_then(|name| name.to_str())
-            .context("Process name must be UTF-8")?
-            .into(),
-        text,
-        steps,
-        skills,
-    })
 }
 
 impl TicketSource {
@@ -1144,6 +1163,104 @@ pub(super) fn run_implement(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_trial_executes_the_process_it_admitted() {
+        if crate::test_support::ran_in_isolated_child(|root, command| {
+            command
+                .env("HOME", root)
+                .env_remove("THIRDSHIFT_TRIAL_HOME");
+        }) {
+            return;
+        }
+        let repository = crate::test_support::scratch_worktree();
+        let origin = crate::test_support::scratch_worktree();
+        let git = Git::new(repository.path());
+        git.run(&[
+            "-c",
+            "user.name=Eval",
+            "-c",
+            "user.email=eval@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "Base",
+        ])
+        .unwrap();
+        git.run(&["branch", "trial-base"]).unwrap();
+        git.run(&["checkout", "-b", "issue-7"]).unwrap();
+        git.run(&["remote", "add", "origin", origin.path().to_str().unwrap()])
+            .unwrap();
+        fs::write(
+            repository.path().join(prompt::ISSUE_FILE),
+            "Fixture Ticket\n",
+        )
+        .unwrap();
+        let artifacts = tempfile::tempdir().unwrap();
+        let inputs = crate::trial::Inputs {
+            issue_url: "https://github.com/acme/widgets/issues/7".into(),
+            base: "trial-base".into(),
+            branch: "issue-7".into(),
+            pr_url: String::new(),
+        };
+        let choice = Choice {
+            harness: Harness::Claude,
+            model: None,
+            effort: None,
+            chosen_by: harness::ChosenBy::Command,
+        };
+        let path = artifacts.path().join("candidate.toml");
+        let definition = |step, publisher, result| {
+            format!(
+                r#"version = 1
+description = "Fixture Process"
+[worktrees.ticket]
+kind = "issue-branch"
+[[steps]]
+name = "{step}"
+command = "echo {result}"
+worktree = "ticket"
+[[steps]]
+name = "{publisher}"
+catalogue = "delivery"
+worktree = "ticket"
+"#
+            )
+        };
+        let admit = || TrialProcess::admit(path.to_str().unwrap(), None).unwrap();
+        fs::write(&path, definition("original", "publish-original", "before")).unwrap();
+        let original = admit();
+        fs::write(
+            &path,
+            definition("replacement", "publish-replacement", "after"),
+        )
+        .unwrap();
+        let output = artifacts.path().join("first");
+        let (ended, _, steps) =
+            original.execute(repository.path(), &inputs, &choice, &output, None);
+        assert_eq!(ended.unwrap(), "before\n");
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| step.name.as_str())
+                .collect::<Vec<_>>(),
+            ["original"]
+        );
+
+        let replacement = admit();
+        fs::remove_file(&path).unwrap();
+        let output = artifacts.path().join("second");
+        let (ended, _, steps) =
+            replacement.execute(repository.path(), &inputs, &choice, &output, None);
+        assert_eq!(ended.unwrap(), "after\n");
+        assert_eq!(
+            steps
+                .iter()
+                .map(|step| step.name.as_str())
+                .collect::<Vec<_>>(),
+            ["replacement"]
+        );
+    }
 
     #[test]
     fn local_source_refuses_publishing_steps() {

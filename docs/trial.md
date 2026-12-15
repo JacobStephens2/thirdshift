@@ -36,7 +36,9 @@ fresh home. The engine runs the Process's Steps, preserving their Harness,
 Model and Effort choices, and stops before the first publishing Step. The
 local source refuses `delivery` and `self-merge` if asked to execute either.
 The optional `process` field accepts a name or a frozen `.toml` file and defaults
-to `ticket-run`. Processes that need GitHub before publication are refused
+to `ticket-run`. The Trial reads and validates the full Process before creating
+its output or sandbox. Changes to the source after admission take effect on
+the next admission. Processes that need GitHub before publication are refused
 before a Trial starts. Experiments set `THIRDSHIFT_TRIAL_HOME` to the attempt's
 fresh home containing only its frozen Process and home skills. Skill lookup
 uses that home, and the sandbox uses it as the session's home while reading

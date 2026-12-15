@@ -82,7 +82,7 @@ pub(crate) mod spec;
 mod spec_review;
 pub(crate) use identity::Identity;
 pub(crate) mod ticket;
-use catalog::Catalog;
+use catalog::{AdmittedSource, Catalog, ProcessText};
 use results::{StepResultPaths, StepResults};
 use sequence::{Entry, Sequence};
 
@@ -728,8 +728,8 @@ fn check(command: &ProcessRun) -> Result<String> {
     let name = &command.name;
     interrupt::install()?;
     let config = UserConfig::load()?;
-    let (path, text) = Catalog::installed()?.source(name)?;
-    let mut file = validated(&path, &text)?;
+    let ProcessText { path, text, .. } = Catalog::installed()?.source(name)?;
+    let mut file = validated(&path, &text, None)?;
     file.security_review = config.security_review;
     let issue = resolve_process_issue(command.issue.clone())?;
     require_issue(&path, &file, issue.as_ref())?;
@@ -1863,16 +1863,16 @@ fn step_plan(step: &ResolvedStep, named: bool) -> String {
 }
 
 fn load(name: &str) -> Result<(PathBuf, ProcessFile, Identity)> {
-    let (path, text) = Catalog::installed()?.custom(name)?;
-    let file = validated(&path, &text)?;
+    let ProcessText { path, text, .. } = Catalog::installed()?.custom(name)?;
+    let file = validated(&path, &text, None)?;
     Ok((path, file, Identity::custom(name, Some(&text))))
 }
 
-fn validated(path: &Path, text: &str) -> Result<ProcessFile> {
+fn validated(path: &Path, text: &str, admitted: Option<AdmittedSource<'_>>) -> Result<ProcessFile> {
     let mut file = parse(path, text)?;
     review::validate(path, &file)?;
     if !review::has_pull_request(&file) {
-        file.sequence = Some(Sequence::validate(path, &file)?);
+        file.sequence = Some(Sequence::validate(path, &file, admitted)?);
     }
     Ok(file)
 }
@@ -1881,13 +1881,13 @@ fn validated(path: &Path, text: &str) -> Result<ProcessFile> {
 /// from the already checked Command. Each adapter checks its own Step kinds
 /// and worktree rules after these shared choices and limits.
 fn load_inherited_builtin(name: &str) -> Result<ProcessFile> {
-    let (path, text) = Catalog::installed()?.source(name)?;
+    let ProcessText { path, text, .. } = Catalog::installed()?.source(name)?;
     let file = if name == "fix-run" {
         // This compiled adapter starts at Delivery without a review Step.
         // Custom pull-request Processes retain their review requirement.
         parse(&path, &text)?
     } else {
-        validated(&path, &text)?
+        validated(&path, &text, None)?
     };
     ensure!(
         file.limits.repair_cap == delivery::MAX_REPAIRS
