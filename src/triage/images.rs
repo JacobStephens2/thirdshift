@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, ensure};
 use reqwest::{Url, blocking::Client, redirect::Policy};
 
-use crate::{git::Git, github::GitHub, issue::IssueUrl, process, prompt, skills};
+use crate::{git::Git, process, prompt, skills};
 
 const DIRECTORY: &str = ".thirdshift-issue-images";
 const MAX_IMAGES: usize = 10;
@@ -20,31 +20,25 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 /// All network and filesystem preparation finishes on the host, before the
 /// session (including a read-machine session) starts reading its issue.
 pub(super) fn hand_over(
-    issue: &IssueUrl,
+    markdown: &mut String,
+    trusted_bodies: &[String],
     worktree: &Path,
-    named_author: Option<&str>,
 ) -> Result<()> {
     skills::exclude(&Git::new(worktree), &format!("/{}", prompt::ISSUE_FILE))?;
     if let Err(error) = skills::exclude(&Git::new(worktree), &format!("/{DIRECTORY}/")) {
         eprintln!("warning: could not exclude cached issue images from git: {error:#}");
     }
-    let mut issue = GitHub::new().session_issue(issue, named_author)?;
     let mut http = None;
-    for warning in cache(
-        &mut issue.markdown,
-        &issue.trusted_bodies,
-        worktree,
-        |url| {
-            let http = match &http {
-                Some(http) => http,
-                None => http.insert(Downloads::new()?),
-            };
-            http.open(url)
-        },
-    ) {
+    for warning in cache(markdown, trusted_bodies, worktree, |url| {
+        let http = match &http {
+            Some(http) => http,
+            None => http.insert(Downloads::new()?),
+        };
+        http.open(url)
+    }) {
         eprintln!("warning: {warning}");
     }
-    fs::write(worktree.join(prompt::ISSUE_FILE), issue.markdown)
+    fs::write(worktree.join(prompt::ISSUE_FILE), markdown)
         .context("could not write the Triage issue text")
 }
 
