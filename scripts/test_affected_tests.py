@@ -86,7 +86,11 @@ class AffectedTests(unittest.TestCase):
         self.git("init", "-q")
         (self.root / ".git/info/exclude").write_text("/tools/\n/calls.jsonl\n")
         (self.root / ".gitignore").write_bytes(SELECTOR.parent.parent.joinpath(".gitignore").read_bytes())
-        self.git("add", ".gitignore")
+        tests = self.root / "tests"
+        tests.mkdir()
+        for name in ("experiments", "release", "share_card", "site_deploy"):
+            (tests / f"{name}.rs").write_text("// Baseline integration target.\n")
+        self.git("add", ".gitignore", "tests")
         self.git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "base", "--allow-empty")
         self.git("branch", "base")
 
@@ -181,14 +185,30 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--test", "new"],
         ])
 
+    def test_renamed_area_and_doc_targets_run_under_their_new_names(self):
+        self.git("mv", "tests/experiments.rs", "tests/experiment_results.rs")
+        self.git("mv", "tests/release.rs", "tests/release_delivery.rs")
+        self.git("mv", "tests/share_card.rs", "tests/site_cards.rs")
+        self.change("docs/experiment-results.md", "scripts/release-helper.sh",
+                    "site/index.html", commit=False)
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["npm", "test", "--prefix", "site"],
+            ["cargo", "test", "--test", "site_deploy"],
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "experiment_results"],
+            ["cargo", "test", "--test", "release_delivery"],
+            ["cargo", "test", "--test", "site_cards"],
+            ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release.py"],
+        ])
+
     def test_ci_covers_integration_consumers_of_shared_test_changes(self):
-        self.change("tests/fakes.rs")
-        self.git("branch", "-f", "base", "HEAD")
-        self.change("tests/support/mod.rs", "tests/fakes/gh.rs", "tests/fixtures/example.json")
+        self.change("tests/support/mod.rs", "tests/fixtures/example.json")
         result, calls = self.run_selector()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
-        for path in ("tests/support/mod.rs", "tests/fakes/gh.rs", "tests/fixtures/example.json"):
+        for path in ("tests/support/mod.rs", "tests/fixtures/example.json"):
             self.assertIn(f"CI covers integration tests affected by {path!r}.", result.stdout)
 
     def test_shared_fakes_entry_point_also_runs_its_own_tests(self):
@@ -200,6 +220,18 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--test", "fakes"],
         ])
         self.assertIn("CI covers integration tests affected by 'tests/fakes.rs'.", result.stdout)
+
+    def test_shared_fake_module_runs_its_target_and_reports_ci_for_other_consumers(self):
+        self.change("tests/fakes.rs", "tests/fakes/json.rs")
+        self.git("branch", "-f", "base", "HEAD")
+        (self.root / "tests/fakes/json.rs").write_text("updated\n")
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "fakes"],
+        ])
+        self.assertIn("CI covers integration tests affected by 'tests/fakes/json.rs'.", result.stdout)
 
     def test_full_keeps_the_legacy_mixed_area_selection(self):
         self.change("site/index.html", "scripts/release-notes.sh", "tests/release.rs")

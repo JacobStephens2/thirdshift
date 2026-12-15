@@ -32,10 +32,11 @@ CI runs the full suite.
 ```
 
 Focused Rust checks run `cargo test --bin thirdshift` and
-`cargo test --test <name>` for each changed `tests/<name>.rs` that still exists.
-Changes to split test modules under `tests/<name>/` select the same target.
-The selector prints a note when CI covers the integration tests that use
-changed support, fakes and fixtures under `tests/`.
+`cargo test --test <name>` for each changed `tests/<name>.rs`. Changes to
+split test modules under `tests/<name>/` select the same target. An integration
+target runs only while its entry point exists. The selector prints a note when
+CI covers the integration tests that use changed support, fakes and fixtures
+under `tests/`, including when it runs the `fakes` target locally.
 
 | Changed paths | Checks |
 | --- | --- |

@@ -112,18 +112,20 @@ def integration_target(path):
         return None
     _, name, *module = path.parts
     if not module:
-        return path.stem if path.is_file() else None
+        return path.stem
     # Split integration targets keep their modules beside the entry point.
-    if name != "fakes" and Path("tests", f"{name}.rs").is_file():
+    if Path("tests", f"{name}.rs").is_file():
         return name
     return None
 
 
 def run_integration_tests(*names):
-    command = ["cargo", "test"]
+    targets = []
     for name in names:
-        command.extend(("--test", name))
-    run(*command)
+        if Path("tests", f"{name}.rs").is_file():
+            targets.extend(("--test", name))
+    if targets:
+        run("cargo", "test", *targets)
 
 
 def main():
@@ -160,8 +162,8 @@ def run_affected_checks(base_ref, use_full_suite):
             target = integration_target(Path(name))
             if target:
                 integration_tests.add(target)
-            # fakes.rs is both a Cargo target and support for other targets.
-            if not target or path == b"tests/fakes.rs":
+            # The fakes target and its modules also support other targets.
+            if not target or target == "fakes":
                 print(f"CI covers integration tests affected by {name!r}.", flush=True)
 
         if path.startswith(b"prototype/go/"):
