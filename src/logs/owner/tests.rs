@@ -36,6 +36,25 @@ fn working_appends_cannot_overlap_the_suspension_mtime_restore() {
 }
 
 #[test]
+fn a_reader_holding_the_log_lock_cannot_block_working_or_suspension_lines() {
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("command.log");
+    let mut recorder = create(&path).unwrap();
+    // A sandboxed session that can only read the log can still lock it.
+    let reader = File::open(&path).unwrap();
+    reader.lock().unwrap();
+    let started = Instant::now();
+    assert!(!append_working_line(&path, "implement: still working", || true).unwrap());
+    OnMachine
+        .suspension_line(&mut recorder, "host was suspended")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "host was suspended\n");
+}
+
+#[test]
 fn real_files_keep_interleaved_command_output_and_records_separate() {
     let root = tempfile::tempdir().unwrap();
     let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();

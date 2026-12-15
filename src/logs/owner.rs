@@ -203,33 +203,57 @@ pub(crate) fn append_working_line(
     still_quiet: impl FnOnce() -> bool,
 ) -> io::Result<bool> {
     let mut file = OpenOptions::new().append(true).open(path)?;
-    with_log_lock(&mut file, |file| {
+    // A lock held elsewhere skips this line; a later check writes the next.
+    let written = with_log_lock(&mut file, |file| {
         if !still_quiet() {
             return Ok(false);
         }
         write_line(file, line)?;
         Ok(true)
-    })
+    })?;
+    Ok(written.unwrap_or(false))
 }
 
 pub(super) fn append_suspension_line(file: &mut File, line: &str) -> io::Result<()> {
-    with_log_lock(file, |file| {
+    fn keep_modified(file: &mut File, line: &str) -> io::Result<()> {
         let modified = file.metadata()?.modified()?;
         write_line(file, line)?;
         file.set_modified(modified)
-    })
+    }
+    match with_log_lock(file, |file| keep_modified(file, line))? {
+        Some(()) => Ok(()),
+        None => keep_modified(file, line),
+    }
 }
+
+const LOCK_ATTEMPTS: u32 = 20;
+const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// Keep a Session's append and the recorder's suspension timestamp update
 /// from overlapping, including when they run in different processes.
+/// Anything that can open the log can lock it, a sandboxed session that
+/// only reads the host included, so the wait is bounded and the caller
+/// goes on without the lock: `None`. A blocked wait would also stall the
+/// supervising loop that honours Stop.
 fn with_log_lock<T>(
     file: &mut File,
     operation: impl FnOnce(&mut File) -> io::Result<T>,
-) -> io::Result<T> {
-    file.lock()?;
+) -> io::Result<Option<T>> {
+    let mut attempt = 1;
+    loop {
+        match file.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::WouldBlock) if attempt < LOCK_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(LOCK_RETRY);
+            }
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+        }
+    }
     let result = operation(file);
     let unlocked = file.unlock();
-    result.and_then(|value| unlocked.map(|()| value))
+    result.and_then(|value| unlocked.map(|()| Some(value)))
 }
 
 pub(super) fn child_record(parent: &Path, dispatch: Option<&str>, issue: u64) -> PathBuf {
