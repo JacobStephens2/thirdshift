@@ -190,14 +190,54 @@ impl Read {
     }
 }
 
-fn print_command_line(
+/// One Inbox row as `thirdshift steward --check` lists it.
+#[derive(Debug, Serialize)]
+pub(crate) struct StewardRow {
+    /// What `show`, `stop` and `dismiss` take for this row.
+    pub selector: String,
+    /// The row's first `status` line.
+    pub line: String,
+}
+
+/// This machine's Needs you rows and running Commands.
+pub(crate) struct StewardRows {
+    pub needs_you: Vec<StewardRow>,
+    pub running: Vec<StewardRow>,
+}
+
+/// This machine's rows, with the GitHub answer the Inbox last kept: unlike
+/// `status`, the check makes no GitHub call here and writes nothing.
+pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
+    let read = Read::capture(config, false)?;
+    let status = read.status(config, false)?;
+    let document = fleet::local(serde_json::to_value(&status)?, read.now.into())?.check_cli()?;
+    let mut rows = StewardRows {
+        needs_you: Vec::new(),
+        running: Vec::new(),
+    };
+    for row in &document.commands {
+        let listed = || StewardRow {
+            selector: row.command().selector().to_owned(),
+            line: row.line(),
+        };
+        if row.metadata.group == Group::NeedsYou {
+            rows.needs_you.push(listed());
+        }
+        if row.command().facts.state() == "live" {
+            rows.running.push(listed());
+        }
+    }
+    Ok(rows)
+}
+
+fn command_line(
     facts: &CommandRecord,
     stage: &str,
     account: Option<&str>,
     state_word: &str,
     indent: &str,
     machine: Option<&str>,
-) {
+) -> String {
     let mut subject = if let Some(name) = facts.process_label() {
         match &facts.issue {
             Some(issue) => format!(
@@ -233,14 +273,14 @@ fn print_command_line(
     let tag = machine
         .map(|machine| format!("[{machine}] "))
         .unwrap_or_default();
-    println!(
+    format!(
         "{indent}{tag}{} {subject} · {} · {} · {} · {} · {stage}",
         super::display_name(&facts.kind),
         state_word,
         facts.harness,
         facts.model.as_deref().unwrap_or("default Model"),
         facts.effort.as_deref().unwrap_or("default Effort")
-    );
+    )
 }
 
 pub(super) fn print_pause(facts: &super::command_record::CommandRecord, indent: &str) {

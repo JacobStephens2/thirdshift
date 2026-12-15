@@ -1,0 +1,337 @@
+//! `thirdshift steward --check`: the facts a steward tick reads about this
+//! machine's fleet, printed once. It starts no session and changes nothing:
+//! it never moves `last-tick`, records no Quota wait and refreshes no
+//! kept GitHub answer.
+//!
+//! Each section is read on its own. One that can't be read is reported as
+//! unread, the others still print, and the command exits nonzero.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
+use serde::Serialize;
+
+use crate::config::UserConfig;
+use crate::config::steward::Settings;
+use crate::github::GitHub;
+use crate::github::steward::{FailedIssue, Quotas};
+use crate::logs::status::StewardRow;
+
+mod activity;
+
+pub(crate) use activity::Line as ActivityLine;
+
+/// The JSON document's version.
+const VERSION: u32 = 1;
+/// The steward's record of its last completed tick, in its fleet directory.
+const LAST_TICK: &str = "last-tick";
+const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+
+/// One section of the check: its facts, or why they couldn't be read.
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub(crate) enum Section<T> {
+    Read { facts: T },
+    Unread { reason: String },
+}
+
+impl<T> Section<T> {
+    fn of(result: Result<T>) -> Self {
+        match result {
+            Ok(facts) => Self::Read { facts },
+            Err(error) => Self::Unread {
+                reason: format!("{error:#}"),
+            },
+        }
+    }
+
+    fn is_read(&self) -> bool {
+        matches!(self, Self::Read { .. })
+    }
+}
+
+/// Where the Activity log section starts.
+#[derive(Debug, Serialize)]
+pub(crate) struct Since {
+    /// Local time, as `YYYY-mm-dd HH:MM:SS`.
+    pub at: String,
+    /// Whether `at` is the last completed tick, not an hour before now
+    /// for want of one.
+    pub last_tick: bool,
+}
+
+/// Everything the check read.
+#[derive(Debug, Serialize)]
+pub(crate) struct Check {
+    pub version: u32,
+    pub hostname: String,
+    /// Local time, as `YYYY-mm-dd HH:MM:SS`.
+    pub now: String,
+    /// `None` when `last-tick` couldn't be read; the Activity log section
+    /// says why.
+    pub since: Option<Since>,
+    pub quota: Section<Quotas>,
+    pub agent_failed: Section<Vec<FailedIssue>>,
+    pub activity: Section<Vec<ActivityLine>>,
+    pub running: Section<Vec<StewardRow>>,
+    pub needs_you: Section<Vec<StewardRow>>,
+    /// Lines that matched `steward.ignore` or were routine idle skips.
+    pub left_out: usize,
+}
+
+impl Check {
+    /// Read every section for `config`, whose `steward.owners` must name someone.
+    pub fn read(config: &UserConfig) -> Result<Self> {
+        let settings = configured(config)?;
+        let now = Local::now();
+        let github = GitHub::new();
+        let since = since(&super::fleet_directory()?, now);
+        let quota = Section::of(github.steward_quotas());
+        let (agent_failed, ignored_issues) = Section::of(agent_failed(&github, settings))
+            .retain(|issue| !settings.ignores(&issue_line(issue)));
+        let activity = match &since {
+            Ok(since) => Section::of(activity::read(&config.logs_dir, since.naive)),
+            Err(error) => Section::Unread {
+                reason: format!("{error:#}"),
+            },
+        };
+        let (activity, left_out_activity) = activity.retain(|line| {
+            !activity::is_routine(&line.text) && !settings.ignores(&line.to_string())
+        });
+        let (running, needs_you) = match crate::logs::status::steward_rows(config) {
+            Ok(rows) => (
+                Section::Read {
+                    facts: rows.running,
+                },
+                Section::Read {
+                    facts: rows.needs_you,
+                },
+            ),
+            Err(error) => {
+                let reason = format!("{error:#}");
+                (
+                    Section::Unread {
+                        reason: reason.clone(),
+                    },
+                    Section::Unread { reason },
+                )
+            }
+        };
+        let (running, ignored_running) = running.retain(|row| !settings.ignores(&row.line));
+        Ok(Self {
+            version: VERSION,
+            hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
+            now: now.format(TIME_FORMAT).to_string(),
+            since: since.ok().map(|since| Since {
+                at: since.naive.format(TIME_FORMAT).to_string(),
+                last_tick: since.last_tick,
+            }),
+            quota,
+            agent_failed,
+            activity,
+            running,
+            needs_you,
+            left_out: ignored_issues + left_out_activity + ignored_running,
+        })
+    }
+
+    /// The names of the sections that couldn't be read.
+    pub fn unread(&self) -> Vec<&'static str> {
+        [
+            ("GitHub quota", self.quota.is_read()),
+            ("agent-failed issues", self.agent_failed.is_read()),
+            ("Activity log", self.activity.is_read()),
+            ("running Commands", self.running.is_read()),
+            ("Needs you", self.needs_you.is_read()),
+        ]
+        .into_iter()
+        .filter(|(_, read)| !read)
+        .map(|(name, _)| name)
+        .collect()
+    }
+
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        let since = match &self.since {
+            Some(Since {
+                at,
+                last_tick: true,
+            }) => format!("since the last tick at {at}"),
+            Some(Since {
+                at,
+                last_tick: false,
+            }) => format!("since {at}, an hour ago: no tick has completed"),
+            None => "with no readable last tick".to_owned(),
+        };
+        let _ = writeln!(
+            text,
+            "Fleet check on {} at {}, {since}",
+            self.hostname, self.now
+        );
+        section(&mut text, "GitHub quota", &self.quota, |text, quotas| {
+            let _ = writeln!(
+                text,
+                "REST {}; GraphQL {}",
+                quota_text(&quotas.rest),
+                quota_text(&quotas.graphql)
+            );
+        });
+        section(
+            &mut text,
+            "Open agent-failed issues",
+            &self.agent_failed,
+            |text, issues| lines(text, issues.iter().map(issue_line)),
+        );
+        section(&mut text, "Activity log", &self.activity, |text, found| {
+            lines(text, found.iter().map(ToString::to_string))
+        });
+        section(
+            &mut text,
+            "Running Commands",
+            &self.running,
+            |text, rows| lines(text, rows.iter().map(|row| row.line.clone())),
+        );
+        section(&mut text, "Needs you", &self.needs_you, |text, rows| {
+            lines(
+                text,
+                rows.iter()
+                    .map(|row| format!("{} [{}]", row.line, row.selector)),
+            )
+        });
+        if self.left_out > 0 {
+            let _ = writeln!(
+                text,
+                "Left out {} line{} matching steward.ignore or routine skips.",
+                self.left_out,
+                if self.left_out == 1 { "" } else { "s" }
+            );
+        }
+        text
+    }
+}
+
+impl<T> Section<Vec<T>> {
+    /// Keep the facts `keep` accepts, and say how many it left out.
+    fn retain(self, mut keep: impl FnMut(&T) -> bool) -> (Self, usize) {
+        match self {
+            Self::Read { mut facts } => {
+                let before = facts.len();
+                facts.retain(|item| keep(item));
+                let left_out = before - facts.len();
+                (Self::Read { facts }, left_out)
+            }
+            unread @ Self::Unread { .. } => (unread, 0),
+        }
+    }
+}
+
+/// `config`'s `[steward]`, or what to configure when it has none.
+fn configured(config: &UserConfig) -> Result<&Settings> {
+    if config.steward.is_configured() {
+        return Ok(&config.steward);
+    }
+    let (_, path) = crate::config::home_and_path()?;
+    let mut message = format!(
+        "no steward configuration. Set steward.owners in {} to the GitHub owners \
+         whose agent-failed issues the steward reads, and steward.ignore to any regular \
+         expressions for lines it should leave out:\n\n[steward]\nowners = [\"your-user\", \"your-org\"]\nignore = []",
+        path.display()
+    );
+    let fleet_conf = super::fleet_directory()?.join("fleet.conf");
+    if fleet_conf.exists() {
+        let _ = write!(
+            message,
+            "\n\nThe fleet-steward skill's {} lists them as OWNERS and IGNORE.",
+            fleet_conf.display()
+        );
+    }
+    bail!(message)
+}
+
+fn agent_failed(github: &GitHub, settings: &Settings) -> Result<Vec<FailedIssue>> {
+    let mut issues = Vec::new();
+    for owner in &settings.owners {
+        issues.extend(github.open_agent_failed(owner)?);
+    }
+    issues.sort_by(|a, b| (&a.repository, a.number).cmp(&(&b.repository, b.number)));
+    Ok(issues)
+}
+
+struct Start {
+    naive: NaiveDateTime,
+    last_tick: bool,
+}
+
+/// The last completed tick, or an hour before `now` when none has completed.
+fn since(fleet: &Path, now: DateTime<Local>) -> Result<Start> {
+    let path = fleet.join(LAST_TICK);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let naive =
+                NaiveDateTime::parse_from_str(text.trim(), TIME_FORMAT).with_context(|| {
+                    format!(
+                        "{} does not hold a YYYY-mm-dd HH:MM:SS time",
+                        path.display()
+                    )
+                })?;
+            Ok(Start {
+                naive,
+                last_tick: true,
+            })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Start {
+            naive: (now - TimeDelta::hours(1)).naive_local(),
+            last_tick: false,
+        }),
+        Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
+    }
+}
+
+fn issue_line(issue: &FailedIssue) -> String {
+    format!(
+        "{}#{} {} [{}]",
+        issue.repository,
+        issue.number,
+        issue.title,
+        issue.labels.join(",")
+    )
+}
+
+fn quota_text(quota: &crate::github::steward::Quota) -> String {
+    let left = match quota.limit {
+        Some(limit) => format!("{}/{limit}", quota.remaining),
+        None => quota.remaining.to_string(),
+    };
+    format!(
+        "{left} left, resets {}",
+        quota.reset_at.with_timezone(&Local).format("%H:%M")
+    )
+}
+
+fn section<T>(
+    text: &mut String,
+    title: &str,
+    section: &Section<T>,
+    facts: impl FnOnce(&mut String, &T),
+) {
+    let _ = writeln!(text, "## {title}");
+    match section {
+        Section::Read { facts: read } => facts(text, read),
+        Section::Unread { reason } => {
+            let _ = writeln!(text, "unread: {reason}");
+        }
+    }
+}
+
+fn lines(text: &mut String, lines: impl Iterator<Item = String>) {
+    let mut any = false;
+    for line in lines {
+        any = true;
+        let _ = writeln!(text, "{line}");
+    }
+    if !any {
+        let _ = writeln!(text, "none");
+    }
+}

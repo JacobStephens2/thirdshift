@@ -140,6 +140,8 @@ mod skip_authors;
 #[cfg(target_os = "linux")]
 mod spec_run;
 #[cfg(target_os = "linux")]
+mod steward;
+#[cfg(target_os = "linux")]
 mod terminal;
 #[cfg(test)]
 #[cfg(target_os = "linux")]
@@ -213,7 +215,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
        thirdshift experiments [<id>] [--json]        List Experiments or show one; --name renames, --record-difficulty records A/A Difficulty, --leak decides Session evidence hits, --pair reads a pair blind and records your calls
        thirdshift recheck <id> <trial>|--pending|--batch ...  Review or record Score rechecks; see the manual
        thirdshift status [--all] [--group <group>]... [--json] [--machine <name> | --local]  List Fleet or local Commands and named Experiment waits, also shown in the Console
-       thirdshift cronjobs [--fleet] [--json] | launch-directories [--json]  List schedules or Launch directories
+       thirdshift cronjobs [--fleet] [--json] | launch-directories [--json] | steward --check [--json]  List schedules, Launch directories, or a steward tick's fleet facts without changing anything
        thirdshift resources [--json] | plan-usage [[--fleet | --machine <name> | --local] [--json] | --clear [<harness>] [--json] | --push [<destination>]]  Show host limits, or subscription Plan usage across the Fleet; --clear forgets this machine's cooldowns, --push reports them
        thirdshift start <owner/repo> <issue> [options] [--machine <name>]  Start detached work on a known repository
        thirdshift config [<key> [<value>]] [--json] [--machine <name>]  Read or change User config
@@ -324,6 +326,7 @@ fn main() -> ExitCode {
         }
         Ok(Command::LaunchDirectories { json }) => return printed(launch_directories::show(json)),
         Ok(Command::Resources { json }) => return printed(resources::show(json)),
+        Ok(Command::StewardCheck { json }) => return steward_check(json),
         Ok(Command::PlanUsage(action)) => return printed(plan_usage::execute(action)),
         Ok(Command::Config { key, value, json }) => {
             return printed(console::config(key.as_deref(), value.as_deref(), json));
@@ -893,6 +896,33 @@ fn printed(result: anyhow::Result<String>) -> ExitCode {
         }
         Err(error) => failure(&error),
     }
+}
+
+/// `steward --check`: print every section it read, then exit nonzero when
+/// any section couldn't be read.
+#[cfg(target_os = "linux")]
+fn steward_check(json: bool) -> ExitCode {
+    let check = match UserConfig::load().and_then(|config| steward::check::Check::read(&config)) {
+        Ok(check) => check,
+        Err(error) => return failure(&error),
+    };
+    if json {
+        match serde_json::to_string_pretty(&check) {
+            Ok(text) => println!("{text}"),
+            Err(error) => return failure(&error.into()),
+        }
+    } else {
+        print!("{}", check.text());
+    }
+    let unread = check.unread();
+    if unread.is_empty() {
+        return ExitCode::SUCCESS;
+    }
+    eprintln!(
+        "thirdshift: fleet check incomplete: {} unread",
+        unread.join(", ")
+    );
+    ExitCode::FAILURE
 }
 
 /// The end of a command other than a Run: the line that says how it went,

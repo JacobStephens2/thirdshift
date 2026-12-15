@@ -31,6 +31,9 @@ mod notifications;
 #[path = "console/resources.rs"]
 mod resources;
 
+#[path = "console/steward.rs"]
+mod steward;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;

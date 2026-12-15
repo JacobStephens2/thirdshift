@@ -355,6 +355,57 @@ For example, this tree excerpt omits the common Ticket run fields shown above:
 ```
 Every entry has `source`: `command_record`, `activity_log` or `session_log`. The latter two carry `repository`, `kind`, nullable `issue` (number, URL, nullable title), `harness`, `model`, `effort`, `started_at`, nullable `ended_at` and `outcome`, nullable `command_log`, `session_logs` (paths), `state`, `stages: []` and `stage: null`. They omit record-only fields such as process identity and branch information. Activity times use the UTC offset in the Command log's stamp; their outcome is the Activity log's full ending text. A Session entry has null Harness, Model, Effort, end time and outcome, and lists its grouped Session traces. Both flags can be combined as `status --all --json`.
 
+### Fleet check
+
+`thirdshift steward --check` prints what a fleet steward tick needs to know
+about this machine, then exits. It starts no session and changes nothing: it
+never moves the steward's last-tick time, records no **Quota wait**, and reads
+the Inbox's kept GitHub answer without refreshing it. It covers this machine
+only.
+
+It prints five sections:
+
+- **GitHub quota**: the REST and GraphQL requests left for the account `gh`
+  acts as, and when each resets.
+- **Open agent-failed issues**: every open issue labelled `agent-failed` in the
+  repositories of each owner in `steward.owners`.
+- **Activity log**: every repository's Activity log lines since the last
+  completed tick, the time in `~/.thirdshift/fleet/last-tick`, or the last hour
+  when no tick has completed.
+- **Running Commands**: this machine's live Commands, as `thirdshift status`
+  lists them.
+- **Needs you**: this machine's Needs you rows, each with the selector `show`,
+  `stop` and `dismiss` take.
+
+Routine Activity log lines are left out: idle skips such as `skipped: no Ready`
+or `at the Command limit`, Quota waits, and Triage start and filing chatter.
+So is any Activity log line, running Command or `agent-failed` issue that
+matches one of the `steward.ignore` regular expressions, matched against the
+line as the check prints it. Needs you rows are never left out. The check ends
+with how many lines it left out.
+
+A section that can't be read prints `unread:` and why. The other sections
+still print, stderr names the unread ones, and the command exits `1`.
+`--json` gives the same facts: each section is `{"state": "read", "facts":
+...}` or `{"state": "unread", "reason": ...}`, beside `since`, `now`,
+`hostname` and `left_out`. The Console API answers the same document at
+`GET /api/v1/steward/check` with the `read` scope.
+
+Configure it in the User config:
+
+```toml
+[steward]
+owners = ["your-user", "your-org"]
+ignore = ['^your-org/sandbox:', 'Pickup run #[0-9]+ started']
+```
+
+With no `steward.owners`, the check says what to configure and exits `1`.
+`thirdshift config steward.owners '["your-user"]'` sets it. The
+`fleet-steward` skill keeps the same lists in `~/.thirdshift/fleet/fleet.conf`
+as `OWNERS` and `IGNORE`; `thirdshift setup` copies them into an unconfigured
+`[steward]` when both are written as literal words, and says so. That file's
+`HOSTS` has no counterpart here.
+
 ## Show and read one Command
 
 Name a Command by `widgets#7`, `acme/widgets#7`, or its full Issue URL. The owner is needed only when repositories on this machine share the name; an ambiguous short name is refused with the matching repositories. When several Commands worked on the issue, the live one wins, otherwise the latest start wins. A Ticket's issue names its Ticket run within the Spec run. A Pass with no issue is named by kind and stamp, such as `architect-20261018T120000-0400`, as listed by `status`.
@@ -3215,6 +3266,10 @@ close_unreproduced = false  # close after two completed Security runs fail to re
 review = false   # Ticket runs review their change for Security findings; default false
 harness = ""   # the Harness for Security runs, unless the command names one, and for every Security review; default blank; blank or missing leaves Security runs on harness.default, or Claude Code if that is missing, and Security reviews on their Command's Harness
 routes = []   # ordered routes for Security runs and Security reviews after security.harness, as harness.routes takes them; default [], falling back through harness.routes
+
+[steward]
+owners = []   # GitHub owners whose open agent-failed issues steward --check lists; default [] (configure before steward --check)
+ignore = []   # regular expressions for Activity log lines, running Commands and agent-failed issues steward --check leaves out; default none
 
 [trial]
 memory_high = "1G"   # throttle each Trial and Grader scope past this; default 1G
