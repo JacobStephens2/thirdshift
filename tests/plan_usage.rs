@@ -417,6 +417,85 @@ fn claude_reads_session_and_weekly_windows_with_model_scope_and_reset_times() {
 }
 
 #[test]
+fn claude_reads_plan_windows_with_extra_usage_segments() {
+    use chrono::{TimeZone, Utc};
+    use chrono_tz::America::New_York;
+
+    let local_date = Utc::now()
+        .with_timezone(&New_York)
+        .date_naive()
+        .succ_opt()
+        .unwrap();
+    let local_reset = New_York
+        .from_local_datetime(&local_date.and_hms_opt(21, 0, 0).unwrap())
+        .single()
+        .unwrap();
+    let reset = format!(
+        "resets {} (America/New_York)",
+        local_reset.format("%b %-d, %-I:%M%P")
+    );
+    let reset_without_minutes = format!(
+        "resets {} (America/New_York)",
+        local_reset.format("%b %-d, %-I%P")
+    );
+    let expected_reset = json!(local_reset.to_utc());
+    for (line, name, percent, expected_reset) in [
+        (
+            format!("Current week (all models): 46% used · {reset}"),
+            "seven_day",
+            46.0,
+            &expected_reset,
+        ),
+        (
+            format!("Current week (all models): 46% used · day 4 of 7 · {reset}"),
+            "seven_day",
+            46.0,
+            &expected_reset,
+        ),
+        (
+            format!("Current week (all models): 46% used · {reset_without_minutes}"),
+            "seven_day",
+            46.0,
+            &expected_reset,
+        ),
+        (
+            format!("Current week (all models): 46% used · day 4 of 7 · {reset_without_minutes}"),
+            "seven_day",
+            46.0,
+            &expected_reset,
+        ),
+        (
+            format!("Current session: 41% used · in progress · another detail · {reset}"),
+            "five_hour",
+            41.0,
+            &expected_reset,
+        ),
+        (
+            "Current session: 41% used".into(),
+            "five_hour",
+            41.0,
+            &Value::Null,
+        ),
+    ] {
+        let scenario = Scenario::new();
+        let answer = json!({"type":"result", "subtype":"success", "num_turns":0,
+            "total_cost_usd":0, "result":line})
+        .to_string();
+        let result = scenario.run_with_env(
+            &["plan-usage", "--json"],
+            &[("FAKE_CLAUDE_PLAN_USAGE", &answer)],
+        );
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        let view = serde_json::from_str(&result.stdout).unwrap();
+        let claude = row(&view, "claude");
+        assert_eq!(claude["read_error"], Value::Null, "{line}");
+        let window = window(claude, name);
+        assert_eq!(window["used_percent"], percent, "{line}");
+        assert_eq!(&window["resets_at"], expected_reset, "{line}");
+    }
+}
+
+#[test]
 fn malformed_and_billed_plan_usage_reads_keep_windows_and_billed_reads_stay_disabled() {
     for (harness, malformed, billed) in [
         (

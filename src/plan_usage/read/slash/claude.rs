@@ -1,6 +1,7 @@
 //! Claude Code's JSON envelope carries the Plan windows as display text.
 
 use anyhow::{Context, Result, ensure};
+use chrono::format::{Parsed, StrftimeItems, parse};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use serde_json::Value;
@@ -71,7 +72,13 @@ fn window(line: &str, now: DateTime<Utc>) -> Option<Window> {
     window.used_percent = Some(f64::from(percent));
     window.duration_minutes = Some(duration);
     if !suffix.is_empty() {
-        window.resets_at = Some(reset(suffix.strip_prefix(" · resets ")?, now)?);
+        let mut segments = suffix.strip_prefix(" · ")?.split(" · ");
+        let segment =
+            segments.find(|segment| *segment == "resets" || segment.starts_with("resets "))?;
+        if segments.next().is_some() {
+            return None;
+        }
+        window.resets_at = Some(reset(segment.strip_prefix("resets ")?, now)?);
     }
     Some(window)
 }
@@ -85,7 +92,12 @@ fn reset(text: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         .or_else(|| clock.split_once(" at "))
         .map_or((None, clock), |(date, clock)| (Some(date), clock));
     let time = NaiveTime::parse_from_str(clock, "%I:%M%P")
-        .or_else(|_| NaiveTime::parse_from_str(clock, "%I%P"))
+        .or_else(|_| {
+            let mut parsed = Parsed::new();
+            parse(&mut parsed, clock, StrftimeItems::new("%I%P"))?;
+            parsed.set_minute(0)?;
+            parsed.to_naive_time()
+        })
         .ok()?;
     // The CLI omits the year and sometimes the date. Pick the closest wall
     // time, including across midnight or New Year, before applying its zone.
