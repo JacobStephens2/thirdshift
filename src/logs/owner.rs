@@ -197,9 +197,32 @@ pub(crate) fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> 
     writer.write_all(format!("{line}\n").as_bytes())
 }
 
+pub(crate) fn append_working_line(
+    path: &Path,
+    line: &str,
+    still_quiet: impl FnOnce() -> bool,
+) -> io::Result<bool> {
+    let mut file = OpenOptions::new().append(true).open(path)?;
+    with_log_lock(&mut file, |file| {
+        if !still_quiet() {
+            return Ok(false);
+        }
+        write_line(file, line)?;
+        Ok(true)
+    })
+}
+
+pub(super) fn append_suspension_line(file: &mut File, line: &str) -> io::Result<()> {
+    with_log_lock(file, |file| {
+        let modified = file.metadata()?.modified()?;
+        write_line(file, line)?;
+        file.set_modified(modified)
+    })
+}
+
 /// Keep a Session's append and the recorder's suspension timestamp update
 /// from overlapping, including when they run in different processes.
-pub(crate) fn with_log_lock<T>(
+fn with_log_lock<T>(
     file: &mut File,
     operation: impl FnOnce(&mut File) -> io::Result<T>,
 ) -> io::Result<T> {

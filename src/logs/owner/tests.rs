@@ -1,6 +1,6 @@
 use super::*;
 use crate::issue::IssueUrl;
-use crate::logs::effects::OnMachine;
+use crate::logs::effects::{OnMachine, Outside};
 
 const STAMP: &str = "20261003T120000-0400";
 
@@ -12,25 +12,26 @@ fn working_appends_cannot_overlap_the_suspension_mtime_restore() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("command.log");
     let mut recorder = create(&path).unwrap();
-    let mut session = OpenOptions::new().append(true).open(&path).unwrap();
     recorder
         .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(900)))
         .unwrap();
     let original = recorder.metadata().unwrap().modified().unwrap();
-    with_log_lock(&mut recorder, |recorder| {
-        write_line(recorder, "host was suspended")?;
-        assert!(matches!(session.try_lock(), Err(TryLockError::WouldBlock)));
-        recorder.set_modified(original)
-    })
-    .unwrap();
-    with_log_lock(&mut session, |session| {
-        write_line(session, "implement: still working")
-    })
-    .unwrap();
-    assert!(recorder.metadata().unwrap().modified().unwrap() > original);
+    assert!(
+        append_working_line(&path, "implement: still working", || {
+            assert!(matches!(recorder.try_lock(), Err(TryLockError::WouldBlock)));
+            true
+        })
+        .unwrap()
+    );
+    let after_work = recorder.metadata().unwrap().modified().unwrap();
+    assert!(after_work > original);
+    OnMachine
+        .suspension_line(&mut recorder, "host was suspended")
+        .unwrap();
+    assert_eq!(recorder.metadata().unwrap().modified().unwrap(), after_work);
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
-        "host was suspended\nimplement: still working\n"
+        "implement: still working\nhost was suspended\n"
     );
 }
 

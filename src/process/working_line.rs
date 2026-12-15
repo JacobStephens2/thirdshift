@@ -1,6 +1,5 @@
 //! Keep a quiet, CPU-busy Session visible through ordinary Command log growth.
 
-use std::fs::OpenOptions;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -110,21 +109,19 @@ impl<'a> WorkingLine<'a> {
             self.logs.kind,
             progress::duration(elapsed)
         ));
-        if let Ok(mut log) = OpenOptions::new().append(true).open(self.logs.command) {
-            let _ = owner::with_log_lock(&mut log, |log| {
-                if self.logs.lengths() == self.lengths {
-                    owner::write_line(log, &line)?;
-                    self.lengths = self.logs.lengths();
-                }
-                Ok(())
-            });
+        if matches!(
+            owner::append_working_line(self.logs.command, &line, || self.logs.lengths()
+                == self.lengths),
+            Ok(true)
+        ) {
+            self.lengths = self.logs.lengths();
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File};
+    use std::fs::{self, File, OpenOptions};
     use std::io::Write;
 
     use super::*;
