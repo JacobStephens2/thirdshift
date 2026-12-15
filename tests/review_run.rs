@@ -1249,7 +1249,13 @@ fn reviews_without_extra_commands_still_request_repository_final_validation() {
             "{prompt}"
         );
         assert!(
-            prompt.contains("An empty list still requires the repository's final validation"),
+            prompt.contains("Use the repository's selected local checks and leave the full suite to CI when CI covers it."),
+            "{prompt}"
+        );
+        assert!(
+            prompt.contains(
+                "Green CI for the exact head satisfies the repository's local validation."
+            ),
             "{prompt}"
         );
         assert!(prompt.contains("in that worktree: []"), "{prompt}");

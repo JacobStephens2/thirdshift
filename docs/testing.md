@@ -12,7 +12,8 @@ Renames include both paths. An invalid ref fails before running checks; an empty
 diff prints that no tests are affected. Before each selected command starts,
 the script prints its full-output log path. After it finishes, one summary line
 shows the command, `PASS` or `FAIL`, wall time in seconds and the log path. Raw
-check output stays in the log. Failures also print failing Rust test names and
+check output stays in the log. The summary ends with `CI runs the full suite.`
+Failures also print failing Rust test names and
 panic messages, or failing `node --test` cases for the browser suites with
 their error messages (up to 15 lines each, without stack frames or other
 diagnostic keys), so the summary is enough to start investigating. Any failed
@@ -25,23 +26,29 @@ Run the script in the foreground and read its summary; open the printed log
 when more context is needed. Logs may be deleted when no longer needed.
 
 ```text
-+ cargo nextest run (log: /checkout/.affected-tests/cargo-nextest-run-abc123.log)
-PASS cargo nextest run (42.15s; log: /checkout/.affected-tests/cargo-nextest-run-abc123.log)
++ cargo test --bin thirdshift (log: /checkout/.affected-tests/cargo-test---bin-thirdshift-abc123.log)
+PASS cargo test --bin thirdshift (42.15s; log: /checkout/.affected-tests/cargo-test---bin-thirdshift-abc123.log)
+CI runs the full suite.
 ```
+
+Focused Rust checks run `cargo test --bin thirdshift` and
+`cargo test --test <name>` for each changed `tests/<name>.rs` that still exists.
+The selector prints a note when CI covers the integration tests that use
+changed support, fakes and fixtures under `tests/`.
 
 | Changed paths | Checks |
 | --- | --- |
 | `prototype/go/**` only | `go test ./...` from `prototype/go/`; no Rust suite |
 | `prototypes/typescript/**` | `bun run --cwd prototypes/typescript typecheck` (`tsc --noEmit`), then `bun test --cwd prototypes/typescript`; requires Python 3.11 and `bun install --frozen-lockfile` in that directory first; Chromium setup is in the prototype README |
-| `prototypes/console-split/**` | `python3 -m unittest discover -s prototypes/console-split -p 'test_*.py'` and the full Rust suite |
+| `prototypes/console-split/**` | `python3 -m unittest discover -s prototypes/console-split -p 'test_*.py'` and focused Rust checks |
 | `docs/research/console-core-split.md` | The Console/core prototype's Python tests |
-| `site/**`, `docs/guide.md` | `npm test --prefix site`; `cargo test --test share_card --test site_deploy`; `cargo test --bin thirdshift prompts_page` |
-| `docs/**/*.md`, `GLOSSARY.md`, `CODING_STANDARDS.md` | No checks; prints `No checks for docs-only '<path>'.` Exceptions: `docs/guide.md` and `GLOSSARY.md` select the site checks; `docs/research/console-core-split.md` selects the prototype's Python tests; `docs/experiment-results.md`, `docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md` and `docs/research/go-vs-rust-prototype.md` retain the full Rust suite. Non-Markdown files under `docs/` retain the full suite. |
+| `site/**`, `docs/guide.md` | `npm test --prefix site`, `cargo test --test share_card --test site_deploy` and `cargo test --bin thirdshift prompts_page` |
+| `docs/**/*.md`, `GLOSSARY.md`, `CODING_STANDARDS.md` | No checks for ordinary Markdown. The selector prints `No checks for docs-only '<path>'.` The guide and glossary select site checks. `docs/research/console-core-split.md` selects the prototype's Python tests. `docs/experiment-results.md`, `docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md`, `docs/research/go-vs-rust-prototype.md` and non-Markdown files under `docs/` select focused Rust checks. |
 | `console/**`: the Console browser tests, their fixtures and packages | Console browser tests: `cargo build --locked`, then `npm test --prefix console` |
-| `src/console.rs`, `src/console/**` (including templates and served assets), `src/config/console.rs`, `src/config/console/**`, and the shared fixtures the Console browser tests read: `tests/console/scoring_fixture.py`, `tests/fixtures/waterfall-{logs,spans}.jsonl` | Console browser tests and the full Rust suite |
+| `src/console.rs`, `src/console/**` (including templates and served assets), `src/config/console.rs`, `src/config/console/**`, and the shared fixtures the Console browser tests read: `tests/console/scoring_fixture.py`, `tests/fixtures/waterfall-{logs,spans}.jsonl` | Console browser tests and focused Rust checks |
 | `scripts/release*`, `scripts/generate-release.py`, `scripts/test_generate_release.py` | `cargo test --test release`; `python3 -m unittest discover -s scripts -p test_generate_release.py` |
-| Everything else, including `src/**`, shared test support/fakes, Cargo files and CI configuration | Full Rust suite |
-| Several existing areas together | Full Rust suite plus any selected site, Console and release-generator checks; the full suite subsumes the targeted Rust checks |
+| Everything else, including other `src/**` paths, `tests/<name>.rs`, shared test support and fakes, Cargo files and CI configuration | Focused Rust checks |
+| Several of the Rust, site, Console and release areas together | Focused Rust checks plus all selected site, Console and release checks. Each Rust target runs once. |
 
 The Go and TypeScript prototypes are isolated: changes confined to either or
 both prototype directories run no Rust checks, and changes outside a prototype's
@@ -51,10 +58,9 @@ independently, without broadening the existing areas' Rust selection. See the
 [TypeScript README](../prototypes/typescript/README.md).
 
 Docs without consumers add no checks when mixed with other areas. The selector's
-`DOC_CHECKS` exception list preserves checks for Markdown read by code: the
-manual and glossary by the site tests, the experiment result format and Console
-API ADR by Rust tests, the Go comparison by the prototype's benchmark test, and
-the Console/core comparison by the prototype's report test.
+`DOC_CHECKS` list assigns Markdown inputs to their check areas. Site tests read
+the manual and glossary. Rust tests read the experiment result format and
+Console API ADR. The prototype tests read the Go and Console/core comparisons.
 `scripts/test_affected_tests.py` scans repository code for literal references to
 existing Markdown inputs and fails with the referencing file and doc path when
 an exception is missing. Add new inputs to `DOC_CHECKS` with their checks. The
@@ -62,13 +68,18 @@ guard ignores URLs, comment-only lines, target-repository paths that don't exist
 here, and the selector/test inventories themselves. Constructed paths still need
 review when adding a consumer.
 
-Unknown paths print the reason for selecting the full Rust suite, and Console
+Unknown paths print the reason for selecting Rust checks, and Console
 paths print the reason for selecting the Console browser tests. The mappings
 are deliberately narrow: adding a new area cannot silently opt it out. When a
 Console browser test starts reading another file outside `console/`, add that
 file to the Console source paths in `scripts/affected-tests`. For changes to
 the selector or other Python tooling, also run
 `python3 -m unittest discover -s scripts -p 'test_*.py'`, as CI does.
+
+Use `scripts/affected-tests main --full` to restore the full Rust suite wherever
+the table selects focused Rust checks. The full suite covers the Rust targets
+selected by mixed site and release changes. Selections confined to a single
+site, Console or release area keep their targeted checks.
 
 The full Rust suite uses `cargo nextest run` when `cargo nextest --version`
 succeeds, otherwise it prints a fallback note and uses `cargo test`. Nextest is
@@ -102,12 +113,11 @@ part of `npm test`; regenerate prompt changes as described in
 
 ## Local work and CI
 
-During implementation, run typechecking and focused tests. Follow the Session
-prompt's PR lifecycle instructions before pushing or editing the pull request.
-Reuse successful CI for the exact head instead of repeating equivalent full-suite
-validation. Changes after that head need validation again. Push and open the PR
-while work is still in progress when practical so CI can overlap local work;
-this does not change Delivery or CI policy.
+During implementation, run typechecking and focused tests. For final local
+validation, run `scripts/affected-tests <base>`, then push and open or update
+the PR as the Session prompt directs. Green CI for the exact head satisfies
+local validation. Changes after that head need validation again. CI runs the
+full suite. End the Session after publication and leave CI watch to thirdshift.
 
 Local selection shortens feedback; CI retains its broader checks on every PR,
 including Python tooling, formatting, clippy, site and Console browser tests,

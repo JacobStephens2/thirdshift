@@ -104,9 +104,12 @@ class AffectedTests(unittest.TestCase):
             self.git("add", "--", *paths)
             self.git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "change")
 
-    def run_selector(self, base="base", cwd=None):
+    def run_selector(self, base="base", cwd=None, *, full=False):
+        command = [sys.executable, str(SELECTOR), base]
+        if full:
+            command.append("--full")
         result = subprocess.run(
-            [sys.executable, str(SELECTOR), base],
+            command,
             cwd=cwd or self.root, env=self.env, capture_output=True, text=True,
         )
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
@@ -135,6 +138,74 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--bin", "thirdshift", "prompts_page"],
         ])
 
+    def test_rust_source_selects_only_binary_unit_tests(self):
+        self.change("src/main.rs")
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
+        self.assertEqual(result.stdout.splitlines()[-1], "CI runs the full suite.")
+
+    def test_changed_integration_files_are_selected_in_order(self):
+        self.change("tests/zeta.rs", "tests/alpha.rs")
+        self.change("tests/beta.rs", commit=False)
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "alpha"],
+            ["cargo", "test", "--test", "beta"],
+            ["cargo", "test", "--test", "zeta"],
+        ])
+
+    def test_removed_integration_target_is_not_run(self):
+        self.change("tests/old.rs")
+        self.git("branch", "-f", "base", "HEAD")
+        self.git("mv", "tests/old.rs", "tests/new.rs")
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "new"],
+        ])
+
+    def test_ci_covers_integration_consumers_of_shared_test_changes(self):
+        self.change("tests/support/mod.rs", "tests/fakes/gh.rs", "tests/fixtures/example.json")
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
+        for path in ("tests/support/mod.rs", "tests/fakes/gh.rs", "tests/fixtures/example.json"):
+            self.assertIn(f"CI covers integration tests affected by {path!r}.", result.stdout)
+
+    def test_shared_fakes_entry_point_also_runs_its_own_tests(self):
+        self.change("tests/fakes.rs")
+        result, calls = self.run_selector()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "fakes"],
+        ])
+        self.assertIn("CI covers integration tests affected by 'tests/fakes.rs'.", result.stdout)
+
+    def test_full_keeps_the_legacy_mixed_area_selection(self):
+        self.change("site/index.html", "scripts/release-notes.sh", "tests/release.rs")
+        result, calls = self.run_selector(full=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["npm", "test", "--prefix", "site"],
+            ["cargo", "nextest", "run"],
+            ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release.py"],
+        ])
+
+    def test_full_keeps_targeted_selection_for_a_site_only_change(self):
+        self.change("site/index.html")
+        result, calls = self.run_selector(full=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, [
+            ["npm", "test", "--prefix", "site"],
+            ["cargo", "test", "--test", "share_card", "--test", "site_deploy"],
+            ["cargo", "test", "--bin", "thirdshift", "prompts_page"],
+        ])
+
     def test_python_older_than_3_11_is_rejected_before_any_check(self):
         self.change("src/main.rs")
         for version in [(3, 9, 18), (3, 10, 14)]:
@@ -145,11 +216,11 @@ class AffectedTests(unittest.TestCase):
                 self.assertEqual(result.stdout, "")
                 self.assertEqual(result.stderr, rejection(version))
 
-    def test_python_3_11_selects_as_before(self):
+    def test_python_3_11_selects_checks(self):
         self.change("src/main.rs")
         result, calls = self.run_selector_as((3, 11, 0))
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [["cargo", "nextest", "run"]])
+        self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
 
     def test_go_prototype_only_runs_go_in_its_module(self):
         self.change("prototype/go/main.go")
@@ -184,7 +255,7 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(calls, [
             ["bun", "run", "--cwd", "prototypes/typescript", "typecheck"],
             ["bun", "test", "--cwd", "prototypes/typescript"],
-            ["cargo", "nextest", "run"],
+            ["cargo", "test", "--bin", "thirdshift"],
         ])
 
     def test_typescript_and_site_do_not_select_full_rust(self):
@@ -203,7 +274,7 @@ class AffectedTests(unittest.TestCase):
         self.change("prototype/go/main.go", "src/main.rs")
         result, calls = self.run_selector()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(calls, [["go", "test", "./..."], ["cargo", "nextest", "run"]])
+        self.assertEqual(calls, [["go", "test", "./..."], ["cargo", "test", "--bin", "thirdshift"]])
 
     def test_both_prototypes_and_site_keep_targeted_checks_without_full_rust(self):
         self.change("prototype/go/main.go", "prototypes/typescript/src/ticket.ts", "site/index.html")
@@ -267,7 +338,7 @@ class AffectedTests(unittest.TestCase):
                 ])
                 self.assertIn(f"Console browser tests for {path!r}.", result.stdout)
 
-    def test_console_source_runs_the_console_browser_tests_and_full_rust_suite(self):
+    def test_console_source_runs_the_console_browser_tests_and_focused_rust_checks(self):
         for path in ["src/console.rs", "src/console/inbox.html", "src/console/assets/console.css",
                      "src/console/assets/console.js", "src/config/console.rs",
                      "src/config/console/themes.rs", "tests/console/scoring_fixture.py",
@@ -277,19 +348,22 @@ class AffectedTests(unittest.TestCase):
                 self.assertEqual(calls, [
                     ["cargo", "build", "--locked"],
                     ["npm", "test", "--prefix", "console"],
-                    ["cargo", "nextest", "run"],
+                    ["cargo", "test", "--bin", "thirdshift"],
                 ])
-                self.assertIn(f"Console browser tests and full Rust suite for {path!r}.", result.stdout)
+                self.assertIn(f"Console browser tests and focused Rust checks for {path!r}.", result.stdout)
+                if path.startswith("tests/"):
+                    self.assertIn(f"CI covers integration tests affected by {path!r}.", result.stdout)
 
-    def test_console_and_site_changes_keep_both_browser_checks_and_the_full_suite(self):
+    def test_console_and_site_changes_keep_both_browser_checks_and_focused_rust_checks(self):
         self.change("site/index.html", "console/tests/inbox.test.cjs")
         result, calls = self.run_selector()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             ["npm", "test", "--prefix", "site"],
+            ["cargo", "test", "--test", "share_card", "--test", "site_deploy"],
             ["cargo", "build", "--locked"],
             ["npm", "test", "--prefix", "console"],
-            ["cargo", "nextest", "run"],
+            ["cargo", "test", "--bin", "thirdshift"],
         ])
 
     def test_missing_npm_fails_the_console_selection_visibly(self):
@@ -304,22 +378,24 @@ class AffectedTests(unittest.TestCase):
         self.assertIn("npm", result.stderr)
         self.assertEqual(calls, [["cargo", "build", "--locked"]])
 
-    def test_broad_or_unrecognised_paths_run_the_full_rust_suite(self):
-        for path in ["src/main.rs", "tests/support/mod.rs", "tests/fakes/gh.rs",
-                     "Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
+    def test_broad_or_unrecognised_paths_run_focused_rust_checks(self):
+        for path in ["Cargo.toml", "Cargo.lock", ".github/workflows/ci.yml",
                      ".config/nextest.toml", "new-area/unknown file\nname"]:
             with self.subTest(path=path):
                 result, calls = self.select_for_only(path)
-                self.assertEqual(calls, [["cargo", "nextest", "run"]])
-                self.assertIn("cargo nextest run", result.stdout)
+                self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
+                self.assertIn(f"Selecting focused Rust checks for {path!r}.", result.stdout)
 
     def test_mixed_site_release_and_rust_changes_keep_all_checks(self):
-        self.change("site/index.html", "scripts/release-notes.sh", "src/main.rs")
+        self.change("site/index.html", "scripts/release-notes.sh", "src/main.rs",
+                    "tests/release.rs", "tests/share_card.rs")
         result, calls = self.run_selector()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             ["npm", "test", "--prefix", "site"],
-            ["cargo", "nextest", "run"],
+            ["cargo", "test", "--test", "share_card", "--test", "site_deploy"],
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "release"],
             ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release.py"],
         ])
 
@@ -362,7 +438,7 @@ class AffectedTests(unittest.TestCase):
                      "docs/research/replay.py", "README.md", "AGENTS.md"]:
             with self.subTest(path=path):
                 _, calls = self.select_for_only(path)
-                self.assertEqual(calls, [["cargo", "nextest", "run"]])
+                self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
 
     def test_console_split_report_runs_its_consumers_checks(self):
         _, calls = self.select_for_only("docs/research/console-core-split.md")
@@ -370,7 +446,7 @@ class AffectedTests(unittest.TestCase):
             ["python3", "-m", "unittest", "discover", "-s", "prototypes/console-split", "-p", "test_*.py"],
         ])
 
-    def test_console_split_sources_add_checks_and_keep_the_full_rust_suite(self):
+    def test_console_split_sources_add_checks_and_focused_rust_checks(self):
         for path in ["prototypes/console-split/prepare.py",
                      "prototypes/console-split/test_report.py",
                      "prototypes/console-split/results.json"]:
@@ -378,7 +454,7 @@ class AffectedTests(unittest.TestCase):
                 _, calls = self.select_for_only(path)
                 self.assertEqual(calls, [
                     ["python3", "-m", "unittest", "discover", "-s", "prototypes/console-split", "-p", "test_*.py"],
-                    ["cargo", "nextest", "run"],
+                    ["cargo", "test", "--bin", "thirdshift"],
                 ])
 
     def test_glossary_gets_its_site_consumers_checks(self):
@@ -421,18 +497,20 @@ class AffectedTests(unittest.TestCase):
     def test_nextest_unavailable_prints_the_cargo_test_fallback(self):
         self.change("src/main.rs")
         self.env["NEXTEST"] = "no"
-        result, calls = self.run_selector()
+        result, calls = self.run_selector(full=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [["cargo", "test"]])
         self.assertIn("nextest unavailable; falling back to cargo test", result.stdout)
 
-    def test_mixed_narrow_areas_also_get_the_full_suite(self):
+    def test_mixed_narrow_areas_also_get_focused_rust_checks(self):
         self.change("site/index.html", "scripts/release-notes.sh")
         result, calls = self.run_selector()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             ["npm", "test", "--prefix", "site"],
-            ["cargo", "nextest", "run"],
+            ["cargo", "test", "--test", "share_card", "--test", "site_deploy"],
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "release"],
             ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release.py"],
         ])
 
@@ -447,7 +525,9 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             ["npm", "test", "--prefix", "site"],
-            ["cargo", "nextest", "run"],
+            ["cargo", "test", "--test", "share_card", "--test", "site_deploy"],
+            ["cargo", "test", "--bin", "thirdshift"],
+            ["cargo", "test", "--test", "release"],
             ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release.py"],
         ])
 
@@ -459,7 +539,8 @@ class AffectedTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, [
             ["npm", "test", "--prefix", "site"],
-            ["cargo", "nextest", "run"],
+            ["cargo", "test", "--test", "share_card", "--test", "site_deploy"],
+            ["cargo", "test", "--bin", "thirdshift"],
         ])
 
     def test_invalid_base_runs_nothing_and_fails(self):
@@ -479,7 +560,8 @@ class AffectedTests(unittest.TestCase):
         self.env["RUNNER_EXIT"] = "7"
         result, calls = self.run_selector()
         self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(calls, [["cargo", "nextest", "run"]])
+        self.assertEqual(calls, [["cargo", "test", "--bin", "thirdshift"]])
+        self.assertEqual(result.stdout.splitlines()[-1], "CI runs the full suite.")
 
     def test_failed_rust_tests_print_names_and_multiline_panics_for_both_runners(self):
         self.change("src/main.rs")
@@ -512,7 +594,7 @@ class AffectedTests(unittest.TestCase):
                         "\n------------\n"
                     ) if runner == "yes" else "",
                 )
-                result, _ = self.run_selector()
+                result, _ = self.run_selector(full=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertRegex(result.stdout, r"(?m)^FAIL cargo (nextest run|test) \(\d+\.\d{2}s; log: .+\)$")
                 self.assertIn("config::rejects_invalid", result.stdout)
@@ -673,7 +755,7 @@ class AffectedTests(unittest.TestCase):
                 "error: test run failed\n"
             ),
         )
-        result, _ = self.run_selector()
+        result, _ = self.run_selector(full=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("abort_test_must_be_named", result.stdout)
 

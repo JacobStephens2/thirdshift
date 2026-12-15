@@ -798,7 +798,8 @@ fn red_ci_is_handed_to_a_ci_fix_repair_whose_fix_turns_it_green() {
          Read the failure logs (e.g. `gh run view <run-id> --log-failed`), find the root cause, and fix it. Do not skip, disable, or weaken tests or checks to make them pass.\n\
          Keep disposable command/test logs inside `.validation-logs/` in this worktree. This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. Remove untracked validation logs before committing and before ending the session. Reproduce with the failing test file or filter before running a full suite. Do not run full test suites with `--debug` or verbose trace flags to isolate a failure. Do not use `sleep`/`tail` polling loops; run commands in the foreground with a sufficient timeout. Inspect large logs with bounded streaming tools rather than reading entire files into memory.\n\
          \n\
-         Run the affected checks locally. Commit only changed files, and push issue-7 only when needed to publish real changes or required upstream reconciliation.\n\
+         Run the repository's selected local checks before publishing. Green CI for the exact head satisfies local validation. Leave the full suite to CI when CI covers it. Leave CI watch to thirdshift.\n\
+         Commit only changed files, and push issue-7 only when needed to publish real changes or required upstream reconciliation.\n\
          \n\
          Whenever your commits modify rendered UI files on pull request https://github.com/acme/widgets/pull/1, run interactive UI verification with the `thirdshift-verify-ui` skill and publish missing Visual evidence or refresh stale captures via `gh pr edit --attach` using the `thirdshift-pr` skill; if commits only alter non-UI backend or test files and existing Visual evidence remains accurate, leave existing Visual evidence untouched.\n\
          \n\
@@ -1802,7 +1803,8 @@ fn with_mixed_failures_the_repair_fixes_only_the_branchs_own_and_the_run_then_fa
          Read the failure logs (e.g. `gh run view <run-id> --log-failed`), find the root cause, and fix it. Do not skip, disable, or weaken tests or checks to make them pass.\n\
          Keep disposable command/test logs inside `.validation-logs/` in this worktree. This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. Remove untracked validation logs before committing and before ending the session. Reproduce with the failing test file or filter before running a full suite. Do not run full test suites with `--debug` or verbose trace flags to isolate a failure. Do not use `sleep`/`tail` polling loops; run commands in the foreground with a sufficient timeout. Inspect large logs with bounded streaming tools rather than reading entire files into memory.\n\
          \n\
-         Run the affected checks locally. Commit only changed files, and push issue-7 only when needed to publish real changes or required upstream reconciliation.\n\
+         Run the repository's selected local checks before publishing. Green CI for the exact head satisfies local validation. Leave the full suite to CI when CI covers it. Leave CI watch to thirdshift.\n\
+         Commit only changed files, and push issue-7 only when needed to publish real changes or required upstream reconciliation.\n\
          \n\
          Whenever your commits modify rendered UI files on pull request https://github.com/acme/widgets/pull/1, run interactive UI verification with the `thirdshift-verify-ui` skill and publish missing Visual evidence or refresh stale captures via `gh pr edit --attach` using the `thirdshift-pr` skill; if commits only alter non-UI backend or test files and existing Visual evidence remains accurate, leave existing Visual evidence untouched.\n\
          \n\
