@@ -348,3 +348,79 @@ routes = [\"codex\", \"grok\"]\n";
     assert_eq!(claude_sessions(&pinned).len(), 1, "{}", chosen.stderr);
     assert!(pinned.codex_calls().is_empty(), "{}", chosen.stderr);
 }
+
+#[test]
+fn a_sole_configured_route_refusing_labels_agent_failed() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\nroutes = [\"claude\"]\n");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does(&refuse_on_claude());
+
+    let result = scenario.run(&[&scenario.issue_url(7)]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_eq!(
+        scenario.issue_labels(7),
+        ["agent-failed"],
+        "{}",
+        result.stderr
+    );
+    let comment = scenario.issue_comments(7).join("\n");
+    assert!(
+        comment.contains("Claude Code's [cyber] safeguard refusal"),
+        "{comment}"
+    );
+    assert!(!comment.contains("Private refusal evidence"), "{comment}");
+}
+
+#[test]
+fn every_security_review_route_refusing_agent_fails_and_holds_self_merge() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(
+        "[harness]\nroutes = [\"claude\", \"codex\"]\n[merge]\nalways = true\n[pickup]\nfailure_limit = 1\n",
+    );
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.issue_labelled(9, &["ready-for-agent"]);
+    scenario.agent_does(&format!(
+        r#"
+if printf '%s' "$FAKE_CLAUDE_PROMPT" | grep -q 'guidance mode'; then
+    if [ -n "${{FAKE_CODEX_ERROR:-}}" ]; then
+        printf '%s\n' 'Cybersecurity safeguard refused: Private refusal evidence' > "$FAKE_CODEX_ERROR"
+        exit 1
+    fi
+    {refuse}
+fi
+{OPENS_PR}
+"#,
+        refuse = refuse_on_claude(),
+    ));
+
+    let result = scenario.run(&[&scenario.issue_url(7), "security-review"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Security review refused"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        !result.stderr.contains("is merged"),
+        "self-merge must stay held: {}",
+        result.stderr
+    );
+    assert_eq!(
+        scenario.issue_labels(7),
+        ["agent-failed"],
+        "{}",
+        result.stderr
+    );
+    let pickup = scenario.run(&["pickup"]);
+    assert!(
+        pickup.stderr.contains(
+            "at the Failure limit on acme/widgets: #7 is labelled agent-failed, pickup.failure_limit is 1"
+        ),
+        "{}",
+        pickup.stderr
+    );
+    assert_eq!(scenario.issue_labels(9), ["ready-for-agent"]);
+}

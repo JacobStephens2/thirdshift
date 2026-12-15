@@ -349,7 +349,6 @@ impl CommandChoice {
         let mut sources = self.sources;
         if let Some(harness) = step.harness {
             choice.harness = harness;
-            choice.chosen_by = ChosenBy::Step;
             sources.harness = Source::Step;
         }
         if let Some(model) = &step.model {
@@ -359,6 +358,11 @@ impl CommandChoice {
         if let Some(effort) = &step.effort {
             choice.effort = Some(effort.clone());
             sources.effort = Source::Step;
+        }
+        // A Harness, Model or Effort the Step names stays pinned. A Model or
+        // Effort alone is still a choice, not a request to walk the routes.
+        if step.harness.is_some() || step.model.is_some() || step.effort.is_some() {
+            choice.chosen_by = ChosenBy::Step;
         }
         (choice, sources)
     }

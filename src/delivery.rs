@@ -1173,11 +1173,17 @@ fn take_reviewed_to_goal(
     )?;
     if let Some(hold) = hold {
         outside.step(hold.to_string());
+        let routes_refused = hold.routes_refused();
         if goal == Goal::Merged {
             match outside.check_merge_label() {
                 Ok(()) => return Err(hold.into()),
                 Err(error) => log_label_withdrawal(error)?,
             }
+        }
+        // A review that never ran, on every route, fails the Command even
+        // when Self-merge was not asked for. The pull request stays ready.
+        if routes_refused {
+            return Err(hold.into());
         }
     }
     Ok(reached)

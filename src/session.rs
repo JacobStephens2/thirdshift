@@ -532,6 +532,24 @@ impl<'a> Sessions<'a> {
         if routes.len() < 2 {
             self.pause_if_exhausted(purpose, &label)?;
             let ended = self.unrouted(purpose, kind, prompt, reports.as_ref(), configured_routes);
+            // One configured route is the whole list. A refusal on it is
+            // every route refusing. A pin has no candidates and fails as before.
+            if configured_routes && let Err(error) = ended {
+                let refused = error.is::<SafeguardRefusal>()
+                    || error
+                        .downcast_ref::<SessionFailure>()
+                        .is_some_and(|failure| failure.safeguard_refused);
+                if refused {
+                    if let (Some(choice), Some(named)) = (routes.first(), refusal_name(&error)) {
+                        self.step(format!(
+                            "{label}: {} stopped at {named}; no other route is available",
+                            choice.harness.name()
+                        ));
+                    }
+                    return Err(refused_on_every_route(error));
+                }
+                return self.paused_at_a_limit(&label, Err(error));
+            }
             return self.paused_at_a_limit(&label, ended);
         }
         let at_start = self.outside.borrow_mut().worktree_at_start()?;

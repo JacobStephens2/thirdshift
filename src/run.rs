@@ -533,10 +533,25 @@ fn claim_ending(outcome: &Result<Reached, FailedRun>) -> claim::Ending {
                 claim::Ending::BeforeDelivery
             }
         },
+        // A refusal on every route still holds Self-merge, and it also
+        // waits for the Day shift: the Claim becomes `agent-failed`.
+        Err(failed) if failed.held() && hold_refused_every_route(&failed.error) => {
+            claim::Ending::RoutesRefused
+        }
         Err(failed) if failed.held() => claim::Ending::Held,
         Err(failed) if failed.waiting() => claim::Ending::Waiting,
         Err(failed) => claim::Ending::failed(&failed.error),
     }
+}
+
+/// A Security hold raised because every route refused. Other holds leave
+/// the pull request ready without `agent-failed`.
+fn hold_refused_every_route(error: &anyhow::Error) -> bool {
+    error.chain().any(|layer| {
+        layer
+            .downcast_ref::<crate::security::review::Hold>()
+            .is_some_and(crate::security::review::Hold::routes_refused)
+    })
 }
 
 /// [`start`], from the worktree on: create it for the branch `selection`
