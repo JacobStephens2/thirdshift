@@ -102,8 +102,8 @@ part of `npm test`; regenerate prompt changes as described in
 
 ## Local work and CI
 
-During implementation, run typechecking and focused tests. Before additional
-validation, check the branch's PR state: stop after it is merged or closed.
+During implementation, run typechecking and focused tests. Follow the Session
+prompt's PR lifecycle instructions before pushing or editing the pull request.
 Reuse successful CI for the exact head instead of repeating equivalent full-suite
 validation. Changes after that head need validation again. Push and open the PR
 while work is still in progress when practical so CI can overlap local work;
