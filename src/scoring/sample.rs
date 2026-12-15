@@ -8,6 +8,21 @@ use sha2::{Digest, Sha256};
 
 use crate::harness::built_with;
 
+#[derive(PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct PullRequestKey {
+    repository: String,
+    number: u64,
+}
+
+impl PullRequestKey {
+    pub(crate) fn new(repository: &str, number: u64) -> Self {
+        Self {
+            repository: repository.to_ascii_lowercase(),
+            number,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PullRequest {
     pub repository: String,
@@ -64,7 +79,7 @@ pub(super) fn draw(prs: Vec<PullRequest>, size: usize, seed: u64) -> Vec<PullReq
     let mut seen = BTreeSet::new();
     let mut pairs: BTreeMap<_, Vec<_>> = BTreeMap::new();
     for pr in prs {
-        if seen.insert((pr.repository.to_ascii_lowercase(), pr.number)) {
+        if seen.insert(PullRequestKey::new(&pr.repository, pr.number)) {
             pairs
                 .entry((pr.harness.clone(), pr.model.clone()))
                 .or_default()

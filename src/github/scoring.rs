@@ -10,7 +10,7 @@ use crate::branch::issue_of_branch;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::Labels;
 use crate::progress;
-use crate::scoring::PullRequest;
+use crate::scoring::{PullRequest, PullRequestKey};
 use crate::security::fixing::SECURITY_FIX;
 
 pub(crate) mod origins;
@@ -19,13 +19,35 @@ mod packet;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct MergedPullRequest {
-    number: u64,
+    #[serde(flatten)]
+    identity: CandidateIdentity,
     url: String,
     body: String,
     head_ref_name: String,
+    closing_issues_references: Connection<LinkedIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CandidateIdentity {
+    number: u64,
     merged_at: DateTime<Utc>,
     repository: Repository,
-    closing_issues_references: Connection<LinkedIssue>,
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+struct ScreenedCandidate {
+    key: PullRequestKey,
+    merged_at: DateTime<Utc>,
+}
+
+impl CandidateIdentity {
+    fn screened(&self) -> ScreenedCandidate {
+        ScreenedCandidate {
+            key: PullRequestKey::new(&self.repository.name_with_owner, self.number),
+            merged_at: self.merged_at,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -45,6 +67,15 @@ struct Connection<T> {
 #[serde(rename_all = "camelCase")]
 struct PageInfo {
     has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchResult {
+    issue_count: usize,
+    page_info: PageInfo,
+    nodes: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -72,7 +103,19 @@ struct Partition {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     after: Option<String>,
-    screened: BTreeSet<(String, u64)>,
+    screened: BTreeSet<ScreenedCandidate>,
+    // Previously screened by an ancestor range and not yet seen in this one.
+    overlap: BTreeSet<ScreenedCandidate>,
+}
+
+impl Partition {
+    fn includes(&self, merged_at: DateTime<Utc>) -> bool {
+        self.start <= merged_at && merged_at < self.end
+    }
+
+    fn has_screened(&self, candidate: &ScreenedCandidate) -> bool {
+        self.screened.contains(candidate) || self.overlap.contains(candidate)
+    }
 }
 
 enum Page {
@@ -80,7 +123,7 @@ enum Page {
     Candidates {
         candidates: Vec<PullRequest>,
         after: Option<String>,
-        screened: Vec<(String, u64)>,
+        screened: Vec<ScreenedCandidate>,
     },
 }
 
@@ -96,6 +139,7 @@ impl CandidateSearch {
                     end,
                     after: None,
                     screened: BTreeSet::new(),
+                    overlap: BTreeSet::new(),
                 })
                 .collect(),
             candidates: Vec::new(),
@@ -124,15 +168,21 @@ impl CandidateSearch {
             Page::SplitAt(middle) => {
                 // A count can grow past the cap mid-search. Both child ranges
                 // keep the screening decisions from the parent's saved pages.
+                let (earlier_overlap, later_overlap) = std::mem::take(&mut partition.screened)
+                    .into_iter()
+                    .chain(std::mem::take(&mut partition.overlap))
+                    .partition(|candidate| candidate.merged_at < middle);
                 let earlier = Partition {
                     owner: partition.owner.clone(),
                     start: partition.start,
                     end: middle,
                     after: None,
-                    screened: partition.screened.clone(),
+                    screened: BTreeSet::new(),
+                    overlap: earlier_overlap,
                 };
                 partition.start = middle;
                 partition.after = None;
+                partition.overlap = later_overlap;
                 self.pending.push(earlier);
             }
             Page::Candidates {
@@ -143,6 +193,9 @@ impl CandidateSearch {
                 self.candidates.extend(candidates);
                 if after.is_some() {
                     partition.after = after;
+                    for candidate in &screened {
+                        partition.overlap.remove(candidate);
+                    }
                     partition.screened.extend(screened);
                 } else {
                     self.pending.pop();
@@ -163,6 +216,15 @@ const SEARCH: &str = r#"query ScoringPullRequests($search: String!, $after: Stri
         nodes { url labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
       }
     } }
+  }
+}"#;
+
+// A split can overlap previously completed pages. Identify their nodes
+// without fetching the candidate bodies and linked issues a second time.
+const SEARCH_IDENTITIES: &str = r#"query ScoringCandidateIdentities($partition: String!, $after: String) {
+  search(query: $partition, type: ISSUE, first: 50, after: $after) {
+    issueCount pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest { number mergedAt repository { nameWithOwner } } }
   }
 }"#;
 
@@ -191,90 +253,101 @@ impl GitHub {
     }
 
     fn scoring_page(&self, partition: &Partition) -> Result<Page> {
-        let Partition {
-            owner,
-            start,
-            end,
-            after,
-            screened,
-        } = partition;
+        let mut identities_only = !partition.overlap.is_empty();
+        loop {
+            let found = self.scoring_query(partition, identities_only)?;
+            if found.issue_count > 1000 {
+                let seconds = (partition.end - partition.start).num_seconds();
+                if seconds <= 1 {
+                    bail!(
+                        "Scoring search exceeds GitHub's 1000-result limit within one second; window was not advanced"
+                    );
+                }
+                return Ok(Page::SplitAt(
+                    partition.start + chrono::TimeDelta::seconds(seconds / 2),
+                ));
+            }
+            let after = if found.page_info.has_next_page {
+                let cursor = found
+                    .page_info
+                    .end_cursor
+                    .context("Scoring search has no cursor")?;
+                if partition.after.as_ref() == Some(&cursor) {
+                    bail!("Scoring search cursor did not advance");
+                }
+                Some(cursor)
+            } else {
+                None
+            };
+            let mut candidates = Vec::new();
+            let mut screened = Vec::new();
+            if identities_only {
+                for node in found.nodes {
+                    let identity: CandidateIdentity = serde_json::from_value(node)
+                        .context("invalid Scoring pull request identity")?;
+                    if partition.includes(identity.merged_at) {
+                        screened.push(identity.screened());
+                    }
+                }
+                if !screened
+                    .iter()
+                    .all(|candidate| partition.has_screened(candidate))
+                {
+                    identities_only = false;
+                    continue;
+                }
+            } else {
+                for node in found.nodes {
+                    let pr: MergedPullRequest =
+                        serde_json::from_value(node).context("invalid Scoring pull request")?;
+                    if !partition.includes(pr.identity.merged_at) {
+                        continue;
+                    }
+                    let key = pr.identity.screened();
+                    if !partition.has_screened(&key)
+                        && let Some(pr) = self.scoring_candidate(pr)?
+                    {
+                        candidates.push(pr);
+                    }
+                    screened.push(key);
+                }
+            }
+            return Ok(Page::Candidates {
+                candidates,
+                after,
+                screened,
+            });
+        }
+    }
+
+    fn scoring_query(&self, partition: &Partition, identities_only: bool) -> Result<SearchResult> {
+        let (query, range_arg) = if identities_only {
+            (SEARCH_IDENTITIES, "partition")
+        } else {
+            (SEARCH, "search")
+        };
+        let owner = &partition.owner;
         let search = format!(
             "is:pr is:merged user:{owner} in:body \"thirdshift:built-with\" merged:{}..{}",
-            start.to_rfc3339_opts(SecondsFormat::Secs, true),
-            end.to_rfc3339_opts(SecondsFormat::Secs, true)
+            partition.start.to_rfc3339_opts(SecondsFormat::Secs, true),
+            partition.end.to_rfc3339_opts(SecondsFormat::Secs, true)
         );
-        let query_arg = format!("query={SEARCH}");
-        let search_arg = format!("search={search}");
+        let query_arg = format!("query={query}");
+        let search_arg = format!("{range_arg}={search}");
         let mut args = vec!["api", "graphql", "-f", &query_arg, "-f", &search_arg];
         let cursor_arg;
-        if let Some(after) = after {
+        if let Some(after) = &partition.after {
             cursor_arg = format!("after={after}");
             args.extend(["-f", &cursor_arg]);
         }
-        let value = self.gh_json(&args)?;
+        let mut value = self.gh_json(&args)?;
         if value.get("errors").is_some() {
             bail!("Scoring search returned GraphQL errors");
         }
-        let found = &value["data"]["search"];
-        if found["issueCount"]
-            .as_u64()
-            .context("Scoring search has no issueCount")?
-            > 1000
-        {
-            // Historical calibration spans years. Split oversized ranges so
-            // GitHub's search cap never truncates the draw.
-            let seconds = (*end - *start).num_seconds();
-            if seconds <= 1 {
-                bail!(
-                    "Scoring search exceeds GitHub's 1000-result limit within one second; window was not advanced"
-                );
-            }
-            return Ok(Page::SplitAt(
-                *start + chrono::TimeDelta::seconds(seconds / 2),
-            ));
-        }
-        let mut candidates = Vec::new();
-        let mut checked = Vec::new();
-        for value in found["nodes"]
-            .as_array()
-            .context("Scoring search has no nodes")?
-        {
-            let pr: MergedPullRequest =
-                serde_json::from_value(value.clone()).context("invalid Scoring pull request")?;
-            if pr.merged_at < *start || pr.merged_at >= *end {
-                continue;
-            }
-            let key = (
-                pr.repository.name_with_owner.to_ascii_lowercase(),
-                pr.number,
-            );
-            if screened.contains(&key) {
-                continue;
-            }
-            checked.push(key);
-            if let Some(pr) = self.scoring_candidate(pr)? {
-                candidates.push(pr);
-            }
-        }
-        let next = if found["pageInfo"]["hasNextPage"]
-            .as_bool()
-            .context("Scoring search has no pageInfo")?
-        {
-            let cursor = found["pageInfo"]["endCursor"]
-                .as_str()
-                .context("Scoring search has no cursor")?;
-            if after.as_deref() == Some(cursor) {
-                bail!("Scoring search cursor did not advance");
-            }
-            Some(cursor.to_owned())
-        } else {
-            None
-        };
-        Ok(Page::Candidates {
-            candidates,
-            after: next,
-            screened: checked,
-        })
+        let found = value
+            .pointer_mut("/data/search")
+            .context("Scoring search has no result")?;
+        serde_json::from_value(found.take()).context("invalid Scoring search result")
     }
 
     fn scoring_candidate(&self, pr: MergedPullRequest) -> Result<Option<PullRequest>> {
@@ -301,7 +374,8 @@ impl GitHub {
         }
         // GitHub does not infer closing links for every non-default
         // Base branch. A factory Issue branch still names its issue.
-        let branch_issue = issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?;
+        let repository = &pr.identity.repository.name_with_owner;
+        let branch_issue = issue_branch(repository, &pr.head_ref_name)?;
         if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
             return Ok(None);
         }
@@ -312,8 +386,7 @@ impl GitHub {
         // shape. An issue named only this way that cannot be read
         // keeps its candidate out rather than failing the run.
         if branch_issue.is_none()
-            && let Some(issue) =
-                loosely_named_issue(&pr.repository.name_with_owner, &pr.head_ref_name)
+            && let Some(issue) = loosely_named_issue(repository, &pr.head_ref_name)
         {
             match self.scoring_branch_labels(&issue) {
                 Ok(Some(labels)) if labels.has(SECURITY_FIX) => return Ok(None),
@@ -341,10 +414,10 @@ impl GitHub {
             }
         }
         Ok(PullRequest::from_body(
-            pr.repository.name_with_owner,
-            pr.number,
+            pr.identity.repository.name_with_owner,
+            pr.identity.number,
             pr.url,
-            pr.merged_at,
+            pr.identity.merged_at,
             &pr.body,
         ))
     }

@@ -1112,7 +1112,7 @@ fn resume_does_not_replay_a_completed_page_when_a_partition_grows() {
     scenario.issue_labelled(7, &["security-fix"]);
     let candidate = |number| {
         let mut candidate = pr(number, "acme/widgets", "claude", "opus", number != 1);
-        candidate["mergedAt"] = if number <= 500 {
+        candidate["mergedAt"] = if number <= 50 {
             "1990-01-01T00:00:00Z".into()
         } else {
             "2010-01-01T00:00:00Z".into()
@@ -1146,6 +1146,7 @@ fn resume_does_not_replay_a_completed_page_when_a_partition_grows() {
     assert!(stopped.stderr.contains("scoring search hook failed"));
     assert_eq!(label_reads(), 1);
 
+    let prior_calls = candidate_searches(&scenario).len();
     state.as_object_mut().unwrap().remove("on_scoring_search");
     state["scoring_prs"]
         .as_array_mut()
@@ -1156,6 +1157,16 @@ fn resume_does_not_replay_a_completed_page_when_a_partition_grows() {
     let resumed = scenario.run(&["score"]);
     assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
     assert_eq!(label_reads(), 1, "the completed page was screened twice");
+    assert!(
+        !candidate_searches(&scenario)[prior_calls..]
+            .iter()
+            .any(|call| {
+                call.iter().any(|arg| {
+                    arg.starts_with("search=is:pr") && arg.contains("merged:1970-01-01T00:00:00Z..")
+                }) && !call.iter().any(|arg| arg.starts_with("after="))
+            }),
+        "resume fetched a child page containing only already completed results"
+    );
 }
 
 #[test]
