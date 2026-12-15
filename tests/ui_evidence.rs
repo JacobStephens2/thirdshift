@@ -63,6 +63,26 @@ fn publish_with_body(
 }
 
 #[test]
+fn pr_skill_checks_state_before_attachment_edits() {
+    let skill = include_str!("../skills/thirdshift-pr/SKILL.md");
+    let instructions = skill
+        .split("\n\n")
+        .find(|paragraph| paragraph.contains(r#"bash "$publish_script" create "#))
+        .expect("PR skill needs instructions for creating a PR with attachments");
+
+    assert!(
+        instructions.contains(
+            "Immediately before running `edit`, check that the PR at `PR_URL` remains open"
+        ),
+        "{instructions}"
+    );
+    assert!(
+        !instructions.contains("remains open immediately before publishing"),
+        "{instructions}"
+    );
+}
+
+#[test]
 fn pr_recipe_refuses_unsafe_captures_before_any_upload() {
     for invalid in [
         "symlink",
