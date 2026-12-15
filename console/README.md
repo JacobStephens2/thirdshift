@@ -11,9 +11,28 @@ npx playwright install --with-deps chromium
 npm test
 ```
 
-`THIRDSHIFT_BINARY` can name another built binary. Each run uses an isolated
-home folder and a free localhost port, and closes its own server and browser.
-Node and npm are test tools only; the release build embeds its assets.
+`THIRDSHIFT_BINARY` can name another built binary. The suite snapshots that
+binary once before it starts the test workers, so a rebuild cannot move their
+fixtures to new ports. Running a file directly, for example
+`node --test console/tests/inbox.test.cjs` from the repository root, creates
+its own snapshot. The runner removes its snapshot on exit or interruption.
+
+Start every fixture Console through `tests/console-fixture.cjs`. For a fixture
+shared by a file or `describe` block, use `consoleTests()` and register the
+dependent tests with its `test` function. For fixtures owned by one test,
+use `testFixtures(t).startConsole({ env })`. Supply an isolated `HOME` with
+`port = 0` in its Console config, and pass `signIn: true` when needed.
+The helper stops each Console at teardown. Call the returned fixture's
+`close()` to stop it deliberately during a test.
+
+If a fixture exits or announces a different address unexpectedly, its file
+fails with one report per fixture, including its PID, exit status, addresses,
+binary identity and bounded stderr tail. Later tests that share that fixture
+skip and point to the report. Tests of executable replacement use a separate,
+disposable executable for the Console they intend to restart. A suite test
+checks that other test files use the helper.
+
+Node and npm are test tools only. The release build embeds its assets.
 
 ## Documentation screenshots
 

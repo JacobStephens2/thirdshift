@@ -1,15 +1,17 @@
-const { test, before, after } = require("node:test");
+const { after } = require("node:test");
 const assert = require("node:assert/strict");
-const { spawn, execFileSync } = require("node:child_process");
+const { consoleTests } = require("./console-fixture.cjs");
+const { consoleBinary } = require("./console-binary.cjs");
+const { execFileSync } = require("node:child_process");
 const { once } = require("node:events");
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require("node:fs/promises");
 const { tmpdir, hostname } = require("node:os");
-const { join, resolve } = require("node:path");
-const { createInterface } = require("node:readline");
+const { join } = require("node:path");
 const { chromium } = require("./playwright.cjs");
 const { createServer } = require("node:http");
 
-let home, server, exited, browser, origin, releases;
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin, releases;
 before(async () => {
   releases = createServer((request, response) => {
     response.setHeader("Content-Type", "application/json");
@@ -30,25 +32,17 @@ before(async () => {
       sessions: {}
     }
   }), { mode: 0o600 });
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift"), ["console"], {
-    env: { ...process.env, HOME: home, THIRDSHIFT_INSTALLER_GHE_BASE_URL: `http://127.0.0.1:${releases.address().port}/` }, stdio: ["ignore", "pipe", "inherit"]
-  });
-  exited = once(server, "exit");
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, "line", { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home, THIRDSHIFT_INSTALLER_GHE_BASE_URL: `http://127.0.0.1:${releases.address().port}/` }, signIn: true }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (releases) await new Promise(resolve => releases.close(resolve));
   if (home) await rm(home, { recursive: true, force: true });
 });
 
 test("Update shows versions only for admin and Theme import controls follow admin", async t => {
-  const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift");
+  const binary = consoleBinary();
   const scopes = value => execFileSync(binary, ["console", "scopes", "--scopes", value], { env: { ...process.env, HOME: home } });
   t.after(() => scopes("read,security,act,run,admin"));
   for (const scope of ["read,act", "read,act,admin", "admin"]) {
@@ -100,7 +94,7 @@ test("Update shows versions only for admin and Theme import controls follow admi
 });
 
 test("User config is editable for admin sessions and read-only for read sessions", async t => {
-  const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift");
+  const binary = consoleBinary();
   const scopes = value => execFileSync(binary, ["console", "scopes", "--scopes", value], { env: { ...process.env, HOME: home } });
   t.after(() => scopes("read,security,act,run,admin"));
   for (const scope of ["read", "admin"]) {
@@ -174,7 +168,7 @@ test("sign-in and sign-out work on a phone without JavaScript using secure cooki
 });
 
 test("read-only sessions hide actions on desktop and phone with and without JavaScript", async t => {
-  const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift");
+  const binary = consoleBinary();
   const scopes = value => execFileSync(binary, ["console", "scopes", "--scopes", value], { env: { ...process.env, HOME: home } });
   scopes("read");
   t.after(() => scopes("read,security,act,run,admin"));

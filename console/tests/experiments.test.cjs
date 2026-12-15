@@ -1,11 +1,11 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { consoleTests } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir, hostname } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
 const { chromium } = require('./playwright.cjs');
 const fixture = require('./fixtures/experiments.cjs');
 const customRunner = require('./fixtures/custom-runner.cjs');
@@ -74,7 +74,7 @@ test('Custom runner Experiment JSON matches the CLI and its OpenAPI Setup schema
   const context = await browser.newContext();
   try {
     const document = await (await context.request.get(`${origin}/api/v1/openapi.json`)).json();
-    const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+    const binary = consoleBinary();
     for (const [route, args] of [['/api/v1/experiments', ['experiments', '--json']], [`/api/v1/experiments/${fixture.id}`, ['experiments', fixture.id, '--json']]]) {
       const served = await (await context.request.get(`${origin}${route}`)).json();
       const cli = JSON.parse(execFileSync(binary, args, { env: { ...process.env, HOME: home }, timeout: 20000 }));
@@ -244,7 +244,7 @@ test('passing cheaper Candidates share the Verdict line with JSON and text on de
     result.attempts[0].accounting = { sessions: [{ path: 'session', role: 'review', time_ms: 1000, models: {}, cost_usd: arm === 'baseline' ? 1 : 0.5, gap: null }] };
     await writeFile(join(folder, 'results', `${fixture.key(task, arm, trial)}.json`), JSON.stringify(result));
   }
-  const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+  const binary = consoleBinary();
   const env = { ...process.env, HOME: home };
   const shown = JSON.parse(execFileSync(binary, ['experiments', fixture.id, '--json'], { env, timeout: 20000 }));
   assert.equal(shown.verdict.line, 'pass: no worse, and cheaper');
@@ -275,7 +275,7 @@ test('leak decisions retain the reviewer and false positives, and confirmation v
   result.leaks = [hit('d'), hit('f')];
   await writeFile(join(folder, 'results', `${trial}.json`), JSON.stringify(result));
   t.after(async () => { await fixture.save(home, fixture.record()); await rm(join(folder, 'results'), { recursive: true, force: true }); });
-  const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+  const binary = consoleBinary();
   const dismissed = JSON.parse(execFileSync(binary, ['experiments', fixture.id, '--leak', 'd'.repeat(64), 'dismiss', '--reason', 'Unrelated title', '--json'], { env: { ...process.env, HOME: home }, timeout: 20000 }));
   assert.equal(dismissed.leak_hits[0].decision.decision, 'dismiss');
   assert.ok(dismissed.leak_hits[0].decision.reviewer.who);
@@ -350,22 +350,18 @@ test('process Trial Peeks show Steps and outcome counts beside the Verdict', asy
 async function openSuites(page) {
   for (const summary of await page.locator('details.trial-suite > summary').all()) if (!await summary.evaluate(node => node.parentElement.open)) await summary.click();
 }
-let home, server, exited, browser, origin;
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin;
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-experiments-'));
   await mkdir(join(home, '.thirdshift'));
   await writeFile(join(home, '.thirdshift/config.toml'), '[console]\nport = 0\n');
   await fixture.save(home, fixture.record());
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); } finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home } }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 test('proposed Eval tasks can be approved from Experiment pages on a phone', async t => {
@@ -388,7 +384,7 @@ test('proposed Eval tasks can be approved from Experiment pages on a phone', asy
   await page.getByRole('button', { name: 'Approve spec-review / other-proposal', exact: true }).click();
   await page.getByRole('heading', { name: 'Experiments', exact: true }).waitFor();
   assert.equal(await page.locator('#experiment-proposals').count(), 0);
-  const listed = JSON.parse(execFileSync(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['evals', 'list'], { env: { ...process.env, HOME: home }, timeout: 10000 }));
+  const listed = JSON.parse(execFileSync(consoleBinary(), ['evals', 'list'], { env: { ...process.env, HOME: home }, timeout: 10000 }));
   assert.deepEqual(listed.map(suite => suite.tasks[0].state), ['approved', 'approved']);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
 });
@@ -447,7 +443,7 @@ test('A CLI rename reaches an open Experiment page and its tab title', async t =
   await page.getByRole('heading', { level: 1, name: 'v1.0 → issue-1020', exact: true }).waitFor();
   const host = await page.locator('header h1').textContent();
   assert.equal(await page.title(), `v1.0 → issue-1020 · ${host} · thirdshift`);
-  const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+  const binary = consoleBinary();
   const rename = name => execFileSync(binary, ['experiments', fixture.id, '--name', name], { env: { ...process.env, HOME: home }, timeout: 10000 });
   rename('Prompt <b>tweak</b>');
   t.after(() => rename(''));

@@ -1,17 +1,18 @@
-const { test, describe, before, beforeEach, after } = require("node:test");
+const { describe, after } = require("node:test");
 const assert = require("node:assert/strict");
+const { consoleTests } = require("./console-fixture.cjs");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { mkdtemp, mkdir, readFile, writeFile, appendFile, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
-const { join, resolve } = require("node:path");
-const { createInterface } = require("node:readline");
+const { join } = require("node:path");
 const { chromium } = require("./playwright.cjs");
 const { record: traceRecord } = require("./session-trace.cjs");
 const { replaceRecord } = require("./records.cjs");
 
   describe('Session trace', { timeout: 120000 }, () => {
-    let home, server, exited, browser, origin, folder, log, recordPath, record, writer, writerExited;
+    const { test, before, beforeEach, startConsole } = consoleTests();
+    let home, browser, origin, folder, log, recordPath, record, writer, writerExited;
     const encode = event => {
       const raw = JSON.stringify(event);
       return traceRecord(raw);
@@ -37,11 +38,7 @@ const { replaceRecord } = require("./records.cjs");
         outcome: null, cause: null, issue_branch: null, pull_request: null
       };
       await replaceRecord(recordPath, JSON.stringify(record));
-      server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift"), ["console", "--no-sign-in"], { env: { ...process.env, HOME: home }, stdio: ["ignore", "pipe", "inherit"] });
-      exited = once(server, "exit");
-      const lines = createInterface({ input: server.stdout });
-      try { [origin] = await once(lines, "line", { signal: AbortSignal.timeout(10000) }); }
-      finally { lines.close(); }
+      ({ origin } = await startConsole({ env: { ...process.env, HOME: home } }));
       browser = await chromium.launch({ headless: true });
     });
     beforeEach(async () => {
@@ -63,8 +60,6 @@ const { replaceRecord } = require("./records.cjs");
       await browser?.close();
       if (writer && writer.exitCode === null && writer.signalCode === null) writer.kill();
       if (writerExited) await writerExited;
-      if (server && server.exitCode === null) server.kill();
-      await exited;
       if (home) await rm(home, { recursive: true, force: true });
     });
 

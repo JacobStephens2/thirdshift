@@ -7,12 +7,13 @@ const { basename, join, resolve } = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { record: traceRecord } = require('./session-trace.cjs');
 const { startFixture } = require('./start-fixture.cjs');
+const { testFixtures } = require('./console-fixture.cjs');
 const { keepInboxSubscribed } = require('./playwright.cjs');
 
 test('Ready for review groups Fleet Commands and routes Dismiss and Undo to the selected member', async t => {
-  const owner = await startFixture();
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
   t.after(() => caller.close());
   const token = owner.cli(['console', 'token', 'create', 'watcher', '--scopes', 'read,act']).trim();
   caller.cli(['console', 'fleet', 'add', 'relay', owner.origin], `${token}\n`);
@@ -137,9 +138,9 @@ test('Ready for review groups Fleet Commands and routes Dismiss and Undo to the 
 });
 
 test('CI green first uses the CI of the Command that supplies a Fleet pull request heading', async t => {
-  const owner = await startFixture();
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
   t.after(() => caller.close());
   const token = owner.cli(['console', 'token', 'create', 'watcher', '--scopes', 'read']).trim();
   caller.cli(['console', 'fleet', 'add', 'relay', owner.origin], `${token}\n`);
@@ -167,9 +168,9 @@ test('CI green first uses the CI of the Command that supplies a Fleet pull reque
 });
 
 test('Oldest first uses a Fleet Command’s start when its completion is unknown', async t => {
-  const owner = await startFixture();
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
   t.after(() => caller.close());
   const token = owner.cli(['console', 'token', 'create', 'watcher', '--scopes', 'read']).trim();
   caller.cli(['console', 'fleet', 'add', 'relay', owner.origin], `${token}\n`);
@@ -192,9 +193,9 @@ test('Oldest first uses a Fleet Command’s start when its completion is unknown
 
 test('Text status pairs stale GitHub facts with the Fleet Command that supplied them', async t => {
   const env = { THIRDSHIFT_GITHUB_INTERVAL_MS: '3600000' };
-  const peer = await startFixture(env);
+  const peer = await startFixture(testFixtures(t), env);
   t.after(() => peer.close());
-  const caller = await startFixture(env);
+  const caller = await startFixture(testFixtures(t), env);
   t.after(() => caller.close());
   const token = peer.cli(['console', 'token', 'create', 'watcher', '--scopes', 'read']);
   caller.cli(['console', 'fleet', 'add', 'relay', peer.origin], token);
@@ -214,7 +215,7 @@ test('Text status pairs stale GitHub facts with the Fleet Command that supplied 
 });
 
 test('Ready members with identical qualified names show different record names', async t => {
-  const fixture = await startFixture({ THIRDSHIFT_GITHUB_INTERVAL_MS: '3600000' });
+  const fixture = await startFixture(testFixtures(t), { THIRDSHIFT_GITHUB_INTERVAL_MS: '3600000' });
   t.after(() => fixture.close());
   const timestamp = new Date().toISOString();
   const facts = { name: 'acme/widgets#116', pull_request: 'https://github.com/acme/widgets/pull/116', started_at: timestamp, ended_at: timestamp };
@@ -238,7 +239,7 @@ test('Ready member record labels stay compact when the path contains double colo
   const original = process.env.TMPDIR;
   try {
     process.env.TMPDIR = directory;
-    fixture = await startFixture({ THIRDSHIFT_GITHUB_INTERVAL_MS: '3600000' });
+    fixture = await startFixture(testFixtures(t), { THIRDSHIFT_GITHUB_INTERVAL_MS: '3600000' });
   } finally {
     if (original === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = original;
@@ -254,7 +255,7 @@ test('Ready member record labels stay compact when the path contains double colo
 });
 
 test('A failed Dismiss restores a navigable selection when another Ready member arrives', async t => {
-  const fixture = await startFixture();
+  const fixture = await startFixture(testFixtures(t));
   t.after(() => fixture.close());
   const started_at = new Date(Date.now() - 120_000).toISOString();
   const ended_at = new Date(Date.now() - 60_000).toISOString();
@@ -292,9 +293,9 @@ test('Fleet starts, Passes and config keep their machine through confirmation an
   });
   await new Promise(resolve => release.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => release.close(resolve)));
-  const owner = await startFixture({ THIRDSHIFT_INSTALLER_GHE_BASE_URL: `http://127.0.0.1:${release.address().port}/` });
+  const owner = await startFixture(testFixtures(t), { THIRDSHIFT_INSTALLER_GHE_BASE_URL: `http://127.0.0.1:${release.address().port}/` });
   t.after(() => owner.close());
-  const caller = await startFixture();
+  const caller = await startFixture(testFixtures(t));
   t.after(() => caller.close());
   function pair(scopes) {
     const token = owner.cli(['console', 'token', 'create', `caller-${scopes}`, '--scopes', scopes]).trim();
@@ -347,9 +348,9 @@ test('Fleet starts, Passes and config keep their machine through confirmation an
 });
 
 test('Start work uses the owning Fleet machine’s run or admin scope', async t => {
-  const owner = await startFixture({}, 'JacobStephens2/thirdshift');
+  const owner = await startFixture(testFixtures(t), {}, 'JacobStephens2/thirdshift');
   t.after(() => owner.close());
-  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
   t.after(() => caller.close());
   caller.scopes('read');
   const token = owner.cli(['console', 'token', 'create', 'caller', '--scopes', 'read,run,admin']).trim();
@@ -382,9 +383,9 @@ test('Start work uses the owning Fleet machine’s run or admin scope', async t 
 });
 
 test('Start work removes a revoked Fleet repository while preserving issue input', async t => {
-  const owner = await startFixture();
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_INTERVAL_MS: '150' });
   t.after(() => caller.close());
   const token = owner.cli(['console', 'token', 'create', 'caller', '--scopes', 'read,run']).trim();
   caller.cli(['console', 'fleet', 'add', 'owner', owner.origin], `${token}\n`);
@@ -406,7 +407,7 @@ test('Start work removes a revoked Fleet repository while preserving issue input
 });
 
 test('Console pages reuse Fleet scopes and Start work alone leaves Fleet Inbox polling idle', async t => {
-  const caller = await startFixture({
+  const caller = await startFixture(testFixtures(t), {
     THIRDSHIFT_FLEET_INTERVAL_MS: '150',
     THIRDSHIFT_CONSOLE_ASSETS: resolve(__dirname, '../../src/console/assets'),
   });
@@ -454,9 +455,9 @@ test('Console pages reuse Fleet scopes and Start work alone leaves Fleet Inbox p
 });
 
 test('a Fleet name matching the local hostname keeps config changes on the owner', async t => {
-  const owner = await startFixture();
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture();
+  const caller = await startFixture(testFixtures(t));
   t.after(() => caller.close());
   const machine = hostname();
   const token = owner.cli(['console', 'token', 'create', 'caller', '--scopes', 'admin']).trim();
