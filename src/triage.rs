@@ -390,27 +390,63 @@ fn investigate(
     let mut published = Vec::new();
     let investigate = |sessions: &session::Sessions<'_>| {
         let skill = crate::skills::find(checkout.path(), "thirdshift-triage")?;
-        let (subject, session_prompt, categories) = match &mut investigation {
+        let github = GitHub::new();
+        let tourbot = repo
+            .owner
+            .eq_ignore_ascii_case("Educational-Travel-Adventures")
+            && repo.name.eq_ignore_ascii_case("tourbot");
+        let (subject, session_prompt, categories, staff_comment_roles) = match &mut investigation {
             Investigation::Report(report) => {
-                let categories = repository_categories(repo, &GitHub::new())?;
+                let categories = repository_categories(repo, &github)?;
                 let session_prompt =
                     prompt::triage(&skill.path, &report.text, &categories, options.read_machine);
-                (Subject::Report(report), session_prompt, categories)
+                let staff_comment_roles = if tourbot
+                    && report.text.trim_start().lines().next()
+                        == Some("## Help Report (Staff-Confirmed Intake)")
+                {
+                    vec![labels::WONTFIX]
+                } else {
+                    Vec::new()
+                };
+                (
+                    Subject::Report(report),
+                    session_prompt,
+                    categories,
+                    staff_comment_roles,
+                )
             }
             Investigation::Issue { target, .. } => {
                 let issue = target.issue;
-                let author = target.check(&GitHub::new())?;
+                let author = target.check(&github)?;
                 images::hand_over(issue, checkout.path(), author.as_deref())?;
-                let categories = repository_categories(repo, &GitHub::new())?;
+                let categories = repository_categories(repo, &github)?;
                 let session_prompt =
                     prompt::triage_issue(&skill.path, issue, &categories, options.read_machine);
-                (Subject::Issue(issue), session_prompt, categories)
+                let staff_comment_roles = if tourbot
+                    && github
+                        .issue_author(issue)?
+                        .is_some_and(|login| login.eq_ignore_ascii_case("tourbot-help-intake[bot]"))
+                {
+                    [labels::NEEDS_INFO, labels::WONTFIX]
+                        .into_iter()
+                        .filter(|&role| target.allows(role))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (
+                    Subject::Issue(issue),
+                    session_prompt,
+                    categories,
+                    staff_comment_roles,
+                )
             }
         };
         let captured = recommendation::Captured {
             categories: &categories,
             subject,
             allow_ready_for_agent: options.allow_ready_for_agent,
+            staff_comment_roles: &staff_comment_roles,
         };
         let mut recommendation = correction::recommendation(
             sessions,
@@ -418,29 +454,16 @@ fn investigate(
             &captured,
             options.read_token_files.for_repo(repo),
         )?;
-        let github = GitHub::new();
         let publication = check_comment_targets(&recommendation, repo, &github).and_then(|()| {
-            let target = if let Investigation::Issue { target, .. } = &mut investigation {
+            if let Investigation::Issue { target, .. } = &mut investigation {
                 target.check_open(&github)?;
                 target.check(&github)?;
-                Some(target)
-            } else {
-                None
-            };
-            if repo
-                .owner
-                .eq_ignore_ascii_case("Educational-Travel-Adventures")
-                && repo.name.eq_ignore_ascii_case("tourbot")
-            {
-                recommendation.check_staff_comments(|role| {
-                    target.as_ref().is_none_or(|target| target.allows(role))
-                })?;
+                if !options.recommend_only {
+                    recommendation.limit_author_role(|role| target.allows(role));
+                }
             }
             if options.recommend_only {
                 return Ok(());
-            }
-            if let Some(target) = target {
-                recommendation.limit_author_role(|role| target.allows(role));
             }
             match recommendation.publishing() {
                 Publishing::Report {

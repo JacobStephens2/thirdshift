@@ -5,6 +5,7 @@
 //! GitHub reads and writes stay with the callers.
 
 use anyhow::{Context, Result, bail, ensure};
+use pulldown_cmark::{Event, Parser, Tag};
 use serde::{Deserialize, Serialize};
 
 use super::{Report, Subject};
@@ -20,6 +21,8 @@ pub(super) struct Captured<'a> {
     pub subject: Subject<'a>,
     /// Filing may keep a recommended `ready-for-agent`.
     pub allow_ready_for_agent: bool,
+    /// Outcomes that need a staff sentence for the captured Engineering report.
+    pub staff_comment_roles: &'a [Label],
 }
 
 const INCOMPLETE: &str = "the Triage recommendation needs a category, triage state, investigation and complete proposed issues or comments";
@@ -57,6 +60,20 @@ struct ProposedIssue {
     questionnaire: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     for_staff: Option<String>,
+}
+
+impl ProposedIssue {
+    fn staff_sentence(&self) -> Option<&str> {
+        if let Some(text) = &self.for_staff {
+            return plain_staff_sentence(text.strip_prefix(STAFF_PREFIX).unwrap_or(text));
+        }
+        // Older recommendations place the line in the body or questionnaire.
+        legacy_staff_lines(&self.body)
+            .chain(legacy_staff_lines(
+                self.questionnaire.as_deref().unwrap_or(""),
+            ))
+            .find_map(|(_, text)| plain_staff_sentence(text))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -140,7 +157,10 @@ impl<'a> Recommendation<'a> {
             })
             .collect::<Result<Vec<_>>>();
         let target = captured.subject.issue();
-        let (resolved, categories) = match (resolve(wire, target), categories) {
+        let (resolved, categories) = match (
+            resolve(wire, target, captured.staff_comment_roles),
+            categories,
+        ) {
             (Ok(resolved), Ok(categories)) => (resolved, categories),
             (Err(error), Ok(_)) | (Ok(_), Err(error)) => return Err(error),
             (Err(error), Err(category)) => bail!("{error:#}; {category:#}"),
@@ -214,31 +234,6 @@ impl<'a> Recommendation<'a> {
             issue.filing.author_role_held = true;
             issue.proposed.questionnaire = None;
             issue.proposed.for_staff = None;
-        }
-    }
-
-    /// Tourbot reads the staff sentence from the comment. Check only outcomes
-    /// that will have such a comment after the author's role is applied.
-    pub fn check_staff_comments(&self, author_allows: impl FnOnce(Label) -> bool) -> Result<()> {
-        let require_sentence = |issue: &Issue| {
-            ensure!(
-                issue.staff_sentence().is_some(),
-                "the Triage recommendation needs a single staff-facing sentence in for_staff: {}",
-                issue.title()
-            );
-            Ok(())
-        };
-        match &self.proposals {
-            Proposals::Report { issues, .. } => issues
-                .iter()
-                .filter(|issue| issue.filing.state == labels::WONTFIX)
-                .try_for_each(require_sentence),
-            Proposals::Existing { issue, .. }
-                if issue.has_staff_outcome() && author_allows(issue.filing.state) =>
-            {
-                require_sentence(issue)
-            }
-            Proposals::Existing { .. } => Ok(()),
         }
     }
 
@@ -353,21 +348,9 @@ impl Issue {
         matches!(self.filing.state, labels::NEEDS_INFO | labels::WONTFIX)
     }
 
-    fn staff_sentence(&self) -> Option<&str> {
-        if let Some(text) = &self.proposed.for_staff {
-            return plain_staff_sentence(text.strip_prefix(STAFF_PREFIX).unwrap_or(text));
-        }
-        // Older recommendations place the line in the body or questionnaire.
-        self.body()
-            .lines()
-            .chain(self.proposed.questionnaire.as_deref().unwrap_or("").lines())
-            .filter_map(|line| line.strip_prefix(STAFF_PREFIX))
-            .find_map(plain_staff_sentence)
-    }
-
     pub fn staff_paragraph(&self) -> String {
         if self.has_staff_outcome()
-            && let Some(sentence) = self.staff_sentence()
+            && let Some(sentence) = self.proposed.staff_sentence()
         {
             return format!("{STAFF_PREFIX} {sentence}\n\n");
         }
@@ -379,11 +362,26 @@ impl Issue {
     pub fn in_place_comment(&self) -> String {
         let engineering_text = format!("{}{}", self.body(), self.notes());
         let mut comment = self.staff_paragraph();
-        comment.extend(
-            engineering_text
-                .split_inclusive('\n')
-                .filter(|line| !line.starts_with(STAFF_PREFIX)),
-        );
+        let held_staff_outcome = self.filing.author_role_held
+            && matches!(self.filing.triaged, labels::NEEDS_INFO | labels::WONTFIX);
+        if comment.is_empty() && !held_staff_outcome {
+            return engineering_text;
+        }
+        let mut legacy = legacy_staff_lines(&engineering_text)
+            .map(|(start, _)| start)
+            .peekable();
+        let mut start = 0;
+        for line in engineering_text.split_inclusive('\n') {
+            if legacy.next_if_eq(&start).is_none() {
+                // Preserve literal evidence while keeping it out of Tourbot's
+                // column-one comment convention.
+                if line.starts_with(STAFF_PREFIX) {
+                    comment.push(' ');
+                }
+                comment.push_str(line);
+            }
+            start += line.len();
+        }
         comment
     }
 
@@ -433,6 +431,25 @@ impl Issue {
         self.proposed.category = Some(category);
         self.proposed.state = Some(self.filing.state.name().into());
     }
+}
+
+fn legacy_staff_lines(markdown: &str) -> impl Iterator<Item = (usize, &str)> {
+    Parser::new(markdown)
+        .into_offset_iter()
+        .filter_map(|(event, range)| matches!(event, Event::Start(Tag::Paragraph)).then_some(range))
+        .flat_map(move |range| {
+            let mut offset = range.start;
+            markdown[range]
+                .split_inclusive('\n')
+                .filter_map(move |line| {
+                    let start = offset;
+                    offset += line.len();
+                    if start > 0 && markdown.as_bytes()[start - 1] != b'\n' {
+                        return None;
+                    }
+                    line.strip_prefix(STAFF_PREFIX).map(|text| (start, text))
+                })
+        })
 }
 
 fn plain_staff_sentence(text: &str) -> Option<&str> {
@@ -498,7 +515,11 @@ struct Resolved {
 
 /// Check the recommendation is complete and resolve each proposed issue's
 /// state; an existing `target` adds its own rules.
-fn resolve(wire: Wire, target: Option<&IssueUrl>) -> Result<Resolved> {
+fn resolve(
+    wire: Wire,
+    target: Option<&IssueUrl>,
+    staff_comment_roles: &[Label],
+) -> Result<Resolved> {
     let Wire {
         category,
         state,
@@ -521,7 +542,7 @@ fn resolve(wire: Wire, target: Option<&IssueUrl>) -> Result<Resolved> {
         .context(INCOMPLETE)?;
     let issues = issues
         .into_iter()
-        .map(|issue| resolve_issue(issue, overall))
+        .map(|issue| resolve_issue(issue, overall, staff_comment_roles))
         .collect::<Result<Vec<_>>>()?;
     if let Some(target) = target {
         check_existing(&issues, &comments, target)?;
@@ -535,7 +556,11 @@ fn resolve(wire: Wire, target: Option<&IssueUrl>) -> Result<Resolved> {
     })
 }
 
-fn resolve_issue(mut issue: ProposedIssue, overall: Label) -> Result<(ProposedIssue, Label)> {
+fn resolve_issue(
+    mut issue: ProposedIssue,
+    overall: Label,
+    staff_comment_roles: &[Label],
+) -> Result<(ProposedIssue, Label)> {
     issue.questionnaire = issue
         .questionnaire
         .take()
@@ -566,6 +591,13 @@ fn resolve_issue(mut issue: ProposedIssue, overall: Label) -> Result<(ProposedIs
         "the Triage questionnaire is required only for needs-info issues: {}",
         issue.title
     );
+    if issue.for_staff.is_some() || staff_comment_roles.contains(&triaged) {
+        ensure!(
+            issue.staff_sentence().is_some(),
+            "the Triage recommendation needs a single staff-facing sentence in for_staff: {}",
+            issue.title
+        );
+    }
     Ok((issue, triaged))
 }
 

@@ -34,6 +34,7 @@ fn interpret(
             categories: &CATEGORIES,
             subject: input.subject(),
             allow_ready_for_agent,
+            staff_comment_roles: &[],
         },
     )
 }
@@ -304,6 +305,7 @@ fn incomplete_recommendations_and_unreadable_lines_are_diagnosed() {
         categories: &CATEGORIES,
         subject: input.subject(),
         allow_ready_for_agent: true,
+        staff_comment_roles: &[],
     };
     let missing = Recommendation::interpret(Some("No recommendation."), &context)
         .err()

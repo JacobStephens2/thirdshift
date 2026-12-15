@@ -2153,6 +2153,7 @@ fn a_wontfix_recommendation_does_not_leave_an_open_issue() {
 #[test]
 fn tourbot_report_requires_a_staff_sentence_before_filing_a_closure() {
     let scenario = Scenario::new();
+    let report = "## Help Report (Staff-Confirmed Intake)\n\nHow do I export the results?\n";
     scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
     scenario.repo_has_labels(&["bug"]);
     let mut before = scenario.gh_state();
@@ -2168,7 +2169,7 @@ fn tourbot_report_requires_a_staff_sentence_before_filing_a_closure() {
     });
     scenario.agent_does(&recommendation_script(&recommendation.to_string()));
     for args in [&["triage"][..], &["triage", "--recommend-only"][..]] {
-        let result = scenario.run_with_input(args, REPORT);
+        let result = scenario.run_with_input(args, report);
         assert_ne!(result.code, Some(0), "{}", result.stderr);
         assert!(
             result.stderr.contains("staff-facing sentence"),
@@ -2182,7 +2183,7 @@ fn tourbot_report_requires_a_staff_sentence_before_filing_a_closure() {
     recommendation["issues"][1]["for_staff"] =
         serde_json::json!("You can already export the results using the Download button.");
     scenario.agent_does(&recommendation_script(&recommendation.to_string()));
-    let result = scenario.run_with_input(&["triage"], REPORT);
+    let result = scenario.run_with_input(&["triage"], report);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let comments = scenario.issue_comments(9);
     let staff_lines: Vec<_> = comments
@@ -2195,6 +2196,23 @@ fn tourbot_report_requires_a_staff_sentence_before_filing_a_closure() {
         ["For staff: You can already export the results using the Download button."]
     );
     assert_eq!(scenario.gh_state()["issues"]["9"], "CLOSED");
+}
+
+#[test]
+fn tourbot_internal_report_can_close_without_a_staff_sentence() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    let mut state = scenario.gh_state();
+    state["repo"] = serde_json::json!("Educational-Travel-Adventures/tourbot");
+    scenario.write_gh_state(&state);
+    scenario.agent_does(&recommendation_script(r#"{"category":"bug","state":"wontfix","issues":[{"title":"Retire obsolete Go build cache","body":"The CI workflow no longer uses it."}],"investigation":"Checked the CI workflow."}"#));
+    let result = scenario.run_with_input(
+        &["triage"],
+        "Internal CI maintenance memo: Retire the obsolete test cache.\n",
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["issues"]["8"], "CLOSED");
 }
 
 #[test]

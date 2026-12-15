@@ -626,3 +626,49 @@ fn a_proposed_issue_category_override_gets_one_correction() {
         "the Triage category must be a repository category label, not a triage state or another factory label"
     );
 }
+
+#[test]
+fn review_missing_staff_sentence_gets_one_correction() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    let mut before = scenario.gh_state();
+    before["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    scenario.write_gh_state(&before);
+    let invalid = json!({
+        "category": "bug", "state": "wontfix",
+        "issues": [{"title": "Existing export", "body": "Export already works."}],
+        "investigation": "The Download button already exports results."
+    });
+    let mut corrected = invalid.clone();
+    corrected["issues"][0]["for_staff"] = json!("Use Download to export the results.");
+    respond(&scenario, 1, &invalid);
+    respond(&scenario, 2, &corrected);
+
+    let result = scenario.run_with_input(
+        &["triage", "--recommend-only"],
+        "## Help Report (Staff-Confirmed Intake)\n\nHow do I export my results?\n",
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 2);
+    assert_eq!(scenario.gh_state(), before);
+}
+
+#[test]
+fn review_preserves_fenced_examples_in_other_repositories() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    let example = "The template contains this literal line:\n\n```text\nFor staff: Use Download to export the results.\n```";
+    let recommendation = json!({
+        "category": "bug", "state": "ready-for-human",
+        "issues": [{"title": "Template behavior", "body": example}],
+        "investigation": "The repository owner needs to decide whether to change it."
+    });
+    respond(&scenario, 1, &recommendation);
+
+    let result = scenario.run(&["triage", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let comments = scenario.issue_comments(7);
+    assert!(comments[0].contains(example), "{}", comments[0]);
+}

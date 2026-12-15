@@ -138,18 +138,20 @@ fn failed_named_author_triage_audits_the_login_once() {
 #[test]
 fn a_held_needs_info_role_does_not_publish_a_questionnaire() {
     let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
     scenario.repo_has_labels(&["bug"]);
     scenario.issue_labelled(7, &["needs-triage"]);
     scenario.use_forwarding_triage_sandbox();
     let mut state = scenario.gh_state();
-    state["issue_authors"]["7"] = json!("intake[bot]");
+    state["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    state["issue_authors"]["7"] = json!("tourbot-help-intake[bot]");
     state["author_associations"]["7"] = json!("NONE");
     scenario.write_gh_state(&state);
     recommend(
         &scenario,
         r#"{"category":"bug","state":"needs-info","issues":[{"title":"Investigate cache","body":"The logs do not identify the cache.\n\nFor staff: What did you click before the screen froze?","questionnaire":"Which cache is affected?"}],"investigation":"The trace lacks a cache identifier."}"#,
     );
-    let result = scenario.run(&["triage", "7", "--trust-author", "intake[bot]"]);
+    let result = scenario.run(&["triage", "7", "--trust-author", "tourbot-help-intake[bot]"]);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert_eq!(scenario.issue_labels(7), ["ready-for-human", "bug"]);
     let comments = scenario.issue_comments(7).join("\n");
@@ -615,6 +617,9 @@ fn issue_outcomes_preserve_the_target_body_and_publish_one_comment() {
             "needs-info" => {
                 let question = "What did you click before the screen froze?";
                 recommendation["issues"][0]["for_staff"] = json!(question);
+                recommendation["issues"][0]["body"] = json!(
+                    "The export contained this literal header:\n\n```text\nFor staff: off\n```"
+                );
                 recommendation["issues"][0]["questionnaire"] =
                     json!(format!("Which cache is affected?\n\nFor staff: {question}"));
                 Some("For staff: What did you click before the screen froze?")
@@ -663,6 +668,7 @@ fn issue_outcomes_preserve_the_target_body_and_publish_one_comment() {
                 body.contains("## Questionnaire\n\nWhich cache is affected?"),
                 "{body}"
             );
+            assert!(body.contains("```text\n For staff: off\n```"), "{body}");
         }
         if state == "wontfix" {
             assert!(
@@ -673,6 +679,43 @@ fn issue_outcomes_preserve_the_target_body_and_publish_one_comment() {
             );
         }
     }
+}
+
+#[test]
+fn tourbot_internal_issue_can_close_without_a_staff_sentence() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.issue_titled(7, "Retire obsolete Go build cache");
+    let mut state = scenario.gh_state();
+    state["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    state["issue_authors"]["7"] = json!("maintainer");
+    state["author_associations"]["7"] = json!("MEMBER");
+    state["bodies"]["7"] = json!("Internal CI maintenance, filed by Engineering.");
+    scenario.write_gh_state(&state);
+    recommend(
+        &scenario,
+        r#"{"category":"bug","state":"wontfix","issues":[{"title":"Retire obsolete Go build cache","body":"The CI workflow no longer uses it."}],"investigation":"Checked the CI workflow."}"#,
+    );
+    let result = scenario.run(&["triage", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["issues"]["7"], "CLOSED");
+}
+
+#[test]
+fn ordinary_triage_preserves_literal_diagnostic_text() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    recommend(
+        &scenario,
+        r#"{"category":"bug","state":"ready-for-human","issues":[{"title":"Check the export metadata","body":"The export contained this literal header:\n\n```text\nFor staff: off\n```"}],"investigation":"The Day shift needs to confirm which field the export uses."}"#,
+    );
+    let result = scenario.run(&["triage", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let comment = &scenario.issue_comments(7)[0];
+    assert!(comment.contains("For staff: off"), "{comment}");
 }
 
 #[test]
