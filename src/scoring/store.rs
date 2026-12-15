@@ -157,6 +157,9 @@ impl PacketStaging {
         let result = packet::write(github, pr, staged.path());
         interrupt::check()?;
         if let Err(error) = result {
+            if error.is::<crate::github::quota::wait::WaitCapExceeded>() {
+                return Err(error);
+            }
             progress::step(format_args!(
                 "skipping Scoring packet for {}: {error:#}",
                 pr.url

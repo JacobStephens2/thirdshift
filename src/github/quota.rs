@@ -135,8 +135,8 @@ impl GitHub {
         // Admission records exhaustion and skips; only admitted Commands
         // wait and retry. Keep the probe's ordinary read-failure handling.
         let probe = Self {
-            interruption: self.interruption,
             wait_for_quota: false,
+            ..self.clone()
         };
         if let Ok(quotas) = probe.current_quotas() {
             // Admission depends on GitHub's observation even when an
@@ -188,10 +188,59 @@ impl GitHub {
     }
 
     pub(super) fn observe_quota(&self, resource: Resource, quota: Quota) -> Result<()> {
-        let store = Store::machine()?;
         let host = identity::host(&[]);
-        let account = identity::resolve(self, &store, &host)?;
+        self.observe_quota_on(&host, resource, quota)
+    }
+
+    fn observe_quota_on(&self, host: &str, resource: Resource, quota: Quota) -> Result<()> {
+        let store = Store::machine()?;
+        let account = identity::resolve(self, &store, host)?;
         store.observe(&account, resource, quota, Utc::now())
+    }
+
+    /// Each Scoring GraphQL read checks the account's reserve. Use the shared
+    /// observation if a fresh probe is unavailable, then fall back to the
+    /// ordinary reactive handling if neither can establish a wait.
+    pub(super) fn wait_for_graphql_reserve(&self, args: &[&str]) -> Result<()> {
+        if !self.wait_for_quota || !command::active() {
+            return Ok(());
+        }
+        let host = identity::host(args);
+        let resource = Resource::Graphql;
+        loop {
+            let reset = match self
+                .quota_probe(&host)
+                .and_then(|json| Quota::rest(&json["resources"][resource.name()]))
+            {
+                Ok(quota) => {
+                    let reset = quota.low(Utc::now()).then_some(quota.reset_at);
+                    self.record_observation(&host, resource, quota);
+                    reset
+                }
+                Err(_) => self
+                    .quota_waits_for(&host)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .find(|wait| wait.resource == resource)
+                    .map(|wait| wait.reset_at()),
+            };
+            let Some(reset) = reset else { return Ok(()) };
+            if !command::wait(reset, resource, self.interruption)? {
+                return Ok(());
+            }
+        }
+    }
+
+    fn quota_probe(&self, host: &str) -> Result<Value> {
+        self.quota_json(&["api", "rate_limit", "--hostname", host])
+    }
+
+    fn record_observation(&self, host: &str, resource: Resource, quota: Quota) {
+        let low = quota.low(Utc::now());
+        if self.observe_quota_on(host, resource, quota).is_err() && low {
+            // A storage or identity failure must not prevent the wait.
+            crate::progress::step("warning: could not record GitHub Quota wait");
+        }
     }
 
     /// This endpoint reports both quotas and does not spend REST requests:
@@ -223,34 +272,21 @@ impl GitHub {
         resource: Resource,
     ) -> Option<DateTime<Utc>> {
         let host = identity::host(args);
-        let now = Utc::now();
-        let resource_json = self
-            .quota_json(&["api", "rate_limit", "--hostname", &host])
-            .unwrap_or(Value::Null);
-        let resource_json = &resource_json["resources"][resource.name()];
+        let json = self.quota_probe(&host).unwrap_or(Value::Null);
+        let observed = &json["resources"][resource.name()];
         let quota = Quota {
-            remaining: resource_json["remaining"].as_u64().unwrap_or(0),
-            reset_at: resource_json["reset"]
+            remaining: observed["remaining"].as_u64().unwrap_or(0),
+            reset_at: observed["reset"]
                 .as_i64()
                 .and_then(|reset| DateTime::from_timestamp(reset, 0))
-                .unwrap_or(now + chrono::Duration::minutes(15)),
+                .unwrap_or_else(|| Utc::now() + chrono::Duration::minutes(15)),
         };
         // A failed probe leaves no remaining count and so assumes exhaustion,
         // observed as a wait until the fallback reset. Below the reserve the
         // Command waits even for a reset just passed (to it plus the safety
         // minute), though only a future reset is recorded as a Quota wait.
         let reset = (!quota.reserve_available()).then_some(quota.reset_at);
-        let waiting = quota.low(now);
-        let record = || -> Result<()> {
-            let store = Store::machine()?;
-            let account = identity::resolve(self, &store, &host)?;
-            store.observe(&account, resource, quota, now)
-        };
-        if record().is_err() && waiting {
-            // Recording failure must not prevent waiting or hide the original
-            // GitHub diagnostic if the Command reaches its wait cap.
-            crate::progress::step("warning: could not record GitHub Quota wait");
-        }
+        self.record_observation(&host, resource, quota);
         reset
     }
 }

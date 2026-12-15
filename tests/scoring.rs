@@ -965,6 +965,136 @@ fn a_failed_scoring_search_lands_in_needs_you_and_advances_no_window() {
 }
 
 #[test]
+fn scoring_waits_for_the_graphql_reserve_before_searching() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["rate_limits"] = serde_json::json!({
+        "graphql": {"remaining": 246, "reset_in_seconds": 2},
+    });
+    state["next_rate_limits"] = serde_json::json!({});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run_with_env(&["score"], &[("THIRDSHIFT_QUOTA_MINUTE_MS", "1")]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let log_path = scenario
+        .path(LOGS)
+        .join(&scenario.log_files(LOGS, "log")[0]);
+    let log = std::fs::read_to_string(log_path).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("Quota wait until ") && line.contains("(graphql)")),
+        "{log}"
+    );
+    let calls = scenario.gh_calls();
+    let probe = calls
+        .iter()
+        .position(|call| call.starts_with(&["api".into(), "rate_limit".into()]))
+        .unwrap();
+    let search = calls
+        .iter()
+        .position(|call| {
+            call.iter()
+                .any(|arg| arg.contains("query ScoringPullRequests"))
+        })
+        .unwrap();
+    assert!(probe < search, "{calls:?}");
+}
+
+#[test]
+fn scoring_retries_the_rate_limited_historical_page_at_the_same_cursor() {
+    for diagnostic in ["API rate limit exceeded", "API rate limit already exceeded"] {
+        let scenario = scenario();
+        let mut state = scenario.gh_state();
+        let merged_at = (Utc::now() - chrono::TimeDelta::days(30))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        state["scoring_prs"] = (1..=51)
+            .map(|number| {
+                let mut candidate = pr(number, "acme/widgets", "claude", "opus", false);
+                candidate["mergedAt"] = merged_at.as_str().into();
+                if number < 51 {
+                    candidate["closingIssuesReferences"]["nodes"] = serde_json::json!([]);
+                }
+                candidate
+            })
+            .collect();
+        state["fail_next"] = serde_json::json!({
+            "call": "api graphql", "with_arg": "after=50", "times": 1,
+            "error": format!("gh: {diagnostic} for user ID 42"),
+            "rate_limits": {"graphql": {"remaining": 16, "reset_in_seconds": 2}},
+            "next_rate_limits": {},
+        });
+        scenario.write_gh_state(&state);
+
+        let result = scenario.run_with_env(&["score"], &[("THIRDSHIFT_QUOTA_MINUTE_MS", "1")]);
+
+        assert_eq!(result.code, Some(0), "{diagnostic}: {}", result.stderr);
+        assert!(
+            result.stderr.contains("Quota wait until "),
+            "{}",
+            result.stderr
+        );
+        let calls = scenario.gh_calls();
+        let search: Vec<_> = calls
+            .iter()
+            .enumerate()
+            .filter(|(_, call)| {
+                call.iter()
+                    .any(|arg| arg.contains("query ScoringPullRequests"))
+            })
+            .collect();
+        assert_eq!(search.len(), 4, "{search:?}");
+        assert!(search[2].1.iter().any(|arg| arg == "after=50"));
+        assert_eq!(search[2].1, search[3].1, "{diagnostic}");
+        assert!(
+            calls[search[1].0 + 1..search[2].0]
+                .iter()
+                .any(|call| call.get(1).is_some_and(|arg| arg == "rate_limit"))
+        );
+        let week = &saved_weeks(&scenario)[0];
+        assert_eq!(week["sample"].as_array().unwrap().len(), 1);
+        assert_eq!(week["sample"][0]["number"], 51);
+        assert_eq!(week["sample"][0]["for_you"], true);
+    }
+}
+
+#[test]
+fn a_scoring_quota_wait_beyond_the_cap_names_the_cap() {
+    for reactive in [false, true] {
+        let scenario = scenario();
+        let mut state = scenario.gh_state();
+        let low = serde_json::json!({"graphql": {"remaining": 16, "reset_in_seconds": 10800}});
+        if reactive {
+            state["fail_next"] = serde_json::json!({
+                "call": "api graphql", "times": 1,
+                "error": "gh: API rate limit exceeded for user ID 42",
+                "rate_limits": low,
+            });
+        } else {
+            state["rate_limits"] = low;
+        }
+        scenario.write_gh_state(&state);
+
+        let result = scenario.run(&["score"]);
+
+        assert_eq!(result.code, Some(1), "{}", result.stderr);
+        let record = scenario.command_record(LOGS);
+        assert!(
+            record["cause"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Quota wait would exceed the two-hour Command cap"),
+            "{record}"
+        );
+        assert!(weeks(&scenario).is_empty());
+        assert_eq!(
+            scenario.gh_calls_of("api", "graphql").len(),
+            usize::from(reactive)
+        );
+    }
+}
+
+#[test]
 fn search_reads_every_page_before_drawing_the_sample() {
     let scenario = scenario();
     scenario
@@ -980,6 +1110,35 @@ fn search_reads_every_page_before_drawing_the_sample() {
     let sample = retained[0]["sample"].as_array().unwrap();
     assert_eq!(sample.len(), 105);
     assert!(sample.iter().any(|pr| pr["number"] == 105));
+    let calls = scenario.gh_calls_of("api", "graphql");
+    let search: Vec<_> = calls
+        .iter()
+        .flatten()
+        .filter(|arg| arg.starts_with("query=query ScoringPullRequests("))
+        .collect();
+    assert_eq!(search.len(), 6, "{search:?}");
+    for query in search {
+        assert!(query.contains("type: ISSUE, first: 50"), "{query}");
+        assert!(
+            query.contains("number url body mergedAt repository { nameWithOwner }"),
+            "{query}"
+        );
+        // GitHub estimates cost by counting connection fetches, dividing by
+        // 100 and rounding (minimum one point). The old selection fetched
+        // search, 50 closing-issue lists and 2,500 label lists per page.
+        assert_eq!(query.matches("first:").count(), 1, "{query}");
+        assert!(!query.contains("closingIssuesReferences"), "{query}");
+        assert!(!query.contains("labels"), "{query}");
+    }
+    assert_eq!(
+        calls
+            .iter()
+            .flatten()
+            .filter(|arg| arg.starts_with("query=query ScoringEligibility("))
+            .count(),
+        105,
+        "the historical overlap should reuse eligibility checks",
+    );
 }
 
 #[test]

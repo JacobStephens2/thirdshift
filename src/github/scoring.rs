@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 
-use super::{GitHub, check_read::ReadFailure, named};
+use super::{GitHub, check_read::ReadFailure, named, quota::wait::WaitCapExceeded};
 use crate::branch::issue_of_branch;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::Labels;
@@ -20,9 +20,14 @@ struct MergedPullRequest {
     number: u64,
     url: String,
     body: String,
-    head_ref_name: String,
     merged_at: DateTime<Utc>,
     repository: Repository,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Eligibility {
+    head_ref_name: String,
     closing_issues_references: Connection<LinkedIssue>,
 }
 
@@ -59,12 +64,20 @@ const SEARCH: &str = r#"query ScoringPullRequests($search: String!, $after: Stri
   search(query: $search, type: ISSUE, first: 50, after: $after) {
     issueCount pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest {
-      number url body mergedAt headRefName repository { nameWithOwner }
+      number url body mergedAt repository { nameWithOwner }
+    } }
+  }
+}"#;
+
+const ELIGIBILITY: &str = r#"query ScoringEligibility($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      headRefName
       closingIssuesReferences(first: 50) {
         pageInfo { hasNextPage }
-        nodes { url labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
+        nodes { labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
       }
-    } }
+    }
   }
 }"#;
 
@@ -79,6 +92,13 @@ const BRANCH_LABELS: &str = r#"query ScoringBranchIssue($owner: String!, $repo: 
 }"#;
 
 impl GitHub {
+    pub(crate) fn for_scoring() -> Self {
+        Self {
+            protect_graphql_reserve: true,
+            ..Self::new()
+        }
+    }
+
     pub fn scoring_pull_requests(
         &self,
         owners: &[String],
@@ -141,69 +161,6 @@ impl GitHub {
                     if pr.merged_at < start || pr.merged_at >= end {
                         continue;
                     }
-                    if pr.closing_issues_references.page_info.has_next_page
-                        || pr
-                            .closing_issues_references
-                            .nodes
-                            .iter()
-                            .any(|issue| issue.labels.page_info.has_next_page)
-                    {
-                        bail!(
-                            "Scoring cannot verify all linked issue labels for {}; window was not advanced",
-                            pr.url
-                        );
-                    }
-                    if pr.closing_issues_references.nodes.iter().any(|issue| {
-                        issue
-                            .labels
-                            .nodes
-                            .iter()
-                            .any(|label| SECURITY_FIX.is_named(&label.name))
-                    }) {
-                        continue;
-                    }
-                    // GitHub does not infer closing links for every non-default
-                    // Base branch. A factory Issue branch still names its issue.
-                    let branch_issue =
-                        issue_branch(&pr.repository.name_with_owner, &pr.head_ref_name)?;
-                    if branch_issue.is_none() && pr.closing_issues_references.nodes.is_empty() {
-                        continue;
-                    }
-                    // A noncanonical branch supplies no originating issue, but
-                    // exclusion keeps the wider reading: work whose branch
-                    // still names a security-fix issue stays out of the sample,
-                    // as it did before branch inference required the canonical
-                    // shape. An issue named only this way that cannot be read
-                    // keeps its candidate out rather than failing the run.
-                    if branch_issue.is_none()
-                        && let Some(issue) =
-                            loosely_named_issue(&pr.repository.name_with_owner, &pr.head_ref_name)
-                    {
-                        match self.scoring_branch_labels(&issue) {
-                            Ok(Some(labels)) if labels.has(SECURITY_FIX) => continue,
-                            Ok(_) => {}
-                            Err(error) => {
-                                progress::step(format_args!(
-                                    "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
-                                    pr.url, issue.url
-                                ));
-                                continue;
-                            }
-                        }
-                    }
-                    if let Some(issue) = branch_issue {
-                        match self.scoring_branch_labels(&issue)? {
-                            Some(labels) if labels.has(SECURITY_FIX) => continue,
-                            Some(_) => {}
-                            None => {
-                                progress::step(format_args!(
-                                    "skipping Scoring candidate {}: no originating issue at {}",
-                                    pr.url, issue.url
-                                ));
-                                continue;
-                            }
-                        }
-                    }
                     if let Some(pr) = PullRequest::from_body(
                         pr.repository.name_with_owner,
                         pr.number,
@@ -230,6 +187,70 @@ impl GitHub {
             }
         }
         Ok(prs)
+    }
+
+    pub(crate) fn scoring_eligible(&self, pr: &PullRequest) -> Result<bool> {
+        let identity = scoring_identity(pr)?;
+        let json = self.issue_query(&identity, ELIGIBILITY, None)?;
+        if json.get("errors").is_some() {
+            bail!("Scoring eligibility returned GraphQL errors for {}", pr.url);
+        }
+        let details: Eligibility =
+            serde_json::from_value(json["data"]["repository"]["pullRequest"].clone())
+                .with_context(|| format!("invalid Scoring eligibility for {}", pr.url))?;
+        let links = details.closing_issues_references;
+        if links.page_info.has_next_page
+            || links
+                .nodes
+                .iter()
+                .any(|issue| issue.labels.page_info.has_next_page)
+        {
+            bail!(
+                "Scoring cannot verify all linked issue labels for {}; window was not advanced",
+                pr.url
+            );
+        }
+        if links.nodes.iter().any(|issue| {
+            issue
+                .labels
+                .nodes
+                .iter()
+                .any(|label| SECURITY_FIX.is_named(&label.name))
+        }) {
+            return Ok(false);
+        }
+        // GitHub does not infer closing links for every non-default Base branch.
+        if let Some(issue) = issue_of_branch(&identity.repo(), &details.head_ref_name) {
+            return match self.scoring_branch_labels(&issue)? {
+                Some(labels) => Ok(!labels.has(SECURITY_FIX)),
+                None => {
+                    progress::step(format_args!(
+                        "skipping Scoring candidate {}: no originating issue at {}",
+                        pr.url, issue.url
+                    ));
+                    Ok(false)
+                }
+            };
+        }
+        if links.nodes.is_empty() {
+            return Ok(false);
+        }
+        // A noncanonical branch can only exclude work whose branch names a
+        // Security fix or whose loosely named issue cannot be verified.
+        if let Some(issue) = loosely_named_issue(&pr.repository, &details.head_ref_name) {
+            return match self.scoring_branch_labels(&issue) {
+                Ok(labels) => Ok(!labels.is_some_and(|labels| labels.has(SECURITY_FIX))),
+                Err(error) if error.is::<WaitCapExceeded>() => Err(error),
+                Err(error) => {
+                    progress::step(format_args!(
+                        "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
+                        pr.url, issue.url
+                    ));
+                    Ok(false)
+                }
+            };
+        }
+        Ok(true)
     }
 
     fn scoring_branch_labels(&self, issue: &IssueUrl) -> Result<Option<Labels>> {
@@ -266,6 +287,13 @@ fn loosely_named_issue(repository: &str, branch: &str) -> Option<IssueUrl> {
         return None;
     }
     IssueUrl::parse(&format!("https://github.com/{repository}/issues/{number}")).ok()
+}
+
+fn scoring_identity(pr: &PullRequest) -> Result<IssueUrl> {
+    IssueUrl::parse(&format!(
+        "https://github.com/{}/issues/{}",
+        pr.repository, pr.number
+    ))
 }
 
 /// GitHub does not always supply closing links for a non-default Base branch.

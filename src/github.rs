@@ -102,6 +102,7 @@ pub(crate) fn operational_cause(error: &anyhow::Error) -> Option<&'static str> {
 pub struct GitHub {
     interruption: Interruption,
     wait_for_quota: bool,
+    protect_graphql_reserve: bool,
 }
 
 impl GitHub {
@@ -109,13 +110,14 @@ impl GitHub {
         Self {
             interruption: Interruption::Ordinary,
             wait_for_quota: true,
+            protect_graphql_reserve: false,
         }
     }
 
     pub fn completion(&self) -> Self {
         Self {
             interruption: Interruption::Completion,
-            wait_for_quota: self.wait_for_quota,
+            ..self.clone()
         }
     }
 
@@ -1577,6 +1579,9 @@ impl GitHub {
             if !before_attempt()? {
                 return Ok(None);
             }
+            if self.protect_graphql_reserve && args.starts_with(&["api", "graphql"]) {
+                self.wait_for_graphql_reserve(args)?;
+            }
             let output = self.raw_output_with_input(args, input)?;
             if output.status.success() {
                 return Ok(Some(output));
@@ -1584,13 +1589,20 @@ impl GitHub {
             match quota::Limit::of(args, &output.stderr) {
                 Some(quota::Limit::Primary(resource)) => {
                     match self.record_quota_failure(args, resource) {
-                        Some(reset) => {
-                            if !self.wait_for_quota
-                                || !quota::command::wait(reset, resource, self.interruption)?
-                            {
-                                return Ok(Some(output));
+                        Some(reset) if self.wait_for_quota => {
+                            match quota::command::wait(reset, resource, self.interruption) {
+                                Ok(true) => {}
+                                Ok(false) => return Ok(Some(output)),
+                                Err(error)
+                                    if !self.protect_graphql_reserve
+                                        && error.is::<quota::wait::WaitCapExceeded>() =>
+                                {
+                                    return Ok(Some(output));
+                                }
+                                Err(error) => return Err(error),
                             }
                         }
+                        Some(_) => return Ok(Some(output)),
                         // The window reset after the request failed: retry
                         // once now rather than wait a whole window.
                         None if self.wait_for_quota
