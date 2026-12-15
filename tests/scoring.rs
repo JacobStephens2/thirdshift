@@ -969,7 +969,7 @@ fn scoring_waits_for_the_graphql_reserve_before_searching() {
     let scenario = scenario();
     let mut state = scenario.gh_state();
     state["rate_limits"] = serde_json::json!({
-        "graphql": {"remaining": 246, "reset_in_seconds": 2},
+        "graphql": {"remaining": 246, "reset_in_seconds": 10, "response_delay_ms": 3000},
     });
     state["next_rate_limits"] = serde_json::json!({});
     scenario.write_gh_state(&state);
@@ -1072,6 +1072,7 @@ fn a_scoring_quota_wait_beyond_the_cap_names_the_cap() {
             });
         } else {
             state["rate_limits"] = low;
+            state["failing"] = serde_json::json!(["api user"]);
         }
         scenario.write_gh_state(&state);
 
@@ -1095,21 +1096,113 @@ fn a_scoring_quota_wait_beyond_the_cap_names_the_cap() {
 }
 
 #[test]
-fn search_reads_every_page_before_drawing_the_sample() {
+fn scoring_rechecks_reserve_after_identity_lookup_spends_a_point() {
     let scenario = scenario();
-    scenario
-        .user_config_is("[scoring]\nowners = [\"acme\"]\nsample_size = 200\nmodel = 'grader'\n");
+    let gh = scenario.path("bin/gh");
+    let delegate = scenario.path("delegate/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&gh, &delegate).unwrap();
+    support::write_executable(
+        &gh,
+        r#"#!/bin/sh
+set -eu
+case "$1 $2" in
+    'api user')
+        printf '%s\n' 'gh: Resource not accessible by integration (HTTP 403)' >&2
+        exit 1
+        ;;
+    'api rate_limit')
+        remaining=500
+        if [ -f "$SCORING_POINT_SPENT" ]; then remaining=499; fi
+        reset=$(($(date +%s) + 10800))
+        printf '{"resources":{"graphql":{"remaining":%s,"reset":%s}}}\n' "$remaining" "$reset"
+        exit 0
+        ;;
+esac
+for arg do
+    case "$arg" in
+        'query={viewer{login}}')
+            touch "$SCORING_POINT_SPENT"
+            printf '%s\n' '{"data":{"viewer":{"login":"scoring-app"}}}'
+            exit 0
+            ;;
+        'query=query ScoringPullRequests('*)
+            if [ -f "$SCORING_POINT_SPENT" ]; then
+                touch "$SCORING_SEARCH_BELOW_RESERVE"
+            fi
+            touch "$SCORING_POINT_SPENT"
+            ;;
+    esac
+done
+exec "$SCORING_GH_DELEGATE" "$@"
+"#,
+    );
+    let spent = scenario.path("point-spent");
+    let searched_below_reserve = scenario.path("searched-below-reserve");
+    let result = scenario.run_with_env(
+        &["score"],
+        &[
+            ("SCORING_GH_DELEGATE", delegate.to_str().unwrap()),
+            ("SCORING_POINT_SPENT", spent.to_str().unwrap()),
+            (
+                "SCORING_SEARCH_BELOW_RESERVE",
+                searched_below_reserve.to_str().unwrap(),
+            ),
+        ],
+    );
+    assert!(!searched_below_reserve.exists(), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Quota wait would exceed the two-hour Command cap"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
+fn cheaper_candidate_pages_keep_the_same_seeded_sample() {
+    use sha2::{Digest, Sha256};
+    use std::cmp::Reverse;
+
+    let scenario = scenario();
     let mut state = scenario.gh_state();
+    // At least three of the pull requests must come from the final page.
+    let eligible = |number| !matches!(number, 18..=100);
     state["scoring_prs"] = (1..=105)
-        .map(|number| pr(number, "acme/widgets", "claude", "opus", false))
+        .map(|number| pr(number, "acme/widgets", "claude", "opus", !eligible(number)))
         .collect();
     scenario.write_gh_state(&state);
     let result = scenario.run(&["score"]);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
-    let retained = weeks(&scenario);
+    let retained = saved_weeks(&scenario);
     let sample = retained[0]["sample"].as_array().unwrap();
-    assert_eq!(sample.len(), 105);
-    assert!(sample.iter().any(|pr| pr["number"] == 105));
+    let seed = retained[0]["seed"].as_u64().unwrap().to_le_bytes();
+    // The old draw removed ineligible PRs first. All candidates in this
+    // fixture share one Harness and Model, so that draw took the highest
+    // twenty eligible hashes. The weekly draw is a prefix of that list.
+    let mut ranked: Vec<_> = (1..=105)
+        .map(|number| {
+            let url = format!("https://github.com/acme/widgets/pull/{number}");
+            (
+                Sha256::digest([seed.as_slice(), url.as_bytes()].concat()),
+                number,
+            )
+        })
+        .collect();
+    ranked.sort_unstable_by_key(|&(rank, _)| Reverse(rank));
+    let expected: Vec<_> = ranked
+        .iter()
+        .filter_map(|&(_, number)| eligible(number).then_some(number))
+        .take(20)
+        .collect();
+    let actual: Vec<_> = sample
+        .iter()
+        .map(|pr| pr["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(actual, expected);
+    assert!(sample.iter().all(|pr| pr["for_you"] == true));
+
     let calls = scenario.gh_calls_of("api", "graphql");
     let search: Vec<_> = calls
         .iter()
@@ -1118,17 +1211,32 @@ fn search_reads_every_page_before_drawing_the_sample() {
         .collect();
     assert_eq!(search.len(), 6, "{search:?}");
     for query in search {
-        assert!(query.contains("type: ISSUE, first: 50"), "{query}");
-        assert!(
-            query.contains("number url body mergedAt repository { nameWithOwner }"),
-            "{query}"
-        );
+        let fields: Vec<_> = query
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .collect();
+        for field in [
+            "number",
+            "url",
+            "body",
+            "mergedAt",
+            "repository",
+            "nameWithOwner",
+        ] {
+            assert!(fields.contains(&field), "missing {field}: {query}");
+        }
         // GitHub estimates cost by counting connection fetches, dividing by
         // 100 and rounding (minimum one point). The old selection fetched
         // search, 50 closing-issue lists and 2,500 label lists per page.
-        assert_eq!(query.matches("first:").count(), 1, "{query}");
         assert!(!query.contains("closingIssuesReferences"), "{query}");
         assert!(!query.contains("labels"), "{query}");
+        let estimated_points = |requests: usize| ((requests + 50) / 100).max(1);
+        let compact: String = query
+            .chars()
+            .filter(|character| !character.is_whitespace())
+            .collect();
+        let connections = compact.matches("first:").count();
+        assert_eq!(connections, 1, "{query}");
+        assert!(estimated_points(connections) < estimated_points(1 + 50 + 50 * 50));
     }
     assert_eq!(
         calls
@@ -1136,8 +1244,12 @@ fn search_reads_every_page_before_drawing_the_sample() {
             .flatten()
             .filter(|arg| arg.starts_with("query=query ScoringEligibility("))
             .count(),
-        105,
-        "the historical overlap should reuse eligibility checks",
+        ranked
+            .iter()
+            .position(|&(_, number)| Some(&number) == expected.last())
+            .unwrap()
+            + 1,
+        "Scoring should read eligibility only as needed and reuse overlapping reads",
     );
 }
 

@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Deserialize;
 
-use super::{GitHub, check_read::ReadFailure, named, quota::wait::WaitCapExceeded};
+use super::{GitHub, check_read::ReadFailure, named, quota};
 use crate::branch::issue_of_branch;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::Labels;
@@ -94,7 +94,7 @@ const BRANCH_LABELS: &str = r#"query ScoringBranchIssue($owner: String!, $repo: 
 impl GitHub {
     pub(crate) fn for_scoring() -> Self {
         Self {
-            protect_graphql_reserve: true,
+            quota_policy: quota::Policy::Scoring,
             ..Self::new()
         }
     }
@@ -240,7 +240,7 @@ impl GitHub {
         if let Some(issue) = loosely_named_issue(&pr.repository, &details.head_ref_name) {
             return match self.scoring_branch_labels(&issue) {
                 Ok(labels) => Ok(!labels.is_some_and(|labels| labels.has(SECURITY_FIX))),
-                Err(error) if error.is::<WaitCapExceeded>() => Err(error),
+                Err(error) if error.is::<quota::wait::WaitCapExceeded>() => Err(error),
                 Err(error) => {
                     progress::step(format_args!(
                         "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",

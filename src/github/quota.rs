@@ -20,6 +20,19 @@ pub(crate) use store::{lock_exclusive, try_lock_exclusive};
 /// Passes and Commands leave this much of each resource for the Day shift.
 const RESERVE: u64 = 500;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Policy {
+    RecordOnly,
+    WaitOnLimit,
+    Scoring,
+}
+
+impl Policy {
+    pub(super) fn can_wait(self) -> bool {
+        self != Self::RecordOnly
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Resource {
@@ -135,7 +148,7 @@ impl GitHub {
         // Admission records exhaustion and skips; only admitted Commands
         // wait and retry. Keep the probe's ordinary read-failure handling.
         let probe = Self {
-            wait_for_quota: false,
+            quota_policy: Policy::RecordOnly,
             ..self.clone()
         };
         if let Ok(quotas) = probe.current_quotas() {
@@ -202,7 +215,7 @@ impl GitHub {
     /// observation if a fresh probe is unavailable, then fall back to the
     /// ordinary reactive handling if neither can establish a wait.
     pub(super) fn wait_for_graphql_reserve(&self, args: &[&str]) -> Result<()> {
-        if !self.wait_for_quota || !command::active() {
+        if !command::active() {
             return Ok(());
         }
         let host = identity::host(args);

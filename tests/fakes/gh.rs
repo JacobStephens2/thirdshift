@@ -154,6 +154,7 @@
 //! `next_rate_limits` replaces `rate_limits` after each quota answer, modelling
 //! requests spending the REST reserve during private-storage discovery.
 //! A resource's `reset_in_seconds` sets its reset relative to the quota probe.
+//! GraphQL quota fixtures can delay the probe reply with `response_delay_ms`.
 //! `failing` with `failing_stderr` models unreachable, signed-out and
 //! rate-limited reads with gh's actual diagnostics and a nonzero exit.
 //! `fail_next` can match an exact `with_arg` and install new `rate_limits` and
@@ -1529,6 +1530,15 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
             }
             quota
         };
+        if let Some(delay) = state
+            .get("rate_limits")
+            .and_then(|limits| limits.get("graphql"))
+            .and_then(|quota| quota.get("response_delay_ms"))
+            .and_then(Json::as_i64)
+            .and_then(|millis| u64::try_from(millis).ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
         println!(
             "{}",
             object([(
