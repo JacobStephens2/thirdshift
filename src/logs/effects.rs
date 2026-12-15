@@ -58,7 +58,7 @@ impl owner::Files for OnMachine {
 impl Outside for OnMachine {
     fn suspension_line(&mut self, writer: &mut File, line: &str) -> io::Result<()> {
         let modified = writer.metadata()?.modified()?;
-        writeln!(writer, "{line}")?;
+        owner::write_line(writer, line)?;
         writer.set_modified(modified)
     }
 

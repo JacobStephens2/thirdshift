@@ -212,7 +212,7 @@ impl ProcessTree {
     }
 }
 
-fn descendants_of(
+pub(super) fn descendants_of(
     roots: impl IntoIterator<Item = libc::pid_t>,
     children: &HashMap<libc::pid_t, Vec<libc::pid_t>>,
 ) -> BTreeSet<libc::pid_t> {

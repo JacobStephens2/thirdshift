@@ -181,7 +181,8 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        OpenOptions::new().write(true).create_new(true).open(path)
+        // Child Sessions can append working lines to the same Command log.
+        OpenOptions::new().append(true).create_new(true).open(path)
     };
     create().map_err(|error: io::Error| {
         io::Error::new(
@@ -189,6 +190,11 @@ pub(super) fn create(path: &Path) -> io::Result<File> {
             format!("could not create {}: {error}", path.display()),
         )
     })
+}
+
+/// Commit each line as one append so concurrent Session lines stay intact.
+pub(crate) fn write_line(writer: &mut impl Write, line: &str) -> io::Result<()> {
+    writer.write_all(format!("{line}\n").as_bytes())
 }
 
 pub(super) fn child_record(parent: &Path, dispatch: Option<&str>, issue: u64) -> PathBuf {

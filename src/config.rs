@@ -1393,14 +1393,14 @@ behind = {}   # minimum commits behind the Base branch for each "owner/repo" in 
 
 [logs]
 dir = "~/.thirdshift/logs"   # the root of the logs, each repository's in <owner>/<repo>/; default ~/.thirdshift/logs
-waiting_line_minutes = 5   # repeat unchanged CI watch, Self-merge and Trial waiting lines; default 5 minutes
+waiting_line_minutes = 5   # check quiet sessions and repeat unchanged waiting lines; default 5 minutes
 
 [otlp]
 endpoint = ""   # optional OTLP/HTTP traces URL, including /v1/traces; default blank (off); Security runs never export
 
 [inbox]
 days = 7             # days to keep Resolved and rows GitHub cannot speak for; default 7
-silent_minutes = 10   # minutes without growth in either log before a Ticket run is Silent; default 10
+silent_minutes = 10   # minutes without growth in either log before a Command is Silent; default 10
 
 [console]
 address = ""        # HTTPS address for console install, e.g. https://console.example.com; default blank

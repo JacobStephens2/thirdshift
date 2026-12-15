@@ -1,13 +1,16 @@
 mod support;
 
 use std::fs::{self, File, FileTimes};
+use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{Value, json};
 use support::{HeldRun, Scenario};
 
 const LOGS: &str = "home/.thirdshift/logs/acme/widgets/commands/issue";
+const SHORT_WAITING_LINES: &[(&str, &str)] = &[("THIRDSHIFT_WAITING_MINUTE_MS", "700")];
+const WORKING_LINE: &str = "implement: still working: ";
 
 struct LiveRun {
     scenario: Scenario,
@@ -18,13 +21,17 @@ struct LiveRun {
 
 impl LiveRun {
     fn new() -> Self {
+        Self::with_child("", &[])
+    }
+
+    fn with_child(child: &str, env: &[(&str, &str)]) -> Self {
         let scenario = Scenario::new();
         scenario.agent_does(&format!(
-            "touch '{}'\nwhile ! test -f '{}'; do sleep 0.02; done\nexit 1\n",
+            "{child}\ntouch '{}'\nwhile ! test -f '{}'; do sleep 0.02; done\nexit 1\n",
             scenario.path("started").display(),
             scenario.path("release").display()
         ));
-        let held = scenario.run_until(&[&scenario.issue_url(7)], &[], "started");
+        let held = scenario.run_until(&[&scenario.issue_url(7)], env, "started");
         let path = fs::read_dir(scenario.path(LOGS))
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -54,23 +61,7 @@ impl LiveRun {
     }
 
     fn log_ages(&self, command: u64, session: u64) {
-        for (path, minutes) in [
-            (
-                self.path.with_extension("log").with_file_name(
-                    self.path
-                        .file_name()
-                        .unwrap()
-                        .to_str()
-                        .unwrap()
-                        .replace(".command.json", ".log"),
-                ),
-                command,
-            ),
-            (
-                PathBuf::from(self.record["session_log"].as_str().unwrap()),
-                session,
-            ),
-        ] {
+        for (path, minutes) in [(self.command_log(), command), (self.session_log(), session)] {
             File::options()
                 .write(true)
                 .open(path)
@@ -81,6 +72,21 @@ impl LiveRun {
                 )
                 .unwrap();
         }
+    }
+
+    fn command_log(&self) -> PathBuf {
+        self.path.with_extension("").with_extension("log")
+    }
+
+    fn session_log(&self) -> PathBuf {
+        PathBuf::from(self.record["session_log"].as_str().unwrap())
+    }
+
+    fn working_lines(&self) -> usize {
+        fs::read_to_string(self.command_log())
+            .unwrap()
+            .matches(WORKING_LINE)
+            .count()
     }
 
     fn suspended(&mut self, minutes: u64) {
@@ -144,6 +150,74 @@ impl Drop for LiveRun {
         fs::write(self.scenario.path("release"), "").unwrap();
         self.held.take().unwrap().finish();
     }
+}
+
+#[test]
+fn a_quiet_cpu_busy_harness_child_keeps_a_ticket_run_out_of_silent() {
+    let mut run = LiveRun::with_child("yes >/dev/null &", SHORT_WAITING_LINES);
+    // Advance the age status sees without making the fake Harness burn CPU for ten minutes.
+    run.stage_age(12);
+    run.log_ages(12, 12);
+    let log = run.command_log();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline
+        && fs::read_to_string(&log)
+            .unwrap()
+            .matches("implement: still working: yes (pid ")
+            .count()
+            < 2
+    {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let status = run.status();
+    assert_eq!(
+        status["health"]["state"], "ok",
+        "quiet Ticket run with a CPU-busy child should be working"
+    );
+    assert!(
+        fs::read_to_string(log)
+            .unwrap()
+            .matches("implement: still working: yes (pid ")
+            .count()
+            >= 2,
+        "expected repeated working lines naming the busy child"
+    );
+}
+
+#[test]
+fn a_quiet_sleeping_harness_child_stays_silent() {
+    let mut run = LiveRun::with_child("sleep 60 &", SHORT_WAITING_LINES);
+    run.stage_age(12);
+    run.log_ages(12, 12);
+    // Observe absence across two 3.5-second checks.
+    std::thread::sleep(Duration::from_secs(8));
+    assert_eq!(run.working_lines(), 0);
+    assert_eq!(run.status()["health"]["state"], "silent");
+}
+
+#[test]
+fn growth_in_either_log_suppresses_working_lines() {
+    let run = LiveRun::with_child("yes >/dev/null &", SHORT_WAITING_LINES);
+    for path in [run.command_log(), run.session_log()] {
+        let mut log = File::options().append(true).open(path).unwrap();
+        let before = run.working_lines();
+        // Keep this log growing across at least two 3.5-second checks.
+        let until = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < until {
+            writeln!(log).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(run.working_lines(), before);
+    }
+    let before = run.working_lines();
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < deadline && run.working_lines() == before {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        run.working_lines() > before,
+        "working lines resume after log growth stops"
+    );
 }
 
 #[test]
