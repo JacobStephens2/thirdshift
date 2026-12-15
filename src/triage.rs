@@ -116,6 +116,10 @@ impl Report {
     }
 }
 
+fn is_tourbot_help_report(body: &str) -> bool {
+    body.trim_start().lines().next() == Some("## Help Report (Staff-Confirmed Intake)")
+}
+
 /// Guidance, correction and publication share the same usable repository categories.
 fn repository_categories(repo: &Repo, github: &GitHub) -> Result<Vec<String>> {
     Ok(github
@@ -400,10 +404,7 @@ fn investigate(
                 let categories = repository_categories(repo, &github)?;
                 let session_prompt =
                     prompt::triage(&skill.path, &report.text, &categories, options.read_machine);
-                let staff_comment_roles = if tourbot
-                    && report.text.trim_start().lines().next()
-                        == Some("## Help Report (Staff-Confirmed Intake)")
-                {
+                let staff_comment_roles = if tourbot && is_tourbot_help_report(&report.text) {
                     vec![labels::WONTFIX]
                 } else {
                     Vec::new()
@@ -418,15 +419,18 @@ fn investigate(
             Investigation::Issue { target, .. } => {
                 let issue = target.issue;
                 let author = target.check(&github)?;
-                images::hand_over(issue, checkout.path(), author.as_deref())?;
+                let mut input = github.session_issue(issue, author.as_deref())?;
+                // The original issue body is first; the other sources are comments.
+                let engineering_report = tourbot
+                    && input
+                        .trusted_bodies
+                        .first()
+                        .is_some_and(|body| is_tourbot_help_report(body));
+                images::hand_over(&mut input.markdown, &input.trusted_bodies, checkout.path())?;
                 let categories = repository_categories(repo, &github)?;
                 let session_prompt =
                     prompt::triage_issue(&skill.path, issue, &categories, options.read_machine);
-                let staff_comment_roles = if tourbot
-                    && github
-                        .issue_author(issue)?
-                        .is_some_and(|login| login.eq_ignore_ascii_case("tourbot-help-intake[bot]"))
-                {
+                let staff_comment_roles = if engineering_report {
                     [labels::NEEDS_INFO, labels::WONTFIX]
                         .into_iter()
                         .filter(|&role| target.allows(role))

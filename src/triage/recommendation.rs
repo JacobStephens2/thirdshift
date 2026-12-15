@@ -5,7 +5,7 @@
 //! GitHub reads and writes stay with the callers.
 
 use anyhow::{Context, Result, bail, ensure};
-use pulldown_cmark::{Event, Parser, Tag};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
 
 use super::{Report, Subject};
@@ -434,21 +434,28 @@ impl Issue {
 }
 
 fn legacy_staff_lines(markdown: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut paragraph = None;
     Parser::new(markdown)
         .into_offset_iter()
-        .filter_map(|(event, range)| matches!(event, Event::Start(Tag::Paragraph)).then_some(range))
-        .flat_map(move |range| {
-            let mut offset = range.start;
-            markdown[range]
-                .split_inclusive('\n')
-                .filter_map(move |line| {
-                    let start = offset;
-                    offset += line.len();
-                    if start > 0 && markdown.as_bytes()[start - 1] != b'\n' {
-                        return None;
+        .filter_map(move |(event, range)| {
+            let start = range.start;
+            match event {
+                Event::Start(Tag::Paragraph) => paragraph = Some(0),
+                Event::End(TagEnd::Paragraph) => paragraph = None,
+                Event::Start(_) => paragraph = paragraph.map(|depth| depth + 1),
+                Event::End(_) => paragraph = paragraph.map(|depth| depth - 1),
+                Event::Text(_) if paragraph == Some(0) => {
+                    if start == 0 || markdown.as_bytes()[start - 1] == b'\n' {
+                        return markdown[start..]
+                            .lines()
+                            .next()?
+                            .strip_prefix(STAFF_PREFIX)
+                            .map(|text| (start, text));
                     }
-                    line.strip_prefix(STAFF_PREFIX).map(|text| (start, text))
-                })
+                }
+                _ => {}
+            }
+            None
         })
 }
 
@@ -591,7 +598,7 @@ fn resolve_issue(
         "the Triage questionnaire is required only for needs-info issues: {}",
         issue.title
     );
-    if issue.for_staff.is_some() || staff_comment_roles.contains(&triaged) {
+    if staff_comment_roles.contains(&triaged) {
         ensure!(
             issue.staff_sentence().is_some(),
             "the Triage recommendation needs a single staff-facing sentence in for_staff: {}",

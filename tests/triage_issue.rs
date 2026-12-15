@@ -138,20 +138,18 @@ fn failed_named_author_triage_audits_the_login_once() {
 #[test]
 fn a_held_needs_info_role_does_not_publish_a_questionnaire() {
     let scenario = Scenario::new();
-    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
     scenario.repo_has_labels(&["bug"]);
     scenario.issue_labelled(7, &["needs-triage"]);
     scenario.use_forwarding_triage_sandbox();
     let mut state = scenario.gh_state();
-    state["repo"] = json!("Educational-Travel-Adventures/tourbot");
-    state["issue_authors"]["7"] = json!("tourbot-help-intake[bot]");
+    state["issue_authors"]["7"] = json!("intake[bot]");
     state["author_associations"]["7"] = json!("NONE");
     scenario.write_gh_state(&state);
     recommend(
         &scenario,
         r#"{"category":"bug","state":"needs-info","issues":[{"title":"Investigate cache","body":"The logs do not identify the cache.\n\nFor staff: What did you click before the screen froze?","questionnaire":"Which cache is affected?"}],"investigation":"The trace lacks a cache identifier."}"#,
     );
-    let result = scenario.run(&["triage", "7", "--trust-author", "tourbot-help-intake[bot]"]);
+    let result = scenario.run(&["triage", "7", "--trust-author", "intake[bot]"]);
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert_eq!(scenario.issue_labels(7), ["ready-for-human", "bug"]);
     let comments = scenario.issue_comments(7).join("\n");
@@ -716,6 +714,56 @@ fn ordinary_triage_preserves_literal_diagnostic_text() {
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let comment = &scenario.issue_comments(7)[0];
     assert!(comment.contains("For staff: off"), "{comment}");
+}
+
+#[test]
+fn tourbot_grant_gap_can_close_without_a_staff_sentence() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.use_forwarding_triage_sandbox();
+    scenario.user_config_is("[trust]\nauthors = { \"Educational-Travel-Adventures/tourbot\" = [\"tourbot-help-intake[bot]\"] }\nauthor_triage_roles = { \"Educational-Travel-Adventures/tourbot\" = [\"wontfix\"] }\n");
+    let mut state = scenario.gh_state();
+    state["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    state["issue_authors"]["7"] = json!("tourbot-help-intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    state["titles"]["7"] = json!("Tourbot Help Grant Gap: Lookup [ff0000aabbcc]");
+    state["bodies"]["7"] = json!(
+        "<!-- tourbot-help-grant-gap:ff0000aabbcc -->\nTourbot Help encountered a MySQL grant refusal while running a Lookup."
+    );
+    scenario.write_gh_state(&state);
+    recommend(
+        &scenario,
+        r#"{"category":"bug","state":"wontfix","issues":[{"title":"Stale Grant Gap","body":"The retired Lookup no longer uses this object."}],"investigation":"This is a machine-generated Grant Gap alert for a retired Lookup."}"#,
+    );
+    let result = scenario.run(&["triage", "7"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.gh_state()["issues"]["7"], "CLOSED");
+}
+
+#[test]
+fn held_staff_outcome_discards_invalid_unused_staff_sentence() {
+    let scenario = Scenario::new();
+    scenario.set_origin_url("https://github.com/Educational-Travel-Adventures/tourbot.git");
+    scenario.repo_has_labels(&["bug"]);
+    scenario.issue_labelled(7, &["needs-triage"]);
+    scenario.use_forwarding_triage_sandbox();
+    let mut state = scenario.gh_state();
+    state["repo"] = json!("Educational-Travel-Adventures/tourbot");
+    state["issue_authors"]["7"] = json!("tourbot-help-intake[bot]");
+    state["author_associations"]["7"] = json!("NONE");
+    state["bodies"]["7"] = json!("## Help Report (Staff-Confirmed Intake)\n\nThe screen froze.");
+    scenario.write_gh_state(&state);
+    recommend(
+        &scenario,
+        r#"{"category":"bug","state":"needs-info","issues":[{"title":"Investigate frozen screen","body":"The logs cannot locate the problem.","questionnaire":"Which screen froze?","for_staff":"Which screen froze?\nWhat did you click?"}],"investigation":"No affected screen can be identified."}"#,
+    );
+    let result = scenario.run(&["triage", "7", "--trust-author", "tourbot-help-intake[bot]"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.issue_labels(7), ["ready-for-human", "bug"]);
+    let comment = &scenario.issue_comments(7)[0];
+    assert!(!comment.contains("For staff:"), "{comment}");
 }
 
 #[test]
