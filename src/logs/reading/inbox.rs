@@ -745,10 +745,11 @@ pub(super) fn evaluate<'a>(
                 && command.record.kind == "Security run"
                 && command.record.security_findings_waiting
                 && (group != Group::History || finding_facts.is_none())
+                && let Some(repository) = &command.record.repository
             {
                 evaluation.refresh.findings.push(FindingSubject {
                     row: row.clone(),
-                    repository: command.record.repository.clone(),
+                    repository: repository.clone(),
                     urls: command
                         .record
                         .security_findings
@@ -1087,12 +1088,7 @@ fn release_taken_up_at(
             let Observation::Record(other) = other else {
                 return None;
             };
-            if other.record.kind != "Release run"
-                || !command
-                    .record
-                    .repository
-                    .eq_ignore_ascii_case(&other.record.repository)
-            {
+            if other.record.kind != "Release run" || !command.record.same_place(&other.record) {
                 return None;
             }
             let at = time(Some(&other.record.started_at))?;
@@ -1128,10 +1124,7 @@ fn resumed_at(
                 return None;
             };
             let same_work = command.account == other.account
-                && command
-                    .record
-                    .repository
-                    .eq_ignore_ascii_case(&other.record.repository)
+                && command.record.same_place(&other.record)
                 && match (command.record.kind.as_str(), other.record.kind.as_str()) {
                     ("Experiment", "Experiment") => command
                         .record
@@ -1153,10 +1146,16 @@ fn work_starts(entry: Observation<'_>) -> BTreeMap<Work, DateTime<FixedOffset>> 
     fn collect(command: &Command, starts: &mut BTreeMap<Work, DateTime<FixedOffset>>) {
         let record = &command.record;
         if let Some(start) = time(Some(&record.started_at)) {
-            let issue = record
-                .issue
-                .as_ref()
-                .map(|issue| Work::Issue(record.repository.to_ascii_lowercase(), issue.number));
+            let issue = record.issue.as_ref().map(|issue| {
+                Work::Issue(
+                    record
+                        .repository
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
+                    issue.number,
+                )
+            });
             let pull_request = record
                 .pull_request
                 .as_ref()

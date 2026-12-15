@@ -66,7 +66,10 @@ pub fn export(input: &str, directory: &Path) -> Result<()> {
                 attributes: vec![
                     attribute("service.name", "thirdshift"),
                     attribute("service.version", env!("CARGO_PKG_VERSION")),
-                    attribute("thirdshift.repository", &command.record.repository),
+                    attribute(
+                        "thirdshift.repository",
+                        command.record.repository.as_deref().unwrap_or_default(),
+                    ),
                     attribute("thirdshift.command.identity", &context.identity),
                 ],
                 ..Default::default()

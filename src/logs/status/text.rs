@@ -68,7 +68,7 @@ fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Op
                 machine
                     .map(|machine| format!("[{machine}] "))
                     .unwrap_or_default(),
-                history.repository,
+                crate::logs::place(history.repository.as_deref()),
                 crate::logs::display_name(&history.kind),
                 history.started_at,
                 history.ended_at.as_deref().unwrap_or("unknown end"),
@@ -137,7 +137,7 @@ impl Row {
                 .facts
                 .issue
                 .as_ref()
-                .map(|issue| format!("{}#{}", record.facts.repository, issue.number))
+                .map(|issue| record.facts.issue_reference(issue.number))
                 .unwrap_or_else(|| record.facts.name.clone());
             let account = record
                 .view

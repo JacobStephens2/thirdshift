@@ -17,7 +17,8 @@ use crate::security::RecordedFinding;
 
 /// The display fields shared by recorded Commands and checked wire rows.
 struct CommandFacts<'a> {
-    repository: &'a str,
+    /// None for a Command that belongs to the machine.
+    repository: Option<&'a str>,
     account: Option<&'a str>,
     kind: &'a str,
     name: &'a str,
@@ -121,14 +122,19 @@ impl<'a> PreparedRow<'a> {
                     && child
                         .command
                         .repository
-                        .eq_ignore_ascii_case(facts.repository)
+                        .zip(facts.repository)
+                        .is_some_and(|(child, outer)| child.eq_ignore_ascii_case(outer))
             })
             .filter_map(|child| child.command.issue);
         facts
             .architecture_review_issue
             .into_iter()
             .chain(dispatched_issues)
-            .find(|issue| super::super::target::recorded_issue_url_matches(issue, facts.repository))
+            .find(|issue| {
+                facts.repository.is_some_and(|repository| {
+                    super::super::target::recorded_issue_url_matches(issue, repository)
+                })
+            })
     }
 }
 
@@ -219,7 +225,7 @@ fn prepare_local<'a>(
     );
     Ok(PreparedRow {
         command: CommandFacts {
-            repository: &record.repository,
+            repository: record.repository.as_deref(),
             account: command.account.as_deref(),
             kind: &record.kind,
             name: &record.name,
@@ -301,13 +307,13 @@ fn legacy(
         State::evaluated,
     );
     let (subject, title) = super::subject(
-        &command.repository,
+        Some(&command.repository),
         &command.kind,
         command.issue.as_ref(),
         None,
     );
     let mut row = Row {
-        repository: command.repository.clone(),
+        repository: Some(command.repository.clone()),
         order: state.order,
         machine: String::new(),
         console: String::new(),
@@ -400,7 +406,7 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
     };
     PreparedRow {
         command: CommandFacts {
-            repository: &summary.repository,
+            repository: summary.repository.as_deref(),
             account: summary.account.as_deref(),
             kind: &summary.kind,
             name: if command.source() == Source::Record {
@@ -520,7 +526,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
             .map(|child| present(child, now)),
     );
     let mut row = Row {
-        repository: facts.repository.into(),
+        repository: facts.repository.map(str::to_owned),
         order: prepared.state.order,
         machine: String::new(),
         console: String::new(),
@@ -545,7 +551,11 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
             .pull_request
             .filter(|_| live_target)
             .and_then(|url| crate::review::PullRequestUrl::parse(url).ok())
-            .filter(|pr| pr.issue.repo_slug().eq_ignore_ascii_case(facts.repository)),
+            .filter(|pr| {
+                facts
+                    .repository
+                    .is_some_and(|repository| pr.issue.repo_slug().eq_ignore_ascii_case(repository))
+            }),
         base_branch: facts.base_branch.filter(|_| live_target).map(str::to_owned),
         release_link: command_release_link(facts.kind, facts.release_url, facts.repository),
         title,
@@ -593,7 +603,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
     if let Some(reservation) = prepared.reservation {
         row.state = "Reservation".into();
         row.title = reservation.reference.clone();
-        row.subject = facts.repository.into();
+        row.subject = facts.repository.unwrap_or_default().into();
         row.subject_url = None;
         row.now_line = format!(
             "{} · {}",

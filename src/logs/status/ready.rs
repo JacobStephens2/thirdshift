@@ -10,7 +10,8 @@ use crate::logs::reading::RowOrder;
 use super::target::validated_pr_url;
 
 pub(super) struct Member<'a> {
-    pub repository: &'a str,
+    /// None for a Command that belongs to the machine: it has no pull request.
+    pub repository: Option<&'a str>,
     pub pull_request: &'a str,
     pub order: RowOrder,
     pub machine: &'a str,
@@ -63,7 +64,9 @@ pub(super) fn group<T>(mut rows: Vec<T>, member: impl Fn(&T) -> Member<'_>) -> V
     let mut indexes = BTreeMap::new();
     for row in rows {
         let info = member(&row);
-        let pull_request = validated_pr_url(info.pull_request, info.repository);
+        let pull_request = info
+            .repository
+            .and_then(|repository| validated_pr_url(info.pull_request, repository));
         let index = groups.len();
         if let Some(pr) = &pull_request {
             let first = *indexes.entry(pr.issue.identity()).or_insert(index);
@@ -159,7 +162,7 @@ mod tests {
             group(
                 rows,
                 |&(repository, pull_request, machine, account, selector)| Member {
-                    repository,
+                    repository: Some(repository),
                     pull_request,
                     machine,
                     account,

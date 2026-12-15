@@ -56,6 +56,7 @@ use crate::session::Logged;
 
 use activity::Kind;
 pub use command_record::StageName as Stage;
+pub(crate) use command_record::place;
 pub(crate) use command_record::{
     FailureCategory, Issue, TicketRecord, TicketState, experiment_rechecked,
 };
@@ -808,6 +809,21 @@ pub fn print(line: &str) {
 /// [`root`], under `logs_dir`.
 fn root_under(logs_dir: &Path, repo: &Repo) -> PathBuf {
     logs_dir.join(&repo.owner).join(&repo.name)
+}
+
+/// The folder under the log folder where a Command that belongs to the
+/// machine, not to a repository, keeps its Command records, Command logs,
+/// Session traces and Activity log, laid out as a repository's are. GitHub
+/// owner names never begin with an underscore, so it is never taken for one.
+pub(crate) const MACHINE: &str = "_machine";
+
+/// The root of a Command's logs: its repository's, or the machine's when its
+/// record names no repository.
+pub(crate) fn home_under(logs_dir: &Path, repository: Option<&str>) -> PathBuf {
+    match repository {
+        Some(repository) => logs_dir.join(repository),
+        None => logs_dir.join(MACHINE),
+    }
 }
 
 impl<'a> Work<'a> {

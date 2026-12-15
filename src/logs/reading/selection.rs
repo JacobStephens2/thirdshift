@@ -88,9 +88,12 @@ impl Name {
         bail!("invalid Command name: {name}; use repo#number, an Issue URL or kind-stamp")
     }
 
-    fn matches_repo(&self, repo: &str) -> bool {
+    /// A Command that belongs to the machine has no repository to name it by.
+    fn matches_repo(&self, repo: Option<&str>) -> bool {
         match self {
+            Self::Issue { .. } if repo.is_none() => false,
             Self::Issue { repository, .. } => {
+                let repo = repo.unwrap_or_default();
                 repo.eq_ignore_ascii_case(repository)
                     || (!repository.contains('/')
                         && repo
@@ -133,10 +136,10 @@ impl<'a> Observation<'a> {
         Ok(())
     }
 
-    fn repository(self) -> &'a str {
+    fn repository(self) -> Option<&'a str> {
         match self {
-            Self::Record(command) => &command.record.repository,
-            Self::History(command) => &command.repository,
+            Self::Record(command) => command.record.repository.as_deref(),
+            Self::History(command) => Some(&command.repository),
         }
     }
 
@@ -459,7 +462,8 @@ where
     let repositories: BTreeSet<_> = candidates
         .iter()
         .filter(|command| name.matches_repo(command.observation.repository()))
-        .map(|command| command.observation.repository().to_ascii_lowercase())
+        .filter_map(|command| command.observation.repository())
+        .map(str::to_ascii_lowercase)
         .collect();
     if matches!(&name, Name::Issue { repository, .. } if !repository.contains('/'))
         && repositories.len() > 1
@@ -473,7 +477,7 @@ where
     if matches!(name, Name::KindStamp(_)) {
         let repositories: BTreeSet<_> = candidates
             .iter()
-            .map(|command| command.observation.repository())
+            .map(|command| crate::logs::place(command.observation.repository()))
             .collect();
         if repositories.len() > 1 {
             bail!(

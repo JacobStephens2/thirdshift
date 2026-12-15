@@ -139,16 +139,20 @@ pub(super) struct FileActivity {
     pub(super) modified: Option<SystemTime>,
 }
 
-/// An `owner/repository` folder and its real `commands/<kind>` folders.
+/// An `owner/repository` folder, or the machine's own folder, and its real
+/// `commands/<kind>` folders.
 pub(super) struct Repository {
     pub(super) path: PathBuf,
     pub(super) folders: Vec<Arc<Folder>>,
+    /// The folder of Commands that belong to the machine, not a repository.
+    machine: bool,
 }
 
 impl Repository {
-    /// `owner/repository`, from the folder names as spelled.
-    pub(super) fn name(&self) -> String {
-        name(&self.path)
+    /// `owner/repository`, from the folder names as spelled; None for the
+    /// machine's folder.
+    pub(super) fn name(&self) -> Option<String> {
+        (!self.machine).then(|| name(&self.path))
     }
 }
 
@@ -236,6 +240,20 @@ impl Inventory {
     fn capture_matching(files: Arc<dyn Files>, root: &Path, repo: Option<&Repo>) -> Result<Self> {
         let mut inventory = Self::new(files);
         for owner in inventory.directories(root)? {
+            if owner
+                .file_name()
+                .is_some_and(|name| name == crate::logs::MACHINE)
+            {
+                if repo.is_none() {
+                    let folders = inventory.command_folders(&owner)?;
+                    inventory.repositories.push(Repository {
+                        path: owner,
+                        folders,
+                        machine: true,
+                    });
+                }
+                continue;
+            }
             if repo.is_some_and(|repo| !has_name(&owner, &repo.owner)) {
                 continue;
             }
@@ -244,7 +262,11 @@ impl Inventory {
                     continue;
                 }
                 let folders = inventory.command_folders(&path)?;
-                inventory.repositories.push(Repository { path, folders });
+                inventory.repositories.push(Repository {
+                    path,
+                    folders,
+                    machine: false,
+                });
             }
         }
         Ok(inventory)

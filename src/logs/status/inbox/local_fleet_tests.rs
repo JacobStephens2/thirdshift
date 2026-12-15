@@ -243,7 +243,10 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
         landing
             .references
             .iter()
-            .map(|reference| (reference.repository.as_str(), reference.text.as_str()))
+            .map(|reference| (
+                reference.repository.as_deref().unwrap(),
+                reference.text.as_str()
+            ))
             .collect::<Vec<_>>(),
         [
             ("acme/widgets", "acme/widgets#13 · Silent · see Needs you"),

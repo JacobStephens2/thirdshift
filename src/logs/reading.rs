@@ -215,7 +215,9 @@ impl Snapshot {
         let pass_starts = starts_in(&inventory, now)?;
         for repo in inventory.repositories() {
             let mut covered = HashSet::new();
-            idle_passes.extend(read_idle_passes(&repo.path)?);
+            if repo.name().is_some() {
+                idle_passes.extend(read_idle_passes(&repo.path)?);
+            }
             for folder in &repo.folders {
                 for (path, tree) in read_records(&inventory, folder, past_metrics)? {
                     let record = &tree.command;
@@ -231,6 +233,10 @@ impl Snapshot {
                     }
                     records.insert(path, tree);
                 }
+            }
+            // Commands that belong to the machine always kept a record.
+            if repo.name().is_none() {
+                continue;
             }
             commands.extend(
                 history::read(&inventory, repo, &covered)?
@@ -339,7 +345,10 @@ pub(super) fn pass_starts(root: &Path, now: DateTime<Local>) -> Result<Vec<PassS
 fn starts_in(inventory: &Inventory, now: DateTime<Local>) -> Result<Vec<PassStart>> {
     let mut starts = Vec::new();
     for repo in inventory.repositories() {
-        starts.extend(pass_starts::read(&repo.path, &repo.name(), now)?);
+        // Passes run on repositories; the machine's folder records none.
+        if let Some(name) = repo.name() {
+            starts.extend(pass_starts::read(&repo.path, &name, now)?);
+        }
     }
     starts.sort_by(|a, b| (&a.repository, &a.kind).cmp(&(&b.repository, &b.kind)));
     Ok(starts)
