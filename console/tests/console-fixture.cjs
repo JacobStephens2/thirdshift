@@ -126,7 +126,11 @@ function fixtureScope(registerAfter) {
       const fixture = launch(options);
       fixtures.push(fixture);
       fileFixtures.push(fixture);
-      await fixture.ready;
+      try { await fixture.ready; }
+      catch (error) {
+        await fixture.close();
+        throw error;
+      }
       return { origin: fixture.origin, pid: fixture.pid, close: fixture.close };
     },
   };

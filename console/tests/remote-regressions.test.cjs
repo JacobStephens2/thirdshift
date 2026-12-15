@@ -21,6 +21,7 @@ async function homes(t, names) {
 }
 
 test('remote Peek fetches at most a 4 KiB log tail', async t => {
+  const fixtures = testFixtures(t);
   const [home] = await homes(t, ['caller']);
   const log = 'x'.repeat(1024 * 1024) + '\nlast remote line\n';
   let servedLogBytes = 0;
@@ -47,7 +48,7 @@ test('remote Peek fetches at most a 4 KiB log tail', async t => {
   await writeFile(join(home, '.thirdshift/config.toml'),
     `[console]\nport = 0\nfleet = [{name = "remote", address = "http://127.0.0.1:${remote.address().port}"}]\n`);
   await writeFile(join(home, '.thirdshift/credentials.toml'), '[fleet]\nremote = "fixture"\n', { mode: 0o600 });
-  const caller = await testFixtures(t).startConsole({ env: { ...process.env, HOME: home } });
+  const caller = await fixtures.startConsole({ env: { ...process.env, HOME: home } });
   const response = await fetch(`${caller.origin}/peek?machine=remote&command=widgets%237`, { signal: AbortSignal.timeout(15000) });
   assert.equal(response.status, 200);
   assert.match(await response.text(), /last remote line/);
@@ -59,6 +60,7 @@ for (const [name, utf8] of [
   ['remote preview preserves normalized UTF-8 text', true],
 ]) {
   test(name, async t => {
+    const fixtures = testFixtures(t);
     const [callerHome, ownerHome] = await homes(t, ['caller', 'owner']);
     const logs = join(ownerHome, '.thirdshift/logs/acme/widgets/commands/issue');
     await mkdir(logs, { recursive: true });
@@ -85,7 +87,6 @@ for (const [name, utf8] of [
 
     const env = home => ({ ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100' });
     const cli = (home, args, input) => execFileSync(consoleBinary(), args, { env: env(home), input, encoding: 'utf8' });
-    const fixtures = testFixtures(t);
     const owner = await fixtures.startConsole({ env: env(ownerHome) });
     const token = cli(ownerHome, ['console', 'token', 'create', 'caller']).trim();
     cli(callerHome, ['console', 'fleet', 'add', 'remote', owner.origin], token + '\n');

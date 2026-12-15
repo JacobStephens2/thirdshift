@@ -11,7 +11,7 @@ const { buildBinary, SNAPSHOT_ENV } = require('./console-binary.cjs');
 const run = promisify(execFile);
 
 function probe(file, source, directory, extraEnv = {}) {
-  return run(process.execPath, ['--test', join(__dirname, 'fixtures', file)], {
+  return run(process.execPath, ['--test', '--test-reporter=tap', join(__dirname, 'fixtures', file)], {
     env: { ...process.env, ...extraEnv, NODE_TEST_CONTEXT: undefined, [SNAPSHOT_ENV]: undefined,
       THIRDSHIFT_BINARY: source, TMPDIR: directory },
     timeout: 45000,
