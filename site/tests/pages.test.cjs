@@ -903,6 +903,14 @@ test("opening a skill shows its SKILL.md, which still folds by its heading", asy
   await skillMd.waitFor({ state: "hidden" });
 });
 
+test("the implementation skill keeps a local fallback when CI covers only part of the suite", async (t) => {
+  const page = await pageForTest(t);
+  await page.goto(`${origin}/prompts/#file-thirdshift-implement-skill-md`);
+  const skill = page.locator("#file-thirdshift-implement-skill-md").locator("xpath=ancestor::details[1]/pre");
+  await skill.waitFor({ state: "visible" });
+  assert.match(await skill.textContent(), /If the repository has no selected checks and CI does not cover its full suite, run the full suite once at the end\./);
+});
+
 test("fragment links reveal the prompt or supporting file and its containing sections", async (t) => {
   const page = await pageForTest(t);
   await page.goto(`${origin}/prompts/#prompt-resume`);

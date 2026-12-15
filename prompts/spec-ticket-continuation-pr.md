@@ -14,6 +14,7 @@ The base branch is <Spec branch>. Review with the `thirdshift-code-review` skill
 For each Standards or Spec finding that says behaviour is wrong, run its test or command as written before deciding the finding. If it fails as the finding says, fix the code and keep the test. If it passes, you may decline the finding, citing the run. A passing run counts only when it exercises that finding; a green suite does not. Address the Standards and Spec findings you agree with.
 Write the reviewers' reports, with each axis's final files-read list, to `<review reports directory>/standards.md` (Standards) and `<review reports directory>/spec.md` (Spec). Write `<review reports directory>/summary.json` beside them with the finding counts, following the `thirdshift-code-review` skill's summary format. Each count is the number of actionable findings in that axis's report; use `0` when no change or human follow-up is needed. Exclude declined or accepted observations that require no change.
 
+Run the repository's selected local checks before publishing. Green CI for the exact head satisfies local validation. Leave the full suite to CI when CI covers it. Leave CI watch to thirdshift.
 Push branch <branch>.
 
 Update PR <pull request URL> using the `thirdshift-pr` skill, rewriting its body to cover the whole branch, marked ready for review.

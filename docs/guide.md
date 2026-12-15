@@ -4124,8 +4124,9 @@ Day shift link a `needs-triage` issue. With a linked issue, a departure explaine
 only by the pull request body is left as an Unaddressed finding citing that
 reason, without filing a triage issue.
 
-After addressing findings, the review session runs the repository's agent-instruction
-final validation in its Review run worktree. Configure extra commands in the
+After addressing findings, the review session follows the repository's agent
+instructions for final validation in its Review run worktree. Green CI for the
+exact head satisfies local validation. Configure extra commands in the
 [User config](#user-config) for suites you want every review to attempt:
 
 ```toml
@@ -4137,9 +4138,8 @@ Keys are quoted `owner/repo` names, matched without regard to case; each value i
 an ordered list of nonblank shell commands. Replace Setup's `commands_by_repo = {}`
 line with an inline map, or remove that line before adding the subsection above.
 Setup preserves configured commands. The session runs every listed command after
-fixes, in addition to the repository's final validation; a failed command does not
-skip the rest. With no matching list, or an empty list, it still runs the final
-validation the repository's agent instructions require. The posted comment names
+fixes. A failed command does not skip the rest. The repository's final validation
+applies with or without a list. The posted comment names
 each command, what passed, what failed and what could not run, with reasons.
 A suite those instructions say is invalid from a worktree is reported **not run
 against the branch**, never as passing; thirdshift does not run it in the Launch

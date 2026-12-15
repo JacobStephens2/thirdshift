@@ -55,6 +55,10 @@ const SOURCE_EDITS: &str = "For source edits, prefer an available structured pat
     Normal language-specific code generation and narrowly justified scripts remain appropriate; \
     scope scripted replacements to the intended region and check the diff for unrelated changes.\n";
 
+const LOCAL_VALIDATION: &str = "Run the repository's selected local checks before publishing. \
+    Green CI for the exact head satisfies local validation. Leave the full suite to CI when CI covers it. \
+    Leave CI watch to thirdshift.";
+
 /// CI diagnosis stays targeted and leaves only the repair in commits.
 const CI_FIX_VALIDATION: &str = "Keep disposable command/test logs inside `.validation-logs/` in this worktree. \
     This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. \
@@ -466,6 +470,7 @@ pub(crate) fn fresh(issue: &IssueUrl, base: &str, branch: &str, scope: TicketSco
         "/thirdshift-implement {url}\n\
          The base branch is {base}. Review with the `thirdshift-code-review` skill using {fixed} as the fixed point.\n\
          {address_findings}\n\
+         {LOCAL_VALIDATION}\n\
          Push branch {branch} and create a pull request against {base} using the `thirdshift-pr` skill, marked ready for review.\n\
          {visual}{unaddressed_findings}\n\
          Include \"Closes #{number}\" in the PR body.\n\
@@ -569,6 +574,7 @@ pub(crate) fn continuation(
          \n\
          {address_findings}\n\
          \n\
+         {LOCAL_VALIDATION}\n\
          Push branch {branch}.\n\
          \n\
          {pr}\n\
@@ -718,8 +724,10 @@ pub fn pull_request_ci_fix_repair(
 fn review_validation_instructions(commands: &[String]) -> String {
     format!(
         "run final validation as required by the repository's agent instructions in this Review run's worktree. \
+        Use the repository's selected local checks and leave the full suite to CI when CI covers it. \
+        Green CI for the exact head satisfies the repository's local validation. \
         Also run every extra shell command in this JSON list, in order, in that worktree: {commands}. \
-        An empty list still requires the repository's final validation. A failed command must not skip the remaining commands. \
+        A failed command must not skip the remaining commands. \
         Keep disposable validation logs inside the worktree under `.review-logs/`, so worktree cleanup can remove them. \
         Do not re-run full test suites with `--debug` or verbose trace flags to isolate a failure; re-run the failing test file or filter instead. \
         Inspect large logs with bounded streaming tools (`tail`, `head`, `grep`) rather than reading entire files into memory. \
@@ -886,7 +894,7 @@ fn base_ci_prompt(
     publication: &str,
 ) -> String {
     format!(
-        "Fix CI on Base branch `{base}` in this Worktree on `{branch}`.\n\nFailed checks:\n{}\n\n{}\nRead the failure logs, find the root cause and fix it. Do not skip, disable or weaken tests or checks.\n{CI_FIX_VALIDATION}\nRun the affected checks locally.\n{publication}\n{SOURCE_EDITS}\n{HEADLESS}",
+        "Fix CI on Base branch `{base}` in this Worktree on `{branch}`.\n\nFailed checks:\n{}\n\n{}\nRead the failure logs, find the root cause and fix it. Do not skip, disable or weaken tests or checks.\n{CI_FIX_VALIDATION}\n{LOCAL_VALIDATION}\n{publication}\n{SOURCE_EDITS}\n{HEADLESS}",
         ci::check_list(failed),
         RepairSubject::BaseBranch(base).instruction()
     )
@@ -968,7 +976,8 @@ pub(crate) fn ci_fix_repair<'a>(
          \n\
          Read the failure logs (e.g. `gh run view <run-id> --log-failed`), find the root cause, and fix it. Do not skip, disable, or weaken tests or checks to make them pass.\n\
          {CI_FIX_VALIDATION}\n\
-         Run the affected checks locally. Commit only changed files, and push {branch} only when needed to publish real changes or required upstream reconciliation.\n\
+         {LOCAL_VALIDATION}\n\
+         Commit only changed files, and push {branch} only when needed to publish real changes or required upstream reconciliation.\n\
          \n\
          {visual}\n\
          \n\
@@ -1535,6 +1544,7 @@ mod tests {
                 "re-run the failing test file or filter instead",
                 "Inspect large logs with bounded streaming tools",
                 "rather than reading entire files into memory",
+                "Green CI for the exact head satisfies the repository's local validation.",
             ] {
                 assert!(
                     prompt.contains(instruction),
@@ -1586,6 +1596,7 @@ mod tests {
                 "Reproduce with the failing test file or filter before running a full suite",
                 "Do not run full test suites with `--debug` or verbose trace flags",
                 "Do not use `sleep`/`tail` polling loops",
+                "Leave the full suite to CI when CI covers it.",
             ] {
                 assert!(
                     prompt.contains(instruction),

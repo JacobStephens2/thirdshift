@@ -3903,8 +3903,9 @@ decision, ADR or focused run that refutes it. Decisions left to the Spec or
 Day shift link a <code>needs-triage</code> issue. With a linked issue, a departure explained
 only by the pull request body is left as an Unaddressed finding citing that
 reason, without filing a triage issue.</p>
-<p>After addressing findings, the review session runs the repository&#39;s agent-instruction
-final validation in its Review run worktree. Configure extra commands in the
+<p>After addressing findings, the review session follows the repository&#39;s agent
+instructions for final validation in its Review run worktree. Green CI for the
+exact head satisfies local validation. Configure extra commands in the
 <a href="#user-config">User config</a> for suites you want every review to attempt:</p>
 <pre><code class="language-toml">[review.commands_by_repo]
 &quot;you/widgets&quot; = [&quot;npm run test:slow&quot;, &quot;npm run test:integration&quot;]
@@ -3913,9 +3914,8 @@ final validation in its Review run worktree. Configure extra commands in the
 an ordered list of nonblank shell commands. Replace Setup&#39;s <code>commands_by_repo = {}</code>
 line with an inline map, or remove that line before adding the subsection above.
 Setup preserves configured commands. The session runs every listed command after
-fixes, in addition to the repository&#39;s final validation; a failed command does not
-skip the rest. With no matching list, or an empty list, it still runs the final
-validation the repository&#39;s agent instructions require. The posted comment names
+fixes. A failed command does not skip the rest. The repository&#39;s final validation
+applies with or without a list. The posted comment names
 each command, what passed, what failed and what could not run, with reasons.
 A suite those instructions say is invalid from a worktree is reported <strong>not run
 against the branch</strong>, never as passing; thirdshift does not run it in the Launch
