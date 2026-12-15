@@ -186,11 +186,11 @@ pub fn panel_grader() -> String {
 }
 
 /// Shared by sessions that can work on a Delivery PR, including Resumes.
-const PR_LIFECYCLE: &str = "Before additional validation, each push, or any PR edit, check whether this branch's PR remains actionable, using the supplied PR URL when present. \
+const PR_LIFECYCLE: &str = "Once this branch has a PR, check whether it remains actionable before each push or PR edit, using the supplied PR URL when present. \
     If the PR is merged or closed, stop and report its actual state; do not push, recreate its branch, or edit its body. \
     During a Repair, if the PR has become draft, stop and report that gate; do not mark it ready again. \
     If a Repair changes no files, create no commit, including no `--allow-empty` commit, and do not push merely to satisfy this prompt. \
-    Push when needed to publish real changes or required upstream reconciliation, after checking the PR again.\n";
+    Push when needed to publish real changes or required upstream reconciliation.\n";
 
 /// Where in the worktree Delivery writes the issue before each session: its
 /// title, its body and only the comments of Trusted accounts.
@@ -1245,6 +1245,22 @@ mod tests {
                 with_open_pr(&written, base, pr),
                 continuation(&issue, base, "issue-7", Some(pr), TicketScope::Standard)
             );
+        }
+    }
+
+    #[test]
+    fn continuations_and_resumes_check_pr_state_at_publication() {
+        let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
+        let pr = "https://github.com/acme/widgets/pull/8";
+        let no_pr = continuation(&issue, "main", "issue-7", None, TicketScope::Standard);
+        let open_pr = with_open_pr(&no_pr, "main", pr);
+
+        for prompt in [no_pr, open_pr, resume(&["cargo test"])] {
+            assert!(
+                prompt.contains("Once this branch has a PR, check whether it remains actionable before each push or PR edit, using the supplied PR URL when present."),
+                "{prompt}"
+            );
+            assert!(!prompt.contains("additional validation"), "{prompt}");
         }
     }
 
