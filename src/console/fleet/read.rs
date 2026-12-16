@@ -80,7 +80,7 @@ impl Remote {
                     })
                     .collect(),
             ),
-            other => other,
+            primitive @ (Value::Null | Value::Bool(_) | Value::Number(_)) => primitive,
         }
     }
 

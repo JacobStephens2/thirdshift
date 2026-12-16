@@ -262,7 +262,7 @@ pub(super) fn act(
                     .filter_map(|url| crate::issue::IssueUrl::parse(url).ok())
                     .any(|listed| listed.identity() == issue.identity())
         }),
-        _ => false,
+        Allowed::File { .. } | Allowed::Comment { .. } => false,
     };
     if !eligible {
         return refused(

@@ -744,12 +744,14 @@ fn peer_follow_up(machine: &str, allowed: &Allowed, mut outcome: Outcome) -> Out
             }
             // The peer's command string is not a proposal. A label's command
             // is the one thirdshift would show for this checked action.
-            Allowed::Label { issue, add, remove, .. } => {
+            Allowed::Label {
+                issue, add, remove, ..
+            } => {
                 *command = super::output::issue_reference(issue)
                     .ok()
                     .map(|issue| label_command(&issue, add, remove));
             }
-            _ => *command = None,
+            Allowed::File { .. } | Allowed::Comment { .. } => *command = None,
         },
         Outcome::Asked(question) => {
             use sha2::{Digest, Sha256};
@@ -763,7 +765,7 @@ fn peer_follow_up(machine: &str, allowed: &Allowed, mut outcome: Outcome) -> Out
             // gives that command with the machine instead of a local shortcut.
             question.command = None;
         }
-        _ => {}
+        Outcome::Done(_) | Outcome::Skipped(_) | Outcome::Failed(_) | Outcome::Proposed { .. } => {}
     }
     outcome
 }
@@ -1097,7 +1099,9 @@ mod tests {
             "{proposal:?}"
         );
         assert!(
-            proposal.command.starts_with("gh issue edit 7 --repo acme/widgets "),
+            proposal
+                .command
+                .starts_with("gh issue edit 7 --repo acme/widgets "),
             "{proposal:?}"
         );
         assert!(proposal.command.contains("ready-for-agent"), "{proposal:?}");
