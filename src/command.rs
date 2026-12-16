@@ -36,6 +36,7 @@ pub enum Ending {
     Scoring(Result<usize, FailedRun>),
     Release(Result<crate::release::Ended, FailedRun>),
     Triage(Result<crate::triage::Ended, FailedRun>),
+    Steward(Result<crate::steward::tick::Ended, FailedRun>),
     /// A Run or a Spec run ended: started by hand, or dispatched by a Pickup
     /// run.
     Run(Ended),
@@ -225,6 +226,7 @@ impl Started {
             }
             | Ending::SecurityFix { .. } => self.started.map(|started| started.elapsed()),
             Ending::Scoring(_)
+            | Ending::Steward(_)
             | Ending::Release(_)
             | Ending::Triage(_)
             | Ending::Architect { .. }

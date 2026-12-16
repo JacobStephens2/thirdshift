@@ -123,6 +123,10 @@ pub struct Logs {
     /// `architect` for an Architect run.
     name: String,
     dir: PathBuf,
+    /// The zero-based route these sessions run on when their caller walks
+    /// the routes itself, numbered into each Session-trace token as
+    /// `-route-<n>` is for a route [`Sessions`] moves to.
+    route: usize,
     recording: OnceCell<recording::Recording>,
 }
 
@@ -132,6 +136,7 @@ impl Logs {
         Logs {
             name: "process".to_string(),
             dir: logs::session_dir(repo),
+            route: 0,
             recording: recording::Recording::for_process().into(),
         }
     }
@@ -148,6 +153,7 @@ impl Logs {
         Logs {
             name: "trial".to_string(),
             dir: dir.to_path_buf(),
+            route: 0,
             recording: recording::Recording::for_trial().into(),
         }
     }
@@ -170,6 +176,7 @@ impl Logs {
         Logs {
             name: issue.number.to_string(),
             dir: logs::session_dir(&issue.repo()),
+            route: 0,
             recording: OnceCell::new(),
         }
     }
@@ -178,6 +185,7 @@ impl Logs {
         Logs {
             name: "fix".into(),
             dir: logs::session_dir(repo),
+            route: 0,
             recording: OnceCell::new(),
         }
     }
@@ -195,6 +203,7 @@ impl Logs {
         Logs {
             name: "architect".to_string(),
             dir: logs::session_dir(repo),
+            route: 0,
             recording: OnceCell::new(),
         }
     }
@@ -204,6 +213,18 @@ impl Logs {
         Logs {
             name: "secure".to_string(),
             dir: logs::session_dir(repo),
+            route: 0,
+            recording: OnceCell::new(),
+        }
+    }
+
+    /// The logs of a steward tick, in the machine's own folder, its
+    /// session on the zero-based `route` it walked to.
+    pub(crate) fn of_steward_tick(route: usize) -> Self {
+        Logs {
+            name: "steward".to_string(),
+            dir: logs::machine_session_dir(),
+            route,
             recording: OnceCell::new(),
         }
     }
@@ -212,6 +233,7 @@ impl Logs {
         Logs {
             name: "triage".to_string(),
             dir: logs::session_dir(repo),
+            route: 0,
             recording: OnceCell::new(),
         }
     }
@@ -219,8 +241,11 @@ impl Logs {
     /// Where a session's stream is logged:
     /// `<root>/commands/<command>/<name>-<stamp>~<token>-<kind>.logs.jsonl`.
     pub fn path(&self, session: Logged) -> Result<PathBuf> {
-        self.recording()
-            .session_path(&self.dir, &self.name, &session.token())
+        self.recording().session_path(
+            &self.dir,
+            &self.name,
+            &session.on_route(session.route + self.route).token(),
+        )
     }
 
     /// Runs construct Logs before work starts. Capture once the first Session
@@ -1260,6 +1285,7 @@ mod tests {
             let logs = Logs {
                 name: "670".into(),
                 dir: worktree.path().join("session-traces"),
+                route: 0,
                 recording: OnceCell::new(),
             };
             let choice = Choice {
@@ -1340,6 +1366,7 @@ mod tests {
         Logs {
             name: "7".to_string(),
             dir: PathBuf::from("/logs/sessions"),
+            route: 0,
             recording: recording::Recording::new(
                 Some(PathBuf::from("/logs/7-20261003T120000-0400~fixture.log")),
                 None,
@@ -1363,6 +1390,7 @@ mod tests {
             let logs = Logs {
                 name: "7".into(),
                 dir: root.path().into(),
+                route: 0,
                 recording: recording.clone().into(),
             };
             let log = logs.path(Logged::of(Kind::Implementation)).unwrap();

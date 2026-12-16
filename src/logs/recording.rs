@@ -212,6 +212,7 @@ impl<O: Outside> Record<O> {
             Begin::TriageRun { .. } => CommandKind::Triage,
             Begin::Experiment => CommandKind::Experiment,
             Begin::Process { .. } => CommandKind::Process,
+            Begin::StewardTick => CommandKind::Steward,
         };
         let (starting, quiet) = match begin {
             Begin::ChildRun(stamp, _) => {
@@ -230,6 +231,7 @@ impl<O: Outside> Record<O> {
             Begin::TriageRun { pass } => ("Triage run starting".into(), pass),
             Begin::Experiment => ("Experiment starting".into(), false),
             Begin::Process { name, pass } => (format!("Process {name} starting"), pass),
+            Begin::StewardTick => ("Steward tick starting".into(), false),
         };
         let now = self.outside.now();
         self.stamp
@@ -322,7 +324,8 @@ impl<O: Outside> Record<O> {
             CommandKind::Issue
             | CommandKind::Scoring
             | CommandKind::Experiment
-            | CommandKind::Process => return,
+            | CommandKind::Process
+            | CommandKind::Steward => return,
         };
         self.record_config_warnings(&self.root(repo));
         let path = super::pass_starts::path(&self.root(repo), pass);
@@ -366,7 +369,7 @@ impl<O: Outside> Record<O> {
             }
             return;
         }
-        let root = self.root(&work.repo());
+        let root = self.work_root(work);
         self.record_config_warnings(&root);
         let stamp = self.stamp();
         let began = matches!(self.command_log, Log::Held { .. });
@@ -401,7 +404,8 @@ impl<O: Outside> Record<O> {
                 | Work::FixRun(_)
                 | Work::ReleaseRun(_)
                 | Work::TriageRun { .. }
-                | Work::Experiment(_) => None,
+                | Work::Experiment(_)
+                | Work::StewardTick => None,
             },
         };
         let actor = self
@@ -1001,6 +1005,24 @@ impl<O: Outside> Record<O> {
             "the root of a repository's logs is asked for before the User config is loaded",
         );
         root_under(logs_dir, repo)
+    }
+
+    /// The root of the logs of Commands that belong to the machine, not a
+    /// repository.
+    pub(super) fn machine_root(&self) -> PathBuf {
+        let logs_dir = self
+            .logs_dir
+            .as_deref()
+            .expect("the root of the machine's logs is asked for before the User config is loaded");
+        super::home_under(logs_dir, None)
+    }
+
+    /// The root of `work`'s logs: its repository's, or the machine's.
+    fn work_root(&self, work: Work) -> PathBuf {
+        match work.repo() {
+            Some(repo) => self.root(&repo),
+            None => self.machine_root(),
+        }
     }
 
     pub(super) fn root_if_configured(&self, repo: &Repo) -> Option<PathBuf> {

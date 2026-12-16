@@ -287,7 +287,7 @@ The Fleet result's `repositories` contain `repository` and `machines` (each with
 
 `idle_passes.recorded_at` is the Activity log's machine-local date and time, without an offset, or null when it cannot be parsed. Unlike the instants below, that older format does not retain a time zone.
 
-Times are RFC 3339; ages are nonnegative seconds. `repository` is null for a Command that belongs to the machine (see [Logs](#logs)); the Console's `/api/v1/status` lists such Commands only when asked with `machine_commands=true`, as a paired machine does, because a Fleet machine on an older version cannot read them. `model` and `effort` are null when left to the Harness. `issue` is null for a Pass with no issue; `session_log`, `issue_branch`, `pull_request`, `outcome`, `cause`, `ended_at`, `parent_record` and `parent_dispatch` are nullable, and retained records also preserve an optional recorded `pull_request_title` for Command log and Session trace headings (refreshed by `github-inbox.json` titles when available). When a Release run published its GitHub Release, the record also includes optional `release_url` (`https://github.com/<owner>/<repo>/releases/tag/v<version>`), omitted when absent and optional nullable in the OpenAPI schema. Command kinds are `Run`, `Spec run`, `Architect run`, `Pickup run`, `Security run`, `Triage run` and `Base fix`. Text output and the Console display the stored `Run` kind as **Ticket run**; Command records, the Activity log and JSON retain `Run`, including when reading older records ([ADR 0022](adr/0022-ticket-runs-and-plain-schedules.md)). `name` identifies an issue or a Pass's kind and stamp. `dispatched` is an array of the Ticket runs or Spec runs a Pass dispatched, with the same fields as its parent (and an empty `dispatched` array); it shares the Pass's process identity and Command log. It retains its own outcome, end time, cause, Issue branch and pull request. The retained Command record has the same fields, including dispatched work, without the computed `state`, `stage`, `source`, `command_log` and `children` or empty leaf `dispatched` arrays. Older records without an end time use their last modification time. `active_runs` is the count above, computed from the same observations as `commands`, whatever `--all` asks; the Console shows the same total. `idle_passes` contains one entry per repository and kind whose latest Activity log line is a skip; it is independent of `commands`, and never creates a Command record or log for a skipped Pass.
+Times are RFC 3339; ages are nonnegative seconds. `repository` is null for a Command that belongs to the machine (see [Logs](#logs)); the Console's `/api/v1/status` lists such Commands only when asked with `machine_commands=true`, as a paired machine does, because a Fleet machine on an older version cannot read them. `model` and `effort` are null when left to the Harness. `issue` is null for a Pass with no issue; `session_log`, `issue_branch`, `pull_request`, `outcome`, `cause`, `ended_at`, `parent_record` and `parent_dispatch` are nullable, and retained records also preserve an optional recorded `pull_request_title` for Command log and Session trace headings (refreshed by `github-inbox.json` titles when available). When a Release run published its GitHub Release, the record also includes optional `release_url` (`https://github.com/<owner>/<repo>/releases/tag/v<version>`), omitted when absent and optional nullable in the OpenAPI schema. Command kinds are `Run`, `Spec run`, `Architect run`, `Pickup run`, `Security run`, `Triage run`, `Base fix` and `Steward tick`, a Command that belongs to the machine. Text output and the Console display the stored `Run` kind as **Ticket run**; Command records, the Activity log and JSON retain `Run`, including when reading older records ([ADR 0022](adr/0022-ticket-runs-and-plain-schedules.md)). `name` identifies an issue or a Pass's kind and stamp. `dispatched` is an array of the Ticket runs or Spec runs a Pass dispatched, with the same fields as its parent (and an empty `dispatched` array); it shares the Pass's process identity and Command log. It retains its own outcome, end time, cause, Issue branch and pull request. The retained Command record has the same fields, including dispatched work, without the computed `state`, `stage`, `source`, `command_log` and `children` or empty leaf `dispatched` arrays. Older records without an end time use their last modification time. `active_runs` is the count above, computed from the same observations as `commands`, whatever `--all` asks; the Console shows the same total. `idle_passes` contains one entry per repository and kind whose latest Activity log line is a skip; it is independent of `commands`, and never creates a Command record or log for a skipped Pass.
 
 Each top-level `commands` entry adds the computed `group` (`needs you`, `ready for review`, `landing`, `working`, `done`, `resolved` or `history`), nullable `needs_you_kind` (`silent`, `slow`, `died`, `failed`, `paused`, `triage`, `finding`), `landing` (also true for a Needs you item referenced from Landing), `stopping` (true while a live Command given a [Stop](#stopping-a-command) is still ending), and `count`. A row a later Command took up also carries `left_from` (the waiting group it left), `left_reason` (`taken up by a later Command`) and `left_at` (that Command's start); rows still waiting, that never waited, or that aged out omit all three. With `group` and `needs_you_kind`, `stopping` gives the row's state word shown in text output and the Console; `state` stays the Command's own. A dismissed row also carries `dismissal` with `who`, `dismissed_at`, `source` (`CLI` or `Console`), the current covered `kind`, and all covered `kinds` in dismissal order. While a live row has no problem, `kind` is the last kind dismissed. Rows waiting on an uncovered kind, and rows never dismissed, omit `dismissal`. A collapsed failure has a `collapsed` array containing the other Commands, each with its own group and kind. These fields are observations, absent from durable records and `show`; child Ticket runs remain within their Command. The durable `security_findings_waiting` flag defaults to false for older records.
 
@@ -412,6 +412,59 @@ as `OWNERS` and `IGNORE`; `thirdshift setup` copies them into an unconfigured
 `HOSTS` has no counterpart here, and Setup says it was not copied: the check
 covers this machine, and machines paired with its Console take the place of
 `HOSTS`.
+
+### Steward tick
+
+`thirdshift steward` tends this machine's fleet once, then exits. Start it from
+cron, as you start a Pass:
+
+```sh
+0 * * * * /usr/local/bin/thirdshift steward >> ~/.thirdshift/cron.log 2>&1
+```
+
+Each tick is a **Command** that belongs to the machine: its Command record,
+Command log and Session trace are under `~/.thirdshift/logs/_machine/`, its
+start and end are in that folder's Activity log, and `status`, `show`, `logs`
+and the Console list it as `steward-<stamp>` on the machine. A tick that fails
+waits in Needs you. A tick started while another runs on this machine prints
+`Steward tick skipped` and exits `0`.
+
+A tick:
+
+1. reads the [Fleet check](#fleet-check), with `[steward]` configured as it
+   needs, and this account's crontab entries;
+2. starts one session with the `thirdshift-steward` Factory skill, on the
+   Harness, Model and Effort the command names, else the first of
+   `harness.routes` Plan usage allows. A session stopped at a Plan usage limit
+   or a Harness error starts again on the next route;
+3. checks what the session returns, then writes the fleet's memory.
+
+The session is read-only. It runs in the sandbox a `--read-machine` Triage run
+uses: it can read the machine, its logs included, but it has no GitHub
+credentials, no ssh and no writable path outside its own workspace and
+scratch. Where Bubblewrap can't start that sandbox, the tick refuses and says
+why. [ADR 0038](adr/0038-a-steward-tick-runs-read-only.md)
+records why.
+
+A tick carries out no actions. It lists each action the session wants, with
+its command, as `Proposed:` in its Command log, and each question as
+`Question <id>:`. Its last line counts them.
+
+The fleet's memory is in `~/.thirdshift/fleet/`:
+
+- `fleet.md`: standing facts and your decisions that can't be looked up. A
+  tick backs it up to `fleet.md.bak-<stamp>` before changing it.
+- `open.md`: the open threads, rewritten by every tick. Each says what it
+  waits on, what has been tried, and its question. Write your answer under the
+  question: the next tick reads it.
+- `notes/<YYYY-mm-dd>.md`: one line per tick. A tick reads the last seven
+  days.
+- `last-tick`: when the last completed tick started. The next Fleet check
+  reads Activity log lines from there.
+
+With no `fleet.md`, the first tick writes one from what it finds and asks you
+to confirm it. Output the tick can't check fails the tick and changes none of
+these files, `last-tick` included.
 
 ## Show and read one Command
 
@@ -1372,6 +1425,8 @@ thirdshift process show <name>           # print a Process file exactly (experim
 thirdshift process <name> [issue <issue>]   # run a Custom process, optionally on an issue; email, merge and no-merge match a Ticket run (experimental)
 thirdshift process check <name> [issue <issue>]   # validate one and print its plan (experimental)
 thirdshift score                    # sample merged factory pull requests (see Scoring runs)
+thirdshift steward [harness <name>] [model <model>] [effort <level>]   # one steward tick on this machine (see Steward tick)
+thirdshift steward --check [--json] # print a steward tick's facts, changing nothing (see Fleet check)
 thirdshift scores [<pull request>] [--json] # show Scores and calibration
 thirdshift scores <pull request> --mine [--json] # enter your five Scores
 thirdshift bug-origins [<issue>] [--json]  # list Bug origins or show one

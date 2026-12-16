@@ -215,7 +215,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
        thirdshift experiments [<id>] [--json]        List Experiments or show one; --name renames, --record-difficulty records A/A Difficulty, --leak decides Session evidence hits, --pair reads a pair blind and records your calls
        thirdshift recheck <id> <trial>|--pending|--batch ...  Review or record Score rechecks; see the manual
        thirdshift status [--all] [--group <group>]... [--json] [--machine <name> | --local]  List Fleet or local Commands and named Experiment waits, also shown in the Console
-       thirdshift cronjobs [--fleet] [--json] | launch-directories [--json] | steward --check [--json]  List schedules, Launch directories, or a steward tick's fleet facts without changing anything
+       thirdshift cronjobs [--fleet] [--json] | launch-directories [--json] | steward --check [--json]  List schedules, Launch directories, or a steward tick's fleet facts without changing anything; steward [harness <name>] [model <model>] [effort <level>] runs one read-only steward tick
        thirdshift resources [--json] | plan-usage [[--fleet | --machine <name> | --local] [--json] | --clear [<harness>] [--json] | --push [<destination>]]  Show host limits, or subscription Plan usage across the Fleet; --clear forgets this machine's cooldowns, --push reports them
        thirdshift start <owner/repo> <issue> [options] [--machine <name>]  Start detached work on a known repository
        thirdshift config [<key> [<value>]] [--json] [--machine <name>]  Read or change User config
@@ -327,6 +327,7 @@ fn main() -> ExitCode {
         Ok(Command::LaunchDirectories { json }) => return printed(launch_directories::show(json)),
         Ok(Command::Resources { json }) => return printed(resources::show(json)),
         Ok(Command::StewardCheck { json }) => return steward_check(json),
+        Ok(Command::StewardTick { harness }) => return steward_tick(&harness),
         Ok(Command::PlanUsage(action)) => return printed(plan_usage::execute(action)),
         Ok(Command::Config { key, value, json }) => {
             return printed(console::config(key.as_deref(), value.as_deref(), json));
@@ -896,6 +897,37 @@ fn printed(result: anyhow::Result<String>) -> ExitCode {
         }
         Err(error) => failure(&error),
     }
+}
+
+/// `steward`: one steward tick, skipped with success while another runs.
+#[cfg(target_os = "linux")]
+fn steward_tick(asked: &harness::Asked) -> ExitCode {
+    let memory = match config::home() {
+        Ok(home) => steward::memory::Memory::new(steward::fleet_directory(&home)),
+        Err(error) => return failure(&error),
+    };
+    let _lock = match memory.lock() {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            logs::start_notice::skipped("another steward tick is running on this machine");
+            progress::step("Steward tick skipped: another steward tick is running on this machine");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => return failure(&error),
+    };
+    let (config, mut started) = match command::start(
+        Begin::StewardTick,
+        |_| notification::NotificationAsk::Skip,
+        About::StewardTick,
+    ) {
+        Ok(started) => started,
+        Err(failure) => return failure,
+    };
+    let harness = asks::choice(asked, &config);
+    started.built_with(&harness);
+    started.finish(Ending::Steward(
+        steward::tick::run(&config, &memory, &harness).map_err(Into::into),
+    ))
 }
 
 /// `steward --check`: print every section it read, then exit nonzero when

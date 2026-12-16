@@ -108,12 +108,14 @@ pub(crate) fn report_line(text: &str) -> String {
         .collect()
 }
 
+/// Whether `character` breaks or hides text meant as one printed line: a
+/// control character, or a Unicode line or paragraph separator.
+pub(crate) fn breaks_a_line(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
+}
+
 fn repository_label(repository: Option<String>) -> Option<String> {
-    repository.filter(|label| {
-        !label
-            .chars()
-            .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
-    })
+    repository.filter(|label| !label.chars().any(breaks_a_line))
 }
 
 fn deserialize_repository<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>

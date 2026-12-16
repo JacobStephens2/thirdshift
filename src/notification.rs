@@ -46,6 +46,7 @@ pub enum About<'a> {
     /// A Security run, from the Launch directory.
     SecurityRun,
     ScoringRun,
+    StewardTick,
     ReviewRun,
     FixRun,
     ReleaseRun,
@@ -67,7 +68,7 @@ impl About<'_> {
             | About::SecurityRun
             | About::TriageRun
             | About::Process { .. } => launch::repo().ok(),
-            About::ScoringRun => None,
+            About::ScoringRun | About::StewardTick => None,
             About::ReviewRun => launch::repo().ok(),
             About::FixRun => launch::repo().ok(),
             About::ReleaseRun => launch::repo().ok(),
@@ -92,6 +93,7 @@ enum Subject {
     /// A Security run, with its repository if origin names one.
     SecurityRun(Option<Repo>),
     ScoringRun,
+    StewardTick,
     ReviewRun(Option<Repo>),
     FixRun(Option<Repo>),
     ReleaseRun(Option<Repo>),
@@ -114,6 +116,7 @@ impl Subject {
             Subject::ArchitectRun(repo) => Some(("Architect run".into(), repo.as_ref())),
             Subject::SecurityRun(repo) => Some(("Security run".into(), repo.as_ref())),
             Subject::ScoringRun => Some(("Scoring run".into(), None)),
+            Subject::StewardTick => Some(("Steward tick".into(), None)),
             Subject::ReviewRun(repo) => Some(("Review run".into(), repo.as_ref())),
             Subject::FixRun(repo) => Some(("Fix run".into(), repo.as_ref())),
             Subject::ReleaseRun(repo) => Some(("Release run".into(), repo.as_ref())),
@@ -185,6 +188,7 @@ impl RunNotification {
             About::PickupRun => Subject::Pending,
             About::SecurityRun => Subject::SecurityRun(repo),
             About::ScoringRun => Subject::ScoringRun,
+            About::StewardTick => Subject::StewardTick,
             About::ReviewRun => Subject::ReviewRun(repo),
             About::FixRun => Subject::FixRun(repo),
             About::ReleaseRun => Subject::ReleaseRun(repo),

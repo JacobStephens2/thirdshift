@@ -31,6 +31,7 @@ pub(super) enum Kind {
     TriageRun,
     Experiment,
     Process,
+    StewardTick,
     Pass(Pass),
     /// A warning about the User config.
     UserConfig,
@@ -49,6 +50,7 @@ impl Display for Kind {
             Kind::TriageRun => f.write_str("Triage run"),
             Kind::Experiment => f.write_str("Experiment"),
             Kind::Process => f.write_str("Process"),
+            Kind::StewardTick => f.write_str("Steward tick"),
             Kind::Pass(pass) => pass.fmt(f),
             Kind::UserConfig => f.write_str("User config"),
         }

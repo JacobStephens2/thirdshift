@@ -33,6 +33,7 @@ Tokens carry the weight (#1142 Q3.1 to Q3.5):
   - `--trial`: The hidden Trial protocol consumes a local request and writes local Trial artifacts.
   - `--oom-exec`: The hidden OOM wrapper replaces its process inside an existing Trial scope.
   - `release --review`: Interactive release summary review opens an editor on a local terminal (#2054 Q13, Q15).
+  - `steward`: A steward tick is started by its machine's own scheduler and belongs to no repository, while API starts run from a repository's Launch directory; its record, Command log and Session trace read through the API like any Command's.
 
 ## Considered Options
 

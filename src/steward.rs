@@ -1,13 +1,18 @@
-//! The fleet steward: `thirdshift steward --check` prints what a steward
-//! tick needs to know about this machine's fleet. Its memory lives in the
-//! machine's fleet directory, `~/.thirdshift/fleet/`.
+//! The fleet steward: `thirdshift steward` runs one steward tick, and
+//! `thirdshift steward --check` prints what a tick needs to know about this
+//! machine's fleet. Its memory lives in the machine's fleet directory,
+//! `~/.thirdshift/fleet/`.
 
 use std::path::{Path, PathBuf};
 
 pub(crate) mod check;
+pub(crate) mod memory;
+pub(crate) mod output;
+pub(crate) mod tick;
 
-/// The fleet directory under `home`, where the steward keeps `last-tick`.
-fn fleet_directory(home: &Path) -> PathBuf {
+/// The fleet directory under `home`, where the steward keeps its memory
+/// and `last-tick`.
+pub(crate) fn fleet_directory(home: &Path) -> PathBuf {
     home.join(".thirdshift/fleet")
 }
 
