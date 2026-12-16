@@ -238,13 +238,8 @@ fn ask_if(
             waiting.as_secs()
         ));
     }
-    if let Some(limit) = settings.effective_silence_limit()
-        && Some(limit) != settings.silence_limit
-    {
-        outside.say(format!(
-            "warning: inbox.silence_limit_minutes must be greater than inbox.silent_minutes; using twice the silent time ({} min) as the Silence limit",
-            limit.as_secs() / 60
-        ));
+    if let Some(warning) = settings.silence_limit_warning() {
+        outside.say(format!("warning: {warning}"));
     }
     let answers = if asking {
         let found = outside.find_key()?;

@@ -22,14 +22,18 @@ git commit -q -m "Add feature"
 gh pr create --base main --head issue-7 --title "Add feature" --body "Closes #7"
 "#;
 
-/// A one-second minute: one-second working-line checks and, with a limit of
-/// three, a three-second Silence limit.
-const SECOND_MINUTES: &[(&str, &str)] = &[("THIRDSHIFT_WAITING_MINUTE_MS", "1000")];
+/// Two-second working-line checks and, with a limit of four minutes, an
+/// eight-second Silence limit: several seconds of room for the sessions
+/// that are meant to finish, even on a loaded machine.
+const SHORT_MINUTES: &[(&str, &str)] = &[
+    ("THIRDSHIFT_WAITING_MINUTE_MS", "1000"),
+    ("THIRDSHIFT_SILENCE_MINUTE_MS", "2000"),
+];
 
 fn config(routes: &str, limit: u64) -> String {
     format!(
-        "{routes}[logs]\nwaiting_line_minutes = 1\n\
-         [inbox]\nsilent_minutes = 2\nsilence_limit_minutes = {limit}\n"
+        "{routes}[logs]\nwaiting_line_minutes = 2\n\
+         [inbox]\nsilent_minutes = 3\nsilence_limit_minutes = {limit}\n"
     )
 }
 
@@ -106,10 +110,10 @@ fn claude_sessions(scenario: &Scenario) -> Vec<Value> {
 #[test]
 fn a_quiet_sleeping_session_is_ended_with_its_tree_and_its_step_finishes_on_the_next_route() {
     let scenario = Scenario::new();
-    scenario.user_config_is(&config("[harness]\nroutes = ['claude', 'codex']\n", 3));
+    scenario.user_config_is(&config("[harness]\nroutes = ['claude', 'codex']\n", 4));
     scenario.agent_does(&sleeps_on_claude(&scenario));
 
-    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SECOND_MINUTES);
+    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SHORT_MINUTES);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert_eq!(claude_sessions(&scenario).len(), 1, "{}", result.stderr);
@@ -148,10 +152,10 @@ fn a_quiet_sleeping_session_is_ended_with_its_tree_and_its_step_finishes_on_the_
 #[test]
 fn a_pinned_session_ended_at_the_silence_limit_fails_the_command_with_recovery() {
     let scenario = Scenario::new();
-    scenario.user_config_is(&config("", 3));
+    scenario.user_config_is(&config("", 4));
     scenario.agent_does(&sleeps_on_claude(&scenario));
 
-    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SECOND_MINUTES);
+    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SHORT_MINUTES);
 
     assert_eq!(result.code, Some(1), "{}", result.stderr);
     assert!(result.stderr.contains(ENDED), "{}", result.stderr);
@@ -173,14 +177,15 @@ fn a_pinned_session_ended_at_the_silence_limit_fails_the_command_with_recovery()
 #[test]
 fn a_quiet_session_whose_processes_use_cpu_past_the_limit_is_not_ended() {
     let scenario = Scenario::new();
-    scenario.user_config_is(&config("", 3));
-    // Two busy children keep every one-second check well above a CPU second
-    // between them, for more than twice the three-second limit.
+    scenario.user_config_is(&config("", 4));
+    // Four busy children clear a CPU second in every two-second check even
+    // with an eighth of a core each, for well past the eight-second limit.
     scenario.agent_does(&format!(
-        "yes >/dev/null & a=$!\nyes >/dev/null & b=$!\nsleep 8\nkill $a $b\nwait $a $b 2>/dev/null || :\n{OPENS_PR}"
+        "pids=\nfor _ in 1 2 3 4; do yes >/dev/null & pids=\"$pids $!\"; done\n\
+         sleep 14\nkill $pids\nwait $pids 2>/dev/null || :\n{OPENS_PR}"
     ));
 
-    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SECOND_MINUTES);
+    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SHORT_MINUTES);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let log = command_log(&scenario);
@@ -192,17 +197,17 @@ fn a_quiet_session_whose_processes_use_cpu_past_the_limit_is_not_ended() {
 fn a_silence_limit_of_zero_ends_nothing() {
     let scenario = Scenario::new();
     scenario.user_config_is(&config("", 0));
-    scenario.agent_does(&format!("sleep 6\n{OPENS_PR}"));
+    scenario.agent_does(&format!("sleep 11\n{OPENS_PR}"));
 
-    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SECOND_MINUTES);
+    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SHORT_MINUTES);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(!command_log(&scenario).contains(ENDED));
-    // The same quiet session is ended under a three-second limit.
+    // The same quiet session is ended under an eight-second limit.
     let scenario = Scenario::new();
-    scenario.user_config_is(&config("", 3));
-    scenario.agent_does(&format!("sleep 6\n{OPENS_PR}"));
-    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SECOND_MINUTES);
+    scenario.user_config_is(&config("", 4));
+    scenario.agent_does(&format!("sleep 11\n{OPENS_PR}"));
+    let result = scenario.run_with_env(&[&scenario.issue_url(7)], SHORT_MINUTES);
     assert_eq!(result.code, Some(1), "{}", result.stderr);
     assert!(command_log(&scenario).contains(ENDED));
 }

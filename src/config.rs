@@ -27,6 +27,11 @@ pub(crate) mod triage;
 mod trust;
 pub use console::{ConsoleAccess, ConsoleSettings};
 
+/// `inbox.silence_limit_minutes` unless set: two hours, longer than the
+/// longest healthy quiet command seen and than a Claude session's longest
+/// scheduled wakeup.
+pub(crate) const DEFAULT_SILENCE_LIMIT: Duration = Duration::from_secs(120 * 60);
+
 /// The settings a User config can hold. Each is what a Run does when its
 /// command says nothing about it.
 #[derive(Debug, PartialEq, Eq)]
@@ -261,6 +266,19 @@ impl UserConfig {
         })
     }
 
+    /// The warning every Command, `status` and Setup give when the Silence
+    /// limit had to be raised to twice the silent time.
+    pub fn silence_limit_warning(&self) -> Option<String> {
+        let limit = self.effective_silence_limit()?;
+        (Some(limit) != self.silence_limit).then(|| {
+            format!(
+                "inbox.silence_limit_minutes must be greater than inbox.silent_minutes; \
+                 using twice the silent time ({} min) as the Silence limit",
+                limit.as_secs() / 60
+            )
+        })
+    }
+
     /// The User config under `$HOME`, or the defaults if there is none.
     pub fn load() -> Result<Self> {
         Self::load_with_theme().map(|(config, _)| config)
@@ -307,7 +325,7 @@ impl UserConfig {
             otlp_endpoint: None,
             waiting_line_interval: Duration::from_secs(5 * 60),
             silent_interval: Duration::from_secs(10 * 60),
-            silence_limit: Some(Duration::from_secs(120 * 60)),
+            silence_limit: Some(DEFAULT_SILENCE_LIMIT),
             inbox_days: 7,
             quiet_skips: false,
             email: EmailSettings::default(),
@@ -502,11 +520,8 @@ impl UserConfig {
                         config.silent_interval = minutes(value, "inbox.silent_minutes", &file)?;
                     }
                     ("inbox", "silence_limit_minutes", value) => {
-                        config.silence_limit = value
-                            .as_integer()
-                            .and_then(|minutes| u64::try_from(minutes).ok()?.checked_mul(60))
-                            .map(|seconds| (seconds > 0).then(|| Duration::from_secs(seconds)))
-                            .with_context(|| format!("inbox.silence_limit_minutes must be a whole number of minutes from 0 up within the supported range in {file}"))?;
+                        config.silence_limit =
+                            minutes_or_off(value, "inbox.silence_limit_minutes", &file)?;
                     }
                     ("inbox", "days", value) => {
                         config.inbox_days = value
@@ -671,14 +686,8 @@ impl UserConfig {
                 }
             }
         }
-        if let Some(limit) = config.effective_silence_limit()
-            && Some(limit) != config.silence_limit
-        {
-            config.warnings.push(format!(
-                "inbox.silence_limit_minutes must be greater than inbox.silent_minutes; \
-                 using twice the silent time ({} min) as the Silence limit",
-                limit.as_secs() / 60
-            ));
+        if let Some(warning) = config.silence_limit_warning() {
+            config.warnings.push(warning);
         }
         Ok(config)
     }
@@ -1551,6 +1560,17 @@ fn minutes(value: &Value, key: &str, file: &str) -> Result<Duration> {
         .and_then(|minutes| u64::try_from(minutes).ok()?.checked_mul(60))
         .map(Duration::from_secs)
         .with_context(|| format!("{key} must be a whole number of minutes from 1 up within the supported range in {file}"))
+}
+
+/// Like [`minutes`], but 0 is allowed and turns the setting off.
+fn minutes_or_off(value: &Value, key: &str, file: &str) -> Result<Option<Duration>> {
+    value
+        .as_integer()
+        .and_then(|minutes| u64::try_from(minutes).ok()?.checked_mul(60))
+        .map(|seconds| (seconds > 0).then(|| Duration::from_secs(seconds)))
+        .with_context(|| {
+            format!("{key} must be a whole number of minutes from 0 up within the supported range in {file}")
+        })
 }
 
 fn whole_number_from_1(value: &Value, key: &str, file: &str) -> Result<NonZeroUsize> {

@@ -288,13 +288,8 @@ pub fn show(
             waiting.as_secs()
         );
     }
-    if let Some(limit) = config.effective_silence_limit()
-        && Some(limit) != config.silence_limit
-    {
-        eprintln!(
-            "thirdshift: warning: inbox.silence_limit_minutes must be greater than inbox.silent_minutes; using twice the silent time ({} min) as the Silence limit",
-            limit.as_secs() / 60
-        );
+    if let Some(warning) = config.silence_limit_warning() {
+        eprintln!("thirdshift: warning: {warning}");
     }
     let read = Read::capture(&config, true)?;
     for account in &read.snapshot.unavailable_accounts {

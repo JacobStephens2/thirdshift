@@ -96,7 +96,7 @@ The headless agent CLI that runs an agent session, named as its CLI is: Claude C
 _Avoid_: agent, provider, backend
 
 **Harness error**:
-A session that ends with its **Harness**'s own structured execution error. **Plan-usage limits** and safeguard refusals are separate outcomes.
+A session that ends with its **Harness**'s own structured execution error. A session thirdshift ends at the **Silence limit** is treated as one. **Plan-usage limits** and safeguard refusals are separate outcomes.
 _Avoid_: crash, Internal error (Grok's diagnostic)
 
 **Model**:
@@ -423,7 +423,7 @@ A live **Command** whose **Session trace** and **Command log** have both stopped
 _Avoid_: stalled, stuck, hung
 
 **Silence limit**:
-How long an agent session of any **Command** may stay quiet, counted as **Silent** counts it, before thirdshift ends it with its whole process tree: 120 minutes unless the **User config** sets another, and off at 0. thirdshift treats the ending as a **Harness error**: the session's commits are kept, its uncommitted changes discarded, and its **Step** starts again on the next route; with none left, or a pinned **Harness**, the Command fails with its **Recovery**. The **Command log** and the **Run notification** say how long the session was quiet and which of its processes were still alive. Stages that wait on something else, such as CI watch, are not sessions and are never ended.
+How long an agent session of any **Command** may stay quiet, an Experiment's **Trials** and their Graders aside, which keep their own timeout, counted as **Silent** counts it, before thirdshift ends it with its whole process tree: 120 minutes unless the **User config** sets another, and off at 0. thirdshift treats the ending as a **Harness error**: the session's commits are kept, its uncommitted changes discarded, and its **Step** starts again on the next route; with none left, or a pinned **Harness**, the Command fails with its **Recovery**. The **Command log** and the **Run notification** say how long the session was quiet and which of its processes were still alive. Stages that wait on something else, such as CI watch, are not sessions and are never ended.
 _Avoid_: timeout, watchdog, hang limit
 
 **Slow**:
