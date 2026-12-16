@@ -49,6 +49,29 @@ impl Format {
     }
 }
 
+/// An action the Console began but could not confirm, such as a start whose
+/// process has no Command record yet. It may still take effect.
+#[derive(Debug)]
+pub(super) struct Unconfirmed(pub String);
+
+impl std::fmt::Display for Unconfirmed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unconfirmed {}
+
+/// A refused JSON action is 422. An Unconfirmed one is 504, so a client can
+/// tell "nothing happened" from "check before retrying" without reading prose.
+fn action_error(failure: anyhow::Error) -> Response {
+    let status = if failure.is::<Unconfirmed>() {
+        StatusCode::GATEWAY_TIMEOUT
+    } else {
+        StatusCode::UNPROCESSABLE_ENTITY
+    };
+    error(status, failure)
+}
+
 pub(super) fn error(status: StatusCode, message: impl ToString) -> Response {
     (
         status,
@@ -131,13 +154,48 @@ pub(super) async fn action<T: Serialize + Send + 'static>(
     match result {
         Ok(Ok(value)) if format == Format::Json => axum::Json(value).into_response(),
         Ok(Ok(_)) => Redirect::to(location).into_response(),
-        Ok(Err(failure)) if format == Format::Json => {
-            error(StatusCode::UNPROCESSABLE_ENTITY, failure)
-        }
+        Ok(Err(failure)) if format == Format::Json => action_error(failure),
         Ok(Err(failure)) => (StatusCode::BAD_REQUEST, failure.to_string()).into_response(),
         Err(failure) => {
             eprintln!("thirdshift Console: action failed: {failure}");
             error(StatusCode::INTERNAL_SERVER_ERROR, "Console action failed.")
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unconfirmed_actions_are_gateway_timeouts_and_refusals_stay_unprocessable() {
+        let unconfirmed = action_error(Unconfirmed("may still start".into()).into());
+        assert_eq!(unconfirmed.status(), StatusCode::GATEWAY_TIMEOUT);
+        let refused = action_error(anyhow::anyhow!("exited before a Command record"));
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn a_fleet_start_whose_answer_is_lost_mid_body_is_uncertain() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 8192];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 64\r\n\r\n{\"version\":1,",
+            );
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let response = runtime.block_on(read(Format::Json, move || {
+            let remote = super::super::fleet::read::Remote::for_render_test("owner", &address);
+            Ok(axum::Json(remote.post_json("/runs", &serde_json::json!({}))?).into_response())
+        }));
+        assert!(response.status().is_server_error(), "{}", response.status());
     }
 }

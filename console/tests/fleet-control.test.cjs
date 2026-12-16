@@ -314,8 +314,13 @@ test('Fleet starts, Passes and config keep their machine through confirmation an
     assert.match(await confirm.textContent(), /machine owner/);
     await confirm.getByRole('button', { name: 'Start now', exact: true }).click();
     await page.locator('[data-start-result]').filter({ hasText: `Started Command acme/widgets#${viewport.width}.` }).waitFor({ timeout: 15000 });
-    assert.equal(await page.getByRole('link', { name: 'Open Inbox', exact: true }).getAttribute('href'),
-      `/?command=acme%2Fwidgets%23${viewport.width}&machine=owner`);
+    const open = page.getByRole('link', { name: 'Open Command', exact: true });
+    assert.equal(await open.getAttribute('href'), `/log?command=acme%2Fwidgets%23${viewport.width}&machine=owner`);
+    // The link opens the started Command on its owning machine.
+    await open.click();
+    await page.getByRole('heading', { name: 'Command log', exact: true }).waitFor();
+    await page.locator(`.log-target a[href="https://github.com/acme/widgets/issues/${viewport.width}"]`).waitFor();
+    await page.getByRole('link', { name: 'Open the owning Console', exact: true }).waitFor();
     assert.match(JSON.stringify(JSON.parse(owner.cli(['console', 'log', '--json']))), /owner@example.test from the Console on caller-read,run,admin/);
     await page.goto(`${caller.origin}/cronjobs?machine=owner`);
     await page.getByRole('button', { name: 'Run now', exact: true }).click();

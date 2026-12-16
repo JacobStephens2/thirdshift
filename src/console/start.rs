@@ -634,6 +634,7 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
         &log_path,
         started_after,
         notice.path(),
+        RECORD_WAIT,
     );
     // Dropping std::process::Child does not reap it. The Console may outlive it.
     std::thread::spawn(move || {
@@ -642,6 +643,10 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
     result
 }
 
+/// How long a start waits for its Command record before it reports the
+/// outcome as unconfirmed.
+const RECORD_WAIT: Duration = Duration::from_secs(30);
+
 fn wait_for_record(
     child: &mut Child,
     config: &UserConfig,
@@ -649,11 +654,21 @@ fn wait_for_record(
     log: &std::path::Path,
     started_after: chrono::DateTime<chrono::Local>,
     notice: &std::path::Path,
+    wait: Duration,
 ) -> Result<Started> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + wait;
+    let id = child.id();
+    // Once spawned, only an exit before any record is a refusal. A failed
+    // observation leaves the outcome unknown: the process may still start.
+    let unsure = |error: anyhow::Error| {
+        anyhow::Error::from(api::Unconfirmed(format!(
+            "can't observe process {id}: {error:#}; it may still start: check status and {} before retrying",
+            log.display()
+        )))
+    };
     loop {
         if let Some(outcome @ EarlyOutcome::Started { .. }) =
-            crate::logs::start_notice::read(notice, child.id())?
+            crate::logs::start_notice::read(notice, id).map_err(unsure)?
         {
             return Ok(Started::Early {
                 version: 1,
@@ -661,19 +676,20 @@ fn wait_for_record(
             });
         }
         if let Some(name) =
-            crate::logs::command_for_process(config, repo, child.id(), started_after)?
+            crate::logs::command_for_process(config, repo, id, started_after).map_err(unsure)?
         {
             return Ok(Started::Command { version: 1, name });
         }
-        if let Some(status) = child.try_wait()? {
+        if let Some(status) = child.try_wait().map_err(|error| unsure(error.into()))? {
             // A very short run can publish and finish between the first read and exit.
             if let Some(name) =
-                crate::logs::command_for_process(config, repo, child.id(), started_after)?
+                crate::logs::command_for_process(config, repo, id, started_after).map_err(unsure)?
             {
                 return Ok(Started::Command { version: 1, name });
             }
             if status.success()
-                && let Some(skipped) = crate::logs::start_notice::read(notice, child.id())?
+                && let Some(skipped) =
+                    crate::logs::start_notice::read(notice, id).map_err(unsure)?
             {
                 return Ok(Started::Early {
                     version: 1,
@@ -685,12 +701,88 @@ fn wait_for_record(
                 log.display()
             );
         }
-        ensure!(
-            Instant::now() < deadline,
-            "process {} has no Command record after 30 seconds; it may still start: check status and {} before retrying",
-            child.id(),
-            log.display()
-        );
+        if Instant::now() >= deadline {
+            return Err(api::Unconfirmed(format!(
+                "process {id} has no Command record after {} seconds; it may still start: check status and {} before retrying",
+                wait.as_secs(),
+                log.display()
+            ))
+            .into());
+        }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unrecorded_start(program: &str, args: &[&str], deadline: Duration) -> anyhow::Error {
+        let home = tempfile::tempdir().unwrap();
+        let mut config =
+            UserConfig::parse("", &home.path().join("config.toml"), home.path()).unwrap();
+        config.logs_dir = home.path().join("logs");
+        let notice = tempfile::NamedTempFile::new().unwrap();
+        let mut child = Command::new(program).args(args).spawn().unwrap();
+        let result = wait_for_record(
+            &mut child,
+            &config,
+            &Repo::of_origin("https://github.com/acme/widgets").unwrap(),
+            &home.path().join("cron.log"),
+            chrono::Local::now(),
+            notice.path(),
+            deadline,
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        match result {
+            Ok(_) => panic!("{program} has no Command record"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn a_start_without_a_record_by_the_deadline_is_unconfirmed() {
+        // The child outlives the deadline by far: nothing else must finish under it.
+        let error = unrecorded_start("sleep", &["60"], Duration::from_secs(1));
+        assert!(error.is::<api::Unconfirmed>(), "{error}");
+        assert!(error.to_string().contains("it may still start"), "{error}");
+    }
+
+    #[test]
+    fn an_early_exit_is_a_refusal_not_an_unconfirmed_start() {
+        let error = unrecorded_start("false", &[], RECORD_WAIT);
+        assert!(!error.is::<api::Unconfirmed>(), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("before a Command record appeared"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_read_failure_while_the_child_runs_is_unconfirmed() {
+        let home = tempfile::tempdir().unwrap();
+        let mut config =
+            UserConfig::parse("", &home.path().join("config.toml"), home.path()).unwrap();
+        config.logs_dir = home.path().join("logs");
+        let mut child = Command::new("sleep").arg("60").spawn().unwrap();
+        // The notice can't be read while the child still runs: it may yet start.
+        let result = wait_for_record(
+            &mut child,
+            &config,
+            &Repo::of_origin("https://github.com/acme/widgets").unwrap(),
+            &home.path().join("cron.log"),
+            chrono::Local::now(),
+            &home.path().join("missing-notice"),
+            Duration::from_secs(5),
+        );
+        let running = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        let error = result.err().expect("no Command record");
+        assert!(running);
+        assert!(error.is::<api::Unconfirmed>(), "{error}");
     }
 }
