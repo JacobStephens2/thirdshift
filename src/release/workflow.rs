@@ -123,7 +123,7 @@ pub(super) fn finish(
                 poll::pause()?;
             }
         }
-        wait_for_release(github, &cut.head)?;
+        wait_for_release(github, cut)?;
         let url = github.release_published(&cut.tag())?.with_context(|| {
             format!(
                 "release workflow succeeded but {} is not published; inspect GitHub Releases before retrying",
