@@ -62,12 +62,15 @@ impl std::fmt::Display for HarnessRoutesFailed {
     }
 }
 
+/// A structured Harness error, or a session thirdshift ended at the Silence
+/// limit, which is treated as one.
 fn is_routable_harness_error(error: &anyhow::Error, configured_routes: bool) -> bool {
     configured_routes
         && !error.is::<SafeguardRefusal>()
-        && error
-            .downcast_ref::<SessionFailure>()
-            .is_some_and(SessionFailure::is_harness_error)
+        && (error.is::<crate::process::Silenced>()
+            || error
+                .downcast_ref::<SessionFailure>()
+                .is_some_and(SessionFailure::is_harness_error))
 }
 
 #[cfg(test)]
@@ -515,22 +518,24 @@ impl<'a> Sessions<'a> {
                 Ok(ended) => return Ok(ended),
                 Err(error) => error,
             };
-            let Some(failure) = error.downcast_ref::<SessionFailure>() else {
+            // A session ended at the Silence limit has no Harness result:
+            // it may have started work, and is routed as a Harness error.
+            let failure = error.downcast_ref::<SessionFailure>();
+            if failure.is_none() && !error.is::<crate::process::Silenced>() {
                 return Err(error);
-            };
-            let plan_usage = failure.plan_usage_exhausted;
+            }
+            let plan_usage = failure.is_some_and(|failure| failure.plan_usage_exhausted);
             let harness_error = is_routable_harness_error(&error, configured_routes);
             // Steps using the Security route chain can fall back if its
             // primary could not start.
-            let started = !failure.before_first_turn;
+            let started = failure.is_none_or(|failure| !failure.before_first_turn);
             let unstarted_security = routes[current].chosen_by == ChosenBy::SecurityConfig
                 && current == 0
                 && !started
                 && failure
-                    .diagnostic
-                    .as_deref()
+                    .and_then(|failure| failure.diagnostic.as_deref())
                     .is_some_and(|text| !text.trim().is_empty());
-            if failure.safeguard_refused
+            if failure.is_some_and(|failure| failure.safeguard_refused)
                 || error.is::<SafeguardRefusal>()
                 || !(plan_usage || harness_error || unstarted_security)
             {
@@ -549,8 +554,7 @@ impl<'a> Sessions<'a> {
                 }
             );
             let reason = failure
-                .diagnostic
-                .as_deref()
+                .and_then(|failure| failure.diagnostic.as_deref())
                 .unwrap_or_default()
                 .to_string();
             tried.push(current);

@@ -368,6 +368,7 @@ fn gives_the_agent_the_fresh_prompt() {
          following the `thirdshift-code-review` skill's summary format. Each count is the number of actionable findings \
          in that axis's report; use `0` when no change or human follow-up is needed. \
          Exclude declined or accepted observations that require no change.\n\
+         Run the repository's selected local checks before publishing. Green CI for the exact head satisfies local validation. Leave the full suite to CI when CI covers it. Leave CI watch to thirdshift.\n\
          Push branch issue-7 and create a pull request against main using the `thirdshift-pr` skill, marked ready for review.\n\
          In the PR body, add an \"Unaddressed findings\" section listing each skipped finding under Standards or Spec, \
          with the line of code, plan decision, ADR or run that refutes each finding. \

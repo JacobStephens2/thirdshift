@@ -103,15 +103,7 @@ impl OwnedGroup {
     }
 
     fn snapshot(&mut self, launcher_running: bool) {
-        // Read the host process table directly so a CLI on PATH cannot hold
-        // up deadline checks or stopping the owned work.
-        let mut system = System::new();
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing().without_tasks(),
-        );
-        let mut children = HashMap::<_, Vec<_>>::new();
+        let (system, children) = host_processes();
         let mut starts = HashMap::new();
         let mut roots = Vec::new();
         if launcher_running {
@@ -121,12 +113,6 @@ impl OwnedGroup {
             let pid = id.as_u32() as libc::pid_t;
             if pid <= 0 || pid == self.group {
                 continue;
-            }
-            if let Some(parent) = process.parent() {
-                children
-                    .entry(parent.as_u32() as libc::pid_t)
-                    .or_default()
-                    .push(pid);
             }
             let start = process.start_time();
             starts.insert(pid, start);
@@ -212,9 +198,55 @@ impl ProcessTree {
     }
 }
 
-fn descendants_of(
+type Children = HashMap<libc::pid_t, Vec<libc::pid_t>>;
+
+pub(super) fn host_processes() -> (System, Children) {
+    // Read the host process table directly so a CLI on PATH cannot hold
+    // up deadline checks or stopping the owned work.
+    let mut system = System::new();
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().without_tasks(),
+    );
+    let mut children = Children::new();
+    for (&pid, process) in system.processes() {
+        if let Some(parent) = process.parent() {
+            children
+                .entry(parent.as_u32() as libc::pid_t)
+                .or_default()
+                .push(pid.as_u32() as libc::pid_t);
+        }
+    }
+    (system, children)
+}
+
+/// The live processes of `root`'s tree with their names, `root` first and
+/// the rest by pid.
+pub(super) fn named(root: u32) -> Vec<(libc::pid_t, String)> {
+    let Ok(root) = libc::pid_t::try_from(root) else {
+        return Vec::new();
+    };
+    let (system, children) = host_processes();
+    let mut pids: Vec<_> = descendants_of([root], &children).into_iter().collect();
+    pids.sort_by_key(|&pid| (pid != root, pid));
+    pids.into_iter()
+        .filter_map(|pid| {
+            let process = system.process(sysinfo::Pid::from_u32(pid as u32))?;
+            let name = process
+                .name()
+                .to_string_lossy()
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect();
+            Some((pid, name))
+        })
+        .collect()
+}
+
+pub(super) fn descendants_of(
     roots: impl IntoIterator<Item = libc::pid_t>,
-    children: &HashMap<libc::pid_t, Vec<libc::pid_t>>,
+    children: &Children,
 ) -> BTreeSet<libc::pid_t> {
     let mut pending: Vec<_> = roots.into_iter().collect();
     let mut seen = BTreeSet::new();

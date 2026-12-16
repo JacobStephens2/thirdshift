@@ -1,5 +1,5 @@
 //! A running Command's primary-quota wait budget, shared by its child Runs.
-use std::time::Duration;
+use std::{fmt, time::Duration};
 
 use chrono::{DateTime, Utc};
 
@@ -12,6 +12,14 @@ pub(crate) struct WaitBudget {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct WaitCapExceeded;
+
+impl fmt::Display for WaitCapExceeded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("GitHub Quota wait would exceed the two-hour Command cap")
+    }
+}
+
+impl std::error::Error for WaitCapExceeded {}
 
 impl WaitBudget {
     pub(super) fn is_empty(&self) -> bool {

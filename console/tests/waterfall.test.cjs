@@ -1,15 +1,14 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
+const { consoleTests } = require('./console-fixture.cjs');
 const { mkdtemp, mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 
-let home, server, exited, browser, origin;
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin;
 const longTitle = 'Display retained issue titles with Unicode 界 and <script>unsafe()</script> ' + 'throughout the Waterfall '.repeat(10);
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-waterfall-'));
@@ -81,11 +80,7 @@ before(async () => {
         stages: [{ name: 'implement', began_at: liveStart, session_log: liveSession }] } : {})
     }));
   }
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'inherit'] });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home } }));
   browser = await chromium.launch({ headless: true });
 });
 
@@ -273,8 +268,6 @@ test('Waterfall draws overlapping Session-trace spans and running start records'
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 

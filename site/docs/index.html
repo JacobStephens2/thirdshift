@@ -203,7 +203,7 @@ The owning machine&#39;s API accepts the same names as repeated query parameters
 for example <code>GET /api/v1/status?group=needs-you&amp;group=landing</code>.</p>
 <p><code>thirdshift status</code> names this host and shows the <strong>Inbox</strong> across every repository in the selected log sources and every live <a href="#fleet">Fleet</a> entry. It counts active runs across those machines, such as <code>2 active runs</code>, with a per-machine breakdown. Each owning machine decides which section holds each Command. The count takes each Command with live work anywhere in it once, whatever its section: a Spec run with two parallel Tickets is one, and a Pass with the Spec run or Ticket run it dispatched, their Tickets and any Base fix, is one. A live child still counts when its outer record has ended or died; ended, died, ready and skipped work counts none. The Inbox sections come in this order:</p>
 <ul>
-<li><strong>Needs you:</strong> live Silent Ticket runs, then step-2 Slow Ticket runs (at least twice the top of their Usual range and at least five minutes past it), then ended problems newest first: Died, Failed, Paused (a plan-limit stop), Triage (a Stop without requeue), or a Security finding waiting on a decision. An ended problem leaves when a later Command on the same issue starts on this machine, or when GitHub shows its issue closed or its pull request merged. A Triage row also leaves once its issue loses <code>needs-triage</code>; Resolved counts from the first read showing the label gone. Architect and Security runs use the issue and pull request of the Spec run or Ticket run they dispatched. A failed Ticket run whose pull request closed unmerged stays while its issue is open. GitHub settlement does not move live Silent or step-2 Slow rows. A row GitHub can speak for no longer ages out; rows with no issue or pull request, no Command record, no read yet or nothing GitHub can find still age out after <code>inbox.days</code> (7 by default), straight to History. Reopening an issue brings back a row still in Done or Resolved. Dismissals hold across GitHub changes; Undo uses the latest kept facts. Failures with the same nonempty cause collapse into one item with a count; unknown causes stay separate.</li>
+<li><strong>Needs you:</strong> live Silent Commands, then step-2 Slow Ticket runs (at least twice the top of their Usual range and at least five minutes past it), then ended problems newest first: Died, Failed, Paused (a plan-limit stop), Triage (a Stop without requeue), or a Security finding waiting on a decision. An ended problem leaves when a later Command on the same issue starts on this machine, or when GitHub shows its issue closed or its pull request merged. A Triage row also leaves once its issue loses <code>needs-triage</code>; Resolved counts from the first read showing the label gone. Architect and Security runs use the issue and pull request of the Spec run or Ticket run they dispatched. A failed Ticket run whose pull request closed unmerged stays while its issue is open. GitHub settlement does not move live Silent or step-2 Slow rows. A row GitHub can speak for no longer ages out; rows with no issue or pull request, no Command record, no read yet or nothing GitHub can find still age out after <code>inbox.days</code> (7 by default), straight to History. Reopening an issue brings back a row still in Done or Resolved. Dismissals hold across GitHub changes; Undo uses the latest kept facts. Failures with the same nonempty cause collapse into one item with a count; unknown causes stay separate.</li>
 <li><strong>Ready for review:</strong> Commands that ended ready, with a pull request. One leaves when a later Command on the same issue starts on this machine, or when GitHub shows its pull request merged or closed; a pull request GitHub still shows as open keeps its row however old it is. A row GitHub can&#39;t speak for still leaves after <code>inbox.days</code>: one with no pull request, one with no Command record, one not read yet, or one whose pull request GitHub can&#39;t resolve. A merged pull request takes its row to Resolved for <code>inbox.days</code> from the merge time (a closed one from the close time); a pull request reopened while its row is in Done or Resolved brings the row back. From History on, a row keeps what GitHub last showed and its issue and pull request aren&#39;t read again. The Console reads ready rows&#39; pull requests and Needs you rows&#39; issues and pull requests in a batched query in the background once a minute, even with no pages open, and keeps the answer in one file on the machine. Changed answers wake open Inbox pages; unchanged reads leave pages idle. <code>status</code> uses the same answer while it is under 5 minutes old, and otherwise reads GitHub itself. Neither timing is a User config setting. The reads never write to GitHub. <code>status --json</code> gives each row what GitHub last showed and when, and how old the Inbox&#39;s answer is.</li>
 <li><strong>Landing:</strong> live Ticket runs at CI watch or Self-merge. A Command already in Needs you has a reference here instead of a second row.</li>
 <li><strong>Working:</strong> every other live Command.</li>
@@ -368,7 +368,8 @@ thirdshift logs &#39;widgets#7&#39; --session repair --follow
 </code></pre>
 <p><code>show</code> includes the Ticket runs, stage history with start times and Usual ranges, outcomes, and paths to Command logs and Session traces. Each live Ticket run also gets its latest event, such as <code>Bash: cargo test</code>, from the last 64 KiB of its current Session trace. It uses the Harness&#39;s stream interpretation, including Claude and Codex, and ignores malformed or unknown lines. Missing or unreadable Session traces leave the event unavailable.</p>
 <p>Every Command measures <strong>Suspended time</strong> by comparing wall-clock time with host uptime at least every 30 seconds. A gap of at least one minute counts; smaller clock corrections are ignored. Each suspension adds one Command log line and updates the current stage&#39;s <code>suspended_seconds</code> in the Command record while the stage is live. Older stages without that field read as zero. <code>show</code>, timed stages in <code>status</code>, and the Console&#39;s Command details, Lanes and Stages keep the full wall-clock stage time and add its Suspended time beside it, such as <code>10 hr 6 min · 9 hr 40 min suspended</code>. Nothing extra appears for a stage without Suspended time. <code>show --json</code> includes <code>seconds</code> and <code>time</code> for each stage, plus <code>suspended_seconds</code> when nonzero; <code>time</code> carries the same annotation. <code>status --json</code> includes nonzero <code>suspended_seconds</code> in its current <code>stage</code> observation too. Run metrics keep wall-clock stage times.</p>
-<p><code>status</code> and <code>show</code> describe live work as <strong>Silent</strong> when neither its Session trace nor its Command log has grown for <code>inbox.silent_minutes</code> (10 by default). Silence starts no earlier than the current stage. A dispatch stage is never Silent or Slow and has no Usual range: the dispatched Ticket run or Spec run carries its own. At three times the threshold, the words escalate: <code>silent 45 min · past 30</code>. A fresh line in either log keeps the Ticket run from being Silent. Missing logs use the stage&#39;s start time.</p>
+<p><code>status</code> and <code>show</code> describe live work as <strong>Silent</strong> when neither its Session trace nor its Command log has grown for <code>inbox.silent_minutes</code> (10 by default). Silence starts no earlier than the current stage. A dispatch stage is never Silent or Slow and has no Usual range: the dispatched Ticket run or Spec run carries its own. At three times the threshold, the words escalate: <code>silent 45 min · past 30</code>. Missing logs use the stage&#39;s start time. On Linux and macOS, a quiet session whose descendant processes used at least one CPU second in the waiting-line interval adds a <code>still working</code> line to its Command log. A sleeping or hung session with idle child processes can still become Silent.</p>
+<p>A session that stays quiet in the same way for the <strong>Silence limit</strong>, <code>inbox.silence_limit_minutes</code> (120 by default), is ended: neither its Session trace nor the Command log has grown, no <code>still working</code> line was written, and Suspended time is left out. This covers every agent session of every Command, Security, Triage and Scoring runs included, except an <a href="#experiments">Experiment</a>&#39;s Trials and its model Graders, which keep their own timeout; stages that wait on something else, such as CI watch, are not sessions and are never ended. thirdshift stops the session&#39;s whole process tree and adds a line to the Command log naming how long it was quiet and which of its processes were still alive, such as <code>implement: ended the session at the Silence limit after 2h 0m 3s quiet; still alive: claude (pid 4120), bash (pid 4133), grep (pid 4134)</code>. A private session&#39;s line, such as a Scoring run&#39;s Grader&#39;s, gives only the pids. The Run notification lists the same lines under <code>Sessions ended at the Silence limit</code>. The ending counts as a <strong>Harness error</strong>: the session&#39;s commits are kept, its uncommitted changes are discarded, and the Step starts again on the next available route, as in <a href="#routing-by-plan-usage">Routing by Plan usage</a>. With no route left, or with a pinned Harness, the Command fails and prints its usual Recovery, and the failure counts toward the Failure limit as any other does. Its Recovery comment and failure commit give only the pids: the session&#39;s agent chooses its processes&#39; names. Set <code>inbox.silence_limit_minutes = 0</code> to end no session.</p>
 <p>Slow compares the stage&#39;s age minus its Suspended time with the top of its Usual range, including the step 2 multiple. Silent leaves out suspensions recorded since the logs last grew. Time worked before suspension still counts; waking starts no fresh grace period. This also applies to CI watch, so a CI watch the host was suspended through turns Slow later. <code>status</code> and the Console&#39;s Inbox and Needs you share these rules. A suspension creates no row, Inbox note or Dismissal target of its own.</p>
 <p>A stage&#39;s <strong>Usual range</strong> is its 25th–75th percentile time over the repository&#39;s last 30 Command records on this machine. Completed stages without recorded Suspended time supply times, with the next stage&#39;s start or the Command&#39;s end marking completion; an unfinished or suspended stage supplies none. Other stages in the same Command still count, including older stages without a <code>suspended_seconds</code> field. The range appears once there are at least three qualifying stage times; only suspended samples leave it unavailable. Quartiles interpolate between sorted times. A live Ticket run past the top of the range is <strong>Slow</strong>: <code>slower than usual (12–17 min), still working</code>. This first step stays on its row in Working or Landing and does not count toward Needs you or browser notifications. Step 2 starts only when the stage&#39;s age minus its Suspended time reaches both twice the top and at least five minutes past it. Then the run enters Needs you and adds the multiple, such as <code>2× usual</code> or <code>3× usual</code>. These thresholds are fixed. A Spec run or Pass enters Needs you for a Slow child only at step 2. Every Needs you row is urgent, including step-2 Slow: it uses the urgent favicon and counts toward notifications. Silent takes precedence over Slow.</p>
 <p>Both JSON views add <code>health</code> to recorded Commands: <code>{&quot;state&quot;:&quot;ok&quot;}</code>, <code>{&quot;state&quot;:&quot;slow&quot;,&quot;step&quot;:1,&quot;usual_range&quot;:{&quot;lower_seconds&quot;:720.0,&quot;upper_seconds&quot;:1020.0},&quot;multiple&quot;:1}</code>, or <code>{&quot;state&quot;:&quot;silent&quot;,&quot;step&quot;:2,&quot;seconds&quot;:2700,&quot;threshold_seconds&quot;:600}</code>. Step 1 is the first threshold; step 2 is the escalation. Ended or dead Commands have null health. The <code>usual_ranges</code> map gives each stage&#39;s current range by name, for example <code>{&quot;implement&quot;:{&quot;lower_seconds&quot;:720.0,&quot;upper_seconds&quot;:1020.0}}</code>; a stage is omitted until enough times exist. Health and this map are reader observations.</p>
@@ -3017,7 +3018,7 @@ from = &quot;thirdshift@your-verified-domain.com&quot;  # the sender; onboarding
 
 [logs]
 dir = &quot;~/elsewhere/logs&quot;   # the root of the logs, instead of ~/.thirdshift/logs
-waiting_line_minutes = 5  # repeat unchanged CI watch, Self-merge and Trial waiting lines
+waiting_line_minutes = 5  # check quiet sessions and repeat unchanged waiting lines
 
 [otlp]
 endpoint = &quot;http://localhost:4318/v1/traces&quot;   # also send ended spans to a local viewer
@@ -3085,14 +3086,15 @@ behind = {}   # minimum commits behind the Base branch for each &quot;owner/repo
 
 [logs]
 dir = &quot;~/.thirdshift/logs&quot;   # the root of the logs, each repository&#39;s in &lt;owner&gt;/&lt;repo&gt;/; default ~/.thirdshift/logs
-waiting_line_minutes = 5   # repeat unchanged CI watch, Self-merge and Trial waiting lines; default 5 minutes
+waiting_line_minutes = 5   # check quiet sessions and repeat unchanged waiting lines; default 5 minutes
 
 [otlp]
 endpoint = &quot;&quot;   # optional OTLP/HTTP traces URL, including /v1/traces; default blank (off); Security and Scoring runs never export
 
 [inbox]
 days = 7             # days to keep Resolved and rows GitHub cannot speak for; default 7
-silent_minutes = 10   # minutes without growth in either log before a Ticket run is Silent; default 10
+silent_minutes = 10   # minutes without growth in either log before a Command is Silent; default 10
+silence_limit_minutes = 120   # minutes a session may stay quiet before thirdshift ends it; 0 is off; default 120
 
 [activity]
 quiet_skips = false   # a skipped Pass prints nothing, leaving only its Activity log line; default false
@@ -3204,9 +3206,10 @@ memory_swap_max = &quot;1G&quot;   # swap each Trial and Grader scope may use; d
 <p><code>trial.memory_high</code>, <code>trial.memory_max</code> and <code>trial.memory_swap_max</code> cap each Trial and each Grader in its own scope, from <code>systemd-run --user --scope</code>. Past <code>memory_high</code> the scope throttles. Past <code>memory_max</code> its processes are killed together and the Trial is void. <code>memory_swap_max</code> bounds its swap. They default to <code>1G</code>, <code>2G</code> and <code>1G</code>, chosen with headroom above #1009&#39;s largest observed Harness resident size of about 480 MiB. That snapshot had no builds running; a Trial&#39;s footprint beside two building Runs remains unmeasured. Each limit must be a byte count systemd accepts, such as <code>512M</code>, <code>2G</code> or <code>infinity</code>. There is no command-line flag for them. The Experiment suite overrides them with <code>THIRDSHIFT_TRIAL_MEMORY_HIGH</code>, <code>THIRDSHIFT_TRIAL_MEMORY_MAX</code> and <code>THIRDSHIFT_TRIAL_MEMORY_SWAP_MAX</code> for a small test cap. Scopes need your user manager: run <code>loginctl enable-linger &lt;user&gt;</code> once, so they work while you are logged out. A logged-out launcher discovers the user&#39;s runtime directory if its environment omits it. Without a reachable manager the Experiment stops before dispatch and names the linger step.</p>
 <p><code>pickup.order</code> sets which end of the issue numbers a <a href="#pickup-runs">Pickup run</a> takes its Ready issue from: <code>lowest-first</code>, the default, or <code>highest-first</code>. Anything else, or anything but a quoted string, stops the pass before any work, naming the file and the key, as a Ticket run would refuse it. <code>lowest-first</code> and <code>highest-first</code> on the command line win over it for one pass.</p>
 <p><code>logs.dir</code> sets the root of the <a href="#logs">logs</a>, with each repository&#39;s in its <code>&lt;owner&gt;/&lt;repo&gt;/</code> folder, created if missing. It must be an absolute path, <code>~</code> or a path starting with <code>~/</code>, where <code>~</code> stands for <code>$HOME</code>. A relative path stops the Ticket run before any work, since the directory a Ticket run is launched from is no base for a setting that holds for every Ticket run.</p>
-<p><code>logs.waiting_line_minutes</code> sets how often CI watch, Self-merge and an Experiment&#39;s running Trials repeat a waiting line even when nothing changes, in the terminal and the Command log. It defaults to 5 and must be a whole number of minutes from 1 up. CI watch still writes a line whenever the running or total check count changes; Self-merge writes waiting lines while GitHub calculates mergeability; each running Trial writes one saying it is still running, so a long Trial does not make its Experiment Silent.</p>
+<p><code>logs.waiting_line_minutes</code> sets how often a quiet session can add a working line and how often CI watch, Self-merge and an Experiment&#39;s running Trials repeat a waiting line. It defaults to 5 and must be a whole number of minutes from 1 up. A session&#39;s working line goes to the Command log when neither log has grown for the interval and its descendants used at least one CPU second. When available, the line names the busiest child process. Waiting lines go to both the terminal and the Command log. CI watch also writes whenever the running or total check count changes. Self-merge writes while GitHub calculates mergeability, and each running Trial&#39;s waiting lines keep its Experiment out of Silent.</p>
 <p><code>inbox.days</code> defaults to 7 and must be a positive whole number of days. It bounds ended problems GitHub can&#39;t speak for in Needs you, and older completions in Resolved: Resolved runs to <code>inbox.days</code> after a Command ended, after the later Command started for a row one took up, after a ready row&#39;s pull request merged or closed on GitHub, or after the dismissal for a dismissed row. Done always covers one day. A ready Command whose pull request GitHub shows as open stays in Ready for review however old it is; only a row GitHub can&#39;t speak for still ages out of Ready for review after <code>inbox.days</code>. Security runs retain whether findings were waiting at completion, without their private write-ups; older records lacking this fact do not infer it from the audit&#39;s outcome.</p>
-<p><code>inbox.silent_minutes</code> defaults to 10 and must be a whole number of minutes from 1 up. If <code>logs.waiting_line_minutes</code> is greater than or equal to it, <code>status</code> warns on stderr and waiting stages use half the silent time instead. A one-minute silent threshold therefore uses waiting lines every 30 seconds.</p>
+<p><code>inbox.silent_minutes</code> defaults to 10 and must be a whole number of minutes from 1 up. A working line from session CPU activity counts as Command log growth. If <code>logs.waiting_line_minutes</code> is greater than or equal to the silent threshold, <code>status</code> warns on stderr and the effective interval is half the silent time. A one-minute silent threshold therefore gives a 30-second interval.</p>
+<p><code>inbox.silence_limit_minutes</code> sets the <strong>Silence limit</strong>, how long an agent session may stay quiet, as Silent counts it, before thirdshift ends it and starts its Step again on the next route (see <a href="#show-and-read-one-command">Show and read one Command</a>). It defaults to 120 and must be a whole number of minutes from 0 up; 0 turns it off. A limit at or below <code>inbox.silent_minutes</code> would end a session before it could be seen as Silent, so every Command warns about it and uses twice the silent time instead.</p>
 <p><code>[harness]</code> chooses the <strong>Harness</strong>, the agent CLI every session of a command runs on, and for each Harness the <strong>Model</strong> its sessions run on and their <strong>Effort</strong>, how hard that Model reasons. See <a href="#harness-model-and-effort">Harness, Model and Effort</a>.</p>
 <p>A Ticket run reads the file before any work. One that isn&#39;t valid TOML, or that has a key or section thirdshift doesn&#39;t know, such as <code>alway</code> for <code>always</code>, or a value of the wrong type, such as anything but <code>true</code> or <code>false</code> for <code>always</code>, or <code>0</code> for <code>spec.parallel</code> or <code>pickup.failure_limit</code>, stops the Ticket run with an error naming the file and the offending key, so a typo can&#39;t silently leave a setting off. <code>email-test</code> and <code>setup</code> read it the same way. <code>update</code>, <code>version</code> and <code>help</code> never read it, so a broken User config can&#39;t block them, and they never offer Setup; nor does <code>email-test</code>.</p>
 </div></details>
@@ -3903,8 +3906,9 @@ decision, ADR or focused run that refutes it. Decisions left to the Spec or
 Day shift link a <code>needs-triage</code> issue. With a linked issue, a departure explained
 only by the pull request body is left as an Unaddressed finding citing that
 reason, without filing a triage issue.</p>
-<p>After addressing findings, the review session runs the repository&#39;s agent-instruction
-final validation in its Review run worktree. Configure extra commands in the
+<p>After addressing findings, the review session follows the repository&#39;s agent
+instructions for final validation in its Review run worktree. Green CI for the
+exact head satisfies local validation. Configure extra commands in the
 <a href="#user-config">User config</a> for suites you want every review to attempt:</p>
 <pre><code class="language-toml">[review.commands_by_repo]
 &quot;you/widgets&quot; = [&quot;npm run test:slow&quot;, &quot;npm run test:integration&quot;]
@@ -3913,9 +3917,8 @@ final validation in its Review run worktree. Configure extra commands in the
 an ordered list of nonblank shell commands. Replace Setup&#39;s <code>commands_by_repo = {}</code>
 line with an inline map, or remove that line before adding the subsection above.
 Setup preserves configured commands. The session runs every listed command after
-fixes, in addition to the repository&#39;s final validation; a failed command does not
-skip the rest. With no matching list, or an empty list, it still runs the final
-validation the repository&#39;s agent instructions require. The posted comment names
+fixes. A failed command does not skip the rest. The repository&#39;s final validation
+applies with or without a list. The posted comment names
 each command, what passed, what failed and what could not run, with reasons.
 A suite those instructions say is invalid from a worktree is reported <strong>not run
 against the branch</strong>, never as passing; thirdshift does not run it in the Launch
@@ -4406,6 +4409,13 @@ can identify the issue when GitHub supplies no closing link. The first window
 looks back seven days. Each later window starts at the previous saved window&#39;s
 end and ends at this Command&#39;s start. Boundaries are inclusive at the start and
 exclusive at the end, so work is sampled once.</p>
+<p>Scoring checks the shared 500-point GraphQL reserve before bulk reads and
+between pages. At or below the reserve, the Command enters an interruptible
+<a href="#delivery-and-pull-request-identity">Quota wait</a> and retries the same read.
+If the wait would exceed the two-hour Command cap, Scoring reports that cause
+and leaves the window at its previous checkpoint. The candidate search reads
+identity, merge time and Built-with attribution. The seeded draw checks closing
+issues and labels only as it considers candidates.</p>
 <p>Configure the owners before the first run. Setup writes these defaults and
 preserves existing values; it does not ask Scoring questions:</p>
 <pre><code class="language-toml">[scoring]
@@ -4451,6 +4461,11 @@ pairs, or all eligible work if fewer than 20 exist. They are marked <code>for_yo
 and graded too. They can predate the weekly window; overlaps with that week&#39;s
 draw are graded once. Later runs mark two from each ISO week&#39;s samples for you
 (or as many as available); reruns in the same week do not add another two.</p>
+<p>If the first Scoring run stops before publishing its Week, the next
+<code>thirdshift score</code> keeps the original window and seed and continues both
+candidate searches from their saved pages and date partitions. The Scoring
+lock protects this private checkpoint. Scores shows only published Weeks, and
+publishing the first Week clears the checkpoint.</p>
 <p>Use <code>thirdshift scores &lt;pull request&gt; --mine [--json]</code> with a sampled pull request URL,
 or a number that identifies only one sampled repository&#39;s pull request. It asks
 for pass or fail and a nonempty reason for Correct, Scoped, Tested, Honest and
@@ -4481,9 +4496,10 @@ cannot start, grading fails and the sample remains pending. As for Experiments,
 tests or an explicit emergency override.</p>
 <p>Each <code>bug</code> issue closed in the proposal window gets a proposed Bug origin,
 whoever fixed it, except issues labelled <code>security-fix</code>. The first run that
-writes proposals searches the 90 days before the Command&#39;s start. Later runs
-search from the previous proposal window&#39;s end. Existing saved samples without
-Bug-origin data still get the 90-day window if no proposal window was saved.</p>
+writes proposals searches the 90 days before the Scoring window&#39;s end. Later
+runs search from the previous proposal window&#39;s end. Existing saved samples
+without Bug-origin data still get the 90-day window if no proposal window was
+saved.</p>
 <p>A short session on the configured Scoring Harness and Model uses the Eval
 sandbox and memory caps to inspect the fix and only its earlier Git history.
 It names an introducing commit only when that history establishes one;
@@ -4498,7 +4514,8 @@ the window&#39;s private <code>packets/origins/</code> directory. Proposals coun
 until the Day shift settles them. A plan-limit warning stops Scoring
 before another proposal starts and advances no window. On retry, <code>thirdshift score</code>
 searches from the last saved proposal window&#39;s end. If none was saved, the
-90-day window ends at the retry&#39;s start. A search failure also advances no window.
+90-day window ends at the Scoring window&#39;s end, which stays fixed across
+first-calibration retries. A search failure also advances no window.
 A Bug-origin session that fails, times out or leaves no proposal records that
 bug with no commit and says why; the window keeps every other proposal and
 publishes the failed session&#39;s artifacts with them, and the Day shift settles
@@ -4544,10 +4561,9 @@ stay in private Eval storage on this host.</p>
 in that repository&#39;s Activity log. The Command appears in the Inbox, can be
 Stopped with <code>thirdshift stop &lt;command&gt;</code>, and a failure lands in Needs you.
 Another Scoring run on the machine is skipped without recording a Command.
-A failed or interrupted search advances no window. Pull-request searches
-exceeding GitHub&#39;s 1,000-result limit fail visibly rather than saving an incomplete
-window. Closed-bug searches split their time ranges to cover larger backfills;
-more than 1,000 closures in one second fail visibly without advancing the window.</p>
+A failed or interrupted search advances no window. Pull-request and closed-bug
+searches split their time ranges when they exceed GitHub&#39;s 1,000-result limit.
+More than 1,000 results in one second fail visibly without advancing the window.</p>
 <p>Your operating system can schedule it weekly, for example:</p>
 <pre><code class="language-cron">0 3 * * 1 /usr/local/bin/thirdshift score &gt;&gt; ~/.thirdshift/cron.log 2&gt;&amp;1
 </code></pre>

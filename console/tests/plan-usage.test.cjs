@@ -1,22 +1,14 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync, spawn, spawnSync } = require('node:child_process');
-const { once } = require('node:events');
+const { spawnSync } = require('node:child_process');
 const { mkdtemp, mkdir, writeFile, rm, chmod } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
+const { consoleTests, testFixtures } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
 const { chromium } = require('./playwright.cjs');
 
-function consoleBinary() {
-  const configured = process.env.THIRDSHIFT_BINARY;
-  if (configured === undefined) return resolve(__dirname, '../../target/debug/thirdshift');
-  if (configured.includes('/')) return resolve(configured);
-  // Resolve a bare override while the parent PATH is still available.
-  return resolve(execFileSync('/bin/sh', ['-c', 'command -v -- "$1"', 'sh', configured], { encoding: 'utf8' }).trim());
-}
-
-const binary = consoleBinary();
+const { test, before, startConsole } = consoleTests();
 const HOLDER = 'laptop-vm-fixture';
 const hours = count => new Date(Date.now() + count * 3600000).toISOString();
 // Grok in cooldown on both its routes, agy above the 85% ceiling, and a
@@ -30,8 +22,9 @@ const claude = (ago, used) => ({
 
 let local, remote, browser;
 
-async function machine(name, config, harnesses) {
+async function machine(name, config, harnesses, start = startConsole) {
   const home = await mkdtemp(join(tmpdir(), `thirdshift-plan-usage-${name}-`));
+  homes.push(home);
   const bin = join(home, 'bin');
   await mkdir(join(home, '.thirdshift'), { recursive: true });
   await mkdir(bin);
@@ -44,26 +37,16 @@ async function machine(name, config, harnesses) {
   // These machines report saved observations. Keep host Harnesses out of
   // PATH so a refresh cannot read a real account or replace the fixture data.
   const env = { ...process.env, HOME: home, PATH: bin };
-  const server = spawn(binary, ['console', '--no-sign-in'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
-  const exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  let origin;
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  const server = await start({ env });
   const cli = (args, input) => {
-    const result = spawnSync(binary, args, { env, input, encoding: 'utf8' });
+    const result = spawnSync(consoleBinary(), args, { env, input, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trim();
   };
-  return { home, server, exited, origin, cli };
+  return { home, ...server, cli };
 }
 
-async function stop(machine) {
-  if (!machine) return;
-  if (machine.server.exitCode === null) machine.server.kill();
-  await machine.exited;
-  await rm(machine.home, { recursive: true, force: true });
-}
+const homes = [];
 
 before(async () => {
   local = await machine('local', ROUTES, {
@@ -79,8 +62,7 @@ before(async () => {
 
 after(async () => {
   await browser?.close();
-  await stop(local);
-  await stop(remote);
+  await Promise.all(homes.map(home => rm(home, { recursive: true, force: true })));
 });
 
 test('the header warns of limited routes, Plan usage opens by keyboard, clears a cooldown and fits a phone', async t => {
@@ -180,8 +162,7 @@ test('Fleet Plan usage groups a shared login, shows a pushed machine read-only a
   assert.match(await summary.locator('[data-harness="claude"]').textContent(), /70% used/);
   assert.doesNotMatch(await summary.locator('[data-harness="agy"]').textContent(), /33% used|90% used/);
 
-  remote.server.kill();
-  await remote.exited;
+  await remote.close();
   await page.goto(`${local.origin}/plan-usage`);
   assert.match(await page.locator('[aria-labelledby="plan-usage-machines"]').textContent(), /remote: cached, offline · last seen/);
   await page.getByRole('heading', { level: 2, name: `claude · shared by ${hostname}, remote` }).waitFor();
@@ -206,8 +187,7 @@ test('three distinct Logins keep all five Harnesses above the fold', async t => 
       : harness === 'muse' ? ['window', 'weekly'] : ['weekly'])
       .map((name, index) => ({ name, used_percent: index === 0 ? 70 : 50, resets_at: reset }))
   }]));
-  const dense = await machine('three-logins', ROUTES, states(1));
-  t.after(() => stop(dense));
+  const dense = await machine('three-logins', ROUTES, states(1), testFixtures(t).startConsole);
   for (const [peer, id] of [['peer-two', 2], ['peer-three', 3]]) {
     const token = dense.cli(['console', 'token', 'create', peer, '--scopes', 'report']);
     const response = await fetch(`${dense.origin}/api/v1/plan-usage/report`, {

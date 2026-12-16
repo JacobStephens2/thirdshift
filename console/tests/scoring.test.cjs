@@ -1,36 +1,22 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { consoleTests } = require('./console-fixture.cjs');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 
-let home, server, exited, browser, origin;
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin;
 before(async () => {
   home = await mkdtemp(join(tmpdir(), 'thirdshift-scoring-'));
   execFileSync('python3', [resolve(__dirname, '../../tests/console/scoring_fixture.py'), home]);
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], {
-    env: { ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}` },
-    stdio: ['ignore', 'pipe', 'inherit']
-  });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}` } }));
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) {
-    server.kill();
-    const deadline = setTimeout(() => server.kill('SIGKILL'), 2000);
-    await exited;
-    clearTimeout(deadline);
-  }
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 
