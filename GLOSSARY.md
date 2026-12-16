@@ -376,7 +376,7 @@ _Avoid_: completion email, alert
 ### Console
 
 **Cron job**:
-An entry in a machine account's operating-system crontab that mentions thirdshift. Its recorded schedule and command are shown even when its **Launch directory** or Command kind cannot be recognized, and a displayed entry need not offer a **Console** start choice.
+An entry in a machine account's operating-system crontab that mentions thirdshift. Its recorded schedule and command are shown even when its **Launch directory** or Command kind cannot be recognized, and a displayed entry need not offer a **Console** start choice. An entry that starts **Steward ticks** belongs to the machine, not a repository; when thirdshift can't read its schedule, it says so beside it, since **Needs you** can't then count the ticks it misses.
 
 **Console**:
 The web page a machine serves that shows the serving OS account's **Commands**, opening on its **Inbox**, with each one's child **Ticket runs**, their stages and their logs, and from which a live Command can be stopped and an Inbox row given a **Dismissal**. The **User config** can include readable **Other-account Commands** on that machine, and the Commands of every machine in its **Fleet**, which it can stop and dismiss as their own Consoles can. Each machine serves its own Console, behind a sign-in, and every view and action it offers is also a CLI command.
@@ -399,7 +399,7 @@ One **Command** that tends the machine's **Fleet** once and ends, started by `th
 _Avoid_: steward run, steward loop
 
 **Fleet memory**:
-What a **Steward tick** remembers between ticks, in the machine's fleet directory, `~/.thirdshift/fleet/`: `fleet.md`, the fleet's standing facts and the **Day shift**'s decisions that can't be looked up in the **User config** or the crontab; `open.md`, the **Open threads**; `notes/<date>.md`, one line per tick with what came of its actions, of which a tick reads the last seven days; `last-tick`, when the last completed tick started; and `retries.json`, the steward's retries of each failure. Only thirdshift writes it, from a tick's checked output, and it backs up `fleet.md` before changing it. With no `fleet.md`, the first tick writes one from what it finds and asks the Day shift to confirm it.
+What a **Steward tick** remembers between ticks, in the machine's fleet directory, `~/.thirdshift/fleet/`: `fleet.md`, the fleet's standing facts and the **Day shift**'s decisions that can't be looked up in the **User config** or the crontab; `open.md`, the **Open threads**; `notes/<date>.md`, one line per tick with what came of its actions, of which a tick reads the last seven days; `last-tick` and `last-tick-ended`, when the last completed tick started and ended; and `retries.json`, the steward's retries of each failure. Only thirdshift writes it, from a tick's checked output, and it backs up `fleet.md` before changing it. With no `fleet.md`, the first tick writes one from what it finds and asks the Day shift to confirm it.
 _Avoid_: steward state, steward notes
 
 **Open threads**:
@@ -436,6 +436,11 @@ _Avoid_: dashboard, feed, queue
 The **Inbox**'s first group: what won't come right unless the **Day shift** acts. Live problems come first, **Silent** Ticket runs, then **Slow** ones that have run twice their **Usual range**, and then the ended ones: a Command that died, one that failed, a **Paused Command** no **Pickup run** will retake, a **Stop** that left its issue `needs-triage`, and a **Security finding** waiting on a decision. An ended one leaves once GitHub shows it settled: its issue closed or its pull request merged, or those of the Spec run or Ticket run it dispatched, or, for a Stop, `needs-triage` taken off, or, for findings, none still waiting. It also leaves when a later Command on the same issue or pull request starts on the machine, a **Fix run** included, even without a linked issue. Age clears only one GitHub can't speak for, such as a Command with no issue or pull request, once it is older than the period the **User config** sets. Any of them, live or ended, leaves on a **Dismissal**.
 It also holds reservations no host can test that blocked a **Pass** and have
 been held over a day; these leave when released, replaced or dismissed.
+And it holds a machine's steward once three **Steward ticks** its account's
+crontab scheduled have passed in a row without one completing: a tick skipped
+while another ran isn't missed, a failed one is, and time the machine was off
+or suspended doesn't count. That row leaves when a tick completes or the entry
+goes, and takes no **Dismissal**.
 _Avoid_: alerts, attention, triage queue
 
 **Silent**:

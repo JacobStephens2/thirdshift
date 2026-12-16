@@ -92,6 +92,8 @@ pub(in crate::logs) enum NeedsYouKind {
     Triage,
     Finding,
     Reservation,
+    /// A steward that has missed three scheduled ticks in a row.
+    Missed,
 }
 
 impl NeedsYouKind {
@@ -105,6 +107,7 @@ impl NeedsYouKind {
             Self::Triage => "Triage",
             Self::Finding => "Finding",
             Self::Reservation => "Reservation",
+            Self::Missed => "Missed ticks",
         }
     }
 
@@ -117,7 +120,8 @@ impl NeedsYouKind {
             | Self::Paused
             | Self::Triage
             | Self::Finding
-            | Self::Reservation => 2,
+            | Self::Reservation
+            | Self::Missed => 2,
         }
     }
 }

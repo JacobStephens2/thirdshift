@@ -132,6 +132,11 @@ impl Console {
     }
 
     fn start_mode(binary: &Path, home: &Path, no_sign_in: bool) -> Self {
+        Self::start_command(Self::command(binary, home, no_sign_in))
+    }
+
+    /// The Console command [`Self::start_mode`] starts.
+    fn command(binary: &Path, home: &Path, no_sign_in: bool) -> Command {
         // Page controls inspect Cron jobs; keep host crontabs and their tool's
         // startup IO outside these fixtures, including the idle-store checks.
         let bin = home.join("console-fixture-bin");
@@ -155,7 +160,7 @@ impl Console {
             .env("HOME", home)
             .env("PATH", std::env::join_paths(paths).unwrap())
             .env_remove("RESEND_API_KEY");
-        Self::start_command(command)
+        command
     }
 
     fn start_command(mut command: Command) -> Self {

@@ -14,7 +14,8 @@ pub(super) struct Placement {
 
 pub(super) enum Source<'a> {
     Local(Vec<String>),
-    Reservations,
+    /// Rows no Command backs, which have no children.
+    Generated,
     Peer {
         entry: &'a Entry,
         stale: bool,
@@ -62,7 +63,7 @@ pub(super) fn empty_sections() -> Vec<Section> {
 pub(super) fn append(sections: &mut [Section], source: Source<'_>, rows: Vec<Placement>) {
     let listed: BTreeSet<_> = match &source {
         Source::Local(selectors) => selectors.iter().map(String::as_str).collect(),
-        Source::Reservations => BTreeSet::new(),
+        Source::Generated => BTreeSet::new(),
         Source::Peer { ids, .. } => ids.iter().copied().collect(),
     };
     let previous_lengths: Vec<_> = sections.iter().map(|section| section.rows.len()).collect();
@@ -81,7 +82,7 @@ pub(super) fn append(sections: &mut [Section], source: Source<'_>, rows: Vec<Pla
         if !listed.is_empty() {
             row.children.retain(|child| match &source {
                 Source::Local(_) => !listed.contains(child.selector.as_str()),
-                Source::Reservations => true,
+                Source::Generated => true,
                 Source::Peer { .. } => !listed.contains(child.id.as_str()),
             });
         }

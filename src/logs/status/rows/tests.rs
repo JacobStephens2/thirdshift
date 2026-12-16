@@ -95,7 +95,10 @@ fn checked_document_preserves_wire_and_prepares_legacy_rows() {
     );
     let held = rows.next().unwrap().command;
     assert_eq!(held.selector(), "/owner/reservation.json");
-    assert_eq!(held.facts.reservation.as_ref().unwrap().reference, "origin");
+    let Some(super::Generated::Reservation(reservation)) = &held.facts.generated else {
+        panic!("a reservation row");
+    };
+    assert_eq!(reservation.reference, "origin");
     let mut expected = input;
     for root in expected["commands"].as_array_mut().unwrap() {
         root["machine"] = json!("owner-host");

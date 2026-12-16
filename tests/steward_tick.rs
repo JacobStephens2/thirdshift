@@ -4,6 +4,9 @@
 
 mod support;
 
+#[path = "steward_tick/missed.rs"]
+mod missed;
+
 use std::fs;
 use std::os::unix::net::UnixListener;
 
