@@ -272,11 +272,10 @@ impl GitHub {
     }
 
     fn review_markers(&self, pr: &PullRequestUrl) -> Result<Vec<ReviewMarker>> {
-        let actor = self.gh_json(&["api", "user"])?;
-        let actor = actor["login"]
-            .as_str()
-            .filter(|login| !login.is_empty())
-            .context("authenticated GitHub account has no login")?;
+        // A GitHub App's installation token cannot read `/user`; the cached
+        // identity also covers `<app>[bot]` (#2553).
+        let actor = self.authenticated_login()?;
+        let actor = actor.as_str();
         let comments = self.gh_api_items(
             &format!(
                 "repos/{}/issues/{}/comments?per_page=100",
