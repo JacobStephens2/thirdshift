@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run conservative affected checks for changes since a base's merge-base."""
+"""Run affected checks for changes since a base's merge-base."""
 import argparse
 import os
 from pathlib import Path
@@ -16,15 +16,15 @@ if sys.version_info < (3, 11):
              f"{'.'.join(map(str, sys.version_info[:3]))} at {sys.executable}")
 
 
-# Markdown read by builds or tests must retain its consumers' checks.
+# Assign Markdown inputs to a check area and any specific Rust test targets.
 # scripts/test_affected_tests.py guards this list against new code references.
 DOC_CHECKS = {
-    b"docs/guide.md": "site",
-    b"GLOSSARY.md": "site",
-    b"docs/experiment-results.md": "full",
-    b"docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md": "full",
-    b"docs/research/go-vs-rust-prototype.md": "full",
-    b"docs/research/console-core-split.md": "console-split",
+    b"docs/guide.md": ("site",),
+    b"GLOSSARY.md": ("site",),
+    b"docs/experiment-results.md": ("rust", "experiments"),
+    b"docs/adr/0026-each-console-serves-an-api-that-can-do-what-the-cli-can.md": ("rust",),
+    b"docs/research/go-vs-rust-prototype.md": ("rust",),
+    b"docs/research/console-core-split.md": ("console-split",),
 }
 
 
@@ -107,12 +107,45 @@ def run(*command, cwd=None):
     result.check_returncode()
 
 
+def integration_target(path):
+    if path.suffix != ".rs":
+        return None
+    _, name, *module = path.parts
+    if not module:
+        return path.stem
+    # Split integration targets keep their modules beside the entry point.
+    if Path("tests", f"{name}.rs").is_file():
+        return name
+    return None
+
+
+def run_integration_tests(*names):
+    targets = []
+    for name in names:
+        if Path("tests", f"{name}.rs").is_file():
+            targets.extend(("--test", name))
+    if targets:
+        run("cargo", "test", *targets)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("base", help="base ref, e.g. main")
+    parser.add_argument("--full", action="store_true",
+                        help="run the full Rust suite in place of focused Rust checks")
     args = parser.parse_args()
+    try:
+        run_affected_checks(args.base, args.full)
+    except (subprocess.CalledProcessError, OSError) as error:
+        print(error, file=sys.stderr, flush=True)
+        return 1
+    finally:
+        print("CI runs the full suite.", flush=True)
+
+
+def run_affected_checks(base_ref, use_full_suite):
     os.chdir(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip(b"\n")))
-    base = git("merge-base", args.base, "HEAD").decode().strip()
+    base = git("merge-base", base_ref, "HEAD").decode().strip()
     paths = set(git("diff", "--name-only", "--no-renames", "-z", base, "--").split(b"\0"))
     paths.update(git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0"))
     paths.discard(b"")
@@ -120,29 +153,42 @@ def main():
         print("No changed files; no affected tests.")
         return
     areas = set()
+    integration_tests = set()
     typescript = False
+    rust_checks = "full Rust suite" if use_full_suite else "focused Rust checks"
     for path in sorted(paths):
+        name = os.fsdecode(path)
+        if path.startswith(b"tests/") and not use_full_suite:
+            target = integration_target(Path(name))
+            if target:
+                integration_tests.add(target)
+            # The fakes target and its modules also support other targets.
+            if not target or target == "fakes":
+                print(f"CI covers integration tests affected by {name!r}.", flush=True)
+
         if path.startswith(b"prototype/go/"):
             areas.add("go")
         elif path.startswith(b"prototypes/typescript/"):
             typescript = True
         elif path.startswith(b"prototypes/console-split/"):
-            areas.update({"console-split", "full"})
+            areas.update({"console-split", "rust"})
         elif path.startswith((b"src/console/", b"src/config/console/")) or path in {
             b"src/console.rs", b"src/config/console.rs", b"tests/console/scoring_fixture.py",
             b"tests/fixtures/waterfall-logs.jsonl", b"tests/fixtures/waterfall-spans.jsonl",
         }:
-            areas.update({"console", "full"})
-            print(f"Console browser tests and full Rust suite for {os.fsdecode(path)!r}.", flush=True)
+            areas.update({"console", "rust"})
+            print(f"Console browser tests and {rust_checks} for {name!r}.", flush=True)
         elif path.startswith(b"console/"):
             areas.add("console")
-            print(f"Console browser tests for {os.fsdecode(path)!r}.", flush=True)
+            print(f"Console browser tests for {name!r}.", flush=True)
         elif path in DOC_CHECKS:
-            areas.add(DOC_CHECKS[path])
+            area, *targets = DOC_CHECKS[path]
+            areas.add(area)
+            integration_tests.update(targets)
         elif (path.startswith(b"docs/") and path.endswith(b".md")) or path in {
             b"GLOSSARY.md", b"CODING_STANDARDS.md",
         }:
-            print(f"No checks for docs-only {os.fsdecode(path)!r}.", flush=True)
+            print(f"No checks for docs-only {name!r}.", flush=True)
         elif path.startswith(b"site/"):
             areas.add("site")
         elif path.startswith(b"scripts/release") or path in {
@@ -150,10 +196,14 @@ def main():
         }:
             areas.add("release")
         else:
-            areas.add("full")
-            print(f"Conservative full-suite selection for {os.fsdecode(path)!r}.", flush=True)
+            areas.add("rust")
+            print(f"Selecting {rust_checks} for {name!r}.", flush=True)
     rust_areas = areas - {"go", "console-split"}
-    full = "full" in rust_areas or len(rust_areas) > 1
+    broad_rust = "rust" in rust_areas or len(rust_areas) > 1
+    full = broad_rust and use_full_suite
+    site_tests = ("share_card", "site_deploy") if "site" in areas else ()
+    release_tests = ("release",) if "release" in areas else ()
+    integration_tests.difference_update(site_tests, release_tests)
     if "go" in areas:
         run("go", "test", "./...", cwd="prototype/go")
     if "console-split" in areas:
@@ -164,8 +214,9 @@ def main():
     if "site" in areas:
         run("npm", "test", "--prefix", "site")
         if not full:
-            run("cargo", "test", "--test", "share_card", "--test", "site_deploy")
-            run("cargo", "test", "--bin", "thirdshift", "prompts_page")
+            run_integration_tests(*site_tests)
+            if not broad_rust:
+                run("cargo", "test", "--bin", "thirdshift", "prompts_page")
     if "console" in areas:
         run("cargo", "build", "--locked")
         run("npm", "test", "--prefix", "console")
@@ -177,14 +228,15 @@ def main():
         else:
             print("Full Rust suite: nextest unavailable; falling back to cargo test.", flush=True)
             run("cargo", "test")
+    elif broad_rust:
+        run("cargo", "test", "--bin", "thirdshift")
+        for name in sorted(integration_tests):
+            run_integration_tests(name)
     if "release" in areas:
         if not full:
-            run("cargo", "test", "--test", "release")
+            run_integration_tests(*release_tests)
         run("python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_generate_release.py")
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (subprocess.CalledProcessError, OSError) as error:
-        raise SystemExit(str(error))
+    sys.exit(main())

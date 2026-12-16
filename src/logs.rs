@@ -394,10 +394,11 @@ pub(crate) fn tickets(tickets: Vec<TicketRecord>) {
 /// `activity.quiet_skips` is set, show the lines a pass held from the
 /// terminal and every line from here on. With it set, a pass's lines stay
 /// held until it starts work, ends or fails, so a skipped pass prints
-/// nothing. Capture the Command's effective waiting-line interval before
-/// any waiting stages begin.
+/// nothing. Capture the Command's effective waiting-line interval and
+/// Silence limit before any waiting stage or session begins.
 pub fn configured(config: &UserConfig) {
     crate::poll::configure_waiting_lines(config.effective_waiting_line_interval());
+    crate::poll::configure_silence_limit(config.effective_silence_limit());
     record().configured(config);
 }
 
@@ -678,6 +679,36 @@ pub fn stop_requested() -> Option<stop::Request> {
 /// Finish a Pass's dispatched Run without ending its owning Command.
 pub fn dispatch_ended(ended: &crate::run::Ended) {
     record().dispatch_ended(&crate::run_ending::Account::of_run(ended));
+}
+
+/// Keep `line`, about a session ended at the Silence limit, beside the
+/// owning `command_log` for its Run notification. The session may run in a
+/// child Run's process, so the line goes to a file, not the recorder.
+pub(crate) fn silenced_session(command_log: &Path, line: &str) {
+    use std::io::Write;
+    let path = silenced_sessions_path(command_log);
+    let kept = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+    if let Err(error) = kept {
+        crate::progress::step(format_args!(
+            "warning: could not keep the ended session for the Run notification in {}: {error}",
+            path.display()
+        ));
+    }
+}
+
+/// The sessions [`silenced_session`] kept beside `command_log`, in order.
+pub(crate) fn silenced_sessions(command_log: &Path) -> Vec<String> {
+    std::fs::read_to_string(silenced_sessions_path(command_log))
+        .map(|text| text.lines().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
+fn silenced_sessions_path(command_log: &Path) -> PathBuf {
+    command_log.with_extension("silenced.txt")
 }
 
 pub(crate) fn dispatched_self_merge_check_holds() -> std::collections::BTreeMap<String, String> {

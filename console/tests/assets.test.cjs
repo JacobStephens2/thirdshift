@@ -1,16 +1,14 @@
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
 const { mkdtemp, mkdir, cp, readFile, writeFile, rename, rm } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
-const { createInterface } = require('node:readline');
 const { chromium } = require('./playwright.cjs');
 const { test } = require('node:test');
+const { testFixtures } = require('./console-fixture.cjs');
 
 test('development assets restyle open pages and reload changed scripts over one stream', async t => {
   const home = await mkdtemp(join(tmpdir(), 'thirdshift-assets-'));
-  let server, exited, browser;
+  let server, browser;
   try {
     const assets = join(home, 'assets');
     await cp(resolve(__dirname, '../../src/console/assets'), assets, { recursive: true });
@@ -19,13 +17,8 @@ test('development assets restyle open pages and reload changed scripts over one 
     await writeFile(cssPath, `${css}\nbody { --asset-test: before; }\n`);
     await mkdir(join(home, '.thirdshift'));
     await writeFile(join(home, '.thirdshift/config.toml'), '[console]\nport = 0\n');
-    server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'), ['console', '--no-sign-in'], {
-      env: { ...process.env, HOME: home, THIRDSHIFT_CONSOLE_ASSETS: assets }, stdio: ['ignore', 'pipe', 'inherit'],
-    });
-    exited = once(server, 'exit');
-    const lines = createInterface({ input: server.stdout });
-    const [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(10000) });
-    lines.close();
+    server = await testFixtures(t).startConsole({ env: { ...process.env, HOME: home, THIRDSHIFT_CONSOLE_ASSETS: assets } });
+    const { origin } = server;
     if (!(await (await fetch(`${origin}/assets/console.css`)).text()).includes('--asset-test: before')) {
       t.skip('binary does not enable debug development assets');
       return;
@@ -97,8 +90,7 @@ test('development assets restyle open pages and reload changed scripts over one 
     assert.deepEqual(errors, []);
   } finally {
     await browser?.close();
-    if (server && server.exitCode === null) server.kill();
-    if (exited) await exited;
+    await server?.close();
     await rm(home, { recursive: true, force: true });
   }
 });
