@@ -44,17 +44,20 @@ pub(super) fn packet(state: &Json, query: &str, variables: &BTreeMap<String, Str
                 ]),
             )]),
         )
+    } else if query.contains("ScoringEligibility") {
+        let pr = scoring_pull_request(state, variables, n);
+        (
+            "pullRequest",
+            object([
+                ("headRefName", pr.at("headRefName").clone()),
+                (
+                    "closingIssuesReferences",
+                    pr.at("closingIssuesReferences").clone(),
+                ),
+            ]),
+        )
     } else if query.contains("ScoringPacket") {
-        let pr = state
-            .at("scoring_prs")
-            .items()
-            .iter()
-            .find(|pr| {
-                pr.at("number").python() == n
-                    && pr.at("repository").at("nameWithOwner").str()
-                        == format!("{}/{}", variables["owner"], variables["repo"])
-            })
-            .expect("sampled PR");
+        let pr = scoring_pull_request(state, variables, n);
         let tip = || string(origin_tip("main").unwrap());
         let base = || {
             let output = git(&origin_repo(), &["rev-list", "--max-parents=0", "main"]);
@@ -86,7 +89,9 @@ pub(super) fn packet(state: &Json, query: &str, variables: &BTreeMap<String, Str
             ),
             (
                 "closingIssuesReferences",
-                pr.at("closingIssuesReferences").clone(),
+                pr.get("packetClosingIssuesReferences")
+                    .unwrap_or_else(|| pr.at("closingIssuesReferences"))
+                    .clone(),
             ),
         ]);
         ("pullRequest", node)
@@ -153,6 +158,23 @@ pub(super) fn packet(state: &Json, query: &str, variables: &BTreeMap<String, Str
         object([("data", object([("repository", object([(field, node)]))]))])
     );
     true
+}
+
+fn scoring_pull_request<'a>(
+    state: &'a Json,
+    variables: &BTreeMap<String, String>,
+    number: &str,
+) -> &'a Json {
+    let repository = format!("{}/{}", variables["owner"], variables["repo"]);
+    state
+        .at("scoring_prs")
+        .items()
+        .iter()
+        .find(|pr| {
+            pr.at("number").python() == number
+                && pr.at("repository").at("nameWithOwner").str() == repository
+        })
+        .expect("Scoring pull request")
 }
 
 fn closed_bugs(state: &Json, variables: &BTreeMap<String, String>) {

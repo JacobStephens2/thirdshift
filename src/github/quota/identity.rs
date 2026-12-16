@@ -93,7 +93,12 @@ pub(super) fn cached(store: &Store, host: &str) -> Result<Option<Account>> {
     store.account(host, &credential()?)
 }
 
-pub(super) fn resolve(github: &GitHub, store: &Store, host: &str) -> Result<Account> {
+pub(super) fn resolve(
+    github: &GitHub,
+    store: &Store,
+    host: &str,
+    allow_viewer: impl FnOnce() -> bool,
+) -> Result<Account> {
     let credential = credential()?;
     if let Some(account) = store.account(host, &credential)? {
         return Ok(account);
@@ -105,6 +110,9 @@ pub(super) fn resolve(github: &GitHub, store: &Store, host: &str) -> Result<Acco
         .ok()
         .and_then(|json| json["login"].as_str().map(str::to_owned))
         .or_else(|| {
+            if !allow_viewer() {
+                return None;
+            }
             github
                 .quota_json(&[
                     "api",
