@@ -4638,9 +4638,11 @@ The message names the failed jobs and the run URL when GitHub provides them.
 Recover an unpublished release with a full rerun (<code>gh run rerun &lt;id&gt;</code>).
 <code>gh run rerun --failed &lt;id&gt;</code> is quicker when only a late job failed and the
 failure did not involve artifacts. If the GitHub Release is already published,
-use <code>gh run rerun --failed &lt;id&gt;</code> to finish the remaining jobs. The message names
-the release bump PR. The Day shift should merge the release bump PR once the
-workflow succeeds, if the PR is still open.
+use <code>gh run rerun --failed &lt;id&gt;</code> if <code>host</code> succeeded and only later jobs failed.
+If <code>host</code> failed or its result is unavailable, inspect the job logs and the
+published release before retrying. The message names the release bump PR. The
+Day shift should merge the release bump PR once the workflow succeeds, if the PR
+is still open.
 When the merge after publication fails because the bump PR turned draft, the
 error names <code>gh pr ready &lt;url&gt;</code>; the GitHub Release stays published.</p>
 <p>While waiting on the bump PR, a Merge conflict or completed failing check can

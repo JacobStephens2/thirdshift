@@ -430,20 +430,31 @@ fn release_failure(
     tag: &str,
 ) -> String {
     let id = run.id;
+    let details = github.release_workflow_jobs(id);
+    let host_succeeded = details.as_ref().is_ok_and(|detail| {
+        detail
+            .jobs
+            .iter()
+            .any(|job| job.name == "host" && job.conclusion == Conclusion::Success)
+    });
     let full_rerun = format!("gh run rerun {id}");
     let failed_rerun = format!("gh run rerun --failed {id}");
     let rerun = match github.release_published(tag) {
         Ok(None) => format!(
             "Recover with a full rerun ({full_rerun}). {failed_rerun} is quicker when only a late job failed and the failure did not involve artifacts."
         ),
-        Ok(Some(_)) => format!(
+        Ok(Some(_)) if host_succeeded => format!(
             "The GitHub Release is already published. Rerun the failed jobs ({failed_rerun})."
         ),
+        Ok(Some(_)) => {
+            "The GitHub Release is already published. Inspect the job logs and the published release before retrying."
+                .to_owned()
+        }
         Err(error) => format!(
-            "Could not verify GitHub Release publication ({error:#}). If unpublished, use a full rerun ({full_rerun}). If published, rerun the failed jobs ({failed_rerun})."
+            "Could not verify GitHub Release publication ({error:#}). If unpublished, use a full rerun ({full_rerun}). If published, use {failed_rerun} only if host succeeded and later jobs failed."
         ),
     };
-    match github.release_workflow_jobs(run.id) {
+    match details {
         Ok(detail) => {
             let failed = detail
                 .jobs

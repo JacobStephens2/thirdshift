@@ -1253,6 +1253,28 @@ fn a_late_release_failure_does_not_recommend_recreating_a_published_release() {
 }
 
 #[test]
+fn a_failed_host_with_an_existing_release_does_not_recommend_rerunning_host() {
+    let release = Release::new();
+    release.ci_reports(GREEN);
+    let mut failed = failed_release();
+    failed["published"] = json!(true);
+    release.release_workflow(failed);
+
+    let output = release.run("0.2.0");
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("host at "), "{err}");
+    assert!(
+        err.contains("Inspect the job logs and the published release before retrying."),
+        "{err}"
+    );
+    assert!(
+        !err.contains("Rerun the failed jobs (gh run rerun --failed "),
+        "{err}"
+    );
+}
+
+#[test]
 fn ci_on_main_for_the_merge_neither_holds_up_nor_fails_the_release() {
     for (status, conclusion) in [("in_progress", ""), ("completed", "failure")] {
         let release = Release::new();
