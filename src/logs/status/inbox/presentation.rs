@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use chrono::{DateTime, Local};
 
-use super::super::rows::{ConsoleCommand, QuestionDisplay, ReservationDisplay, Source, identity};
+use super::super::rows::{ConsoleCommand, Generated, Source, identity};
 use super::{Row, TicketProgress, Timing, bind_subject_link, command_release_link, elapsed};
 use crate::logs::command_record::{Issue, TicketRecord, TicketState};
 use crate::logs::dismiss::{Action, DismissalView};
@@ -95,9 +95,8 @@ struct PreparedRow<'a> {
     stale_github: bool,
     remote_stop: bool,
     remote_undo: bool,
-    reservation: Option<&'a ReservationDisplay>,
+    generated: Option<&'a Generated>,
     release_command: Option<&'a str>,
-    question: Option<&'a QuestionDisplay>,
     id: String,
     selector: String,
     selector_label: String,
@@ -261,9 +260,8 @@ fn prepare_local<'a>(
             && command.state == "live"
             && record.parent_record.is_none(),
         remote_undo: false,
-        reservation: None,
+        generated: None,
         release_command: None,
-        question: None,
         // Dispatched Runs share their Pass's path, so include the immutable
         // Command facts that distinguish them.
         id: identity(&format!(
@@ -469,9 +467,8 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
         remote_undo: summary.account.is_none()
             && fields.dismissal.is_some()
             && !waiting_for_dismissal,
-        reservation: checked.reservation.as_ref(),
+        generated: checked.generated.as_ref(),
         release_command: checked.release_command.as_deref(),
-        question: checked.question.as_ref(),
         id: checked.id.clone(),
         selector: command.selector().into(),
         selector_label: command.selector_label().into(),
@@ -589,7 +586,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
         fix_command: None,
         release_command: prepared.release_command.map(str::to_owned),
         proposed_command: None,
-        generated: prepared.reservation.is_some() || prepared.question.is_some(),
+        generated: prepared.generated.is_some(),
         left: prepared.state.left,
         harness: format!(
             "{} · {} · {}",
@@ -610,31 +607,45 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
         findings: facts.findings.to_vec(),
         sessions: prepared.sessions,
     };
-    if let Some(reservation) = prepared.reservation {
-        row.state = "Reservation".into();
-        row.title = reservation.reference.clone();
-        row.subject = facts.repository.unwrap_or_default().into();
-        row.subject_url = None;
-        row.now_line = format!(
-            "{} · {}",
-            reservation.blocking, reservation.owner_description
-        );
-        row.timing.age = format!("Held for {}", elapsed(facts.started_at, now));
-        row.harness.clear();
-    }
-    if let Some(question) = prepared.question {
-        row.state = "Question".into();
-        row.title = question.id.clone();
-        row.subject = "Steward question".into();
-        row.subject_url = None;
-        row.now_line = question.text.clone();
-        row.proposed_command = question.command.clone();
-        row.cause = match &question.answer_in {
-            Some(path) => format!("Answer it under its heading in {path}, or dismiss it."),
-            None => "Answer it under its heading in open.md, or dismiss it.".into(),
-        };
-        row.timing.age = format!("Open for {}", elapsed(facts.started_at, now));
-        row.harness.clear();
+    match prepared.generated {
+        Some(Generated::Reservation(reservation)) => {
+            row.state = "Reservation".into();
+            row.title = reservation.reference.clone();
+            row.subject = facts.repository.unwrap_or_default().into();
+            row.subject_url = None;
+            row.now_line = format!(
+                "{} · {}",
+                reservation.blocking, reservation.owner_description
+            );
+            row.timing.age = format!("Held for {}", elapsed(facts.started_at, now));
+            row.harness.clear();
+        }
+        Some(Generated::Question(question)) => {
+            row.state = "Question".into();
+            row.title = question.id.clone();
+            row.subject = "Steward question".into();
+            row.subject_url = None;
+            row.now_line = question.text.clone();
+            row.proposed_command = question.command.clone();
+            row.cause = match &question.answer_in {
+                Some(path) => format!("Answer it under its heading in {path}, or dismiss it."),
+                None => "Answer it under its heading in open.md, or dismiss it.".into(),
+            };
+            row.timing.age = format!("Open for {}", elapsed(facts.started_at, now));
+            row.harness.clear();
+        }
+        Some(Generated::MissedTicks(missed)) => {
+            row.title.clear();
+            row.subject = crate::logs::place(None).into();
+            row.subject_url = None;
+            row.now_line = missed.summary();
+            row.timing.age = match missed.last_tick {
+                Some(_) => format!("Last tick {} ago", elapsed(facts.started_at, now)),
+                None => format!("Scheduled {} ago", elapsed(facts.started_at, now)),
+            };
+            row.harness.clear();
+        }
+        None => {}
     }
     // Compact Inbox rows hide nested runs. Carry their Slow markers before
     // the caller omits separately listed runs.

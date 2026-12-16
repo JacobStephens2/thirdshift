@@ -198,3 +198,86 @@ fn the_api_lists_and_dismisses_a_steward_question() {
     assert_eq!(row["group"], "resolved", "{row}");
     assert!(!row["dismissal"].is_null(), "{row}");
 }
+
+/// A steward three hourly ticks behind waits in this machine's Needs you,
+/// in the page and the API, with no logs to open; Cron jobs says when a
+/// steward entry's schedule can't be read.
+#[test]
+fn the_console_shows_a_steward_that_has_missed_three_ticks() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    configure(home);
+    let fleet = home.join(".thirdshift/fleet");
+    fs::create_dir_all(&fleet).unwrap();
+    let last_tick = (chrono::Local::now() - chrono::Duration::minutes(3 * 60 + 5))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    fs::write(fleet.join("last-tick"), format!("{last_tick}\n")).unwrap();
+    let machine = home.join(".thirdshift/logs/_machine");
+    fs::create_dir_all(&machine).unwrap();
+    let day_ago = (chrono::Local::now() - chrono::Duration::days(1)).to_rfc3339();
+    fs::write(
+        machine.join("steward-entries.json"),
+        serde_json::json!({
+            "entries": ["0 * * * * thirdshift steward"],
+            "seen": {"at": day_ago, "suspended_seconds": 0}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let booted = (chrono::Local::now() - chrono::Duration::days(2)).to_rfc3339();
+    let mut command = Console::command(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home, true);
+    command
+        .env("THIRDSHIFT_TEST_BOOTED_AT", booted)
+        .env("THIRDSHIFT_TEST_SUSPENDED_SECONDS", "0");
+    let console = Console::start_command(command);
+    // `steward --check` is no tick, so its schedule needs no reading.
+    fs::write(
+        home.join("crontab"),
+        "0 * * * * thirdshift steward\n@reboot thirdshift steward --check\n",
+    )
+    .unwrap();
+    support::write_executable(
+        &home.join("console-fixture-bin/crontab"),
+        "#!/bin/sh\n[ \"$1\" = -l ] || exit 99\ncat \"$HOME/crontab\"\n",
+    );
+
+    let inbox = console.get("/").text().unwrap();
+    let needs_you = section(&inbox, "needs you");
+    let row = needs_you
+        .split("<li class=\"command")
+        .find(|row| row.contains("data-state=\"Missed ticks\""))
+        .unwrap_or_else(|| panic!("no Missed ticks row: {needs_you}"));
+    assert!(
+        row.contains(&format!(
+            "No steward tick has completed since {last_tick} · schedule 0 * * * *"
+        )),
+        "{row}"
+    );
+    assert!(
+        row.contains("<span class=\"command-kind\">Steward tick</span>"),
+        "{row}"
+    );
+    assert!(!row.contains("Command logs and Session traces"), "{row}");
+    assert!(!row.contains("Dismiss"), "{row}");
+    let status = api::json(console.get("/api/v1/status?machine_commands=true"));
+    let missed: Vec<_> = status["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["needs_you_kind"] == "missed")
+        .collect();
+    assert_eq!(missed.len(), 1, "{status:#}");
+    assert_eq!(missed[0]["last_tick"], last_tick.as_str());
+
+    fs::write(home.join("crontab"), "@reboot thirdshift steward\n").unwrap();
+    let inbox = console.get("/").text().unwrap();
+    assert!(!inbox.contains("Missed ticks"), "{inbox}");
+    let cronjobs = console.get("/cronjobs").text().unwrap();
+    assert!(
+        cronjobs.contains(
+            "@reboot</bdi>: thirdshift can&#39;t read this schedule (it runs only when the machine starts)"
+        ),
+        "{cronjobs}"
+    );
+}

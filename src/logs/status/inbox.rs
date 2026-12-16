@@ -186,8 +186,8 @@ pub(crate) struct Row {
     pub release_command: Option<String>,
     /// The command a Steward question proposes, to copy.
     pub proposed_command: Option<String>,
-    /// A row no Command record stands behind, a held reservation or a
-    /// Steward question: it has no Command log or details to link to.
+    /// Whether no Command backs the row, as for a reservation, a Steward
+    /// question or a steward's missed ticks: it has no logs to open.
     pub generated: bool,
     /// Why and when the row left Needs you or Ready for review, empty
     /// while it still waits or never waited.
@@ -404,6 +404,9 @@ impl Row {
         self.details_url("/peek", None)
     }
     pub fn log_url(&self) -> String {
+        if self.generated {
+            return String::new();
+        }
         self.details_url("/log", None)
     }
     pub fn session_url(&self, session: &std::path::Path) -> String {
@@ -439,8 +442,8 @@ impl Inbox {
         self.sections.iter().map(Section::display).collect()
     }
 
-    /// Add the rows no Command record stands behind: held reservations and
-    /// open Steward questions.
+    /// Add the rows no Command backs: reservations, open Steward questions
+    /// and a steward that has missed its ticks.
     pub(super) fn add_generated(
         &mut self,
         values: &[serde_json::Value],
@@ -846,6 +849,74 @@ mod tests {
     ) -> anyhow::Result<Row> {
         let checked = ConsoleDisplay::check(value.clone())?;
         Ok(presentation::checked(checked.console(), false, now))
+    }
+
+    /// A paired machine's steward that has missed its ticks shows in Needs
+    /// you on that machine's row, with its last tick and schedule, and
+    /// nothing a Command would have: no logs, no Dismiss.
+    #[test]
+    fn a_paired_machines_missed_steward_ticks_show_for_that_machine() {
+        use crate::config::console::fleet::Entry;
+
+        let last_tick = (chrono::Local::now() - chrono::TimeDelta::hours(3)).to_rfc3339();
+        let document = serde_json::from_value::<WireDocument>(serde_json::json!({
+            "version": 2, "hostname": "west-host", "active_runs": 0,
+            "commands": [{
+                "source": "steward", "kind": "Steward tick", "name": "Steward tick",
+                "repository": null, "issue": null, "selector": "steward:missed-ticks",
+                "state": "missed", "started_at": last_tick,
+                "ended_at": null, "outcome": null,
+                "group": "needs you", "needs_you_kind": "missed",
+                "landing": false, "stopping": false, "count": 1,
+                "schedule": "0 * * * *", "last_tick": "2026-12-15 10:00:00"
+            }]
+        }))
+        .unwrap();
+        let cli = document.clone().admit_cli("west").unwrap();
+        assert_eq!(
+            cli.commands[0].line(),
+            "the machine · Missed ticks · No steward tick has completed since \
+             2026-12-15 10:00:00 · schedule 0 * * * *"
+        );
+        let document = document.admit_console("west").unwrap();
+        let mut inbox = super::Inbox {
+            active_runs: 0,
+            sections: super::assembly::empty_sections(),
+            idle_passes: Vec::new(),
+            pass_starts: Vec::new(),
+            github_quota_wait: None,
+            plan_usage_banner: None,
+            warning: None,
+            github_warning: None,
+        };
+        inbox.merge_remote(
+            &document,
+            &Entry::link("west".into(), "https://west.example.test".into()),
+            false,
+            false,
+        );
+
+        let needs_you = &inbox.sections[0];
+        assert_eq!(needs_you.group, "needs you");
+        let [row] = needs_you.rows.as_slice() else {
+            panic!("one row in Needs you: {}", needs_you.rows.len());
+        };
+        assert_eq!(row.machine, "west");
+        assert_eq!(row.state, "Missed ticks");
+        assert_eq!(row.subject, "the machine");
+        assert_eq!(row.command_kind, "Steward tick");
+        assert_eq!(
+            row.now_line,
+            "No steward tick has completed since 2026-12-15 10:00:00 · schedule 0 * * * *"
+        );
+        assert!(
+            row.timing.age.starts_with("Last tick 3 hr "),
+            "{}",
+            row.timing.age
+        );
+        assert!(row.generated, "no Command logs to open");
+        assert!(!row.can_dismiss && !row.remote_stop);
+        assert!(row.harness.is_empty());
     }
 
     #[test]

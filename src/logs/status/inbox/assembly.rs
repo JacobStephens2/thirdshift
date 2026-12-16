@@ -14,7 +14,7 @@ pub(super) struct Placement {
 
 pub(super) enum Source<'a> {
     Local(Vec<String>),
-    /// Held reservations and Steward questions.
+    /// Rows no Command backs, which have no children.
     Generated,
     Peer {
         entry: &'a Entry,

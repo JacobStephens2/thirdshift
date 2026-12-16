@@ -95,7 +95,10 @@ fn checked_document_preserves_wire_and_prepares_legacy_rows() {
     );
     let held = rows.next().unwrap().command;
     assert_eq!(held.selector(), "/owner/reservation.json");
-    assert_eq!(held.facts.reservation.as_ref().unwrap().reference, "origin");
+    let Some(super::Generated::Reservation(reservation)) = &held.facts.generated else {
+        panic!("a reservation row");
+    };
+    assert_eq!(reservation.reference, "origin");
     let mut expected = input;
     for root in expected["commands"].as_array_mut().unwrap() {
         root["machine"] = json!("owner-host");
@@ -223,7 +226,9 @@ fn a_fleet_machines_steward_question_is_admitted_with_its_text_and_command() {
     let row = document.rows().next().unwrap();
     assert_eq!(row.landing_kind, None);
     assert_eq!(row.command.selector(), "steward-question:pause-crons");
-    let shown = row.command.facts.question.as_ref().unwrap();
+    let Some(super::Generated::Question(shown)) = &row.command.facts.generated else {
+        panic!("not a question row");
+    };
     assert_eq!(shown.text, "Pause them?");
     assert_eq!(
         shown.answer_in.as_deref(),

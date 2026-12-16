@@ -115,7 +115,7 @@ fn fixture() -> Fixture {
         snapshot: Snapshot::load(&config.logs_dir, now).unwrap(),
         kept,
         now,
-        reservations: ["first", "second"]
+        generated: ["first", "second"]
             .into_iter()
             .map(|reference| json!({
                 "source": "reservation", "group": "needs you", "needs_you_kind": "reservation",
@@ -127,7 +127,6 @@ fn fixture() -> Fixture {
                 "owner_description": "Held", "release_command": "git push origin :reservation"
             }))
             .collect(),
-        questions: Vec::new(),
     };
     Fixture {
         _home: home,

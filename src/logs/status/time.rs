@@ -556,8 +556,7 @@ mod tests {
             snapshot: Snapshot::load(root.path(), now).unwrap(),
             kept: crate::logs::github::load(root.path()),
             now,
-            reservations: Vec::new(),
-            questions: Vec::new(),
+            generated: Vec::new(),
         };
         let views = read.times(3.5, false).unwrap();
         let expected_labels = [

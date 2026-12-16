@@ -210,6 +210,7 @@ impl Row {
             ),
             Cli::Reservation(row) => (Some(row.repository.as_str()), "", None),
             Cli::Question(_) => (None, "", None),
+            Cli::MissedTicks(_) => (None, "", None),
         };
         super::ready::Member {
             repository,
@@ -244,6 +245,8 @@ pub(super) enum Source {
     History,
     Reservation,
     Question,
+    /// A steward that has missed its ticks.
+    MissedTicks,
 }
 
 impl Source {
@@ -252,6 +255,7 @@ impl Source {
             Some("command_record") => Self::Record,
             Some("reservation") => Self::Reservation,
             Some("steward_question") => Self::Question,
+            Some("steward") => Self::MissedTicks,
             _ => Self::History,
         }
     }
@@ -449,7 +453,8 @@ impl<'a> ConsoleCommand<'a> {
     }
 }
 
-/// A generated reservation needs Console checks but no CLI admission.
+/// A generated row, a reservation or a steward's missed ticks, needs
+/// Console checks but no CLI admission.
 pub(super) struct ConsoleDisplay(Command);
 
 impl ConsoleDisplay {
@@ -503,6 +508,7 @@ pub(super) enum Cli {
     History(CommandSummary),
     Reservation(Reservation),
     Question(Question),
+    MissedTicks(MissedTicks),
 }
 
 pub(super) struct Record {
@@ -556,6 +562,33 @@ pub(super) struct QuestionText {
     pub command: Option<String>,
 }
 
+/// A steward that has missed three scheduled ticks in a row, as the
+/// owning machine reads its crontab and `last-tick`.
+#[derive(Deserialize)]
+pub(super) struct MissedTicks {
+    pub started_at: String,
+    /// The steward entries' schedules, in cron's local time.
+    pub schedule: String,
+    /// When the last completed tick started, in the owning machine's local
+    /// time. `None` when no tick has completed.
+    pub last_tick: Option<String>,
+}
+
+impl MissedTicks {
+    /// What the row says, on one line: the owning machine's text can't
+    /// start another.
+    pub fn summary(&self) -> String {
+        let since = match &self.last_tick {
+            Some(last_tick) => format!(" since {}", crate::cronjobs::report_line(last_tick)),
+            None => String::new(),
+        };
+        format!(
+            "No steward tick has completed{since} · schedule {}",
+            crate::cronjobs::report_line(&self.schedule)
+        )
+    }
+}
+
 fn reservation_reference<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
     let value = Value::deserialize(input)?;
     Ok(text(&value["reference"]))
@@ -581,6 +614,7 @@ impl Cli {
             Source::History => Self::History(CommandSummary::deserialize(value)?),
             Source::Reservation => Self::Reservation(Reservation::deserialize(value)?),
             Source::Question => Self::Question(Question::deserialize(value)?),
+            Source::MissedTicks => Self::MissedTicks(MissedTicks::deserialize(value)?),
         })
     }
 
@@ -590,6 +624,7 @@ impl Cli {
             Self::History(_) => "unknown",
             Self::Reservation(_) => "held",
             Self::Question(_) => "open",
+            Self::MissedTicks(_) => "missed",
         }
     }
 
@@ -603,6 +638,7 @@ impl Cli {
             Self::History(row) => row.ended_at.as_deref().or(Some(&row.started_at)),
             Self::Reservation(row) => Some(&row.started_at),
             Self::Question(row) => Some(&row.started_at),
+            Self::MissedTicks(row) => Some(&row.started_at),
         }
     }
 }
@@ -652,11 +688,18 @@ pub(super) struct Console {
     pub has_parent: bool,
     end_time_estimated: bool,
     pub count: usize,
-    pub reservation: Option<ReservationDisplay>,
+    /// What a row no Command backs shows instead of a Command's facts.
+    pub generated: Option<Generated>,
     pub release_command: Option<String>,
-    pub question: Option<QuestionDisplay>,
     pub id: String,
     pub order: RowOrder,
+}
+
+/// A row no Command backs.
+pub(super) enum Generated {
+    Reservation(ReservationDisplay),
+    Question(QuestionDisplay),
+    MissedTicks(MissedTicks),
 }
 
 /// A Steward question's row: its `id`, its text, the command it proposes
@@ -709,18 +752,24 @@ impl Console {
             has_parent: !value["parent_record"].is_null(),
             end_time_estimated: value["end_time_estimated"] == true,
             count: value["count"].as_u64().unwrap_or(1) as usize,
-            reservation: (source == Source::Reservation).then(|| ReservationDisplay {
-                reference: text(&value["reservation"]["reference"]),
-                blocking: text(&value["blocking"]),
-                owner_description: text(&value["owner_description"]),
-            }),
+            generated: match source {
+                Source::Reservation => Some(Generated::Reservation(ReservationDisplay {
+                    reference: text(&value["reservation"]["reference"]),
+                    blocking: text(&value["blocking"]),
+                    owner_description: text(&value["owner_description"]),
+                })),
+                Source::Question => Some(Generated::Question(QuestionDisplay {
+                    id: text(&value["question"]["id"]),
+                    text: text(&value["question"]["text"]),
+                    command: value["question"]["command"].as_str().map(str::to_owned),
+                    answer_in: value["answer_in"].as_str().map(str::to_owned),
+                })),
+                Source::MissedTicks => {
+                    Some(Generated::MissedTicks(MissedTicks::deserialize(value)?))
+                }
+                Source::Record | Source::History => None,
+            },
             release_command: value["release_command"].as_str().map(str::to_owned),
-            question: (source == Source::Question).then(|| QuestionDisplay {
-                id: text(&value["question"]["id"]),
-                text: text(&value["question"]["text"]),
-                command: value["question"]["command"].as_str().map(str::to_owned),
-                answer_in: value["answer_in"].as_str().map(str::to_owned),
-            }),
         })
     }
 

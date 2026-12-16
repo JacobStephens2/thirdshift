@@ -528,16 +528,16 @@ function contextLink(link) {
 // Copy the rendered facts, including child Commands, without fetching or exposing logs.
 function commandContext(row) {
   const facts = row.cloneNode(true);
-  // A held reservation or a Steward question has no Command record to show.
-  const reservation = ['Reservation', 'Question'].includes(row.dataset.state);
-  const release = reservation ? facts.querySelector(':scope > .peek-cli [data-copy-cli]') : null;
+  // A reservation, a steward's question or its missed ticks: no Command backs the row.
+  const generated = row.dataset.generated === 'true';
+  const release = generated ? facts.querySelector(':scope > .peek-cli [data-copy-cli]') : null;
   release?.closest('.peek-cli').remove();
   for (const control of facts.querySelectorAll('button, form, [role="status"], .new, .heartbeat, .gist')) control.remove();
   for (const link of facts.querySelectorAll('a')) link.replaceWith(contextLink(link));
   for (const block of facts.querySelectorAll('p, li, ul, .row-head, .row-head > span, .pr-checks > span')) block.append('\n');
   const text = facts.textContent.split('\n').map(line => line.trim()).filter(Boolean).join('\n');
   const machine = row.dataset.machine || document.querySelector('header h1').textContent;
-  if (reservation) return [`Machine: ${machine}`, text, release?.dataset.copyCli].filter(Boolean).join('\n');
+  if (generated) return [`Machine: ${machine}`, text, release?.dataset.copyCli].filter(Boolean).join('\n');
   const command = row.dataset.command.replaceAll("'", "'\\''");
   const remote = row.dataset.console ? ` --machine '${machine.replaceAll("'", "'\\''")}'` : '';
   return `Machine: ${machine}\nCommand: ${row.dataset.command}\n${text}\nthirdshift show '${command}' --json${remote}`;
