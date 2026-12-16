@@ -419,12 +419,17 @@ ignore = ['^your-org/sandbox:', 'Pickup run #[0-9]+ started']
 ```
 
 With no `steward.owners`, the check says what to configure and exits `1`.
-`thirdshift config steward.owners '["your-user"]'` sets it. The
-`fleet-steward` skill keeps the same lists in `~/.thirdshift/fleet/fleet.conf`
-as `OWNERS` and `IGNORE`; `thirdshift setup` copies them into an unconfigured
-`[steward]` when both are written as literal words, and says so. That file's
-`HOSTS` has no counterpart here, and Setup says it was not copied. Machines
-paired with this machine's Console take the place of `HOSTS`.
+`thirdshift config steward.owners '["your-user"]'` sets it. If you used the
+older `fleet-steward` collection scripts, `thirdshift setup` copies literal
+`OWNERS` and `IGNORE` from `~/.thirdshift/fleet/fleet.conf` into an
+unconfigured `[steward]`. Pair machines with this machine's Console to
+replace the old `HOSTS` list.
+
+Use the `fleet-steward` skill in an open session when you are present to
+answer questions and approve proposals. It reads `thirdshift steward --check`
+and shares `open.md` and the tick lock with the scheduled steward. The
+interactive skill holds the lock from the check through its memory update.
+Use [`thirdshift steward`](#steward-tick) for unattended or scheduled ticks.
 
 ### Steward tick
 

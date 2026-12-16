@@ -6,6 +6,21 @@ use crate::test_support::scratch_worktree;
 use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
+fn the_interactive_steward_uses_the_reference_embedded_for_scheduled_ticks() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let interactive = root.join(".agents/skills/fleet-steward/REFERENCE.md");
+    let factory = "thirdshift-steward/REFERENCE.md";
+    assert_eq!(
+        interactive.canonicalize().unwrap(),
+        root.join("skills").join(factory).canonicalize().unwrap()
+    );
+    assert_eq!(
+        fs::read(interactive).unwrap(),
+        SKILLS.get_file(factory).unwrap().contents()
+    );
+}
+
+#[test]
 fn ui_verification_is_available_to_every_harness_and_standalone_skill_sessions() {
     let _skills = testing::FactorySkills::hold();
     for harness in Harness::ALL {

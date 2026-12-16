@@ -286,10 +286,32 @@ fn a_check_never_moves_the_last_tick() {
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let check: Value = serde_json::from_str(&result.stdout).unwrap();
     assert_eq!(check["since"]["last_tick"], false, "{check}");
+    assert_eq!(check["activity"], json!({"state": "read", "facts": []}));
+    assert_eq!(check["running"], json!({"state": "read", "facts": []}));
     assert!(
         !fresh.path(LAST_TICK).exists(),
         "a check wrote the last tick"
     );
+}
+
+#[test]
+fn a_check_keeps_a_failure_followed_by_many_activity_lines() {
+    let scenario = configured();
+    write(&scenario, LAST_TICK, "2026-12-15 09:00:00\n");
+    let mut activity = String::from("2026-12-15 09:00:01 Ticket run #1 failed: first event\n");
+    for number in 2..42 {
+        activity.push_str(&format!(
+            "2026-12-15 09:00:{number:02} Ticket run #{number} merged\n"
+        ));
+    }
+    write(&scenario, ACTIVITY, &activity);
+
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    let lines = check["activity"]["facts"].as_array().unwrap();
+    assert_eq!(lines.len(), 41);
+    assert_eq!(lines[0]["text"], "Ticket run #1 failed: first event");
 }
 
 #[test]

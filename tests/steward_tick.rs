@@ -9,6 +9,8 @@ mod missed;
 
 use std::fs;
 use std::os::unix::net::UnixListener;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use support::Scenario;
@@ -221,6 +223,66 @@ fn a_second_tick_while_one_runs_is_skipped_with_success() {
     assert!(sessions(scenario.claude_calls()).is_empty());
     assert_eq!(fleet_file(&scenario, "last-tick"), None);
     drop(lock);
+}
+
+#[test]
+fn the_interactive_shell_and_scheduled_tick_use_the_same_lock() {
+    let skill = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(".agents/skills/fleet-steward/SKILL.md"),
+    )
+    .unwrap();
+    let (_, lock_command) = skill.split_once("## Hold the tick lock").unwrap();
+    let (_, lock_command) = lock_command.split_once("```sh\n").unwrap();
+    let (lock_command, _) = lock_command.split_once("\n```").unwrap();
+
+    let scenario = scenario(CONFIG);
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    scenario.agent_does(&returns("true", &quiet()));
+    let shell = || {
+        let mut command = Command::new("bash");
+        command
+            .args(["-c", lock_command])
+            .env("HOME", scenario.path("home"))
+            .env_remove("BASH_ENV");
+        command
+    };
+
+    let ready = scenario.path("interactive.out");
+    let mut interactive = shell()
+        .stdin(Stdio::piped())
+        .stdout(fs::File::create(&ready).unwrap())
+        .spawn()
+        .unwrap();
+    let input = interactive.stdin.take().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let acquired = loop {
+        if fs::read_to_string(&ready)
+            .unwrap()
+            .contains("Steward tick lock acquired")
+        {
+            break true;
+        }
+        if interactive.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let scheduled = acquired.then(|| scenario.run(&["steward"]));
+    drop(input);
+    assert!(interactive.wait().unwrap().success());
+    let scheduled = scheduled.expect("the documented interactive shell acquired the lock");
+    assert_eq!(scheduled.code, Some(0), "{}", scheduled.stderr);
+    assert!(scheduled.stderr.contains("Steward tick skipped"));
+    assert!(sessions(scenario.claude_calls()).is_empty());
+    assert_eq!(fleet_file(&scenario, "last-tick"), None);
+
+    let lock = fs::File::open(scenario.path(&format!("{FLEET}/tick.lock"))).unwrap();
+    lock.try_lock()
+        .expect("exiting the interactive shell released the tick lock");
+    let blocked = shell().stdin(Stdio::null()).output().unwrap();
+    assert_eq!(blocked.status.code(), Some(75), "{blocked:?}");
+    assert!(blocked.stdout.is_empty(), "{blocked:?}");
 }
 
 #[test]

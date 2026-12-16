@@ -66,19 +66,12 @@ Propose, and ask when a choice is the Day shift's, for any of these:
 - spending a scarce plan (any Harness near its weekly limit);
 - choosing between product behaviours.
 
-A question has an `id`, lowercase letters, digits and hyphens. Keep the same `id`, and the same wording while its facts are unchanged, on every tick until it is answered, so the Day shift hears about it once: thirdshift emails only a question whose `id` was not open after the last tick, and a dismissed question comes back when its text or command changes. When the answer you expect is a command to run, give it as the question's `command`.
-
-Put the question in `open.md` too, under a heading that is its `id`, with what it waits on and an empty `Answer:` line for the Day shift:
-
-```markdown
-## pause-sandbox-crons
-
-Pause the sandbox repository's crons? They failed on the last three ticks.
-
-Answer:
-```
-
-Text after `Answer:` takes the question out of Needs you, so leave it empty until the Day shift writes there.
+Use [the shared Open threads format](REFERENCE.md#open-threads) for questions,
+including any left by an interactive tick. Return each question still open
+with the same `id` and wording while its facts are unchanged. A question is
+new for email if its id was absent after the last scheduled tick. A dismissed
+question comes back when its text or command changes. When the answer you
+expect is a command to run, give it as the question's `command`.
 
 The Day shift is emailed about each new question, and about each proposal whose command the last tick didn't propose. Keep a proposal's command the same while it still applies, so a repeated proposal sends nothing.
 

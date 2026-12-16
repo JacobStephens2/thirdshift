@@ -412,12 +412,16 @@ owners = [&quot;your-user&quot;, &quot;your-org&quot;]
 ignore = [&#39;^your-org/sandbox:&#39;, &#39;Pickup run #[0-9]+ started&#39;]
 </code></pre>
 <p>With no <code>steward.owners</code>, the check says what to configure and exits <code>1</code>.
-<code>thirdshift config steward.owners &#39;[&quot;your-user&quot;]&#39;</code> sets it. The
-<code>fleet-steward</code> skill keeps the same lists in <code>~/.thirdshift/fleet/fleet.conf</code>
-as <code>OWNERS</code> and <code>IGNORE</code>; <code>thirdshift setup</code> copies them into an unconfigured
-<code>[steward]</code> when both are written as literal words, and says so. That file&#39;s
-<code>HOSTS</code> has no counterpart here, and Setup says it was not copied. Machines
-paired with this machine&#39;s Console take the place of <code>HOSTS</code>.</p>
+<code>thirdshift config steward.owners &#39;[&quot;your-user&quot;]&#39;</code> sets it. If you used the
+older <code>fleet-steward</code> collection scripts, <code>thirdshift setup</code> copies literal
+<code>OWNERS</code> and <code>IGNORE</code> from <code>~/.thirdshift/fleet/fleet.conf</code> into an
+unconfigured <code>[steward]</code>. Pair machines with this machine&#39;s Console to
+replace the old <code>HOSTS</code> list.</p>
+<p>Use the <code>fleet-steward</code> skill in an open session when you are present to
+answer questions and approve proposals. It reads <code>thirdshift steward --check</code>
+and shares <code>open.md</code> and the tick lock with the scheduled steward. The
+interactive skill holds the lock from the check through its memory update.
+Use <a href="#steward-tick"><code>thirdshift steward</code></a> for unattended or scheduled ticks.</p>
 </div></details>
 <details class="fold"><summary><h3>Steward tick</h3></summary>
 <div class="manual-content" id="steward-tick">
