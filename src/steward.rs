@@ -10,6 +10,7 @@ pub(crate) mod check;
 pub(crate) mod memory;
 pub(crate) mod missed;
 pub(crate) mod output;
+pub(crate) mod questions;
 pub(crate) mod schedule;
 pub(crate) mod tick;
 
@@ -17,6 +18,12 @@ pub(crate) mod tick;
 /// and `last-tick`.
 pub(crate) fn fleet_directory(home: &Path) -> PathBuf {
     home.join(".thirdshift/fleet")
+}
+
+/// The Open threads under `home`, where the Day shift answers a Steward
+/// question.
+pub(crate) fn open_threads(home: &Path) -> PathBuf {
+    fleet_directory(home).join(memory::OPEN)
 }
 
 /// The fleet-steward skill's `fleet.conf` under `home`, whose `OWNERS` and

@@ -184,8 +184,10 @@ pub(crate) struct Row {
     pub resume_command: Option<String>,
     pub fix_command: Option<String>,
     pub release_command: Option<String>,
-    /// Whether no Command backs the row, as for a reservation or a steward's
-    /// missed ticks: it has no logs to open.
+    /// The command a Steward question proposes, to copy.
+    pub proposed_command: Option<String>,
+    /// Whether no Command backs the row, as for a reservation, a Steward
+    /// question or a steward's missed ticks: it has no logs to open.
     pub generated: bool,
     /// Why and when the row left Needs you or Ready for review, empty
     /// while it still waits or never waited.
@@ -440,8 +442,8 @@ impl Inbox {
         self.sections.iter().map(Section::display).collect()
     }
 
-    /// Add the rows no Command backs: reservations, and a steward that has
-    /// missed its ticks.
+    /// Add the rows no Command backs: reservations, open Steward questions
+    /// and a steward that has missed its ticks.
     pub(super) fn add_generated(
         &mut self,
         values: &[serde_json::Value],

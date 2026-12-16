@@ -308,6 +308,10 @@ fn body_text(name: &str, value: &str) -> Result<()> {
 pub(crate) struct Question {
     pub id: String,
     pub question: String,
+    /// The exact command that carries out what the session proposes, if
+    /// the answer it expects is a command to run.
+    #[serde(default)]
+    pub command: Option<String>,
 }
 
 impl Output {
@@ -368,6 +372,9 @@ impl Output {
                 "question {} is empty",
                 question.id
             );
+            if let Some(command) = &question.command {
+                line("a question's command", command)?;
+            }
         }
         if first_tick {
             ensure!(
@@ -464,6 +471,10 @@ mod tests {
             json!([{"id": "a", "question": "Q?"}, {"id": "a", "question": "R?"}]),
         );
         with("questions", json!([{"id": "a", "question": " "}]));
+        with(
+            "questions",
+            json!([{"id": "a", "question": "Q?", "command": "two\nlines"}]),
+        );
         with("extra", json!(true));
         let mut missing = quiet();
         missing.as_object_mut().unwrap().remove("open");
@@ -542,6 +553,23 @@ mod tests {
             read(output, false).is_err(),
             "a proposal must still be one line"
         );
+    }
+
+    #[test]
+    fn a_question_may_carry_the_command_it_proposes() {
+        let mut output = quiet();
+        output["questions"] = json!([
+            {"id": "a", "question": "Pause it?", "command": "crontab -l"},
+            {"id": "b", "question": "Keep it?", "command": null},
+            {"id": "c", "question": "Retire it?"},
+        ]);
+        let output = read(output, false).unwrap();
+        let commands: Vec<_> = output
+            .questions
+            .iter()
+            .map(|question| question.command.as_deref())
+            .collect();
+        assert_eq!(commands, [Some("crontab -l"), None, None]);
     }
 
     #[test]

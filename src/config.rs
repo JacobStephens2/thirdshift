@@ -147,6 +147,12 @@ pub struct EmailSettings {
 }
 
 impl EmailSettings {
+    /// Whether every Command is asked for its Run notification, with or
+    /// without `email.unless_merged`'s exception.
+    pub fn every_command_emailed(&self) -> bool {
+        self.always || self.unless_merged
+    }
+
     /// The Run notification recipient configured for this repository, if
     /// any. GitHub repository identity is case-insensitive.
     pub fn to_for_repo(&self, repo: &Repo) -> Option<String> {

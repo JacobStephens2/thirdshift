@@ -102,6 +102,12 @@ fn read(record: &Path) -> DismissalFile {
         .unwrap_or_default()
 }
 
+/// Forget every Dismissal kept beside `record`, as when the row it stands
+/// for is gone.
+pub(crate) fn forget(record: &Path) -> Result<()> {
+    write(record, &DismissalFile::default())
+}
+
 /// The dismissal covering this record's row, if one names its selector.
 pub(crate) fn covering(record: &Path, selector: &str) -> Option<DismissedRow> {
     Captured::read(record).covering(selector).cloned()
@@ -141,6 +147,10 @@ fn write(record: &Path, file: &DismissalFile) -> Result<()> {
         };
     }
     let parent = path.parent().context("Command record has no directory")?;
+    // A row no Command record stands behind keeps its Dismissal in a folder
+    // of its own, made on its first Dismissal.
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("could not create {}", parent.display()))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     staged.write_all(&serde_json::to_vec(&file)?)?;
     staged
@@ -356,27 +366,46 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
     let config = UserConfig::load()?;
     let snapshot = Snapshot::for_user(&config, chrono::Local::now())?;
     let github = super::github::load_for_snapshot(&config.logs_dir, &snapshot);
-    let target =
-        if let Some((row, record)) = crate::reservation::inbox::dismissal_target(&config, input) {
-            let group = serde_json::from_value(row["group"].clone())?;
-            if !undo && group != Group::NeedsYou {
-                bail!("cannot dismiss {input}: reservation is already dismissed");
-            }
-            DismissalTarget {
-                repository: Some(row["repository"].as_str().unwrap_or_default().into()),
-                name: input.into(),
-                subject: format!(
-                    "Reservation {}",
-                    row["reservation"]["reference"].as_str().unwrap_or_default()
-                ),
-                group,
-                kind: "Reservation".into(),
-                members: vec![(record, input.into())],
-                dismissed: !row["dismissal"].is_null(),
-            }
-        } else {
-            row_for(&snapshot, &github, input, config.inbox_days, undo)?
-        };
+    let target = if let Some((row, record)) =
+        crate::reservation::inbox::dismissal_target(&config, input)
+    {
+        let group = serde_json::from_value(row["group"].clone())?;
+        if !undo && group != Group::NeedsYou {
+            bail!("cannot dismiss {input}: reservation is already dismissed");
+        }
+        DismissalTarget {
+            repository: Some(row["repository"].as_str().unwrap_or_default().into()),
+            name: input.into(),
+            subject: format!(
+                "Reservation {}",
+                row["reservation"]["reference"].as_str().unwrap_or_default()
+            ),
+            group,
+            kind: "Reservation".into(),
+            members: vec![(record, input.into())],
+            dismissed: !row["dismissal"].is_null(),
+        }
+    } else if let Some((row, record)) = crate::steward::questions::dismissal_target(&config, input)
+    {
+        let group = serde_json::from_value(row["group"].clone())?;
+        if !undo && group != Group::NeedsYou {
+            bail!("cannot dismiss {input}: question is already dismissed");
+        }
+        DismissalTarget {
+            repository: None,
+            name: input.into(),
+            subject: format!(
+                "Steward question {}",
+                row["question"]["id"].as_str().unwrap_or_default()
+            ),
+            group,
+            kind: crate::steward::questions::KIND.into(),
+            members: vec![(record, input.into())],
+            dismissed: !row["dismissal"].is_null(),
+        }
+    } else {
+        row_for(&snapshot, &github, input, config.inbox_days, undo)?
+    };
     if target.members.is_empty() {
         bail!("cannot dismiss {input}: row has no Command record");
     }

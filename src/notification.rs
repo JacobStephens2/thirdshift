@@ -147,6 +147,9 @@ pub struct RunNotification {
     input: Option<CapturedInput>,
     /// The command's configured Harness, Model and Effort, once known.
     configured: Option<Choice>,
+    /// Whether the User config asks every Command for an email, so a
+    /// Steward tick that fails sends one as any failed Command would.
+    every_command_emailed: bool,
 }
 
 impl RunNotification {
@@ -207,6 +210,7 @@ impl RunNotification {
             subject,
             input: None,
             configured: None,
+            every_command_emailed: settings.every_command_emailed(),
         })
     }
 
@@ -270,6 +274,12 @@ impl RunNotification {
             return;
         };
         let host = host::name();
+        let subject = match account.steward {
+            Some(steward) if steward.tells_the_day_shift() => {
+                steward.subject(host.as_deref().unwrap_or("unknown host"))
+            }
+            _ => subject,
+        };
         let command_log = logs::command_log_path();
         // Detection happens during sessions, after the choice was configured.
         let configured = self.configured.as_ref().map(|configured| {
@@ -341,9 +351,10 @@ impl RunNotification {
         // A Paused Command a later Pickup run retakes needs no one, so it
         // is saved but not emailed when only unmerged runs are.
         let retaken = account.outcome == "paused" && crate::logs::recorded_handed_back_for_pickup();
-        let quiet = self.unless_merged
+        let quiet = (self.unless_merged
             && waiting.is_empty()
-            && (account.merged_with_nothing_waiting() || retaken);
+            && (account.merged_with_nothing_waiting() || retaken))
+            || self.steward_quiet(account);
         if let Some(resend) = self.resend
             && !quiet
             && let Err(error) = resend.send(&subject, &text)
@@ -351,6 +362,21 @@ impl RunNotification {
             progress::step(format_args!(
                 "warning: could not send the Run notification: {error:#}"
             ));
+        }
+    }
+}
+
+impl RunNotification {
+    /// Whether a Steward tick's notification is saved without emailing it:
+    /// a completed tick tells the Day shift only what is new, and one
+    /// that failed follows what the User config asks of every Command.
+    fn steward_quiet(&self, account: &Account) -> bool {
+        if !matches!(self.subject, Subject::StewardTick) {
+            return false;
+        }
+        match account.steward {
+            Some(steward) => !steward.tells_the_day_shift(),
+            None => !self.every_command_emailed,
         }
     }
 }
@@ -473,6 +499,9 @@ fn body(
             let title = notification_field(title);
             text += &format!("Title:        {title}\n");
         }
+    }
+    if let Some(steward) = account.steward {
+        text += &steward.notification();
     }
     if let Some(recommendation) = account.triage {
         text += &recommendation.notification;
@@ -812,6 +841,7 @@ mod tests {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -840,6 +870,7 @@ mod tests {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,

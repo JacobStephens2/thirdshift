@@ -121,6 +121,7 @@ details[data-fact] > dl { margin: 4px 0 6px; }
 #dismissal-notices > div { padding: 10px; margin-top: 6px; border: 1px solid var(--rule); border-radius: var(--radius); background: var(--panel); color: var(--text); overflow-wrap: anywhere; }
 #dismissal-notices form { display: inline-flex; margin: 0; align-items: baseline; gap: 6px; }
 .now { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.command[data-state="Question"] > .now { white-space: pre-line; overflow-wrap: anywhere; }
 .command[data-state="Died"], .command[data-state="Failed"], .command[data-state="Silent"], .command[data-state="Finding"], .command[data-state="Triage"] { background: var(--panel); border-left: 3px solid var(--urgent); color: var(--urgent-text); }
 .command:is([data-state="Slow"], [data-state="Paused"]) { border-left: 3px solid var(--look); color: var(--look-text); }
 .command[data-state="Died"] .state, .command[data-state="Failed"] .state, .command[data-state="Silent"] .state, .command[data-state="Finding"] .state, .command[data-state="Triage"] .state { color: var(--tag-text); font-weight: var(--head-weight); }
@@ -312,9 +313,10 @@ body:is(.mailbox, .archive-page).peek-open { max-width: 1600px; grid-template-co
   .one-line .command:is([data-state="Paused"], [data-state="Ready"]) > .cause { display: block; }
   .one-line .command[data-state="Ready"] > .cause { margin: 0 10px 8px; }
   .one-line .command[data-state="Paused"] > .peek-cli { display: flex; }
-  .one-line .command[data-state="Reservation"] > .now { display: block; white-space: normal; margin: 8px 10px; }
-  .one-line .command[data-state="Reservation"] > .peek-cli { display: flex; flex-wrap: wrap; margin: 8px 10px; }
-  .one-line .command[data-state="Reservation"] > .peek-cli code { white-space: normal; overflow-wrap: anywhere; }
+  .one-line .command:is([data-state="Reservation"], [data-state="Question"]) > .now { display: block; white-space: normal; margin: 8px 10px; }
+  .one-line .command:is([data-state="Reservation"], [data-state="Question"]) > .peek-cli { display: flex; flex-wrap: wrap; margin: 8px 10px; }
+  .one-line .command:is([data-state="Reservation"], [data-state="Question"]) > .peek-cli code { white-space: normal; overflow-wrap: anywhere; }
+  .one-line .command[data-state="Question"] > .now { white-space: pre-line; overflow-wrap: anywhere; }
   .one-line .command > .fix-command { display: flex; margin: 4px 10px 8px; }
   .one-line .command:hover { background: var(--sel-bg); }
   .one-line .row-head { display: grid; grid-template-columns: 6.5em minmax(8em, 16em) fit-content(60%) minmax(0, 1fr) auto fit-content(4em) fit-content(10em) auto; gap: 12px; padding: 7px 10px; }

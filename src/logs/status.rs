@@ -93,8 +93,8 @@ pub(crate) struct Read {
     snapshot: Snapshot,
     kept: super::github::Kept,
     now: chrono::DateTime<Local>,
-    /// Needs you rows no Command backs: reservations, and a steward that
-    /// has missed its ticks.
+    /// Needs you rows no Command backs: reservations, a steward's open
+    /// questions and a steward that has missed its ticks.
     generated: Vec<serde_json::Value>,
 }
 
@@ -123,6 +123,7 @@ impl Read {
             super::github::load_for_snapshot(&config.logs_dir, &snapshot)
         };
         let mut generated = crate::reservation::inbox::rows(config);
+        generated.extend(crate::steward::questions::rows(config));
         generated.extend(
             crate::steward::missed::read(config, live_steward_tick(&snapshot), remember).row,
         );
@@ -281,8 +282,10 @@ impl RowFacts {
                 recovery: None,
                 outcome: summary.outcome.clone(),
             },
-            // Neither is backed by a Command record a steward could act on.
-            rows::Cli::Reservation(_) | rows::Cli::MissedTicks(_) => Self::default(),
+            // None is backed by a Command record a steward could act on.
+            rows::Cli::Reservation(_) | rows::Cli::MissedTicks(_) | rows::Cli::Question(_) => {
+                Self::default()
+            }
         }
     }
 }

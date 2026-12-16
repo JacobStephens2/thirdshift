@@ -411,6 +411,7 @@ impl<'a> Steward<'a> {
                  Run `{command}` again, or what should happen to it?",
                 retries::LIMIT
             ),
+            command: Some(command.to_owned()),
         }
     }
 

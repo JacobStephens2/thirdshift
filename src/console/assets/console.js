@@ -528,7 +528,7 @@ function contextLink(link) {
 // Copy the rendered facts, including child Commands, without fetching or exposing logs.
 function commandContext(row) {
   const facts = row.cloneNode(true);
-  // A reservation or a steward's missed ticks: no Command backs the row.
+  // A reservation, a steward's question or its missed ticks: no Command backs the row.
   const generated = row.dataset.generated === 'true';
   const release = generated ? facts.querySelector(':scope > .peek-cli [data-copy-cli]') : null;
   release?.closest('.peek-cli').remove();
