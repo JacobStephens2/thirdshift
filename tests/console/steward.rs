@@ -12,8 +12,10 @@ fn a_steward_tick_reads_two_peers_and_dismisses_only_on_the_owner() {
     let peers = ["east", "west"].map(|name| {
         let peer = support::Scenario::new();
         peer.user_config_is("[console]\nport = 0\n");
-        peer.issue_is(7, "CLOSED");
-        record(&peer.path("home"), 7, Some("failed"), 0);
+        peer.issue_is(7, "OPEN");
+        let mut fixture = record(&peer.path("home"), 7, Some("failed"), 0);
+        fixture["name"] = json!("acme/widgets#7");
+        write_record(&peer.path("home"), 7, &fixture);
         let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
         let token = tokens::create(
             &peer.path("home"),
@@ -36,12 +38,15 @@ fn a_steward_tick_reads_two_peers_and_dismisses_only_on_the_owner() {
     assert_eq!(machines.len(), 2);
     let row = machines[0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
         .as_str()
-        .unwrap();
+        .unwrap_or_else(|| panic!("no Needs you selector in {check:#}"));
     assert_eq!(machines[0]["name"], "east");
     assert_eq!(machines[1]["name"], "west");
+    let west = machines[1]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
+        .as_str()
+        .unwrap();
     assert_eq!(
-        machines[1]["facts"]["needs_you"]["facts"]["rows"][0]["selector"],
-        row
+        west.rsplit_once("::").unwrap().1,
+        row.rsplit_once("::").unwrap().1
     );
     let output = json!({"note": "Checked the Fleet.", "open": "# Open\n", "fleet": null,
         "actions": [
@@ -53,7 +58,12 @@ fn a_steward_tick_reads_two_peers_and_dismisses_only_on_the_owner() {
     ));
     let tick = caller.run(&["steward"]);
     assert_eq!(tick.code, Some(0), "{}\n{}", tick.stdout, tick.stderr);
-    assert!(tick.stderr.contains("scope: run"), "{}", tick.stderr);
+    assert!(
+        tick.stdout.contains("scope: run"),
+        "{}\n{}",
+        tick.stdout,
+        tick.stderr
+    );
     assert!(
         tick.stderr
             .contains("1 done, 0 skipped, 0 failed, 1 proposal"),
@@ -62,7 +72,9 @@ fn a_steward_tick_reads_two_peers_and_dismisses_only_on_the_owner() {
     );
     let kept: Vec<_> = fs::read_dir(home.join(".thirdshift/logs/_machine/commands/steward"))
         .unwrap()
-        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file())
+        .map(|path| fs::read(path).unwrap())
         .collect();
 
     for (index, (peer, console, token)) in peers.iter().enumerate() {
@@ -91,6 +103,177 @@ fn a_steward_tick_reads_two_peers_and_dismisses_only_on_the_owner() {
             assert!(!activity.contains(token));
         }
     }
+}
+
+#[test]
+fn openapi_describes_steward_actions_as_json_requests() {
+    let caller = support::Scenario::new();
+    let document = caller.run(&["console", "openapi"]);
+    assert_eq!(document.code, Some(0), "{}", document.stderr);
+    let document: Value = serde_json::from_str(&document.stdout).unwrap();
+    let body = &document["paths"]["/api/v1/steward/action"]["post"]["requestBody"]["content"];
+    assert!(body["application/json"].is_object(), "{body}");
+}
+
+#[test]
+fn a_peer_retry_limit_question_names_its_owning_machine() {
+    let caller = support::Scenario::new();
+    caller.user_config_is("[steward]\nowners = [\"acme\"]\n");
+    caller.use_forwarding_triage_sandbox();
+    let home = caller.path("home");
+    fs::create_dir_all(home.join(".thirdshift/fleet")).unwrap();
+    fs::write(home.join(".thirdshift/fleet/fleet.md"), "# Fleet\n").unwrap();
+
+    let peer = support::Scenario::new();
+    peer.user_config_is("[console]\nport = 0\n");
+    peer.issue_is(7, "OPEN");
+    let peer_home = peer.path("home");
+    record(&peer_home, 7, Some("failed"), 0);
+    let fleet = peer_home.join(".thirdshift/fleet");
+    fs::create_dir_all(&fleet).unwrap();
+    let now = chrono::Local::now();
+    fs::write(
+        fleet.join("retries.json"),
+        json!({"acme/widgets#7": [
+            (now - chrono::Duration::hours(2)).to_rfc3339(),
+            (now - chrono::Duration::hours(1)).to_rfc3339()
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
+    let token = tokens::create(&peer_home, "steward-origin", &["--scopes", "read,run"]);
+    assert!(
+        super::fleet::add(&home, "east", &console.address, &token)
+            .status
+            .success()
+    );
+
+    let checked = caller.run(&["steward", "--check", "--json"]);
+    assert_eq!(checked.code, Some(0), "{}", checked.stderr);
+    let check: Value = serde_json::from_str(&checked.stdout).unwrap();
+    let row = check["machines"][0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
+        .as_str()
+        .unwrap();
+    let output = json!({"note":"Checked the Fleet.", "open":"# Open\n", "fleet":null,
+        "actions":[{"do":"rerun", "row":row, "harness":"claude", "machine":"east", "reason":"Retry on Claude."}],
+        "questions":[]});
+    caller.agent_does(&format!(
+        "cat > steward-tick.json <<'JSON'\n{output}\nJSON\n"
+    ));
+    let tick = caller.run(&["steward"]);
+    assert_eq!(tick.code, Some(0), "{}\n{}", tick.stdout, tick.stderr);
+    let stored: Value = serde_json::from_slice(
+        &fs::read(home.join(".thirdshift/logs/_machine/steward-questions.json")).unwrap(),
+    )
+    .unwrap();
+    let question = stored["questions"][0]["question"].as_str().unwrap();
+    assert!(question.contains("east"), "{question}");
+    assert!(stored["questions"][0]["command"].is_null(), "{stored}");
+}
+
+#[test]
+fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
+    let caller = support::Scenario::new();
+    caller.user_config_is("[steward]\nowners = [\"acme\"]\n");
+    caller.use_forwarding_triage_sandbox();
+    let home = caller.path("home");
+    let fleet = home.join(".thirdshift/fleet");
+    fs::create_dir_all(&fleet).unwrap();
+    fs::write(fleet.join("fleet.md"), "# Fleet\n").unwrap();
+    let peer = support::Scenario::new();
+    peer.user_config_is("[console]\nport = 0\n");
+    peer.issue_is(7, "OPEN");
+    peer.issue_labelled(7, &["agent-failed"]);
+    let peer_home = peer.path("home");
+    let mut fixture = record(&peer_home, 7, Some("failed"), 0);
+    fixture["name"] = json!("acme/widgets#7");
+    write_record(&peer_home, 7, &fixture);
+    let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
+    let token = tokens::create(&peer_home, "origin", &["--scopes", "read,act"]);
+    assert!(
+        super::fleet::add(&home, "east", &console.address, &token)
+            .status
+            .success()
+    );
+    let check = caller.run(&["steward", "--check", "--json"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+    let document: Value = serde_json::from_str(&check.stdout).unwrap();
+    let row = document["machines"][0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
+        .as_str()
+        .unwrap();
+    let output = json!({"note":"Checked east.", "open":"# Open", "fleet":null,
+        "actions":[{"do":"dismiss", "machine":"east", "row":row, "reason":"Resolved."}],
+        "questions":[]});
+    caller.agent_does(&format!(
+        "cat > steward-tick.json <<'JSON'\n{output}\nJSON\n"
+    ));
+    let tick = caller.run(&["steward"]);
+    assert_eq!(tick.code, Some(0), "{}", tick.stderr);
+    assert!(
+        tick.stdout.contains("still has agent-failed"),
+        "{}\n{}",
+        tick.stdout,
+        tick.stderr
+    );
+    let stored: Value = serde_json::from_slice(
+        &fs::read(home.join(".thirdshift/logs/_machine/steward-questions.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !stored["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|proposal| {
+                proposal.as_str().is_some_and(|command| {
+                    command.starts_with("thirdshift dismiss ")
+                        && command.contains(row)
+                        && !command.contains("--machine east")
+                })
+            }),
+        "{stored}"
+    );
+    assert!(
+        stored["proposals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|proposal| {
+                proposal.as_str().is_some_and(|command| {
+                    command.contains(row) && command.ends_with("--machine east")
+                })
+            }),
+        "{stored}"
+    );
+}
+
+#[test]
+fn a_peer_check_reads_recent_activity_after_its_clock_moves_back() {
+    let home = tempfile::tempdir().unwrap();
+    configure(home.path());
+    let log = home
+        .path()
+        .join(".thirdshift/logs/acme/widgets/activity.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let now = chrono::Utc::now().naive_utc();
+    let activity = "Ticket run #42 merged after the clock went back";
+    fs::write(
+        &log,
+        format!(
+            "{} {activity}\n",
+            (now - chrono::TimeDelta::seconds(10)).format("%Y-%m-%d %H:%M:%S")
+        ),
+    )
+    .unwrap();
+    let binary = Path::new(env!("CARGO_BIN_EXE_thirdshift"));
+    let mut command = Console::command(binary, home.path(), true);
+    command.env("TZ", "UTC");
+    let console = Console::start_command(command);
+    let since = (now + chrono::TimeDelta::minutes(30)).format("%Y-%m-%dT%H:%M:%S");
+    let document =
+        api::json(console.get(&format!("/api/v1/steward/check?machine=true&since={since}")));
+    assert_eq!(document["activity"]["facts"][0]["text"], activity);
 }
 
 #[test]

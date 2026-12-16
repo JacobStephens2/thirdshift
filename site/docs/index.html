@@ -387,7 +387,9 @@ read in a completed tick, or one hour ago on the first read. An unreachable
 Console, a refused token, or an older API appears as unread while the rest of
 the Fleet still appears. The next successful tick on that machine includes
 Activity missed during the outage. Link-only entries have no token and are
-outside the check.</p>
+outside the check.
+If a machine&#39;s clock moves behind its saved Activity boundary, the read
+restarts one hour back and may show some lines again.</p>
 <p>Routine Activity log lines are left out: idle skips such as <code>skipped: no Ready</code>
 or <code>at the Command limit</code>, Quota waits, and Triage start and filing chatter.
 So is any Activity log line, running Command or <code>agent-failed</code> issue that
@@ -549,6 +551,8 @@ actions under it. A tick reads the last seven days.</li>
 reads Activity log lines from there.</li>
 <li><code>last-tick-ended</code>: when that tick ended, with how long the machine had been
 suspended by then.</li>
+<li><code>machine-activity.json</code>: the last Activity boundary read successfully
+from each paired Console in a completed tick.</li>
 <li><code>retries.json</code>: when the steward retried each failure in the last seven
 days.</li>
 </ul>

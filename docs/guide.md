@@ -388,6 +388,8 @@ Console, a refused token, or an older API appears as unread while the rest of
 the Fleet still appears. The next successful tick on that machine includes
 Activity missed during the outage. Link-only entries have no token and are
 outside the check.
+If a machine's clock moves behind its saved Activity boundary, the read
+restarts one hour back and may show some lines again.
 
 Routine Activity log lines are left out: idle skips such as `skipped: no Ready`
 or `at the Command limit`, Quota waits, and Triage start and filing chatter.
@@ -570,6 +572,8 @@ The fleet's memory is in `~/.thirdshift/fleet/`:
   reads Activity log lines from there.
 - `last-tick-ended`: when that tick ended, with how long the machine had been
   suspended by then.
+- `machine-activity.json`: the last Activity boundary read successfully
+  from each paired Console in a completed tick.
 - `retries.json`: when the steward retried each failure in the last seven
   days.
 

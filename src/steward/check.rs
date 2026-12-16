@@ -79,10 +79,8 @@ pub(crate) struct Check {
     pub since: Option<Since>,
     pub quota: Section<Quotas>,
     pub agent_failed: Section<Vec<FailedIssue>>,
-    pub activity: Section<Vec<ActivityLine>>,
-    pub running: Section<Vec<StewardRow>>,
-    pub needs_you: Section<NeedsYou>,
-    pub resources: Section<crate::resources::Measurements>,
+    #[serde(flatten)]
+    pub(super) machine: MachineSections,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub machines: Vec<super::fleet::Peer>,
     /// Lines that matched `steward.ignore` or were routine idle skips.
@@ -115,7 +113,7 @@ impl Check {
             },
         };
         let (activity, left_out_activity) = activity.retain(|line| keeps_activity(settings, line));
-        let (running, needs_you, ignored_running) = inbox(config);
+        let (machine, ignored_running) = MachineSections::read(config, activity);
         Ok(Self {
             version: VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
@@ -123,10 +121,7 @@ impl Check {
             since: since.ok(),
             quota,
             agent_failed,
-            activity,
-            running,
-            needs_you,
-            resources: resources(config),
+            machine,
             machines: Vec::new(),
             left_out: ignored_issues + left_out_activity + ignored_running,
         })
@@ -139,14 +134,10 @@ impl Check {
             ("agent-failed issues", self.agent_failed.is_read()),
         ]
         .into_iter()
-        .chain(machine_sections(
-            &self.activity,
-            &self.running,
-            &self.needs_you,
-            &self.resources,
-        ))
         .filter(|(_, read)| !read)
-        .map(|(name, _)| name.to_owned())
+        .map(|(name, _)| name)
+        .chain(self.machine.unread())
+        .map(str::to_owned)
         .chain(self.machines.iter().flat_map(super::fleet::Peer::unread))
         .collect()
     }
@@ -186,13 +177,7 @@ impl Check {
             &self.agent_failed,
             |text, issues| lines(text, issues.iter().map(issue_line)),
         );
-        machine_text(
-            &mut text,
-            &self.activity,
-            &self.running,
-            &self.needs_you,
-            &self.resources,
-        );
+        self.machine.write_text(&mut text);
         if self.left_out > 0 {
             let _ = writeln!(
                 text,
@@ -236,56 +221,69 @@ pub(super) fn inbox(config: &UserConfig) -> (Section<Vec<StewardRow>>, Section<N
     (running, needs_you, ignored_running)
 }
 
-pub(super) fn resources(config: &UserConfig) -> Section<crate::resources::Measurements> {
-    Section::of(crate::resources::observe(config.resources).map(|snapshot| snapshot.host))
+#[derive(Debug, Deserialize, Serialize)]
+pub(super) struct MachineSections {
+    pub activity: Section<Vec<ActivityLine>>,
+    pub needs_you: Section<NeedsYou>,
+    running: Section<Vec<StewardRow>>,
+    resources: Section<crate::resources::Measurements>,
 }
 
-pub(super) fn machine_sections(
-    activity: &Section<Vec<ActivityLine>>,
-    running: &Section<Vec<StewardRow>>,
-    needs_you: &Section<NeedsYou>,
-    resources: &Section<crate::resources::Measurements>,
-) -> [(&'static str, bool); 4] {
-    [
-        ("Activity log", activity.is_read()),
-        ("running Commands", running.is_read()),
-        ("Needs you", needs_you.is_read()),
-        ("load and disk", resources.is_read()),
-    ]
-}
-
-pub(super) fn machine_text(
-    text: &mut String,
-    activity: &Section<Vec<ActivityLine>>,
-    running: &Section<Vec<StewardRow>>,
-    needs_you: &Section<NeedsYou>,
-    resources: &Section<crate::resources::Measurements>,
-) {
-    section(text, "Activity log", activity, |text, found| {
-        lines(text, found.iter().map(ToString::to_string))
-    });
-    section(text, "Running Commands", running, |text, rows| {
-        lines(text, rows.iter().map(|row| row.line.clone()))
-    });
-    section(text, "Needs you", needs_you, |text, needs_you| {
-        if let Some(answer) = needs_you.github_answer.line() {
-            let _ = writeln!(text, "{}", crate::cronjobs::report_line(&answer));
-        }
-        lines(
-            text,
-            needs_you
-                .rows
-                .iter()
-                .map(|row| format!("{} [{}]", row.line, row.selector)),
+impl MachineSections {
+    pub fn read(config: &UserConfig, activity: Section<Vec<ActivityLine>>) -> (Self, usize) {
+        let (running, needs_you, ignored_running) = inbox(config);
+        let resources =
+            Section::of(crate::resources::observe(config.resources).map(|snapshot| snapshot.host));
+        (
+            Self {
+                activity,
+                needs_you,
+                running,
+                resources,
+            },
+            ignored_running,
         )
-    });
-    section(text, "Load and disk", resources, |text, host| {
-        let _ = writeln!(
-            text,
-            "Load {:.2} across {} logical CPUs, {} MB disk available",
-            host.load_one, host.logical_cpus, host.available_disk_mb
-        );
-    });
+    }
+
+    pub fn unread(&self) -> impl Iterator<Item = &'static str> {
+        [
+            ("Activity log", self.activity.is_read()),
+            ("running Commands", self.running.is_read()),
+            ("Needs you", self.needs_you.is_read()),
+            ("load and disk", self.resources.is_read()),
+        ]
+        .into_iter()
+        .filter(|(_, read)| !read)
+        .map(|(section, _)| section)
+    }
+
+    pub fn write_text(&self, text: &mut String) {
+        section(text, "Activity log", &self.activity, |text, found| {
+            lines(text, found.iter().map(ToString::to_string))
+        });
+        section(text, "Running Commands", &self.running, |text, rows| {
+            lines(text, rows.iter().map(|row| row.line.clone()))
+        });
+        section(text, "Needs you", &self.needs_you, |text, needs_you| {
+            if let Some(answer) = needs_you.github_answer.line() {
+                let _ = writeln!(text, "{}", crate::cronjobs::report_line(&answer));
+            }
+            lines(
+                text,
+                needs_you
+                    .rows
+                    .iter()
+                    .map(|row| format!("{} [{}]", row.line, row.selector)),
+            )
+        });
+        section(text, "Load and disk", &self.resources, |text, host| {
+            let _ = writeln!(
+                text,
+                "Load {:.2} across {} logical CPUs, {} MB disk available",
+                host.load_one, host.logical_cpus, host.available_disk_mb
+            );
+        });
+    }
 }
 
 impl<T> Section<Vec<T>> {

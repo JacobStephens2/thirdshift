@@ -143,7 +143,7 @@ pub(crate) struct Reach {
 
 impl Reach {
     pub fn of(check: &Check) -> Self {
-        Self::from_sections(&check.needs_you, &check.agent_failed)
+        Self::from_sections(&check.machine.needs_you, &check.agent_failed)
     }
 
     fn from_sections(
@@ -308,11 +308,6 @@ impl<'a> Steward<'a> {
                 Action::Allowed(allowed) => {
                     let outcome = self.allowed(allowed);
                     let what = what(allowed, &outcome);
-                    if let Outcome::Asked(question) = &outcome
-                        && !questions.iter().any(|asked| asked.id == question.id)
-                    {
-                        questions.push(question.clone());
-                    }
                     self.record(&what, &outcome);
                     Carried {
                         what,
@@ -323,18 +318,18 @@ impl<'a> Steward<'a> {
                 Action::Remote { machine, allowed } => {
                     let outcome =
                         super::fleet::act(self.config, self.peers, &self.reach, machine, allowed);
-                    if let Outcome::Asked(question) = &outcome
-                        && !questions.iter().any(|asked| asked.id == question.id)
-                    {
-                        questions.push(question.clone());
-                    }
                     Carried {
                         what: format!("{} on {machine}", what(allowed, &outcome)),
                         reason: allowed.reason().to_owned(),
-                        outcome,
+                        outcome: peer_follow_up(machine, allowed, outcome),
                     }
                 }
             };
+            if let Outcome::Asked(question) = &one.outcome
+                && !questions.iter().any(|asked| asked.id == question.id)
+            {
+                questions.push(question.clone());
+            }
             if matches!(one.outcome, Outcome::Proposed { .. })
                 && let Some(why) = private::exposes(&self.config.logs_dir, &one.reason)
             {
@@ -387,7 +382,7 @@ impl<'a> Steward<'a> {
         if let Err(why) = self.reach.row(selector) {
             return Ok(refused(None, why));
         }
-        let (_lock, mut retries) = Retries::locked(&self.fleet)?;
+        let mut retries = Retries::locked(&self.fleet)?;
         let now = crate::logs::status::steward_rows(self.config)?;
         let row = match current_row(selector, &now.needs_you.rows) {
             Ok(row) => row,
@@ -578,7 +573,7 @@ impl<'a> Steward<'a> {
                 ),
             ));
         }
-        let (_lock, mut retries) = Retries::locked(&self.fleet)?;
+        let mut retries = Retries::locked(&self.fleet)?;
         let read = self.github.issue(&issue)?;
         if !read.is_open {
             return Ok(Outcome::Skipped(format!("{} is closed", reference(&issue))));
@@ -728,6 +723,42 @@ impl<'a> Steward<'a> {
         }
         Ok(Some(format!("the fleet doesn't cover {slug}")))
     }
+}
+
+/// Preserve the owning machine when handing a refused action to the Day shift.
+fn peer_follow_up(machine: &str, allowed: &Allowed, mut outcome: Outcome) -> Outcome {
+    match &mut outcome {
+        Outcome::Proposed { command, refused } if command.is_some() => match allowed {
+            Allowed::Dismiss { row, .. } => {
+                *command = Some(format!(
+                    "{} --machine {}",
+                    dismiss_command(row),
+                    quote(machine)
+                ));
+            }
+            Allowed::Retry { .. } | Allowed::Rerun { .. } => {
+                if let Some(command) = command.take() {
+                    let why = refused.get_or_insert_with(String::new);
+                    *why = format!("{why}. On {machine}, review `{command}`.");
+                }
+            }
+            _ => {}
+        },
+        Outcome::Asked(question) => {
+            use sha2::{Digest, Sha256};
+            let digest = format!(
+                "{:x}",
+                Sha256::digest(format!("{machine}\0{}", question.id))
+            );
+            question.id = format!("peer-retry-{}", &digest[..32]);
+            question.question = format!("The owning machine is {machine}. {}", question.question);
+            // A Recovery command runs on its owner, so the question's text
+            // gives that command with the machine instead of a local shortcut.
+            question.command = None;
+        }
+        _ => {}
+    }
+    outcome
 }
 
 /// The Recovery command of a failed Command, as words after `thirdshift`.

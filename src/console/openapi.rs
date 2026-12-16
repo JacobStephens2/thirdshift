@@ -599,14 +599,16 @@ fn action_body(view: View) -> Value {
                 "type":"object", "properties":properties,"required":["preference"]
             }}}});
         }
-        View::StewardAction => (
-            json!({
-                "action": {"type": "object", "description": "A checked steward retry, rerun, dismiss or label action"},
-                "tick": text,
-                "origin": text
-            }),
-            vec!["action", "tick", "origin"],
-        ),
+        View::StewardAction => {
+            return json_request(
+                json!({
+                    "action": {"type": "object", "description": "A checked steward retry, rerun, dismiss or label action"},
+                    "tick": text,
+                    "origin": text
+                }),
+                vec!["action", "tick", "origin"],
+            );
+        }
         View::StartRun => {
             return json!({"required": true, "content": {"application/json": {"schema": start_schema()}}});
         }

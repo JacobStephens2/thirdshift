@@ -9,14 +9,10 @@ use chrono::{Local, NaiveDateTime, TimeDelta, Timelike};
 use serde::{Deserialize, Serialize};
 
 use super::act::{Outcome, Reach, refused};
-use super::check::{self, Section, TIME_FORMAT};
+use super::check::{self, MachineSections, Section, TIME_FORMAT};
 use super::output::{Allowed, issue_reference};
 use crate::config::{UserConfig, console::fleet::Entry};
 use crate::console::fleet::read::{Failure, Refusal, Remote};
-use crate::logs::{
-    ActivityLine,
-    status::{NeedsYou, StewardRow},
-};
 
 const VERSION: u32 = 1;
 const CURSORS: &str = "machine-activity.json";
@@ -36,11 +32,9 @@ pub(crate) struct Facts {
     hostname: String,
     since: NaiveDateTime,
     through: NaiveDateTime,
-    activity: Section<Vec<ActivityLine>>,
-    running: Section<Vec<StewardRow>>,
-    pub needs_you: Section<NeedsYou>,
     issues: Vec<String>,
-    resources: Section<crate::resources::Measurements>,
+    #[serde(flatten)]
+    machine: MachineSections,
 }
 
 impl Facts {
@@ -53,7 +47,11 @@ impl Facts {
         let through = (now - TimeDelta::seconds(1))
             .with_nanosecond(0)
             .expect("whole second");
-        let since = since.unwrap_or(through - TimeDelta::hours(1)).min(through);
+        // A saved boundary ahead of this machine's clock would skip the
+        // Activity already written in the repeated interval.
+        let since = since
+            .filter(|since| *since <= through)
+            .unwrap_or(through - TimeDelta::hours(1));
         let end = through.format(TIME_FORMAT).to_string();
         let activity = Section::of(
             crate::logs::activity_lines_since(&config.logs_dir, since).map(|mut lines| {
@@ -61,8 +59,8 @@ impl Facts {
                 lines
             }),
         );
-        let (running, needs_you, _) = check::inbox(config);
-        let issues = match &needs_you {
+        let (machine, _) = MachineSections::read(config, activity);
+        let issues = match &machine.needs_you {
             Section::Read { facts } => facts
                 .rows
                 .iter()
@@ -75,11 +73,8 @@ impl Facts {
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
             since,
             through,
-            activity,
-            running,
-            needs_you,
             issues,
-            resources: check::resources(config),
+            machine,
         }
     }
 }
@@ -88,16 +83,11 @@ impl Peer {
     pub fn unread(&self) -> Vec<String> {
         match &self.answer {
             Section::Unread { .. } => vec![self.name.clone()],
-            Section::Read { facts } => check::machine_sections(
-                &facts.activity,
-                &facts.running,
-                &facts.needs_you,
-                &facts.resources,
-            )
-            .into_iter()
-            .filter(|(_, read)| !read)
-            .map(|(section, _)| format!("{} {section}", self.name))
-            .collect(),
+            Section::Read { facts } => facts
+                .machine
+                .unread()
+                .map(|section| format!("{} {section}", self.name))
+                .collect(),
         }
     }
 
@@ -114,13 +104,7 @@ impl Peer {
                     facts.hostname,
                     facts.since.format(TIME_FORMAT)
                 );
-                check::machine_text(
-                    text,
-                    &facts.activity,
-                    &facts.running,
-                    &facts.needs_you,
-                    &facts.resources,
-                );
+                facts.machine.write_text(text);
             }
         }
     }
@@ -268,7 +252,7 @@ pub(super) fn act(
     };
     let eligible = match action {
         Allowed::Retry { row, .. } | Allowed::Rerun { row, .. } | Allowed::Dismiss { row, .. } => {
-            matches!(&facts.needs_you, Section::Read { facts } if facts.rows.iter().any(|listed| listed.selector == *row))
+            matches!(&facts.machine.needs_you, Section::Read { facts } if facts.rows.iter().any(|listed| listed.selector == *row))
         }
         Allowed::Label { issue, .. } => issue_reference(issue).is_ok_and(|issue| {
             reach.names_issue(&issue)
@@ -335,7 +319,7 @@ pub(super) fn remember(fleet: &Path, peers: &[Peer]) -> Result<()> {
     let mut saved = cursors(fleet)?;
     for peer in peers {
         if let Section::Read { facts } = &peer.answer
-            && facts.activity.is_read()
+            && facts.machine.activity.is_read()
         {
             saved.insert(
                 peer.name.clone(),
