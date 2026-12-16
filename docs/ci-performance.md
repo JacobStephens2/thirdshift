@@ -81,6 +81,13 @@ on the runner and mounts the checkout and binary into the image for testing.
 When updating Playwright in `site/package-lock.json` or `console/package-lock.json`,
 match the corresponding image tag in `.github/workflows/ci.yml` to that version.
 
+The Rust partitions still install their sandbox packages with APT. Two x86
+partitions in [CI 49891567528](https://github.com/JacobStephens2/thirdshift/actions/runs/49891567528/attempts/1)
+received Ubuntu indexes whose sizes disagreed with their Release while the
+archive was syncing (#2560). The step now refreshes up to three times, 20
+seconds apart, within an 8-minute bound; `scripts/test_sandbox_dependencies.py`
+runs the step against a faked APT.
+
 Release samples: PR runs [40614474450](https://github.com/JacobStephens2/thirdshift/actions/runs/40614474450),
 [40613734215](https://github.com/JacobStephens2/thirdshift/actions/runs/40613734215),
 [40609348838](https://github.com/JacobStephens2/thirdshift/actions/runs/40609348838),

@@ -52,7 +52,7 @@ jobs:
           rustc --version
       - name: Install sandbox dependencies
         if: ${{ inputs.probe == 'none' }}
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           # These packages come from Ubuntu. Scope APT to the runner's Ubuntu
           # sources so an unavailable third-party repository cannot block setup.
@@ -72,7 +72,18 @@ jobs:
             -o Acquire::https::Timeout=30
             -o Acquire::Retries=2
           )
-          sudo apt-get "${ubuntu_apt[@]}" -o APT::Get::List-Cleanup=false --error-on=any update
+          # A host still syncing the archive can serve an index that fails the
+          # size or hash its Release names ("Mirror sync in progress?"). Pause
+          # and refresh again a bounded number of times before failing.
+          for attempt in 1 2 3; do
+            if sudo apt-get "${ubuntu_apt[@]}" -o APT::Get::List-Cleanup=false --error-on=any update; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then
+              exit 1
+            fi
+            sleep 20
+          done
           sudo apt-get "${ubuntu_apt[@]}" install --yes apparmor bubblewrap socat
           # Ubuntu restricts unprivileged user namespaces. Allow bwrap alone
           # to create the namespaces used by the real sandbox tests.
