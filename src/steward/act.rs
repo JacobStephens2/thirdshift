@@ -241,8 +241,8 @@ impl<'a> Steward<'a> {
                     },
                 },
                 Action::Allowed(allowed) => {
-                    let what = what(allowed);
                     let outcome = self.allowed(allowed);
+                    let what = what(allowed, &outcome);
                     if let Outcome::Asked(question) = &outcome
                         && !questions.iter().any(|asked| asked.id == question.id)
                     {
@@ -720,8 +720,9 @@ fn refused(command: Option<String>, why: impl Into<String>) -> Outcome {
     }
 }
 
-/// An action in a few words, for its line.
-fn what(allowed: &Allowed) -> String {
+/// An action in a few words, for its line. A proposed issue refused with no
+/// command, as one quoting private text is, shows no title.
+fn what(allowed: &Allowed, outcome: &Outcome) -> String {
     match allowed {
         Allowed::Retry { row, .. } => format!("retry {row}"),
         Allowed::Rerun { row, harness, .. } => format!("rerun {row} on {harness}"),
@@ -735,6 +736,11 @@ fn what(allowed: &Allowed) -> String {
                 remove.iter().map(String::as_str)
             )
         ),
+        Allowed::File { repository, .. }
+            if matches!(outcome, Outcome::Proposed { command: None, .. }) =>
+        {
+            format!("file {repository}")
+        }
         Allowed::File {
             repository, title, ..
         } => format!("file {repository}: {title}"),

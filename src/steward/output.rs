@@ -269,7 +269,7 @@ pub(crate) fn issue_reference(reference: &str) -> Result<crate::issue::IssueUrl>
     };
     let issue = crate::issue::IssueUrl::parse(&url)
         .ok()
-        .filter(|issue| issue.number > 0 && is_name(&issue.owner) && is_name(&issue.repo))
+        .filter(|issue| issue.number > 0 && is_owner(&issue.owner) && is_repository(&issue.repo))
         .with_context(|| format!("{reference:?} is not owner/repo#<number> or an Issue URL"))?;
     Ok(issue)
 }
@@ -277,7 +277,7 @@ pub(crate) fn issue_reference(reference: &str) -> Result<crate::issue::IssueUrl>
 /// The repository `reference` names, as `owner/repo`.
 pub(crate) fn repository_reference(reference: &str) -> Result<crate::issue::Repo> {
     match reference.split_once('/') {
-        Some((owner, name)) if is_name(owner) && is_name(name) => Ok(crate::issue::Repo {
+        Some((owner, name)) if is_owner(owner) && is_repository(name) => Ok(crate::issue::Repo {
             owner: owner.into(),
             name: name.into(),
         }),
@@ -285,15 +285,15 @@ pub(crate) fn repository_reference(reference: &str) -> Result<crate::issue::Repo
     }
 }
 
-/// An owner's or a repository's name, as GitHub allows them.
-fn is_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 100
-        && name != "."
-        && name != ".."
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+/// An owner's name, as GitHub allows it.
+fn is_owner(name: &str) -> bool {
+    crate::github::github_name(name)
+}
+
+/// A repository's name, as GitHub allows it: it may start with punctuation,
+/// as `.github` does, but is never `.` or `..`.
+fn is_repository(name: &str) -> bool {
+    crate::github::github_repository_name(name) && name != "." && name != ".."
 }
 
 /// `value` is non-empty Markdown, short enough for an issue or a comment.

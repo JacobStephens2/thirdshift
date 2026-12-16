@@ -280,17 +280,21 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
     ))
 }
 
-/// The actions not done that have an exact command for the Day shift to run.
+/// The actions not done that have an exact command for the Day shift to run,
+/// each with why thirdshift refused it, if it did, so the email flags it too.
 fn proposals(carried: &[Carried]) -> Vec<Proposal> {
     carried
         .iter()
         .filter_map(|carried| match &carried.outcome {
             Outcome::Proposed {
                 command: Some(command),
-                ..
+                refused,
             } => Some(Proposal {
                 command: command.clone(),
-                reason: carried.reason.clone(),
+                reason: match refused {
+                    Some(why) => format!("{}; not done: {why}", carried.reason),
+                    None => carried.reason.clone(),
+                },
             }),
             Outcome::Proposed { command: None, .. }
             | Outcome::Done(_)

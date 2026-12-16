@@ -71,11 +71,7 @@ impl Retries {
             .parent()
             .context("retries.json has no directory")?;
         std::fs::create_dir_all(directory)?;
-        let mut file = tempfile::NamedTempFile::new_in(directory)?;
-        serde_json::to_writer_pretty(&mut file, &self.retried)?;
-        file.persist(&self.path)
-            .with_context(|| format!("could not write {}", self.path.display()))?;
-        Ok(())
+        super::super::memory::replace(&self.path, &serde_json::to_string_pretty(&self.retried)?)
     }
 }
 

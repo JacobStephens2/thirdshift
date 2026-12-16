@@ -435,9 +435,7 @@ fn filing_an_issue_stays_a_proposal_at_needs_triage_flagged_outside_the_fleet_an
         "{out}"
     );
     assert!(
-        out.contains(
-            "Not done: file acme/widgets: Reset tokens: it names a private Security advisory"
-        ),
+        out.contains("Not done: file acme/widgets: it names a private Security advisory"),
         "{out}"
     );
     assert!(
@@ -614,9 +612,7 @@ fn a_finding_recorded_for_another_repository_stays_out_of_a_proposed_issue() {
     assert_eq!(result.code, Some(0), "{}", all(&result));
     let out = all(&result);
     assert!(
-        out.contains(
-            "Not done: file acme/widgets: Reset flow: it repeats a recorded Security finding"
-        ),
+        out.contains("Not done: file acme/widgets: it repeats a recorded Security finding"),
         "{out}"
     );
     assert!(!out.contains("Login bypass"), "{out}");
@@ -734,13 +730,33 @@ fn a_private_finding_reworded_by_case_spacing_or_markup_stays_out_of_a_proposed_
 
     assert_eq!(result.code, Some(0), "{}", all(&result));
     let out = all(&result);
-    for index in 0..variants.len() {
-        assert!(
-            out.contains(&format!(
-                "Not done: file acme/widgets: Variant {index}: it "
-            )),
-            "variant {index}: {out}"
-        );
-    }
+    assert_eq!(
+        out.matches("Not done: file acme/widgets: it ").count(),
+        variants.len(),
+        "{out}"
+    );
     assert!(!out.contains("gh issue create"), "{out}");
+}
+
+#[test]
+fn a_refused_file_titled_with_a_recorded_finding_keeps_the_title_out_of_log_and_notes() {
+    let scenario = scenario();
+    known_launch_directory(&scenario);
+    write(
+        &scenario,
+        "home/.thirdshift/logs/acme/widgets/commands/secure/20261215T100000-0500.command.json",
+        &json!({"security_findings": [{"title": "Login bypass through the reset token",
+            "url": "https://github.com/acme/widgets/issues/77", "severity": null}]})
+        .to_string(),
+    );
+    session_returns(
+        &scenario,
+        json!([{"do": "file", "repository": "acme/widgets",
+                "title": "Login bypass through the reset token",
+                "body": "2026-12-15: seen.", "reason": "Seen in a log."}]),
+    );
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert!(!all(&result).contains("Login bypass"), "{}", all(&result));
+    assert!(!today_notes(&scenario).contains("Login bypass"));
 }

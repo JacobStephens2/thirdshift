@@ -409,3 +409,20 @@ fn only_an_action_not_done_that_has_a_command_is_emailed_as_a_proposal() {
         text(&requests[0])
     );
 }
+
+#[test]
+fn a_refused_action_is_emailed_with_why_it_was_not_done() {
+    let scenario = scenario(TO);
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    let mut output = quiet();
+    output["actions"] = json!([{"do": "dismiss", "row": "pickup-20261215T100000-0500",
+                                "reason": "Its issue merged."}]);
+    tick(&scenario, Some(&resend), &output);
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        text(&requests[0]).contains("is not a Needs you row in this tick's fleet check"),
+        "{}",
+        text(&requests[0])
+    );
+}

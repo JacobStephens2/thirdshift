@@ -1,14 +1,14 @@
 //! What keeps a private Security finding or advisory out of an issue or a
-//! comment the steward writes. A tick's session reads Command logs and
-//! Session traces, which can quote a private finding, so thirdshift checks
-//! the text it would publish against what this machine knows is private.
+//! comment the steward proposes, and out of any other proposal's command. A
+//! tick's session reads Command logs and Session traces, which can quote a
+//! private finding, so thirdshift checks the text it would propose against
+//! what this machine knows is private.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-/// Shorter text is too common to tell apart from ordinary prose.
-const MIN_FRAGMENT_CHARS: usize = 8;
+use crate::security::review::MIN_FRAGMENT_CHARS;
 
 /// Why `text` must stay private, if it must: it quotes a private Security
 /// review report, names a private advisory, or repeats a Security finding a
