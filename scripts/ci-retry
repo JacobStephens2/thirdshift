@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Run a CI setup command up to ATTEMPTS times, pausing DELAY seconds times the
+# attempt number between failures. Exits with the last attempt's status.
+#
+# Usage: scripts/ci-retry ATTEMPTS DELAY COMMAND [ARGUMENT...]
+set -u
+
+usage() {
+  echo "usage: $0 ATTEMPTS DELAY COMMAND [ARGUMENT...]" >&2
+  exit 2
+}
+
+[ "$#" -ge 3 ] || usage
+attempts=$1 delay=$2
+shift 2
+[[ $attempts =~ ^[1-9][0-9]*$ && $delay =~ ^[0-9]+$ ]] || usage
+
+for ((attempt = 1; ; attempt++)); do
+  "$@" && exit 0
+  status=$?
+  if ((attempt >= attempts)); then
+    echo "ci-retry: $1 failed after $attempts attempts (exit $status)" >&2
+    exit "$status"
+  fi
+  pause=$((delay * attempt))
+  echo "ci-retry: $1 exited $status on attempt $attempt of $attempts; retrying in ${pause}s" >&2
+  sleep "$pause"
+done
