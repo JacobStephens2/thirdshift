@@ -7861,7 +7861,7 @@ When there is no `fleet.md`, this is a **first tick**. Survey the User config, `
 ## Each tick
 
 1. **Read the fleet.** Read every section of `check.json`, `open.md` and the notes. Done when you have read every line.
-2. **Triage each new failure.** For every failed run and every new Needs you row, read its cause in the Command log tail, or the Session trace's last message for a Security review. Classify it with REFERENCE.md's failure catalogue. Done when each one has a proposed action or a reason to leave it, kept in `open.md`.
+2. **Triage each new failure.** For every failed run and every new Needs you row, read its cause in the Command log tail, or the Session trace's last message for a Security review. Classify it with REFERENCE.md's failure catalogue. Done when each one has a proposed action or a reason to leave it, kept in `open.md`. A failure that needs the Day shift's decision, not just a command run, is a question, with the command you'd run as its `command`.
 3. **Clear Needs you.** For each row whose work is resolved (merged, ready for review, or superseded by a rerun), propose its Dismissal: `thirdshift dismiss &lt;kind&gt;-&lt;stamp&gt;`.
 4. **Watch the slow signals:** the quota floor, Harness Plan usage, runs past their usual length, and chained work such as a Spec's Tickets or a CI-red main. Done when each is fine or has an action or question.
 5. **Look for the repeat.** Compare this tick's failures with the notes. A shape seen two or three times is a **pattern**: name it, find its root cause in the code or config, and propose the fix.
@@ -7891,6 +7891,8 @@ Answer:
 ```
 
 Text after `Answer:` takes the question out of Needs you, so leave it empty until the Day shift writes there.
+
+The Day shift is emailed about each new question, and about each proposal whose command the last tick didn't propose. Keep a proposal's command the same while it still applies, so a repeated proposal sends nothing.
 
 Filing an issue or a comment that describes a pattern needs dated evidence from at least two occurrences.
 

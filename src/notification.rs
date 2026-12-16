@@ -210,7 +210,7 @@ impl RunNotification {
             subject,
             input: None,
             configured: None,
-            every_command_emailed: settings.always || settings.unless_merged,
+            every_command_emailed: settings.every_command_emailed(),
         })
     }
 
@@ -351,9 +351,9 @@ impl RunNotification {
         // A Paused Command a later Pickup run retakes needs no one, so it
         // is saved but not emailed when only unmerged runs are.
         let retaken = account.outcome == "paused" && crate::logs::recorded_handed_back_for_pickup();
-        let quiet = self.unless_merged
+        let quiet = (self.unless_merged
             && waiting.is_empty()
-            && (account.merged_with_nothing_waiting() || retaken)
+            && (account.merged_with_nothing_waiting() || retaken))
             || self.steward_quiet(account);
         if let Some(resend) = self.resend
             && !quiet
@@ -368,7 +368,7 @@ impl RunNotification {
 
 impl RunNotification {
     /// Whether a Steward tick's notification is saved without emailing it:
-    /// a completed tick tells the Day shift only of a new question, and one
+    /// a completed tick tells the Day shift only what is new, and one
     /// that failed follows what the User config asks of every Command.
     fn steward_quiet(&self, account: &Account) -> bool {
         if !matches!(self.subject, Subject::StewardTick) {

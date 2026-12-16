@@ -88,6 +88,12 @@ fn read(record: &Path) -> DismissalFile {
         .unwrap_or_default()
 }
 
+/// Forget every Dismissal kept beside `record`, as when the row it stands
+/// for is gone.
+pub(crate) fn forget(record: &Path) -> Result<()> {
+    write(record, &DismissalFile::default())
+}
+
 /// The dismissal covering this record's row, if one names its selector.
 pub(crate) fn covering(record: &Path, selector: &str) -> Option<DismissedRow> {
     Captured::read(record).covering(selector).cloned()
@@ -127,6 +133,10 @@ fn write(record: &Path, file: &DismissalFile) -> Result<()> {
         };
     }
     let parent = path.parent().context("Command record has no directory")?;
+    // A row no Command record stands behind keeps its Dismissal in a folder
+    // of its own, made on its first Dismissal.
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("could not create {}", parent.display()))?;
     let mut staged = tempfile::NamedTempFile::new_in(parent)?;
     staged.write_all(&serde_json::to_vec(&file)?)?;
     staged

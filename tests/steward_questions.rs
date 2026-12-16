@@ -110,7 +110,8 @@ fn saved_notifications(scenario: &Scenario) -> Vec<String> {
         .map(|entry| entry.unwrap().path())
         .filter(|path| path.to_string_lossy().ends_with(".notification.txt"))
         .collect();
-    paths.sort();
+    // Ticks in the same second share a stamp: order them by when they wrote.
+    paths.sort_by_key(|path| fs::metadata(path).unwrap().modified().unwrap());
     paths
         .iter()
         .map(|path| fs::read_to_string(path).unwrap())
@@ -337,4 +338,51 @@ fn question_text_cannot_pass_for_the_emails_own_lines() {
         1,
         "{body}"
     );
+}
+
+// The reviewers' tests, as written.
+
+#[test]
+fn an_unreadable_question_set_fails_the_tick_before_the_fleets_memory_changes() {
+    let scenario = scenario(TO);
+    let machine = scenario.path("home/.thirdshift/logs/_machine");
+    fs::create_dir_all(&machine).unwrap();
+    fs::write(machine.join("steward-questions.json"), "not json").unwrap();
+    scenario.agent_does(&format!(
+        "cat > steward-tick.json <<'JSON'\n{}\nJSON\n",
+        asking(&[pause()])
+    ));
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        !scenario.path(FLEET).join("open.md").exists(),
+        "open.md written by a failed tick"
+    );
+    assert!(
+        !scenario.path(FLEET).join("last-tick").exists(),
+        "last-tick moved by a failed tick"
+    );
+}
+
+#[test]
+fn a_machine_with_an_address_but_no_resend_key_still_ticks_and_gets_the_rows() {
+    let scenario = scenario(TO);
+    scenario.agent_does(&format!(
+        "cat > steward-tick.json <<'JSON'\n{}\nJSON\n",
+        asking(&[pause()])
+    ));
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}\n{}", result.stdout, result.stderr);
+    assert_eq!(waiting(&scenario), ["pause-sandbox-crons"]);
+}
+
+#[test]
+fn a_tick_with_a_failure_it_could_not_resolve_sends_one_email() {
+    let scenario = scenario(TO);
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    let mut output = quiet();
+    output["actions"] = json!([{"command": "thirdshift https://github.com/acme/widgets/issues/7",
+                                "reason": "Ticket run failed with a Harness error; retry it."}]);
+    tick(&scenario, Some(&resend), &output);
+    assert_eq!(resend.requests().len(), 1, "{:?}", resend.requests());
 }

@@ -1,8 +1,9 @@
 //! The Steward questions still open on this machine, and their Needs you
 //! rows. A completed tick replaces the open set with the questions it
 //! returned, keeping when each one still open was first asked, so a later
-//! tick that asks it again is known to repeat it. A failed tick changes
-//! nothing.
+//! tick that asks it again is known to repeat it, and keeps the commands it
+//! proposed, so a later tick that proposes one again is known to repeat it.
+//! A failed tick changes nothing.
 //!
 //! A question's row leaves Needs you when a later tick withdraws it, when the
 //! Day shift writes an answer under its heading in `open.md`, or on a
@@ -19,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::output::Question;
+use super::output::{Action, Question};
 use crate::config::UserConfig;
 
 /// The open questions, in the machine's log folder beside the steward's
@@ -34,7 +35,7 @@ pub(crate) const SELECTOR: &str = "steward-question:";
 
 /// One open question, as the tick that last asked it returned it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct Open {
+pub(crate) struct OpenQuestion {
     pub id: String,
     pub question: String,
     pub command: Option<String>,
@@ -42,9 +43,13 @@ pub(crate) struct Open {
     pub asked_at: String,
 }
 
+/// What the last completed tick left for the Day shift: its open questions
+/// and the commands it proposed.
 #[derive(Default, Serialize, Deserialize)]
 struct File {
-    questions: Vec<Open>,
+    questions: Vec<OpenQuestion>,
+    #[serde(default)]
+    proposals: Vec<String>,
 }
 
 fn path(logs_dir: &Path) -> PathBuf {
@@ -61,67 +66,94 @@ fn read(logs_dir: &Path) -> Result<File> {
     }
 }
 
-/// Make this tick's `questions` the open ones, as of `at`. Returns those it
-/// asked that were not open before: the ones the Day shift hasn't heard of.
-pub(crate) fn record(
-    logs_dir: &Path,
-    questions: &[Question],
-    at: DateTime<Local>,
-) -> Result<Vec<Question>> {
-    let before = read(logs_dir)?;
-    let mut new = Vec::new();
-    let open: Vec<Open> = questions
-        .iter()
-        .map(|question| {
-            let asked_at = match before.questions.iter().find(|open| open.id == question.id) {
-                Some(open) => open.asked_at.clone(),
-                None => {
-                    new.push(question.clone());
-                    at.to_rfc3339()
-                }
-            };
-            Open {
-                id: question.id.clone(),
-                question: question.question.clone(),
-                command: question.command.clone(),
-                asked_at,
-            }
-        })
-        .collect();
-    let path = path(logs_dir);
-    let folder = path.parent().context("no machine log folder")?;
-    std::fs::create_dir_all(folder)?;
-    let mut staged = tempfile::NamedTempFile::new_in(folder)?;
-    staged.write_all(&serde_json::to_vec_pretty(&File {
-        questions: open.clone(),
-    })?)?;
-    staged
-        .persist(&path)
-        .with_context(|| format!("could not write {}", path.display()))?;
-    forget_dismissals(logs_dir, &open);
-    Ok(new)
+/// What a tick has that the Day shift hasn't heard of: questions and
+/// proposals the last completed tick didn't leave, in the order returned.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct New {
+    pub questions: Vec<Question>,
+    pub proposals: Vec<Action>,
 }
 
-/// Remove the Dismissals of questions no longer open as they were
-/// dismissed, so one withdrawn and asked again later is shown again.
-fn forget_dismissals(logs_dir: &Path, open: &[Open]) {
-    let folder = crate::logs::home_under(logs_dir, None).join(DISMISSALS);
-    let kept: Vec<String> = open.iter().map(facts).collect();
-    let Ok(entries) = std::fs::read_dir(&folder) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let facts = name.split('.').next().unwrap_or_default();
-        if !kept.iter().any(|kept| kept == facts) {
-            let _ = std::fs::remove_file(entry.path());
+/// What the last completed tick left, read before a tick changes any file,
+/// so a tick that can't read it fails with the fleet's memory unchanged.
+pub(crate) struct Left {
+    logs_dir: PathBuf,
+    file: File,
+}
+
+impl Left {
+    pub fn read(logs_dir: &Path) -> Result<Self> {
+        Ok(Self {
+            logs_dir: logs_dir.to_owned(),
+            file: read(logs_dir)?,
+        })
+    }
+
+    /// Make this tick's `questions` the open ones and its `actions` the
+    /// proposals, as of `at`, keeping when each still-open question was first
+    /// asked. Returns those the Day shift hasn't heard of.
+    pub fn replace(
+        self,
+        questions: &[Question],
+        actions: &[Action],
+        at: DateTime<Local>,
+    ) -> Result<New> {
+        let before = self.file;
+        let mut new = New::default();
+        let open: Vec<OpenQuestion> = questions
+            .iter()
+            .map(|question| {
+                let asked_at = match before.questions.iter().find(|open| open.id == question.id) {
+                    Some(open) => open.asked_at.clone(),
+                    None => {
+                        new.questions.push(question.clone());
+                        at.to_rfc3339()
+                    }
+                };
+                OpenQuestion {
+                    id: question.id.clone(),
+                    question: question.question.clone(),
+                    command: question.command.clone(),
+                    asked_at,
+                }
+            })
+            .collect();
+        new.proposals = actions
+            .iter()
+            .filter(|action| !before.proposals.contains(&action.command))
+            .cloned()
+            .collect();
+        let path = path(&self.logs_dir);
+        let folder = path.parent().context("no machine log folder")?;
+        std::fs::create_dir_all(folder)?;
+        let mut staged = tempfile::NamedTempFile::new_in(folder)?;
+        staged.write_all(&serde_json::to_vec_pretty(&File {
+            questions: open.clone(),
+            proposals: actions
+                .iter()
+                .map(|action| action.command.clone())
+                .collect(),
+        })?)?;
+        staged
+            .persist(&path)
+            .with_context(|| format!("could not write {}", path.display()))?;
+        // A question no longer open as it was dismissed loses its Dismissal,
+        // so one withdrawn and asked again later is shown again.
+        for gone in before.questions.iter().filter(|gone| {
+            !open
+                .iter()
+                .any(|open| facts_digest(open) == facts_digest(gone))
+        }) {
+            if let Err(error) = crate::logs::dismiss::forget(&record_path(&self.logs_dir, gone)) {
+                crate::progress::step(format_args!("warning: {error:#}"));
+            }
         }
+        Ok(new)
     }
 }
 
 /// A digest of what the question asks: its `id`, its text and its command.
-fn facts(open: &Open) -> String {
+fn facts_digest(open: &OpenQuestion) -> String {
     format!(
         "{:x}",
         Sha256::digest(format!(
@@ -135,10 +167,10 @@ fn facts(open: &Open) -> String {
 
 /// The file a question's Dismissal is kept beside, as a Command's is kept
 /// beside its record. It names the question's facts, not just its `id`.
-fn record_path(logs_dir: &Path, open: &Open) -> PathBuf {
+fn record_path(logs_dir: &Path, open: &OpenQuestion) -> PathBuf {
     crate::logs::home_under(logs_dir, None)
         .join(DISMISSALS)
-        .join(format!("{}.json", facts(open)))
+        .join(format!("{}.json", facts_digest(open)))
 }
 
 /// Whether the Day shift has written an answer under the question `id` in
@@ -218,7 +250,7 @@ fn values(config: &UserConfig) -> Vec<(Value, PathBuf)> {
         }
     };
     let open_md = crate::config::home()
-        .map(|home| super::fleet_directory(&home).join(super::memory::OPEN))
+        .map(|home| super::open_threads(&home))
         .ok();
     let threads = open_md
         .as_ref()
@@ -261,16 +293,9 @@ pub(crate) fn dismissal_target(config: &UserConfig, input: &str) -> Option<(Valu
     if !input.starts_with(SELECTOR) {
         return None;
     }
-    let found = values(config)
+    values(config)
         .into_iter()
-        .find(|(value, _)| value["selector"] == input)?;
-    // The Dismissal is written beside a record that is never itself kept.
-    if let Some(folder) = found.1.parent()
-        && let Err(error) = std::fs::create_dir_all(folder)
-    {
-        eprintln!("thirdshift: could not create {}: {error}", folder.display());
-    }
-    Some(found)
+        .find(|(value, _)| value["selector"] == input)
 }
 
 #[cfg(test)]
@@ -285,25 +310,57 @@ mod tests {
         }
     }
 
+    fn action(command: &str) -> Action {
+        Action {
+            command: command.into(),
+            reason: "Why.".into(),
+        }
+    }
+
+    fn replace(
+        logs: &Path,
+        questions: &[Question],
+        actions: &[Action],
+        at: DateTime<Local>,
+    ) -> New {
+        Left::read(logs)
+            .unwrap()
+            .replace(questions, actions, at)
+            .unwrap()
+    }
+
     #[test]
-    fn only_a_question_not_open_before_is_new() {
+    fn only_a_question_or_proposal_the_last_tick_did_not_leave_is_new() {
         let logs = tempfile::tempdir().unwrap();
+        let logs = logs.path();
         let first = Local::now();
         let asked = [question("a", "A?"), question("b", "B?")];
-        assert_eq!(record(logs.path(), &asked, first).unwrap(), asked);
+        let retry = [action("thirdshift retry 7")];
+        let new = replace(logs, &asked, &retry, first);
+        assert_eq!(new.questions, asked);
+        assert_eq!(new.proposals, retry);
         let later = first + chrono::TimeDelta::hours(1);
         let again = [question("b", "B, still?"), question("c", "C?")];
-        assert_eq!(
-            record(logs.path(), &again, later).unwrap(),
-            [question("c", "C?")]
-        );
-        let open = read(logs.path()).unwrap().questions;
+        let more = [action("thirdshift retry 7"), action("thirdshift dismiss x")];
+        let new = replace(logs, &again, &more, later);
+        assert_eq!(new.questions, [question("c", "C?")]);
+        assert_eq!(new.proposals, [action("thirdshift dismiss x")]);
+        let open = read(logs).unwrap().questions;
         assert_eq!(open[0].asked_at, first.to_rfc3339());
         assert_eq!(open[0].question, "B, still?");
         assert_eq!(open[1].asked_at, later.to_rfc3339());
         // Withdrawn, then asked again: new again.
-        record(logs.path(), &[], later).unwrap();
-        assert_eq!(record(logs.path(), &asked[..1], later).unwrap(), asked[..1]);
+        replace(logs, &[], &[], later);
+        assert_eq!(replace(logs, &asked[..1], &[], later).questions, asked[..1]);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_an_error_not_an_empty_set() {
+        let logs = tempfile::tempdir().unwrap();
+        let path = path(logs.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "not json").unwrap();
+        assert!(Left::read(logs.path()).is_err());
     }
 
     #[test]

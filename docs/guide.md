@@ -460,12 +460,16 @@ in `status`, `status --json` (`source` `steward_question`, `needs_you_kind`
 `answer_in`) and the Console, showing the question and any proposed command,
 which the Console can copy.
 
-A tick with a question no earlier tick left open sends one email, its Run
-notification, that holds every new question with its proposed command, names
-those still open and lists the tick's proposals. A tick that asks the same
-questions again sends none, and a quiet tick sends nothing. The email goes to
-`email.to`, from `email.from`, with the Resend key `email-test` uses. With no
-address configured, no email is sent and the rows still appear. A tick that
+A tick with a question no earlier tick left open, or a proposal the last
+completed tick didn't make, sends one email, its Run notification. A tick
+carries nothing out, so each proposal is a failure or chore it could not
+resolve itself. The email holds every new question with its proposed command,
+names those still open and lists the tick's proposals, new ones first. A tick
+that asks the same questions and makes the same proposals again sends none,
+and a quiet tick sends nothing. The email goes to `email.to`, from
+`email.from`, with the Resend key `email-test` uses. With no address
+configured, no email is sent and the rows still appear; where Resend can't be
+used, the tick warns in its Command log and runs on without emailing. A tick that
 fails waits in Needs you like any failed Command, and is emailed only when
 `email.always` or `email.unless_merged` asks for every Command's
 notification; it leaves the open questions as they were.

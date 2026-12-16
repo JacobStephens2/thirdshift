@@ -18,6 +18,7 @@ use chrono::{DateTime, Local};
 
 use super::memory::Memory;
 use super::output::{Action, Output, Question};
+use super::questions::New;
 use crate::config::UserConfig;
 use crate::git::Git;
 use crate::harness::{Choice, ChosenBy};
@@ -37,8 +38,8 @@ pub(crate) const CRONJOBS: &str = "cronjobs.json";
 pub(crate) struct Ended {
     pub actions: Vec<Action>,
     pub questions: Vec<Question>,
-    /// The questions no earlier tick left open, in the order asked.
-    pub new: Vec<Question>,
+    /// The questions and proposals the last completed tick didn't leave.
+    pub new: New,
     /// The Open threads, where the Day shift answers a question.
     pub open_md: PathBuf,
 }
@@ -53,40 +54,51 @@ impl Ended {
     }
 
     /// Whether the tick has something for the Day shift to hear about by
-    /// email: a question no earlier tick left open.
+    /// email: a question or a proposal the last completed tick didn't leave.
+    /// A tick carries nothing out, so each proposal is a failure or chore it
+    /// could not resolve itself.
     pub fn tells_the_day_shift(&self) -> bool {
-        !self.new.is_empty()
+        !self.new.questions.is_empty() || !self.new.proposals.is_empty()
     }
 
-    /// The Run notification's subject: how many new questions there are.
+    /// The Run notification's subject: what is new.
     pub fn subject(&self, host: &str) -> String {
+        let new = [
+            (self.new.questions.len(), "new question"),
+            (self.new.proposals.len(), "new proposal"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, word)| plural(n, word))
+        .collect::<Vec<_>>()
+        .join(", ");
         format!(
-            "[thirdshift] Steward tick on {}: {}",
+            "[thirdshift] Steward tick on {}: {new}",
             crate::notification::notification_field(host),
-            plural(self.new.len(), "new question")
         )
     }
 
     /// What the Run notification adds: each new question, with the command
     /// it proposes, those still open from earlier ticks, and the tick's
-    /// proposals. Text the session wrote is indented under its label, a
-    /// line at a time, with every control character shown, so none of it
-    /// can pass for one of the notification's own lines.
+    /// proposals, new ones first. Text the session wrote is indented under
+    /// its label, a line at a time, with every control character shown, so
+    /// none of it can pass for one of the notification's own lines.
     pub fn notification(&self) -> String {
+        let shown = crate::cronjobs::report_line;
         let mut text = String::new();
-        if !self.new.is_empty() {
+        if !self.new.questions.is_empty() {
             text += &format!(
                 "\nNew questions: answer each under its heading in {}, or dismiss its Needs you row.\n",
                 self.open_md.display()
             );
         }
-        for question in &self.new {
+        for question in &self.new.questions {
             text += &format!("\nQuestion {}:\n", question.id);
             for line in question.question.lines() {
-                text += &format!("    {}\n", crate::cronjobs::report_line(line));
+                text += &format!("    {}\n", shown(line));
             }
             if let Some(command) = &question.command {
-                text += &format!("  Proposed: {}\n", crate::cronjobs::report_line(command));
+                text += &format!("  Proposed: {}\n", shown(command));
             }
             text += &format!(
                 "  Dismiss:  thirdshift dismiss {}{}\n",
@@ -97,19 +109,26 @@ impl Ended {
         let still_open: Vec<&str> = self
             .questions
             .iter()
-            .filter(|question| !self.new.contains(question))
+            .filter(|question| !self.new.questions.contains(question))
             .map(|question| question.id.as_str())
             .collect();
         if !still_open.is_empty() {
             text += &format!("\nStill open:   {}\n", still_open.join(", "));
         }
-        if !self.actions.is_empty() {
-            text += "\nProposals:\n";
-            for action in &self.actions {
+        let (new, again): (Vec<&Action>, Vec<&Action>) = self
+            .actions
+            .iter()
+            .partition(|action| self.new.proposals.contains(action));
+        for (label, actions) in [("New proposals", new), ("Proposed again", again)] {
+            if actions.is_empty() {
+                continue;
+            }
+            text += &format!("\n{label}:\n");
+            for action in actions {
                 text += &format!(
                     "  {}\n    {}\n",
-                    crate::cronjobs::report_line(&action.command),
-                    crate::cronjobs::report_line(&action.reason)
+                    shown(&action.command),
+                    shown(&action.reason)
                 );
             }
         }
@@ -124,16 +143,27 @@ fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
 }
 
-/// Whether a tick's Run notification is emailed at all: when the User
-/// config asks every Command for one, or names an address for it. Which
-/// endings are emailed is the notification's own call: a completed tick
-/// only for a new question, a failed one only as the User config asks of
-/// any failed Command.
+/// Whether a tick's Run notification may be emailed: when the User config
+/// asks every Command for one, or names an address, and Resend can be
+/// reached. Which endings are emailed is the notification's own call. An
+/// email that can't be sent never stops a tick: its questions still wait in
+/// Needs you, so it is saved, with a warning.
 pub(crate) fn notification_ask(settings: &crate::config::EmailSettings) -> NotificationAsk {
-    if settings.always || settings.unless_merged || settings.to.is_some() {
-        NotificationAsk::Send(None)
-    } else {
-        NotificationAsk::Skip
+    if !settings.every_command_emailed() && settings.to.is_none() {
+        return NotificationAsk::Skip;
+    }
+    match crate::email::Resend::new(None, settings) {
+        Ok(_) => NotificationAsk::Send(None),
+        Err(error) => {
+            progress::step(format_args!(
+                "warning: this steward tick emails nothing; its questions wait in Needs you: {}",
+                format!("{error:#}")
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ));
+            NotificationAsk::Skip
+        }
     }
 }
 
@@ -188,6 +218,9 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
     let (_workspace, workspace) = finished.context("the steward session ran on no route")?;
     let output = Output::read(&workspace, first_tick)?;
     report(&output);
+    // Read before any file changes: a tick that can't read what the last
+    // one left fails with the fleet's memory as it was.
+    let left = super::questions::Left::read(&config.logs_dir)?;
     let backup = memory.write(&output, started)?;
     if let Some(backup) = backup {
         progress::step(format_args!(
@@ -196,12 +229,12 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
             backup.display()
         ));
     }
-    let new = super::questions::record(&config.logs_dir, &output.questions, started)?;
+    let new = left.replace(&output.questions, &output.actions, started)?;
     Ok(Ended {
         actions: output.actions,
         questions: output.questions,
         new,
-        open_md: super::fleet_directory(&home).join(super::memory::OPEN),
+        open_md: super::open_threads(&home),
     })
 }
 

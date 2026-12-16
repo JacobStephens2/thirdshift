@@ -151,3 +151,50 @@ fn the_console_shows_an_open_steward_question_escaped() {
         "{needs_you}"
     );
 }
+
+/// The Console API lists an open Steward question for a Fleet machine that
+/// asks for machine rows, and dismisses it as the CLI does.
+#[test]
+fn the_api_lists_and_dismisses_a_steward_question() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    configure(home);
+    let machine = home.join(".thirdshift/logs/_machine");
+    fs::create_dir_all(&machine).unwrap();
+    let questions = serde_json::json!({"questions": [{
+        "id": "pause-sandbox-crons", "question": "Pause the sandbox crons?",
+        "command": "crontab -l", "asked_at": chrono::Local::now().to_rfc3339(),
+    }], "proposals": []});
+    fs::write(
+        machine.join("steward-questions.json"),
+        serde_json::to_vec(&questions).unwrap(),
+    )
+    .unwrap();
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home);
+    let question = |path: &str| {
+        api::json(console.get(path))["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["source"] == "steward_question")
+            .cloned()
+    };
+
+    // An older Fleet machine, which can't read machine rows, isn't sent it.
+    assert_eq!(question("/api/v1/status?all=true"), None);
+    let row = question("/api/v1/status?all=true&machine_commands=true").unwrap();
+    assert_eq!(row["group"], "needs you", "{row}");
+    assert_eq!(row["question"]["command"], "crontab -l", "{row}");
+
+    let token = super::tokens::create(home, "laptop", &["--scopes", "read,act"]);
+    let dismissed = reqwest::blocking::Client::new()
+        .post(format!("{}/api/v1/dismiss", console.address))
+        .bearer_auth(token)
+        .form(&[("command", "steward-question:pause-sandbox-crons")])
+        .send()
+        .unwrap();
+    assert_eq!(dismissed.status(), 200);
+    let row = question("/api/v1/status?all=true&machine_commands=true").unwrap();
+    assert_eq!(row["group"], "resolved", "{row}");
+    assert!(!row["dismissal"].is_null(), "{row}");
+}
