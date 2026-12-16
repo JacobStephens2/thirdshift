@@ -84,9 +84,10 @@ match the corresponding image tag in `.github/workflows/ci.yml` to that version.
 The Rust partitions still install their sandbox dependencies with APT. Both x86
 partitions of [CI 49891567528](https://github.com/JacobStephens2/thirdshift/actions/runs/49891567528/attempts/1)
 received Ubuntu indexes that did not match their Release file while the archive
-was mid-sync (#2559). `Acquire::Retries` refetches the same mismatched file, so
+was mid-sync (#2559, #2560). `Acquire::Retries` refetches the same mismatched file, so
 `rust-tests.yml` retries the whole index refresh through `scripts/ci-retry`,
-pausing longer after each failure.
+pausing longer after each failure. `scripts/test_sandbox_dependencies.py` runs
+the step against a faked APT.
 
 Release samples: PR runs [40614474450](https://github.com/JacobStephens2/thirdshift/actions/runs/40614474450),
 [40613734215](https://github.com/JacobStephens2/thirdshift/actions/runs/40613734215),
