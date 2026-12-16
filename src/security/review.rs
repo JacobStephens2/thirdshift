@@ -461,6 +461,11 @@ impl PrivateReportMaterial {
             .iter()
             .any(|fragment| text.contains(fragment))
     }
+
+    /// The identifying text, for a caller that must also match it reworded.
+    pub(crate) fn fragments(&self) -> &[String] {
+        &self.fragments
+    }
 }
 
 pub(crate) fn private_report_material(repo: &Repo) -> PrivateReportMaterial {

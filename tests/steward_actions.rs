@@ -687,3 +687,58 @@ fn a_tick_takes_ready_for_agent_off_no_issue() {
         all(&result)
     );
 }
+
+#[test]
+fn a_private_finding_reworded_by_case_spacing_or_markup_stays_out_of_a_filed_issue() {
+    let scenario = scenario();
+    known_launch_directory(&scenario);
+    write(
+        &scenario,
+        "home/.thirdshift/logs/acme/widgets/commands/secure/20261215T100000-0500.command.json",
+        &json!({"security_findings": [{"title": "Login bypass through the reset token",
+            "url": "https://github.com/acme/widgets/issues/77", "severity": null}]})
+        .to_string(),
+    );
+    write(
+        &scenario,
+        "home/.thirdshift/logs/acme/widgets/security-reviews/12-20261215T100000-0500-abc/pre-existing.json",
+        &json!([{"fingerprint": "fixture-fingerprint", "title": "Fixture title for the report",
+            "description": "The export endpoint returns another tenant's invoices",
+            "proof_of_concept": {"test": "fixture test body", "command": "cargo test",
+                "head_exit_code": 1, "merge_base_exit_code": 1, "notes": "fixture notes here",
+                "severity": "low", "fix_size": "single"}}])
+        .to_string(),
+    );
+    let variants = [
+        "2026-12-15: login bypass through the reset token.",
+        "2026-12-15: LOGIN BYPASS THROUGH THE RESET TOKEN.",
+        "2026-12-15: Login  bypass\nthrough the  reset token.",
+        "2026-12-15: Login&#32;bypass&#x20;through&nbsp;the reset token.",
+        "2026-12-15: Login bypass through the <b></b>reset token.",
+        "2026-12-15: Log\u{200b}in bypass through the reset token.",
+        "2026-12-15: the export endpoint returns another tenant's invoices.",
+    ];
+    let actions: Vec<Value> = variants
+        .iter()
+        .enumerate()
+        .map(|(index, body)| {
+            json!({"do": "file", "repository": "acme/widgets", "title": format!("Variant {index}"),
+                   "body": body, "reason": "Seen in a log."})
+        })
+        .collect();
+    session_returns(&scenario, Value::Array(actions));
+
+    let result = scenario.run(&["steward"]);
+
+    let state = scenario.gh_state();
+    let titles = state["titles"].as_object().cloned().unwrap_or_default();
+    let published: Vec<_> = titles
+        .values()
+        .filter(|title| {
+            title
+                .as_str()
+                .is_some_and(|title| title.starts_with("Variant "))
+        })
+        .collect();
+    assert!(published.is_empty(), "{published:?}\n{}", all(&result));
+}

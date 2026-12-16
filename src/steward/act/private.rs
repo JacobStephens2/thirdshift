@@ -14,27 +14,129 @@ const MIN_FRAGMENT_CHARS: usize = 8;
 /// review report, names a private advisory, or repeats a Security finding a
 /// Command on this machine recorded. Every repository's logs under
 /// `logs_dir` count, not just those of the repository `text` is bound for:
-/// a tick's session reads them all.
+/// a tick's session reads them all. A session talked into publishing one can
+/// change its case, spacing or punctuation, or hide it in markup GitHub
+/// renders away, so each is also matched as [`folded`].
 pub(crate) fn exposes(logs_dir: &Path, text: &str) -> Option<&'static str> {
-    let lowered = text.to_ascii_lowercase();
-    if lowered.contains("ghsa-") || lowered.contains("/security/advisories") {
+    let rendered = rendered(text).to_lowercase();
+    if rendered.contains("ghsa-") || rendered.contains("/security/advisories") {
         return Some("it names a private Security advisory");
     }
+    let text_folded = folded(text);
+    let quotes = |fragment: &str| {
+        let fragment_folded = folded(fragment);
+        text.contains(fragment)
+            || (fragment_folded.chars().count() >= MIN_FRAGMENT_CHARS
+                && text_folded.contains(&fragment_folded))
+    };
     let homes = homes(logs_dir);
-    if homes
-        .iter()
-        .any(|home| crate::security::review::private_report_material_under(home).exposes(text))
-    {
+    if homes.iter().any(|home| {
+        crate::security::review::private_report_material_under(home)
+            .fragments()
+            .iter()
+            .any(|fragment| quotes(fragment))
+    }) {
         return Some("it quotes a private Security review report");
     }
     if homes
         .iter()
         .flat_map(|home| recorded_findings(&home.join("commands")))
-        .any(|fragment| text.contains(fragment.as_str()))
+        .any(|fragment| quotes(&fragment))
     {
         return Some("it repeats a recorded Security finding");
     }
     None
+}
+
+/// `text` as GitHub shows it, near enough to compare: HTML tags dropped,
+/// character references decoded, and invisible characters removed.
+fn rendered(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(character) = rest.chars().next() {
+        if character == '<'
+            && let Some(end) = rest.find('>')
+            && rest[1..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'))
+        {
+            rest = &rest[end + 1..];
+            continue;
+        }
+        if character == '&'
+            && let Some((end, _)) = rest
+                .char_indices()
+                .take(12)
+                .find(|(_, character)| *character == ';')
+        {
+            let name = &rest[1..end];
+            let decoded = if let Some(hex) =
+                name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
+            {
+                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+            } else if let Some(decimal) = name.strip_prefix('#') {
+                decimal.parse().ok().and_then(char::from_u32)
+            } else if !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+                Some(match name {
+                    "amp" => '&',
+                    "lt" => '<',
+                    "gt" => '>',
+                    "quot" => '"',
+                    "apos" => '\'',
+                    // Any other named reference stands for punctuation or
+                    // space as far as matching goes.
+                    _ => ' ',
+                })
+            } else {
+                None
+            };
+            if let Some(decoded) = decoded {
+                shown.push(decoded);
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
+        if !is_invisible(character) {
+            shown.push(character);
+        }
+        rest = &rest[character.len_utf8()..];
+    }
+    shown
+}
+
+/// Zero-width and other format characters, which show as nothing.
+fn is_invisible(character: char) -> bool {
+    matches!(
+        character,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// `text` [`rendered`], lowercased, with only its letters and digits: what
+/// stays of it whatever its case, spacing, punctuation or Markdown.
+fn folded(text: &str) -> String {
+    rendered(text)
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Every logs home under `logs_dir`: each repository's,
@@ -139,6 +241,25 @@ mod tests {
         let fragments = recorded_findings(commands.path());
         assert!(fragments.contains(&"Login bypass through the reset token".to_owned()));
         assert_eq!(fragments.len(), 2, "{fragments:?}");
+    }
+
+    #[test]
+    fn a_finding_is_matched_whatever_its_case_spacing_or_markup() {
+        let folded_title = folded("Login bypass through the reset token");
+        for shown in [
+            "login BYPASS through the reset-token",
+            "Login&#32;bypass&#x20;through&nbsp;the <b></b>reset token",
+            "Log\u{200b}in bypass **through** the reset token",
+        ] {
+            assert!(folded(shown).contains(&folded_title), "{shown}");
+        }
+        assert_eq!(rendered("a &amp; b &#9999999; <c"), "a & b &#9999999; <c");
+        assert_eq!(rendered("é&#59;"), "é;");
+        assert!(
+            rendered("see GHSA&#45;abcd")
+                .to_lowercase()
+                .contains("ghsa-")
+        );
     }
 
     #[test]
