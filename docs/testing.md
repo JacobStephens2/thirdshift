@@ -97,9 +97,6 @@ Session in a real sandbox. Install
 AppArmor must also permit `/usr/bin/bwrap` to create unprivileged user
 namespaces. The Rust CI workflow installs these dependencies, loads a profile
 granting that permission to `bwrap`, and probes sandbox startup before tests.
-It refreshes the Ubuntu package indexes through `scripts/ci-retry`, because a
-mirror mid-sync can serve an index that does not match its Release file
-([#2559](https://github.com/JacobStephens2/thirdshift/issues/2559)).
 
 Some tests give a Trial, grader or Harness a deadline of a second or less, and
 that deadline covers setup as well as the fake agent. On a busy many-core host,

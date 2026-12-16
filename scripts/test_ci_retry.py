@@ -51,10 +51,13 @@ class CiRetry(unittest.TestCase):
 
     def test_a_persistent_failure_keeps_the_last_exit_status_after_every_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
-            result = self.run_retry(3, 0, flaky(directory, failures=99, status=100))
+            command = flaky(directory, failures=99, status=100)
+            result = self.run_retry(3, 0, command, "update")
             self.assertEqual(result.returncode, 100)
             self.assertEqual(calls(directory), 3)
-            self.assertIn("failed after 3 attempts", result.stderr)
+            # The log names the whole command, not just a `sudo` prefix.
+            self.assertIn(f"ci-retry: {command} update failed after 3 attempts", result.stderr)
+            self.assertIn(f"ci-retry: {command} update exited 100 on attempt 1", result.stderr)
 
     def test_invalid_bounds_are_rejected_before_running_the_command(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -66,9 +69,7 @@ class CiRetry(unittest.TestCase):
             self.assertFalse((Path(directory) / "calls").exists())
 
     def test_rust_ci_refreshes_ubuntu_indexes_through_the_retry(self):
-        # A mirror mid-sync serves index files that do not match its signed
-        # Release file. APT's per-file Acquire::Retries refetches the same
-        # mismatched file, so the whole refresh must be retried after a pause.
+        # The comment above the `update` line in rust-tests.yml explains why (#2559).
         job = job_blocks(ROOT / ".github/workflows/rust-tests.yml")["run"]
         step = re.search(r"      - name: Install sandbox dependencies\n(.*?)(?=\n      - )",
                          job, re.S)[1]

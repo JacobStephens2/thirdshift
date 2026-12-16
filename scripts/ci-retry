@@ -19,10 +19,10 @@ for ((attempt = 1; ; attempt++)); do
   "$@" && exit 0
   status=$?
   if ((attempt >= attempts)); then
-    echo "ci-retry: $1 failed after $attempts attempts (exit $status)" >&2
+    echo "ci-retry: $* failed after $attempts attempts (exit $status)" >&2
     exit "$status"
   fi
   pause=$((delay * attempt))
-  echo "ci-retry: $1 exited $status on attempt $attempt of $attempts; retrying in ${pause}s" >&2
+  echo "ci-retry: $* exited $status on attempt $attempt of $attempts; retrying in ${pause}s" >&2
   sleep "$pause"
 done
