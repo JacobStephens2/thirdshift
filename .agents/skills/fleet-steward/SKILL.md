@@ -18,19 +18,28 @@ Run this in a managed terminal that stays open across tool calls, with input
 you can send to the same shell:
 
 ```sh
-mkdir -p "$HOME/.thirdshift/fleet" &&
-exec flock --close --nonblock --conflict-exit-code 75 \
-  "$HOME/.thirdshift/fleet/tick.lock" \
-  bash -c 'printf "%s\n" "Steward tick lock acquired"; exec bash -s'
+exec env BASH_ENV=/dev/fd/3 bash -s 3<<'STEWARD_LOCK'
+unset BASH_ENV
+exec 3<&-
+fleet_dir="$HOME/.thirdshift/fleet"
+mkdir -p "$fleet_dir" || exit
+exec {tick_lock}>>"$fleet_dir/tick.lock" || exit
+flock --nonblock --conflict-exit-code 75 "$tick_lock" || exit
+trap 'flock --unlock "$tick_lock"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+printf '%s\n' 'Steward tick lock acquired'
+STEWARD_LOCK
 ```
 
 Wait for `Steward tick lock acquired` before starting. Exit 75 means a tick
 already holds the lock. Report that and stop. If the managed shell or lock
 is unavailable, stop the interactive tick. Run the check, memory reads,
-actions and writes through this same shell. If it exits early, acquire the
-lock again and start with fresh facts and memory. Exit the shell and wait
-for the managed command to finish when done or before ending the turn.
-`flock` then releases the lock. Leave the lock file in place.
+actions and writes in the foreground of this same shell. If it exits early,
+acquire the lock again and start with fresh facts and memory. Exit the shell
+and wait for the managed command to finish when done or before ending the
+turn. The shell releases the lock on exit. Leave the lock file in place.
 
 ## Run one tick
 

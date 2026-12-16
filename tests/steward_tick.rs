@@ -227,8 +227,7 @@ fn a_second_tick_while_one_runs_is_skipped_with_success() {
     drop(lock);
 }
 
-#[test]
-fn the_interactive_shell_and_scheduled_tick_use_the_same_lock() {
+fn interactive_shell(scenario: &Scenario) -> Command {
     let skill = fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(".agents/skills/fleet-steward/SKILL.md"),
@@ -237,40 +236,46 @@ fn the_interactive_shell_and_scheduled_tick_use_the_same_lock() {
     let (_, lock_command) = skill.split_once("## Hold the tick lock").unwrap();
     let (_, lock_command) = lock_command.split_once("```sh\n").unwrap();
     let (lock_command, _) = lock_command.split_once("\n```").unwrap();
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", lock_command])
+        .env("HOME", scenario.path("home"))
+        .env_remove("BASH_ENV");
+    command
+}
 
+fn wait_for_shell_state(mut ready: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if ready() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn the_interactive_shell_and_scheduled_tick_use_the_same_lock() {
     let scenario = scenario(CONFIG);
     write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
     scenario.agent_does(&returns("true", &quiet()));
-    let shell = || {
-        let mut command = Command::new("bash");
-        command
-            .args(["-c", lock_command])
-            .env("HOME", scenario.path("home"))
-            .env_remove("BASH_ENV");
-        command
-    };
 
     let ready = scenario.path("interactive.out");
-    let mut interactive = shell()
+    let mut interactive = interactive_shell(&scenario)
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(fs::File::create(&ready).unwrap())
         .spawn()
         .unwrap();
     let mut input = interactive.stdin.take().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let acquired = loop {
-        if fs::read_to_string(&ready)
+    let acquired = wait_for_shell_state(|| {
+        fs::read_to_string(&ready)
             .unwrap()
             .contains("Steward tick lock acquired")
-        {
-            break true;
-        }
-        if interactive.try_wait().unwrap().is_some() || Instant::now() >= deadline {
-            break false;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
+    });
     let scheduled = acquired.then(|| scenario.run(&["steward"]));
     let background = acquired.then(|| writeln!(input, "sleep 60 >/dev/null 2>&1 </dev/null &"));
     drop(input);
@@ -293,9 +298,50 @@ fn the_interactive_shell_and_scheduled_tick_use_the_same_lock() {
         "the background child was still alive"
     );
     after_exit.expect("exiting the interactive shell released the tick lock");
-    let blocked = shell().stdin(Stdio::null()).output().unwrap();
+    let blocked = interactive_shell(&scenario)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
     assert_eq!(blocked.status.code(), Some(75), "{blocked:?}");
     assert!(blocked.stdout.is_empty(), "{blocked:?}");
+}
+
+#[test]
+fn terminating_the_interactive_shell_stops_its_pending_write_before_unlocking() {
+    let scenario = scenario(CONFIG);
+    let mut interactive = interactive_shell(&scenario)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    interactive
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"touch "$HOME/write-pending"
+while [ ! -e "$HOME/finish-work" ]; do sleep 0.02; done
+printf "interactive write\n" > "$HOME/.thirdshift/fleet/open.md"
+"#,
+        )
+        .unwrap();
+    let pending = wait_for_shell_state(|| scenario.path("home/write-pending").exists());
+    let signal = Command::new("kill")
+        .args(["-TERM", &interactive.id().to_string()])
+        .status();
+    let exited = wait_for_shell_state(|| interactive.try_wait().unwrap().is_some());
+
+    // Hold the scheduled tick's lock while allowing any orphaned write to finish.
+    let lock = fs::File::open(scenario.path(&format!("{FLEET}/tick.lock")));
+    let acquired = lock.as_ref().map(|file| file.try_lock());
+    fs::write(scenario.path("home/finish-work"), "").unwrap();
+    let output = interactive.wait_with_output().unwrap();
+
+    assert!(pending, "the interactive write was queued");
+    assert!(signal.unwrap().success());
+    assert!(exited, "{output:?}");
+    acquired.unwrap().unwrap();
+    assert_eq!(fleet_file(&scenario, "open.md"), None);
 }
 
 #[test]
