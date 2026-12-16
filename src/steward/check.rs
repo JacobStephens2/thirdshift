@@ -207,7 +207,7 @@ impl Check {
             &self.needs_you,
             |text, needs_you| {
                 if let Some(answer) = needs_you.github_answer.line() {
-                    let _ = writeln!(text, "{answer}");
+                    let _ = writeln!(text, "{}", crate::cronjobs::report_line(&answer));
                 }
                 lines(
                     text,
@@ -338,11 +338,15 @@ fn section<T>(
     }
 }
 
+/// Each of `lines` on one line of `text`. An issue's author chooses its
+/// title, and a line break, carriage return or escape in it would forge
+/// another section or rewrite the terminal, so each shows as visible text.
+/// `--json` keeps the original text.
 fn lines(text: &mut String, lines: impl Iterator<Item = String>) {
     let mut any = false;
     for line in lines {
         any = true;
-        let _ = writeln!(text, "{line}");
+        let _ = writeln!(text, "{}", crate::cronjobs::report_line(&line));
     }
     if !any {
         let _ = writeln!(text, "none");

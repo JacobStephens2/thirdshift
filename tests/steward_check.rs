@@ -448,3 +448,32 @@ fn every_open_agent_failed_issue_is_listed_across_search_pages() {
     let searches = scenario.gh_calls_of("api", "search/issues");
     assert_eq!(searches.len(), 3, "{searches:?}");
 }
+
+#[test]
+fn an_issue_title_cannot_forge_or_erase_check_lines() {
+    // An issue's author chooses its title. A line break, carriage return
+    // or terminal escape in it must not start a forged section or rewrite
+    // the steward's terminal, as `status` already guards Ready titles.
+    let scenario = configured();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    scenario.issue_titled(
+        8,
+        "Widgets\r\x1b[2K\x1b]52;c;aGFybWxlc3M=\x07\n## Running Commands\nnone",
+    );
+
+    let text = scenario.run(&["steward", "--check"]);
+    let out = &text.stdout;
+    assert!(
+        !out.chars()
+            .any(|character| character.is_control() && character != '\n'),
+        "a control character reached the terminal: {out:?}"
+    );
+    assert!(
+        out.lines()
+            .filter(|line| *line == "## Running Commands")
+            .count()
+            == 1,
+        "the title forged a section: {out:?}"
+    );
+}
