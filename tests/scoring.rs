@@ -1744,9 +1744,9 @@ fn a_calibration_checkpoint_saved_before_the_upgrade_resumes_with_its_selection(
             "for_you": false,
         })
     };
-    // The Base branch's checkpoint: weekly search exhausted, historical
-    // search at a saved cursor with no result count, and a sample size
-    // that differs from the current User config.
+    // A checkpoint saved by an earlier thirdshift version: weekly search
+    // exhausted, historical search at a saved cursor with no result count,
+    // and a sample size that differs from the current User config.
     let checkpoint = serde_json::json!({
         "window_start": window_start,
         "window_end": window_end,
@@ -1809,6 +1809,9 @@ fn a_calibration_checkpoint_saved_before_the_upgrade_resumes_with_its_selection(
             Some((read, after))
         })
         .collect();
+    // The search's own request sequence is covered in
+    // src/scoring/search/tests.rs; here it shows the GitHub adapter sends
+    // each read kind as its query with the saved cursor.
     let at = |cursor: &str| Some(cursor.to_owned());
     assert_eq!(
         searches,

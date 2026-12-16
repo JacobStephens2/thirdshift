@@ -15,7 +15,7 @@ const RESULT_CAP: usize = 1000;
 
 /// Which fields a page read returns for each row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Read {
+pub(crate) enum ReadKind {
     /// Repository, number and merge time only.
     Identities,
     /// The identity with the PR URL and body for Built-with attribution.
@@ -29,15 +29,15 @@ pub(crate) struct PageRequest<'a> {
     pub start: DateTime<Utc>,
     pub end: DateTime<Utc>,
     pub after: Option<&'a str>,
-    pub read: Read,
+    pub read: ReadKind,
 }
 
 pub(crate) struct SearchPage {
     pub issue_count: usize,
     pub has_next_page: bool,
     pub end_cursor: Option<String>,
-    /// Decoded lazily: an obsolete or oversized page is discarded on its
-    /// metadata, so a row's decode error surfaces only when it is consumed.
+    /// Each row keeps its own decode error, so an obsolete or oversized page
+    /// is discarded on its metadata without failing on a bad row.
     pub rows: Vec<Result<Row>>,
 }
 
@@ -45,7 +45,7 @@ pub(crate) struct Row {
     pub repository: String,
     pub number: u64,
     pub merged_at: DateTime<Utc>,
-    /// Present for [`Read::Attribution`].
+    /// Present for [`ReadKind::Attribution`].
     pub attribution: Option<Attribution>,
 }
 
@@ -111,7 +111,7 @@ impl Partition {
         }
     }
 
-    fn request(&self, read: Read) -> PageRequest<'_> {
+    fn request(&self, read: ReadKind) -> PageRequest<'_> {
         PageRequest {
             owner: &self.owner,
             start: self.start,
@@ -136,7 +136,7 @@ impl Partition {
         let seconds = (self.end - self.start).num_seconds();
         if seconds <= 1 {
             bail!(
-                "Scoring search exceeds GitHub's 1000-result limit within one second; window was not advanced"
+                "Scoring search exceeds GitHub's {RESULT_CAP}-result limit within one second; window was not advanced"
             );
         }
         let middle = self.start + TimeDelta::seconds(seconds / 2);
@@ -271,9 +271,9 @@ impl CandidateSearch {
             return Ok(false);
         };
         let mut read = if partition.overlap.is_empty() {
-            Read::Attribution
+            ReadKind::Attribution
         } else {
-            Read::Identities
+            ReadKind::Identities
         };
         loop {
             let mut page = reader.read_page(&partition.request(read))?;
@@ -288,14 +288,14 @@ impl CandidateSearch {
             }
             let after = partition.next_cursor(&mut page)?;
             let (candidates, seen) = match read {
-                Read::Identities => match partition.known_identities(page.rows)? {
+                ReadKind::Identities => match partition.known_identities(page.rows)? {
                     Some(seen) => (Vec::new(), seen),
                     None => {
-                        read = Read::Attribution;
+                        read = ReadKind::Attribution;
                         continue;
                     }
                 },
-                Read::Attribution => partition.screen(page.rows)?,
+                ReadKind::Attribution => partition.screen(page.rows)?,
             };
             self.candidates.extend(candidates);
             match after {

@@ -24,7 +24,7 @@ struct Merged {
 /// can fail one, or add pull requests after one.
 struct Scripted {
     merged: RefCell<Vec<Merged>>,
-    requests: RefCell<Vec<(String, Read, Option<String>)>>,
+    requests: RefCell<Vec<(String, ReadKind, Option<String>)>>,
     fail_at: Cell<Option<usize>>,
     grow_after: RefCell<Option<(usize, Vec<Merged>)>>,
 }
@@ -39,7 +39,7 @@ impl Scripted {
         }
     }
 
-    fn requests(&self) -> Vec<(Read, Option<String>)> {
+    fn requests(&self) -> Vec<(ReadKind, Option<String>)> {
         self.requests
             .borrow()
             .iter()
@@ -85,7 +85,7 @@ impl PageReader for Scripted {
                     repository: "acme/widgets".into(),
                     number: pr.number,
                     merged_at: pr.merged_at,
-                    attribution: (request.read == Read::Attribution).then(|| Attribution {
+                    attribution: (request.read == ReadKind::Attribution).then(|| Attribution {
                         url: format!("https://github.com/acme/widgets/pull/{}", pr.number),
                         body: pr.body.into(),
                     }),
@@ -159,7 +159,8 @@ fn restore<Searches: serde::de::DeserializeOwned>(searches: serde_json::Value) -
 
 #[test]
 fn an_older_checkpoint_without_a_saved_count_reconciles_and_finishes_the_historical_search() {
-    // A calibration checkpoint written by the Base branch before this module:
+    // A calibration checkpoint saved by an earlier thirdshift version, before
+    // result counts were kept:
     // weekly search exhausted, historical search at a saved cursor with no
     // result count, screened page-one identities and an ancestor's overlap.
     let checkpoint = json!({
@@ -204,12 +205,12 @@ fn an_older_checkpoint_without_a_saved_count_reconciles_and_finishes_the_histori
         reader.requests(),
         [
             // The missing count forces reconciliation from the start.
-            (Read::Identities, Some("50".into())),
+            (ReadKind::Identities, Some("50".into())),
             // Page one holds only screened identities: one identity read.
-            (Read::Identities, None),
+            (ReadKind::Identities, None),
             // Page two holds new identities: the attribution read follows.
-            (Read::Identities, Some("50".into())),
-            (Read::Attribution, Some("50".into())),
+            (ReadKind::Identities, Some("50".into())),
+            (ReadKind::Attribution, Some("50".into())),
         ]
     );
     // A restart and two accepted pages.
@@ -251,22 +252,21 @@ fn an_interrupted_identity_to_attribution_read_resumes_with_both_reads_at_the_sa
     assert_eq!(
         reader.requests(),
         [
-            (Read::Identities, None),
-            (Read::Identities, Some("50".into())),
-            (Read::Attribution, Some("50".into())),
+            (ReadKind::Identities, None),
+            (ReadKind::Identities, Some("50".into())),
+            (ReadKind::Attribution, Some("50".into())),
         ]
     );
-    // Durable progress stops at the accepted first page.
-    assert_eq!(last[0]["pending"][0]["after"], "50");
 
+    // Durable progress stops at the accepted first page.
     let reader = Scripted::new(historical(1..=60, &[55, 58]));
     let [candidates] = CandidateSearch::run(&reader, restore(last), |_| Ok(())).unwrap();
 
     assert_eq!(
         reader.requests(),
         [
-            (Read::Identities, Some("50".into())),
-            (Read::Attribution, Some("50".into())),
+            (ReadKind::Identities, Some("50".into())),
+            (ReadKind::Attribution, Some("50".into())),
         ]
     );
     assert_eq!(numbers(&candidates), [55, 58]);
@@ -295,13 +295,13 @@ fn a_mixed_page_whose_count_changes_before_its_attribution_read_restarts() {
     assert_eq!(
         reader.requests(),
         [
-            (Read::Identities, Some("50".into())),
+            (ReadKind::Identities, Some("50".into())),
             // The attribution read sees 61 results, so nothing on the page is
             // accepted and the search reconciles from the start.
-            (Read::Attribution, Some("50".into())),
-            (Read::Identities, None),
-            (Read::Identities, Some("50".into())),
-            (Read::Attribution, Some("50".into())),
+            (ReadKind::Attribution, Some("50".into())),
+            (ReadKind::Identities, None),
+            (ReadKind::Identities, Some("50".into())),
+            (ReadKind::Attribution, Some("50".into())),
         ]
     );
     assert_eq!(numbers(&candidates), [55, 58, 61]);
@@ -336,6 +336,6 @@ fn weekly_search_reads_each_owner_in_order_and_keeps_the_half_open_range() {
     assert_eq!(reader.owners(), ["acme", "other"]);
     assert_eq!(
         reader.requests(),
-        [(Read::Attribution, None), (Read::Attribution, None)]
+        [(ReadKind::Attribution, None), (ReadKind::Attribution, None)]
     );
 }

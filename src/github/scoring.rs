@@ -10,7 +10,7 @@ use crate::issue::{IssueUrl, Repo};
 use crate::labels::Labels;
 use crate::progress;
 use crate::scoring::PullRequest;
-use crate::scoring::search::{Attribution, PageReader, PageRequest, Read, Row, SearchPage};
+use crate::scoring::search::{Attribution, PageReader, PageRequest, ReadKind, Row, SearchPage};
 use crate::security::fixing::SECURITY_FIX;
 
 pub(crate) mod origins;
@@ -259,8 +259,8 @@ impl GitHub {
 impl PageReader for GitHub {
     fn read_page(&self, request: &PageRequest) -> Result<SearchPage> {
         let (query, range_arg) = match request.read {
-            Read::Identities => (SEARCH_IDENTITIES, "partition"),
-            Read::Attribution => (SEARCH, "search"),
+            ReadKind::Identities => (SEARCH_IDENTITIES, "partition"),
+            ReadKind::Attribution => (SEARCH, "search"),
         };
         let search = format!(
             "is:pr is:merged user:{} in:body \"thirdshift:built-with\" merged:{}..{}",
@@ -299,12 +299,12 @@ impl PageReader for GitHub {
     }
 }
 
-fn row(node: serde_json::Value, read: Read) -> Result<Row> {
+fn row(node: serde_json::Value, read: ReadKind) -> Result<Row> {
     Ok(match read {
-        Read::Identities => serde_json::from_value::<CandidateIdentity>(node)
+        ReadKind::Identities => serde_json::from_value::<CandidateIdentity>(node)
             .context("invalid Scoring pull request identity")?
             .row(None),
-        Read::Attribution => {
+        ReadKind::Attribution => {
             let pr: MergedPullRequest =
                 serde_json::from_value(node).context("invalid Scoring pull request")?;
             pr.identity.row(Some(Attribution {
