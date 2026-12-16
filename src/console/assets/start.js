@@ -30,7 +30,7 @@ export function initStarts(refresh) {
     // Otherwise keep the person's form edits and the submission result.
     const permission = node => {
       const controls = node?.querySelector('[data-start-area]');
-      return controls ? `${controls.dataset.startRun}:${controls.dataset.startRelease}:${controls.dataset.startInbox}` : '';
+      return controls ? `${controls.dataset.startRun}:${controls.dataset.startRelease}:${controls.dataset.startRead}` : '';
     };
     if (current && replacement && !sending) {
       if (permission(current) !== permission(replacement)) {
@@ -162,7 +162,7 @@ export function initStarts(refresh) {
         show('rejected', 'Not started.', { target, detail: value.error ?? `The Console refused the start (HTTP ${response.status}).` });
       } else if (value.name) {
         let link;
-        if (area.dataset.startInbox !== 'false') {
+        if (area.dataset.startRead !== 'false') {
           link = document.createElement('a');
           link.href = `/log?command=${encodeURIComponent(value.name)}${machine ? `&machine=${encodeURIComponent(machine)}` : ''}`;
           link.textContent = 'Open Command';

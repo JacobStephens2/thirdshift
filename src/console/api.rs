@@ -174,4 +174,28 @@ mod tests {
         let refused = action_error(anyhow::anyhow!("exited before a Command record"));
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     }
+
+    #[test]
+    fn a_fleet_start_whose_answer_is_lost_mid_body_is_uncertain() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 8192];
+            let _ = stream.read(&mut buffer);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 64\r\n\r\n{\"version\":1,",
+            );
+        });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let response = runtime.block_on(read(Format::Json, move || {
+            let remote = super::super::fleet::read::Remote::for_render_test("owner", &address);
+            Ok(axum::Json(remote.post_json("/runs", &serde_json::json!({}))?).into_response())
+        }));
+        assert!(response.status().is_server_error(), "{}", response.status());
+    }
 }
