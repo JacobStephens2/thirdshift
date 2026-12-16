@@ -597,11 +597,7 @@ impl Outcome {
             Ok(review) => (Ended::Complete(review), false),
             Err(error) if error.is::<HarnessRoutesFailed>() => return Err(error),
             Err(error) => {
-                let routes_refused = error.chain().any(|layer| {
-                    layer
-                        .downcast_ref::<SessionFailure>()
-                        .is_some_and(|failure| failure.every_route_refused)
-                });
+                let routes_refused = crate::harness::interpretation::every_route_refused(&error);
                 let ended = if let Some(refusal) = error.downcast_ref::<SafeguardRefusal>() {
                     Ended::Incomplete(format!("Security review refused: {refusal}"))
                 } else if let Some(invalid) = error.downcast_ref::<InvalidReport>() {

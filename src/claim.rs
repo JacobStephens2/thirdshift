@@ -127,7 +127,7 @@ impl Ending {
     /// Plan-usage facts paused it, [`Ending::OutOfDisk`] when the host ran out
     /// of disk space, else [`Ending::Failed`].
     pub fn failed(error: &anyhow::Error) -> Self {
-        if every_route_refused(error) {
+        if crate::harness::interpretation::every_route_refused(error) {
             Self::RoutesRefused
         } else if crate::session::limits::plan_usage_paused(error).is_some() {
             Self::Paused
@@ -137,15 +137,6 @@ impl Ending {
             Self::Failed
         }
     }
-}
-
-/// Whether `error`'s session failure recorded that every route refused.
-fn every_route_refused(error: &anyhow::Error) -> bool {
-    error.chain().any(|layer| {
-        layer
-            .downcast_ref::<crate::harness::interpretation::SessionFailure>()
-            .is_some_and(|failure| failure.every_route_refused)
-    })
 }
 
 /// Whether an issue with `labels` carries a Claim, whatever else it is

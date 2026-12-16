@@ -278,6 +278,15 @@ impl fmt::Display for SessionFailure {
 
 impl std::error::Error for SessionFailure {}
 
+/// Whether `error`'s session failure recorded that every route refused.
+pub(crate) fn every_route_refused(error: &anyhow::Error) -> bool {
+    error.chain().any(|layer| {
+        layer
+            .downcast_ref::<SessionFailure>()
+            .is_some_and(|failure| failure.every_route_refused)
+    })
+}
+
 impl SessionFailure {
     pub fn is_harness_error(&self) -> bool {
         self.harness_error && !self.plan_usage_exhausted
