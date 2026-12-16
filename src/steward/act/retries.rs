@@ -3,7 +3,7 @@
 //! retry that fails again counts against the same failure.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, TimeDelta};
@@ -19,12 +19,16 @@ const WINDOW_DAYS: i64 = 7;
 pub(crate) struct Retries {
     path: PathBuf,
     retried: BTreeMap<String, Vec<DateTime<Local>>>,
+    _lock: std::fs::File,
 }
 
 impl Retries {
-    /// Read `retries.json` in `fleet`. A missing file has no retries; one
-    /// that can't be read is an error, so no limit is lost to it.
-    pub fn read(fleet: PathBuf) -> Result<Self> {
+    /// Serialize retry checks and writes across this machine's tick and
+    /// requests from other stewards.
+    pub fn locked(fleet: &Path) -> Result<Self> {
+        std::fs::create_dir_all(fleet)?;
+        let lock = std::fs::File::create(fleet.join("retries.lock"))?;
+        lock.lock()?;
         let path = fleet.join(FILE);
         let retried = match std::fs::read(&path) {
             Ok(bytes) => {
@@ -46,7 +50,11 @@ impl Retries {
                 return Err(error).with_context(|| format!("could not read {}", path.display()));
             }
         };
-        Ok(Self { path, retried })
+        Ok(Self {
+            path,
+            retried,
+            _lock: lock,
+        })
     }
 
     /// The retries of `failure` within the window before `now`, oldest first.
@@ -118,12 +126,13 @@ mod tests {
         let fleet = tempfile::tempdir().unwrap();
         let now = Local.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap();
         let failure = "acme/widgets#12";
-        let mut retries = Retries::read(fleet.path().to_owned()).unwrap();
+        let mut retries = Retries::locked(fleet.path()).unwrap();
         retries.record(failure, now - TimeDelta::days(8)).unwrap();
         retries.record(failure, now - TimeDelta::hours(2)).unwrap();
         assert!(!retries.exhausted(failure, now), "an old retry has lapsed");
         retries.record(failure, now).unwrap();
-        let read = Retries::read(fleet.path().to_owned()).unwrap();
+        drop(retries);
+        let read = Retries::locked(fleet.path()).unwrap();
         assert!(read.exhausted(failure, now));
         assert!(!read.exhausted("acme/widgets#13", now));
     }

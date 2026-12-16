@@ -361,9 +361,9 @@ is separate. Older <code>failed</code> records keep their recorded outcome. See 
 <p><code>thirdshift steward --check</code> prints what a fleet steward tick needs to know
 about this machine, then exits. It starts no session and changes nothing: it
 never moves the steward&#39;s last-tick time, records no <strong>Quota wait</strong>, and reads
-the Inbox&#39;s kept GitHub answer without refreshing it. It covers this machine
-only.</p>
-<p>It prints five sections:</p>
+the Inbox&#39;s kept GitHub answer without refreshing it. The CLI also reads every machine paired
+with this machine&#39;s Console through the owning Console API.</p>
+<p>It prints this machine&#39;s sections:</p>
 <ul>
 <li><strong>GitHub quota</strong>: the REST and GraphQL requests left for the account <code>gh</code>
 acts as, and when each resets.</li>
@@ -379,7 +379,17 @@ lists them.</li>
 rows were grouped from is, whether that answer is stale (5 minutes or older,
 as <code>status</code> marks Stale GitHub facts), and why the last GitHub read failed,
 if it did. Run <code>thirdshift status</code> to refresh it.</li>
+<li><strong>Load and disk</strong>: one-minute CPU load and available disk space.</li>
 </ul>
+<p>Each paired machine has its own Activity log, Running Commands, Needs you,
+and Load and disk. Activity starts at that machine&#39;s last successful Activity
+read in a completed tick, or one hour ago on the first read. An unreachable
+Console, a refused token, or an older API appears as unread while the rest of
+the Fleet still appears. The next successful tick on that machine includes
+Activity missed during the outage. Link-only entries have no token and are
+outside the check.
+If a machine&#39;s clock moves behind its saved Activity boundary, the read
+restarts one hour back and may show some lines again.</p>
 <p>Routine Activity log lines are left out: idle skips such as <code>skipped: no Ready</code>
 or <code>at the Command limit</code>, Quota waits, and Triage start and filing chatter.
 So is any Activity log line, running Command or <code>agent-failed</code> issue that
@@ -392,7 +402,10 @@ still print, stderr names the unread ones, and the command exits <code>1</code>.
 <code>hostname</code> and <code>left_out</code>. Needs you&#39;s facts are its <code>rows</code> and
 <code>github_answer</code>, with <code>age_seconds</code>, <code>last_answered_at</code>, <code>failure</code> and
 <code>stale</code>. The Console API answers the same document at
-<code>GET /api/v1/steward/check</code> with the <code>read</code> scope.</p>
+<code>GET /api/v1/steward/check</code> with the <code>read</code> scope for the owning machine.
+The CLI reads paired machines with <code>machine=true</code> and, after a successful
+read, the owning machine&#39;s Activity boundary in <code>since</code>. The result of
+the CLI&#39;s peer reads is in <code>machines</code>.</p>
 <p>Configure it in the User config:</p>
 <pre><code class="language-toml">[steward]
 owners = [&quot;your-user&quot;, &quot;your-org&quot;]
@@ -403,9 +416,8 @@ ignore = [&#39;^your-org/sandbox:&#39;, &#39;Pickup run #[0-9]+ started&#39;]
 <code>fleet-steward</code> skill keeps the same lists in <code>~/.thirdshift/fleet/fleet.conf</code>
 as <code>OWNERS</code> and <code>IGNORE</code>; <code>thirdshift setup</code> copies them into an unconfigured
 <code>[steward]</code> when both are written as literal words, and says so. That file&#39;s
-<code>HOSTS</code> has no counterpart here, and Setup says it was not copied: the check
-covers this machine, and machines paired with its Console take the place of
-<code>HOSTS</code>.</p>
+<code>HOSTS</code> has no counterpart here, and Setup says it was not copied. Machines
+paired with this machine&#39;s Console take the place of <code>HOSTS</code>.</p>
 </div></details>
 <details class="fold"><summary><h3>Steward tick</h3></summary>
 <div class="manual-content" id="steward-tick">
@@ -436,8 +448,8 @@ credentials, no ssh and no writable path outside its own workspace and
 scratch. Where Bubblewrap can&#39;t start that sandbox, the tick refuses and says
 why. <a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0038-a-steward-tick-runs-read-only.md">ADR 0038</a>
 records why.</p>
-<p>A tick carries out these actions on its own machine, when the session asks
-for them:</p>
+<p>A tick carries out these actions on the owning machine, when the session
+asks for them:</p>
 <ul>
 <li>retry a failed Command: start its Recovery command again, for a Ticket run,
 Spec run, Review run, Fix run, Security run or Custom process;</li>
@@ -446,6 +458,16 @@ Spec run, Review run, Fix run, Security run or Custom process;</li>
 <li>correct factory labels: put <code>ready-for-agent</code> back, or take <code>agent-failed</code>
 off.</li>
 </ul>
+<p>Pair each Console with a token issued by that machine. The steward needs:</p>
+<ul>
+<li><code>read</code> to include the machine in the Fleet check;</li>
+<li><code>act</code> to dismiss a row or correct factory labels;</li>
+<li><code>run</code> to retry or rerun a Command.</li>
+</ul>
+<p>Without an action&#39;s scope, the tick records a proposal naming the missing
+scope. thirdshift uses the saved token for the Console API and keeps it out of
+the session&#39;s inputs, trace and logs. The session names the owning Fleet entry
+for a peer action. The peer&#39;s Console rechecks the action before it runs it.</p>
 <p>A tick never publishes text on its own. An issue the session wants filed, at
 <code>needs-triage</code>, or a comment with dated evidence, is a proposal: its line
 shows the exact <code>gh issue create</code> or <code>gh issue comment</code> command for you to
@@ -474,7 +496,8 @@ reads the state again just before each action, and skips one that no longer
 applies. An action that fails stops none of the others. A refused action is a
 proposal.</p>
 <p>A Command the tick starts runs from the repository&#39;s Launch directory and
-outlives the tick. The Activity log and the Console log (<code>thirdshift console log</code>) name <code>the steward in steward-&lt;stamp&gt;</code> as the one who asked. The tick&#39;s
+outlives the tick. The Activity log and the Console log (<code>thirdshift console log</code>) name <code>the steward in steward-&lt;stamp&gt;</code> as the one who asked. For a peer
+action the owning machine also records where the tick came from. The tick&#39;s
 Command log and its line in the notes list what came of each action as
 <code>Done:</code>, <code>Skipped:</code>, <code>Failed:</code>, <code>Proposed:</code>, <code>Not done:</code> or <code>Asked:</code>, and each
 question as <code>Question &lt;id&gt;:</code>. Its last line counts them.</p>
@@ -528,6 +551,8 @@ actions under it. A tick reads the last seven days.</li>
 reads Activity log lines from there.</li>
 <li><code>last-tick-ended</code>: when that tick ended, with how long the machine had been
 suspended by then.</li>
+<li><code>machine-activity.json</code>: the last Activity boundary read successfully
+from each paired Console in a completed tick.</li>
 <li><code>retries.json</code>: when the steward retried each failure in the last seven
 days.</li>
 </ul>

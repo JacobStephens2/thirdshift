@@ -58,6 +58,32 @@ pub(crate) fn owning_url(entry: &Entry, route: &str) -> String {
 }
 
 impl Remote {
+    /// A peer can echo a request credential in a reply. Strip it before
+    /// passing steward data to the Harness or recording an action's outcome.
+    pub(crate) fn without_token(&self, value: Value) -> Value {
+        match value {
+            Value::String(text) => Value::String(text.replace(&self.token, "[redacted]")),
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.without_token(item))
+                    .collect(),
+            ),
+            Value::Object(fields) => Value::Object(
+                fields
+                    .into_iter()
+                    .map(|(key, item)| {
+                        (
+                            key.replace(&self.token, "[redacted]"),
+                            self.without_token(item),
+                        )
+                    })
+                    .collect(),
+            ),
+            primitive @ (Value::Null | Value::Bool(_) | Value::Number(_)) => primitive,
+        }
+    }
+
     pub fn cli(machine: &str, route: &str) -> Result<String> {
         let config = UserConfig::load()?;
         let remote =
