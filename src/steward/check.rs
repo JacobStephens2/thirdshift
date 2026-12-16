@@ -11,7 +11,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::config::UserConfig;
 use crate::config::steward::Settings;
@@ -30,7 +30,7 @@ pub(super) const LAST_TICK: &str = "last-tick";
 pub(super) const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// One section of the check: its facts, or why they couldn't be read.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "lowercase")]
 pub(crate) enum Section<T> {
     Read { facts: T },
@@ -38,7 +38,7 @@ pub(crate) enum Section<T> {
 }
 
 impl<T> Section<T> {
-    fn of(result: Result<T>) -> Self {
+    pub(super) fn of(result: Result<T>) -> Self {
         match result {
             Ok(facts) => Self::Read { facts },
             Err(error) => Self::Unread {
@@ -47,7 +47,7 @@ impl<T> Section<T> {
         }
     }
 
-    fn is_read(&self) -> bool {
+    pub(super) fn is_read(&self) -> bool {
         matches!(self, Self::Read { .. })
     }
 }
@@ -82,6 +82,9 @@ pub(crate) struct Check {
     pub activity: Section<Vec<ActivityLine>>,
     pub running: Section<Vec<StewardRow>>,
     pub needs_you: Section<NeedsYou>,
+    pub resources: Section<crate::resources::Measurements>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<super::fleet::Peer>,
     /// Lines that matched `steward.ignore` or were routine idle skips.
     pub left_out: usize,
 }
@@ -89,6 +92,12 @@ pub(crate) struct Check {
 impl Check {
     /// Read every section for `config`, whose `steward.owners` must name someone.
     pub fn read(config: &UserConfig) -> Result<Self> {
+        let mut check = Self::local(config)?;
+        check.machines = super::fleet::read(config)?;
+        Ok(check)
+    }
+
+    pub fn local(config: &UserConfig) -> Result<Self> {
         let settings = configured(config)?;
         let now = Local::now();
         let github = GitHub::new();
@@ -105,29 +114,8 @@ impl Check {
                 reason: format!("{error:#}"),
             },
         };
-        let (activity, left_out_activity) = activity.retain(|line| {
-            !routine::is_routine(&line.text) && !settings.ignores(&line.to_string())
-        });
-        let (running, needs_you) = match crate::logs::status::steward_rows(config) {
-            Ok(rows) => (
-                Section::Read {
-                    facts: rows.running,
-                },
-                Section::Read {
-                    facts: rows.needs_you,
-                },
-            ),
-            Err(error) => {
-                let reason = format!("{error:#}");
-                (
-                    Section::Unread {
-                        reason: reason.clone(),
-                    },
-                    Section::Unread { reason },
-                )
-            }
-        };
-        let (running, ignored_running) = running.retain(|row| !settings.ignores(&row.line));
+        let (activity, left_out_activity) = activity.retain(|line| keeps_activity(settings, line));
+        let (running, needs_you, ignored_running) = inbox(config);
         Ok(Self {
             version: VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
@@ -138,22 +126,28 @@ impl Check {
             activity,
             running,
             needs_you,
+            resources: resources(config),
+            machines: Vec::new(),
             left_out: ignored_issues + left_out_activity + ignored_running,
         })
     }
 
-    /// The names of the sections that couldn't be read.
-    pub fn unread(&self) -> Vec<&'static str> {
+    /// Sections or machines that couldn't be read.
+    pub fn unread(&self) -> Vec<String> {
         [
             ("GitHub quota", self.quota.is_read()),
             ("agent-failed issues", self.agent_failed.is_read()),
-            ("Activity log", self.activity.is_read()),
-            ("running Commands", self.running.is_read()),
-            ("Needs you", self.needs_you.is_read()),
         ]
         .into_iter()
+        .chain(machine_sections(
+            &self.activity,
+            &self.running,
+            &self.needs_you,
+            &self.resources,
+        ))
         .filter(|(_, read)| !read)
-        .map(|(name, _)| name)
+        .map(|(name, _)| name.to_owned())
+        .chain(self.machines.iter().flat_map(super::fleet::Peer::unread))
         .collect()
     }
 
@@ -192,31 +186,12 @@ impl Check {
             &self.agent_failed,
             |text, issues| lines(text, issues.iter().map(issue_line)),
         );
-        section(&mut text, "Activity log", &self.activity, |text, found| {
-            lines(text, found.iter().map(ToString::to_string))
-        });
-        section(
+        machine_text(
             &mut text,
-            "Running Commands",
+            &self.activity,
             &self.running,
-            |text, rows| lines(text, rows.iter().map(|row| row.line.clone())),
-        );
-        section(
-            &mut text,
-            "Needs you",
             &self.needs_you,
-            |text, needs_you| {
-                if let Some(answer) = needs_you.github_answer.line() {
-                    let _ = writeln!(text, "{}", crate::cronjobs::report_line(&answer));
-                }
-                lines(
-                    text,
-                    needs_you
-                        .rows
-                        .iter()
-                        .map(|row| format!("{} [{}]", row.line, row.selector)),
-                )
-            },
+            &self.resources,
         );
         if self.left_out > 0 {
             let _ = writeln!(
@@ -226,8 +201,91 @@ impl Check {
                 if self.left_out == 1 { "" } else { "s" }
             );
         }
+        for peer in &self.machines {
+            peer.write_text(&mut text);
+        }
         text
     }
+}
+
+pub(super) fn keeps_activity(settings: &Settings, line: &ActivityLine) -> bool {
+    !routine::is_routine(&line.text) && !settings.ignores(&line.to_string())
+}
+
+pub(super) fn inbox(config: &UserConfig) -> (Section<Vec<StewardRow>>, Section<NeedsYou>, usize) {
+    let (running, needs_you) = match crate::logs::status::steward_rows(config) {
+        Ok(rows) => (
+            Section::Read {
+                facts: rows.running,
+            },
+            Section::Read {
+                facts: rows.needs_you,
+            },
+        ),
+        Err(error) => {
+            let reason = format!("{error:#}");
+            (
+                Section::Unread {
+                    reason: reason.clone(),
+                },
+                Section::Unread { reason },
+            )
+        }
+    };
+    let (running, ignored_running) = running.retain(|row| !config.steward.ignores(&row.line));
+    (running, needs_you, ignored_running)
+}
+
+pub(super) fn resources(config: &UserConfig) -> Section<crate::resources::Measurements> {
+    Section::of(crate::resources::observe(config.resources).map(|snapshot| snapshot.host))
+}
+
+pub(super) fn machine_sections(
+    activity: &Section<Vec<ActivityLine>>,
+    running: &Section<Vec<StewardRow>>,
+    needs_you: &Section<NeedsYou>,
+    resources: &Section<crate::resources::Measurements>,
+) -> [(&'static str, bool); 4] {
+    [
+        ("Activity log", activity.is_read()),
+        ("running Commands", running.is_read()),
+        ("Needs you", needs_you.is_read()),
+        ("load and disk", resources.is_read()),
+    ]
+}
+
+pub(super) fn machine_text(
+    text: &mut String,
+    activity: &Section<Vec<ActivityLine>>,
+    running: &Section<Vec<StewardRow>>,
+    needs_you: &Section<NeedsYou>,
+    resources: &Section<crate::resources::Measurements>,
+) {
+    section(text, "Activity log", activity, |text, found| {
+        lines(text, found.iter().map(ToString::to_string))
+    });
+    section(text, "Running Commands", running, |text, rows| {
+        lines(text, rows.iter().map(|row| row.line.clone()))
+    });
+    section(text, "Needs you", needs_you, |text, needs_you| {
+        if let Some(answer) = needs_you.github_answer.line() {
+            let _ = writeln!(text, "{}", crate::cronjobs::report_line(&answer));
+        }
+        lines(
+            text,
+            needs_you
+                .rows
+                .iter()
+                .map(|row| format!("{} [{}]", row.line, row.selector)),
+        )
+    });
+    section(text, "Load and disk", resources, |text, host| {
+        let _ = writeln!(
+            text,
+            "Load {:.2} across {} logical CPUs, {} MB disk available",
+            host.load_one, host.logical_cpus, host.available_disk_mb
+        );
+    });
 }
 
 impl<T> Section<Vec<T>> {
@@ -268,7 +326,7 @@ fn configured(config: &UserConfig) -> Result<&Settings> {
     bail!(message)
 }
 
-fn agent_failed(github: &GitHub, settings: &Settings) -> Result<Vec<FailedIssue>> {
+pub(super) fn agent_failed(github: &GitHub, settings: &Settings) -> Result<Vec<FailedIssue>> {
     let mut issues = Vec::new();
     for owner in &settings.owners {
         issues.extend(github.open_agent_failed(owner)?);

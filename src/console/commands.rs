@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use axum::{
     Extension, Json,
-    extract::Path,
+    extract::{Path, RawQuery},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
@@ -30,11 +31,56 @@ pub(super) async fn processes() -> Response {
     .await
 }
 
-/// `steward --check --json`. Its unread sections are part of the answer.
-pub(super) async fn steward_check() -> Response {
-    api::read(api::Format::Json, || {
+#[derive(Deserialize)]
+struct StewardCheck {
+    #[serde(default)]
+    machine: bool,
+    since: Option<chrono::NaiveDateTime>,
+}
+
+/// A read on the owning machine, without relaying to its own Fleet.
+pub(super) async fn steward_check(RawQuery(query): RawQuery) -> Response {
+    let query: StewardCheck = match serde_urlencoded::from_str(query.as_deref().unwrap_or_default())
+    {
+        Ok(query) => query,
+        Err(_) => return api::error(StatusCode::BAD_REQUEST, "Invalid steward check query"),
+    };
+    api::read(api::Format::Json, move || {
         let config = crate::config::UserConfig::load()?;
-        Ok(Json(crate::steward::check::Check::read(&config)?).into_response())
+        if query.machine {
+            return Ok(
+                Json(crate::steward::fleet::Facts::local(&config, query.since)).into_response(),
+            );
+        }
+        Ok(Json(crate::steward::check::Check::local(&config)?).into_response())
+    })
+    .await
+}
+
+pub(super) async fn steward_action(
+    Extension(viewer): Extension<Viewer>,
+    Json(request): Json<crate::steward::fleet::ActionRequest>,
+) -> Response {
+    let super::identity::Identity::Token { holder, .. } = viewer.identity else {
+        return api::error(
+            StatusCode::FORBIDDEN,
+            "A Fleet steward must authenticate with a token",
+        );
+    };
+    let Some(scope) = request.action.scope() else {
+        return api::error(
+            StatusCode::BAD_REQUEST,
+            "This action cannot run on a Fleet machine",
+        );
+    };
+    if !viewer.scopes.contains(&scope) {
+        return api::error(
+            StatusCode::FORBIDDEN,
+            format!("Missing scope: {}", scope.name()),
+        );
+    }
+    api::read(api::Format::Json, move || {
+        Ok(Json(request.execute(&UserConfig::load()?, &holder)?).into_response())
     })
     .await
 }

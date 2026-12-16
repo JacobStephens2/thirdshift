@@ -233,7 +233,7 @@ fn live_steward_tick(snapshot: &Snapshot) -> Option<chrono::DateTime<Local>> {
 }
 
 /// One Inbox row as `thirdshift steward --check` lists it.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub(crate) struct StewardRow {
     /// What `show`, `stop` and `dismiss` take for this row.
     pub selector: String,
@@ -292,7 +292,7 @@ impl RowFacts {
 
 /// The Inbox's kept GitHub answer that Needs you rows were grouped from,
 /// as `status --json` reports it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub(crate) struct KeptAnswer {
     /// How old the answer is, in seconds. `None` where no answer is kept.
     pub age_seconds: Option<u64>,
@@ -324,7 +324,7 @@ impl KeptAnswer {
 }
 
 /// This machine's Needs you rows, with the answer they came from.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, serde::Deserialize)]
 pub(crate) struct NeedsYou {
     pub github_answer: KeptAnswer,
     pub rows: Vec<StewardRow>,

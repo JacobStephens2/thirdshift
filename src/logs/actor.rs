@@ -13,6 +13,9 @@ pub(crate) struct Actor {
     /// The Steward tick that asked, by its Command name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     steward_tick: Option<String>,
+    /// The calling machine for a Steward tick acting through the Console API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steward_origin: Option<String>,
 }
 
 impl Actor {
@@ -32,6 +35,7 @@ impl Actor {
             from_console: false,
             console_holder: None,
             steward_tick: None,
+            steward_origin: None,
         })
     }
 
@@ -42,6 +46,14 @@ impl Actor {
             from_console: false,
             console_holder: None,
             steward_tick: Some(tick.into()),
+            steward_origin: None,
+        }
+    }
+
+    pub fn fleet_steward(tick: &str, origin: String) -> Self {
+        Self {
+            steward_origin: Some(origin),
+            ..Self::steward(tick)
         }
     }
 
@@ -51,6 +63,7 @@ impl Actor {
             from_console: true,
             console_holder: holder,
             steward_tick: None,
+            steward_origin: None,
         }
     }
 
@@ -71,7 +84,10 @@ impl Actor {
     pub fn steward_name(&self) -> Option<String> {
         self.steward_tick
             .as_ref()
-            .map(|tick| format!("{} in {tick}", self.who))
+            .map(|tick| match &self.steward_origin {
+                Some(origin) => format!("{} in {tick} from {origin}", self.who),
+                None => format!("{} in {tick}", self.who),
+            })
     }
 }
 

@@ -49,6 +49,11 @@ pub(crate) struct Output {
 #[serde(untagged)]
 pub(crate) enum Action {
     Allowed(Allowed),
+    Remote {
+        machine: String,
+        #[serde(flatten)]
+        allowed: Allowed,
+    },
     Proposal(Proposal),
     /// An action with a `do` that thirdshift doesn't recognise, or that
     /// fails its checks: it is not done, and stays a proposal with no
@@ -112,19 +117,26 @@ impl<'de> Deserialize<'de> for Action {
     /// error names what is wrong with it.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
-        let value = serde_json::Value::deserialize(deserializer)?;
+        let mut value = serde_json::Value::deserialize(deserializer)?;
         if value.get("do").is_some() {
-            Ok(
-                match Allowed::deserialize(&value)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|allowed| allowed.check().map(|()| allowed))
-                {
-                    Ok(allowed) => Self::Allowed(allowed),
-                    Err(error) => {
-                        Self::Unrecognised(Unrecognised::of(&value, format!("{error:#}")))
-                    }
-                },
-            )
+            let machine = value
+                .as_object_mut()
+                .and_then(|fields| fields.remove("machine"));
+            let action = (|| -> Result<Self> {
+                let allowed = Allowed::deserialize(&value)?;
+                allowed.check()?;
+                let Some(machine) = machine else {
+                    return Ok(Self::Allowed(allowed));
+                };
+                let machine: String = serde_json::from_value(machine)?;
+                line("an action's machine", &machine)?;
+                ensure!(
+                    allowed.scope().is_some(),
+                    "this action does not take a machine"
+                );
+                Ok(Self::Remote { machine, allowed })
+            })();
+            Ok(action.unwrap_or_else(|error| Self::Unrecognised(Unrecognised::of(&value, error))))
         } else {
             Proposal::deserialize(value)
                 .map(Self::Proposal)
@@ -176,6 +188,15 @@ pub(crate) enum Allowed {
 }
 
 impl Allowed {
+    pub(crate) fn scope(&self) -> Option<crate::console::Scope> {
+        use crate::console::Scope;
+        match self {
+            Self::Retry { .. } | Self::Rerun { .. } => Some(Scope::Run),
+            Self::Dismiss { .. } | Self::Label { .. } => Some(Scope::Act),
+            Self::File { .. } | Self::Comment { .. } => None,
+        }
+    }
+
     pub fn reason(&self) -> &str {
         match self {
             Self::Retry { reason, .. }
@@ -187,7 +208,7 @@ impl Allowed {
         }
     }
 
-    fn check(&self) -> Result<()> {
+    pub(crate) fn check(&self) -> Result<()> {
         line("an action's reason", self.reason())?;
         match self {
             Self::Retry { row, .. } | Self::Dismiss { row, .. } => line("an action's row", row),

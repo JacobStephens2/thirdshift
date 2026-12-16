@@ -1,5 +1,250 @@
 use super::*;
 
+#[test]
+fn a_steward_tick_reads_two_peers_and_dismisses_only_on_the_owner() {
+    let caller = support::Scenario::new();
+    caller.user_config_is("[steward]\nowners = [\"acme\"]\n");
+    caller.use_forwarding_triage_sandbox();
+    let home = caller.path("home");
+    fs::create_dir_all(home.join(".thirdshift/fleet")).unwrap();
+    fs::write(home.join(".thirdshift/fleet/fleet.md"), "# Fleet\n").unwrap();
+
+    let peers = ["east", "west"].map(|name| {
+        let peer = support::Scenario::new();
+        peer.user_config_is("[console]\nport = 0\n");
+        peer.issue_is(7, "CLOSED");
+        record(&peer.path("home"), 7, Some("failed"), 0);
+        let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
+        let token = tokens::create(
+            &peer.path("home"),
+            "steward-origin",
+            &["--scopes", "read,act"],
+        );
+        assert!(
+            super::fleet::add(&home, name, &console.address, &token)
+                .status
+                .success()
+        );
+        (peer, console, token)
+    });
+    let checked = caller.run(&["steward", "--check", "--json"]);
+    assert_eq!(checked.code, Some(0), "{}", checked.stderr);
+    let check: Value = serde_json::from_str(&checked.stdout).unwrap();
+    let machines = check["machines"]
+        .as_array()
+        .expect("paired machines in the Fleet check");
+    assert_eq!(machines.len(), 2);
+    let row = machines[0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
+        .as_str()
+        .unwrap();
+    assert_eq!(machines[0]["name"], "east");
+    assert_eq!(machines[1]["name"], "west");
+    assert_eq!(
+        machines[1]["facts"]["needs_you"]["facts"]["rows"][0]["selector"],
+        row
+    );
+    let output = json!({"note": "Checked the Fleet.", "open": "# Open\n", "fleet": null,
+        "actions": [
+            {"do": "retry", "machine": "east", "row": row, "reason": "Try again."},
+            {"do": "dismiss", "machine": "east", "row": row, "reason": "Resolved."}
+        ], "questions": []});
+    caller.agent_does(&format!(
+        "cat check.json\ncat > steward-tick.json <<'JSON'\n{output}\nJSON\n"
+    ));
+    let tick = caller.run(&["steward"]);
+    assert_eq!(tick.code, Some(0), "{}\n{}", tick.stdout, tick.stderr);
+    assert!(tick.stderr.contains("scope: run"), "{}", tick.stderr);
+    assert!(
+        tick.stderr
+            .contains("1 done, 0 skipped, 0 failed, 1 proposal"),
+        "{}",
+        tick.stderr
+    );
+    let kept: Vec<_> = fs::read_dir(home.join(".thirdshift/logs/_machine/commands/steward"))
+        .unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+        .collect();
+
+    for (index, (peer, console, token)) in peers.iter().enumerate() {
+        let status = api::json(console.get("/api/v1/status?all=true"));
+        let row = status["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["repository"] == "acme/widgets")
+            .unwrap();
+        assert_eq!(row["dismissal"].is_object(), index == 0, "{row}");
+        assert!(!check.to_string().contains(token));
+        assert!(!tick.stdout.contains(token) && !tick.stderr.contains(token));
+        assert!(
+            kept.iter()
+                .all(|file| !String::from_utf8_lossy(file).contains(token))
+        );
+        if index == 0 {
+            let activity =
+                fs::read_to_string(peer.path("home/.thirdshift/logs/acme/widgets/activity.log"))
+                    .unwrap();
+            assert!(
+                activity.contains("the steward in steward-") && activity.contains(" from "),
+                "{activity}"
+            );
+            assert!(!activity.contains(token));
+        }
+    }
+}
+
+#[test]
+fn a_steward_tick_keeps_an_unread_peers_activity_for_its_next_read() {
+    use std::time::{Duration, Instant};
+
+    let caller = support::Scenario::new();
+    caller.user_config_is("[steward]\nowners = [\"acme\"]\n");
+    caller.use_forwarding_triage_sandbox();
+    let home = caller.path("home");
+    fs::create_dir_all(home.join(".thirdshift/fleet")).unwrap();
+    fs::write(home.join(".thirdshift/fleet/fleet.md"), "# Fleet\n").unwrap();
+    caller.agent_does(
+        r##"cat check.json
+cat > steward-tick.json <<'JSON'
+{"note":"Checked the Fleet.","open":"# Open","fleet":null,"actions":[],"questions":[]}
+JSON
+"##,
+    );
+    let peer = support::Scenario::new();
+    peer.user_config_is("[console]\nport = 0\n");
+    let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
+    let peer_home = peer.path("home");
+    let pair = || {
+        let token = tokens::create(&peer_home, "origin", &["--scopes", "read"]);
+        assert!(
+            super::fleet::add(&home, "west", &console.address, &token)
+                .status
+                .success()
+        );
+    };
+    pair();
+
+    let first = caller.run(&["steward"]);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    let activity_at = chrono::Local::now().naive_local();
+    assert_eq!(
+        peer.run(&["console", "token", "revoke", "origin"]).code,
+        Some(0)
+    );
+    let log = peer_home.join(".thirdshift/logs/acme/widgets/activity.log");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(
+        &log,
+        format!(
+            "{} Ticket run #42 merged while unreachable\n",
+            activity_at.format("%Y-%m-%d %H:%M:%S")
+        ),
+    )
+    .unwrap();
+
+    // Include older and unreachable Consoles alongside the refused token.
+    let older = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    older.set_nonblocking(true).unwrap();
+    let unavailable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = home.join(".thirdshift/config.toml");
+    let settings = fs::read_to_string(&config).unwrap();
+    fs::write(
+        &config,
+        format!(
+            r#"{settings}
+[[console.fleet]]
+name = "older"
+address = "http://{}"
+[[console.fleet]]
+name = "offline"
+address = "http://{}"
+"#,
+            older.local_addr().unwrap(),
+            unavailable.local_addr().unwrap()
+        ),
+    )
+    .unwrap();
+    let credentials = home.join(".thirdshift/credentials.toml");
+    let saved = fs::read_to_string(&credentials).unwrap();
+    fs::write(
+        &credentials,
+        format!("{saved}\nolder = 'fake-older-token'\noffline = 'fake-offline-token'\n"),
+    )
+    .unwrap();
+    let check = std::thread::scope(|scope| {
+        let observed = scope.spawn(|| caller.run(&["steward", "--check"]));
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut stream = loop {
+            match older.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "Fleet check never reached the old Console"
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(&stream);
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        use std::io::Write as _;
+        let body = r#"{"version":1,"now":"old"}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        observed.join().unwrap()
+    });
+    assert_eq!(check.code, Some(1), "{}", check.stderr);
+    for (machine, reason) in [
+        ("west", "refused the token"),
+        ("older", "needs an update"),
+        ("offline", "unreachable"),
+    ] {
+        assert!(check.stderr.contains(machine), "{}", check.stderr);
+        assert!(check.stdout.contains(reason), "{}", check.stdout);
+    }
+    fs::write(config, settings).unwrap();
+    fs::write(credentials, saved).unwrap();
+
+    let missed = caller.run(&["steward"]);
+    assert_eq!(missed.code, Some(0), "{}", missed.stderr);
+    assert!(missed.stderr.contains("west unread"), "{}", missed.stderr);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while chrono::Local::now().naive_local() < activity_at + chrono::TimeDelta::seconds(1) {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    pair();
+    let recovered = caller.run(&["steward", "--check", "--json"]);
+    assert_eq!(recovered.code, Some(0), "{}", recovered.stderr);
+    let facts: Value = serde_json::from_str(&recovered.stdout).unwrap();
+    assert_eq!(
+        facts["machines"][0]["facts"]["activity"]["facts"][0]["text"],
+        "Ticket run #42 merged while unreachable"
+    );
+    assert_eq!(caller.run(&["steward"]).code, Some(0));
+    let next = caller.run(&["steward", "--check", "--json"]);
+    let facts: Value = serde_json::from_str(&next.stdout).unwrap();
+    assert_eq!(
+        facts["machines"][0]["facts"]["activity"]["facts"],
+        json!([])
+    );
+}
+
 /// A `gh` that answers the fleet check's two reads with fixed JSON.
 const GH: &str = r#"#!/bin/sh
 case "$2" in
@@ -51,6 +296,9 @@ fn the_steward_check_api_answers_the_cli_json() {
     assert_eq!(observed["agent_failed"]["facts"][0]["number"], 7);
     for document in [&mut cli, &mut observed] {
         document.as_object_mut().unwrap().remove("now");
+        assert_eq!(document["resources"]["state"], "read");
+        assert!(document["resources"]["facts"]["available_disk_mb"].is_number());
+        document.as_object_mut().unwrap().remove("resources");
     }
     assert_eq!(observed, cli);
 }

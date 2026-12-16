@@ -22,6 +22,15 @@ pub(crate) struct Retries {
 }
 
 impl Retries {
+    /// Serialize retry checks and writes across this machine's tick and
+    /// requests from other stewards.
+    pub fn locked(fleet: &std::path::Path) -> Result<(std::fs::File, Self)> {
+        std::fs::create_dir_all(fleet)?;
+        let file = std::fs::File::create(fleet.join("retries.lock"))?;
+        file.lock()?;
+        Ok((file, Self::read(fleet.to_owned())?))
+    }
+
     /// Read `retries.json` in `fleet`. A missing file has no retries; one
     /// that can't be read is an error, so no limit is lost to it.
     pub fn read(fleet: PathBuf) -> Result<Self> {

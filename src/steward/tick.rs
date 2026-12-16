@@ -216,6 +216,13 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         ),
     };
     let facts = super::check::Check::read(config)?;
+    let unread = facts.unread();
+    if !unread.is_empty() {
+        progress::step(format_args!(
+            "Fleet check incomplete: {} unread",
+            unread.join(", ")
+        ));
+    }
     let check = serde_json::to_string_pretty(&facts)?;
     let first_tick = !memory.has_fleet()?;
     let cronjobs = crate::cronjobs::show(true).unwrap_or_else(|error| {
@@ -257,7 +264,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
     // Read before any file changes or action: a tick that can't read what
     // the last one left fails with the fleet's memory as it was.
     let left = super::questions::Left::read(&config.logs_dir)?;
-    let mut steward = Steward::new(config, &facts, memory.directory().to_owned())?;
+    let mut steward = Steward::new(config, &facts, memory.directory().to_owned());
     let carried = steward.carry_out(&output.actions, &mut output.questions);
     report(&output, &carried);
     let lines: Vec<String> = carried.iter().map(Carried::line).collect();
@@ -271,6 +278,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
     }
     let proposals: Vec<_> = carried.iter().filter_map(Carried::proposal).collect();
     let new = left.replace(&output.questions, &proposals, started)?;
+    super::fleet::remember(memory.directory(), &facts.machines)?;
     Ok(Ended::of(
         &carried,
         proposals,

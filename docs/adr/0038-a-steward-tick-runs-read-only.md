@@ -9,7 +9,7 @@ This departs from [ADR 0013](0013-every-harness-runs-unattended-and-fully-truste
 
 So the session returns what it wants as data: its note, the new `open.md`, any change to `fleet.md`, its actions and its questions. thirdshift validates it strictly; output it can't check fails the tick and changes no fleet file.
 
-Carrying out an action stays thirdshift's, outside the sandbox, on the tick's own machine (#2512). It carries out only these, named by the action's `do`:
+Carrying out an action stays thirdshift's, outside the sandbox, on the machine that owns the row (#2512, #2513). It carries out only these, named by the action's `do`:
 
 - `retry`: start a failed Command's Recovery command again, when it is a Ticket run, Spec run, Review run, Fix run, Security run or Custom process;
 - `rerun`: start a failed Command's issue again on another Harness;
@@ -42,4 +42,4 @@ thirdshift reads the state again just before each action and skips one that no l
 - A host where Bubblewrap or unprivileged user namespaces are unavailable, as on stock Ubuntu with `kernel.apparmor_restrict_unprivileged_userns = 1`, can't run ticks until they are enabled; each refused tick is a failed Command in Needs you, saying why.
 - The session's `$HOME` is a private copy, so the prompt names the fleet directory, the logs and the User config by their real paths.
 - A sandbox binds one Harness's files, so a tick that walks `[harness] routes` prepares a new sandbox for each route it moves to.
-- A tick acts only on its own machine. Other Fleet machines' rows and failures are proposals until a tick reaches them through the Console API.
+- The tick reads each paired machine through its owning Console API. A completed tick advances that machine's Activity boundary only when it read the Activity log successfully. The Console rechecks actions on its own machine under the caller's token scopes. Its Activity log names the tick and the originating machine. The stored tokens stay outside the sandbox.

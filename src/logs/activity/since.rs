@@ -13,7 +13,7 @@ use serde::Serialize;
 use super::{FILE, TIME_FORMAT, TIME_FORMAT_LENGTH};
 
 /// One Activity log line.
-#[derive(Debug, Serialize, PartialEq, Eq)]
+#[derive(Debug, Serialize, serde::Deserialize, PartialEq, Eq)]
 pub(crate) struct ActivityLine {
     /// `owner/repo`.
     pub repository: String,

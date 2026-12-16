@@ -64,6 +64,10 @@ pub(super) fn document() -> Value {
                     .into();
             }
         }
+        if matches!(route.view, View::StewardAction) {
+            paths.get_mut(route.api).unwrap()["post"]["x-action-scopes"] =
+                json!({"retry": "run", "rerun": "run", "dismiss": "act", "label": "act"});
+        }
     }
     json!({
         "openapi": "3.1.1",
@@ -405,6 +409,16 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
             object(json!({"jobs": array(job), "pass_starts": array(record)}))
         }
         View::StewardCheck => {
+            query(
+                "machine",
+                false,
+                json!({"type": "boolean", "description": "Return only the owning machine's Fleet facts."}),
+            );
+            query(
+                "since",
+                false,
+                json!({"type": "string", "description": "With machine=true, the previous through boundary in the owning machine's local time."}),
+            );
             let section = |facts: Value| {
                 json!({"oneOf": [
                     object(json!({"state": {"const": "read"}, "facts": facts})),
@@ -416,7 +430,24 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
                 "reset_at": {"type": "string", "format": "date-time"}
             }));
             let row = object(json!({"selector": text, "line": text}));
-            object(json!({
+            let activity = section(array(object(
+                json!({"repository": text, "at": text, "text": text}),
+            )));
+            let running = section(array(row.clone()));
+            let needs_you = section(object(json!({
+                "github_answer": object(json!({
+                    "age_seconds": {"type": ["integer", "null"]},
+                    "last_answered_at": {"type": ["string", "null"]},
+                    "failure": {"type": ["string", "null"]},
+                    "stale": {"type": "boolean"}
+                })),
+                "rows": array(row)
+            })));
+            let resources = section(object(json!({
+                "total_memory_mb": integer, "available_memory_mb": integer,
+                "logical_cpus": integer, "load_one": {"type": "number"}, "available_disk_mb": integer
+            })));
+            json!({"oneOf": [object(json!({
                 "version": version, "hostname": text, "now": text,
                 "since": {"oneOf": [{"type": "null"}, object(json!({"at": text, "last_tick": {"type": "boolean"}}))]},
                 "quota": section(object(json!({"rest": quota.clone(), "graphql": quota}))),
@@ -424,20 +455,15 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
                     "repository": text, "number": integer, "title": text,
                     "labels": array(text.clone()), "url": text
                 })))),
-                "activity": section(array(object(json!({"repository": text, "at": text, "text": text})))),
-                "running": section(array(row.clone())),
-                "needs_you": section(object(json!({
-                    "github_answer": object(json!({
-                        "age_seconds": {"type": ["integer", "null"]},
-                        "last_answered_at": {"type": ["string", "null"]},
-                        "failure": {"type": ["string", "null"]},
-                        "stale": {"type": "boolean"}
-                    })),
-                    "rows": array(row)
-                }))),
+                "activity": activity, "running": running, "needs_you": needs_you, "resources": resources,
                 "left_out": integer
-            }))
+            })), object(json!({
+                "version": version, "hostname": text, "since": text, "through": text,
+                "activity": activity, "running": running, "needs_you": needs_you, "resources": resources,
+                "issues": array(text)
+            }))]})
         }
+        View::StewardAction => object(json!({"outcome": text, "detail": {}})),
         View::LaunchDirectories => object(json!({
             "directories": array(object(json!({"repository": text, "path": text})))
         })),
@@ -573,6 +599,14 @@ fn action_body(view: View) -> Value {
                 "type":"object", "properties":properties,"required":["preference"]
             }}}});
         }
+        View::StewardAction => (
+            json!({
+                "action": {"type": "object", "description": "A checked steward retry, rerun, dismiss or label action"},
+                "tick": text,
+                "origin": text
+            }),
+            vec!["action", "tick", "origin"],
+        ),
         View::StartRun => {
             return json!({"required": true, "content": {"application/json": {"schema": start_schema()}}});
         }

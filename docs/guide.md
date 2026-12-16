@@ -360,10 +360,10 @@ Every entry has `source`: `command_record`, `activity_log` or `session_log`. The
 `thirdshift steward --check` prints what a fleet steward tick needs to know
 about this machine, then exits. It starts no session and changes nothing: it
 never moves the steward's last-tick time, records no **Quota wait**, and reads
-the Inbox's kept GitHub answer without refreshing it. It covers this machine
-only.
+the Inbox's kept GitHub answer without refreshing it. The CLI also reads every machine paired
+with this machine's Console through the owning Console API.
 
-It prints five sections:
+It prints this machine's sections:
 
 - **GitHub quota**: the REST and GraphQL requests left for the account `gh`
   acts as, and when each resets.
@@ -379,6 +379,15 @@ It prints five sections:
   rows were grouped from is, whether that answer is stale (5 minutes or older,
   as `status` marks Stale GitHub facts), and why the last GitHub read failed,
   if it did. Run `thirdshift status` to refresh it.
+- **Load and disk**: one-minute CPU load and available disk space.
+
+Each paired machine has its own Activity log, Running Commands, Needs you,
+and Load and disk. Activity starts at that machine's last successful Activity
+read in a completed tick, or one hour ago on the first read. An unreachable
+Console, a refused token, or an older API appears as unread while the rest of
+the Fleet still appears. The next successful tick on that machine includes
+Activity missed during the outage. Link-only entries have no token and are
+outside the check.
 
 Routine Activity log lines are left out: idle skips such as `skipped: no Ready`
 or `at the Command limit`, Quota waits, and Triage start and filing chatter.
@@ -394,7 +403,10 @@ still print, stderr names the unread ones, and the command exits `1`.
 `hostname` and `left_out`. Needs you's facts are its `rows` and
 `github_answer`, with `age_seconds`, `last_answered_at`, `failure` and
 `stale`. The Console API answers the same document at
-`GET /api/v1/steward/check` with the `read` scope.
+`GET /api/v1/steward/check` with the `read` scope for the owning machine.
+The CLI reads paired machines with `machine=true` and, after a successful
+read, the owning machine's Activity boundary in `since`. The result of
+the CLI's peer reads is in `machines`.
 
 Configure it in the User config:
 
@@ -409,9 +421,8 @@ With no `steward.owners`, the check says what to configure and exits `1`.
 `fleet-steward` skill keeps the same lists in `~/.thirdshift/fleet/fleet.conf`
 as `OWNERS` and `IGNORE`; `thirdshift setup` copies them into an unconfigured
 `[steward]` when both are written as literal words, and says so. That file's
-`HOSTS` has no counterpart here, and Setup says it was not copied: the check
-covers this machine, and machines paired with its Console take the place of
-`HOSTS`.
+`HOSTS` has no counterpart here, and Setup says it was not copied. Machines
+paired with this machine's Console take the place of `HOSTS`.
 
 ### Steward tick
 
@@ -447,8 +458,8 @@ scratch. Where Bubblewrap can't start that sandbox, the tick refuses and says
 why. [ADR 0038](adr/0038-a-steward-tick-runs-read-only.md)
 records why.
 
-A tick carries out these actions on its own machine, when the session asks
-for them:
+A tick carries out these actions on the owning machine, when the session
+asks for them:
 
 - retry a failed Command: start its Recovery command again, for a Ticket run,
   Spec run, Review run, Fix run, Security run or Custom process;
@@ -456,6 +467,17 @@ for them:
 - dismiss a Needs you row whose work is resolved;
 - correct factory labels: put `ready-for-agent` back, or take `agent-failed`
   off.
+
+Pair each Console with a token issued by that machine. The steward needs:
+
+- `read` to include the machine in the Fleet check;
+- `act` to dismiss a row or correct factory labels;
+- `run` to retry or rerun a Command.
+
+Without an action's scope, the tick records a proposal naming the missing
+scope. thirdshift uses the saved token for the Console API and keeps it out of
+the session's inputs, trace and logs. The session names the owning Fleet entry
+for a peer action. The peer's Console rechecks the action before it runs it.
 
 A tick never publishes text on its own. An issue the session wants filed, at
 `needs-triage`, or a comment with dated evidence, is a proposal: its line
@@ -489,7 +511,8 @@ proposal.
 
 A Command the tick starts runs from the repository's Launch directory and
 outlives the tick. The Activity log and the Console log (`thirdshift console
-log`) name `the steward in steward-<stamp>` as the one who asked. The tick's
+log`) name `the steward in steward-<stamp>` as the one who asked. For a peer
+action the owning machine also records where the tick came from. The tick's
 Command log and its line in the notes list what came of each action as
 `Done:`, `Skipped:`, `Failed:`, `Proposed:`, `Not done:` or `Asked:`, and each
 question as `Question <id>:`. Its last line counts them.
