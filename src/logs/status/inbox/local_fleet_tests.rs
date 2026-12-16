@@ -127,6 +127,7 @@ fn fixture() -> Fixture {
                 "owner_description": "Held", "release_command": "git push origin :reservation"
             }))
             .collect(),
+        questions: Vec::new(),
     };
     Fixture {
         _home: home,

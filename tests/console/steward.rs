@@ -107,3 +107,47 @@ fn the_console_shows_a_steward_tick_on_the_machine() {
     assert_eq!(log.status(), 200);
     assert!(log.text().unwrap().contains("Steward tick starting"));
 }
+
+/// An open Steward question is a Needs you row on the Console, with its
+/// text and proposed command escaped as the session wrote them.
+#[test]
+fn the_console_shows_an_open_steward_question_escaped() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    configure(home);
+    let machine = home.join(".thirdshift/logs/_machine");
+    fs::create_dir_all(&machine).unwrap();
+    let asked = (chrono::Local::now() - chrono::Duration::hours(2)).to_rfc3339();
+    let questions = serde_json::json!({"questions": [{
+        "id": "pause-sandbox-crons",
+        "question": "Pause <script>alert(1)</script> & the crons?\nThey failed twice.",
+        "command": "crontab -l | grep -v '<sandbox>' | crontab -",
+        "asked_at": asked,
+    }]});
+    fs::write(
+        machine.join("steward-questions.json"),
+        serde_json::to_vec(&questions).unwrap(),
+    )
+    .unwrap();
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home);
+
+    let inbox = console.get("/").text().unwrap();
+    let needs_you = section(&inbox, "needs you");
+    for part in [
+        "data-state=\"Question\"",
+        "data-command=\"steward-question:pause-sandbox-crons\"",
+        "<span class=\"issue-title\">pause-sandbox-crons</span>",
+        "Pause &#60;script&#62;alert(1)&#60;/script&#62; &#38; the crons?",
+        "They failed twice.",
+        "<code>crontab -l | grep -v &#39;&#60;sandbox&#62;&#39; | crontab -</code>",
+        "Copy proposed command",
+        ">Dismiss</button>",
+    ] {
+        assert!(needs_you.contains(part), "{part:?} in:\n{needs_you}");
+    }
+    assert!(!inbox.contains("<script>alert(1)"), "{inbox}");
+    assert!(
+        !needs_you.contains("Command logs and Session traces"),
+        "{needs_you}"
+    );
+}

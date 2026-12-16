@@ -51,6 +51,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 ticket_lines: &[],
                 review: None,
                 triage: None,
+                steward: None,
                 security_findings: None,
                 security_findings_waiting: false,
                 security_fix: None,
@@ -68,7 +69,10 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
             Err(failed) => Account::of_failure(failed, "failed"),
         }),
         Ending::Steward(result) => Ok(match result {
-            Ok(ended) => Account::completed("completed", ended.summary()),
+            Ok(ended) => Account {
+                steward: Some(ended),
+                ..Account::completed("completed", ended.summary())
+            },
             Err(failed) => Account::of_failure(failed, "failed"),
         }),
         Ending::Run(ended) => Ok(Account::of_run(ended)),
@@ -158,6 +162,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                     ticket_lines: &[],
                     review: None,
                     triage: None,
+                    steward: None,
                     security_findings: None,
                     security_findings_waiting: false,
                     security_fix: None,
@@ -248,6 +253,8 @@ pub struct Account<'a> {
     pub review: Option<Review<'a>>,
     /// The recommendation a Triage run prints and retains in its notification.
     pub triage: Option<&'a crate::triage::Ended>,
+    /// What a completed Steward tick asked and proposed.
+    pub steward: Option<&'a crate::steward::tick::Ended>,
     /// The failed reproduction, after a completed Security audit and private recording.
     pub failed_reproduction: Option<usize>,
     /// A fixed operational cause when a Security audit never started.
@@ -471,6 +478,7 @@ impl<'a> Account<'a> {
                     .map_or(&[], std::slice::from_ref),
                 ticket_lines: &reached.ticket_lines,
                 triage: None,
+                steward: None,
                 review: match &reached.resolution {
                     crate::run::Resolution::ArchitectureReview { reason, .. } => {
                         Some(Review::OutcomeLine(reason))
@@ -514,6 +522,7 @@ impl<'a> Account<'a> {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -542,6 +551,7 @@ impl<'a> Account<'a> {
             ticket_lines: &failed.ticket_lines,
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -583,6 +593,7 @@ impl<'a> Account<'a> {
                 ticket_lines: &[],
                 review: None,
                 triage: None,
+                steward: None,
                 security_findings: None,
                 security_findings_waiting: false,
                 security_fix: None,
@@ -967,6 +978,7 @@ mod tests {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -995,6 +1007,7 @@ mod tests {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -1186,6 +1199,7 @@ mod tests {
                     merge_labels: &[],
                     ticket_lines: &[],
                     triage: None,
+                    steward: None,
                     review: Some(Review::Completed {
                         recommendation,
                         dispatched: false,

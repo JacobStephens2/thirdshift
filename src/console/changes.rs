@@ -141,6 +141,11 @@ impl Paths {
                 revision.commands += 1;
                 revision.accounts += 1;
             }
+            // An answer under a Steward question in the Open threads takes
+            // its row out of Needs you.
+            if path == self.root.join("fleet/open.md") || path == self.root.join("fleet") {
+                revision.commands += 1;
+            }
             if path == self.root.join("console-accounts.json") {
                 revision.accounts += 1;
             }
@@ -175,6 +180,7 @@ impl Paths {
         for (path, recursive) in [
             (self.root.clone(), RecursiveMode::NonRecursive),
             (self.root.join("console"), RecursiveMode::Recursive),
+            (self.root.join("fleet"), RecursiveMode::NonRecursive),
             (self.logs.clone(), RecursiveMode::Recursive),
             (
                 self.executable.parent().unwrap().to_path_buf(),

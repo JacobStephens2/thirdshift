@@ -197,3 +197,36 @@ fn omission_edits_both_projections_and_preserves_owner_accounting() {
     commands[0]["collapsed"] = json!([]);
     assert_eq!(serde_json::to_value(document).unwrap(), expected);
 }
+
+#[test]
+fn a_fleet_machines_steward_question_is_admitted_with_its_text_and_command() {
+    let mut question = grouped(
+        json!({
+            "source": "steward_question", "repository": null, "kind": "Steward question",
+            "name": "Steward question", "selector": "steward-question:pause-crons",
+            "state": "open", "started_at": "2026-12-15T09:00:00Z", "ended_at": null,
+            "outcome": null, "needs_you_kind": "question",
+            "question": {"id": "pause-crons", "text": "Pause them?", "command": "crontab -l"},
+            "answer_in": "/owner/.thirdshift/fleet/open.md", "dismissal": null
+        }),
+        "needs you",
+    );
+    question["needs_you_kind"] = json!("question");
+    let input = wire(vec![question]);
+    let cli = document(input.clone()).admit_cli("paired-owner").unwrap();
+    let Cli::Question(row) = cli.commands[0].command().facts else {
+        panic!("not a question");
+    };
+    assert_eq!(row.question.id, "pause-crons");
+    assert_eq!(row.question.command.as_deref(), Some("crontab -l"));
+    let document = document(input).admit_console("paired-owner").unwrap();
+    let row = document.rows().next().unwrap();
+    assert_eq!(row.landing_kind, None);
+    assert_eq!(row.command.selector(), "steward-question:pause-crons");
+    let shown = row.command.facts.question.as_ref().unwrap();
+    assert_eq!(shown.text, "Pause them?");
+    assert_eq!(
+        shown.answer_in.as_deref(),
+        Some("/owner/.thirdshift/fleet/open.md")
+    );
+}

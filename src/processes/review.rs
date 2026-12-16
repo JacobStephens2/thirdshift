@@ -729,6 +729,7 @@ impl ReviewProcess {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             failed_reproduction: None,
             review_hold: sign_off_hold.as_ref().or(review_hold.as_deref()),
             pre_audit_failure: None,

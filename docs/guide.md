@@ -450,6 +450,41 @@ A tick carries out no actions. It lists each action the session wants, with
 its command, as `Proposed:` in its Command log, and each question as
 `Question <id>:`. Its last line counts them.
 
+#### Steward questions
+
+A question is something only you can decide. Each has an `id` that stays the
+same from tick to tick while it is open, and may carry the exact command the
+tick proposes. Each open question waits in **Needs you** as a `Question` row
+in `status`, `status --json` (`source` `steward_question`, `needs_you_kind`
+`question`, with `question.id`, `question.text`, `question.command` and
+`answer_in`) and the Console, showing the question and any proposed command,
+which the Console can copy.
+
+A tick with a question no earlier tick left open sends one email, its Run
+notification, that holds every new question with its proposed command, names
+those still open and lists the tick's proposals. A tick that asks the same
+questions again sends none, and a quiet tick sends nothing. The email goes to
+`email.to`, from `email.from`, with the Resend key `email-test` uses. With no
+address configured, no email is sent and the rows still appear. A tick that
+fails waits in Needs you like any failed Command, and is emailed only when
+`email.always` or `email.unless_merged` asks for every Command's
+notification; it leaves the open questions as they were.
+
+A question's row leaves Needs you when:
+
+- you answer it in `~/.thirdshift/fleet/open.md`, writing text after the
+  `Answer:` line under the heading that names its `id`. The next tick reads
+  the answer, moves it to `fleet.md` and stops asking;
+- a later tick no longer asks it; or
+- you dismiss it: `thirdshift dismiss steward-question:<id>`, or **Dismiss** in
+  the Console. A dismissed question asked again unchanged stays dismissed; if
+  its text or proposed command changes, its row comes back. `--undo` takes the
+  dismissal back.
+
+Question text and commands are the session's own words: the email indents
+them under their labels and shows control characters, and the Console and
+`status` escape them.
+
 The fleet's memory is in `~/.thirdshift/fleet/`:
 
 - `fleet.md`: standing facts and your decisions that can't be looked up. A

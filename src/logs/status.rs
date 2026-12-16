@@ -94,6 +94,7 @@ pub(crate) struct Read {
     kept: super::github::Kept,
     now: chrono::DateTime<Local>,
     reservations: Vec<serde_json::Value>,
+    questions: Vec<serde_json::Value>,
 }
 
 impl Read {
@@ -113,6 +114,7 @@ impl Read {
             kept,
             now,
             reservations: crate::reservation::inbox::rows(config),
+            questions: crate::steward::questions::rows(config),
         })
     }
 
@@ -125,6 +127,7 @@ impl Read {
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()?;
         commands.extend(self.reservations.iter().cloned());
+        commands.extend(self.questions.iter().cloned());
         Ok(Status {
             version: rows::VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
@@ -165,7 +168,8 @@ impl Read {
 
     pub fn inbox(&self, config: &UserConfig) -> Result<Inbox> {
         let mut inbox = inbox::from_read(config, &self.snapshot, &self.kept, self.now)?;
-        inbox.add_reservations(&self.reservations, self.now)?;
+        inbox.add_generated(&self.reservations, self.now)?;
+        inbox.add_generated(&self.questions, self.now)?;
         Ok(inbox)
     }
 

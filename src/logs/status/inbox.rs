@@ -184,6 +184,11 @@ pub(crate) struct Row {
     pub resume_command: Option<String>,
     pub fix_command: Option<String>,
     pub release_command: Option<String>,
+    /// The command a Steward question proposes, to copy.
+    pub proposed_command: Option<String>,
+    /// A row no Command record stands behind, a held reservation or a
+    /// Steward question: it has no Command log or details to link to.
+    pub generated: bool,
     /// Why and when the row left Needs you or Ready for review, empty
     /// while it still waits or never waited.
     pub left: String,
@@ -393,7 +398,7 @@ impl Row {
         }
     }
     pub fn peek_url(&self) -> String {
-        if self.release_command.is_some() {
+        if self.generated {
             return String::new();
         }
         self.details_url("/peek", None)
@@ -434,7 +439,9 @@ impl Inbox {
         self.sections.iter().map(Section::display).collect()
     }
 
-    pub(super) fn add_reservations(
+    /// Add the rows no Command record stands behind: held reservations and
+    /// open Steward questions.
+    pub(super) fn add_generated(
         &mut self,
         values: &[serde_json::Value],
         now: DateTime<Local>,
@@ -455,7 +462,7 @@ impl Inbox {
                 });
             }
         }
-        assembly::append(&mut self.sections, Source::Reservations, rows);
+        assembly::append(&mut self.sections, Source::Generated, rows);
         Ok(())
     }
 

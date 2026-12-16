@@ -2,7 +2,8 @@
 //! check's facts, starts one read-only session with the steward skill,
 //! checks what it returns, and writes the fleet's memory itself. In this
 //! version a tick carries out no actions: each one its session wants is
-//! recorded as a proposal.
+//! recorded as a proposal. Its questions become Needs you rows, and its Run
+//! notification is emailed only when one of them is new.
 //!
 //! The session runs in the read-only whole-machine sandbox a Triage run uses
 //! (ADR 0038): it reads issue text and logs other people can influence, so
@@ -10,16 +11,17 @@
 //! workspace and scratch. Where that sandbox can't start, the tick refuses.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
 use super::memory::Memory;
-use super::output::Output;
+use super::output::{Action, Output, Question};
 use crate::config::UserConfig;
 use crate::git::Git;
 use crate::harness::{Choice, ChosenBy};
+use crate::notification::NotificationAsk;
 use crate::sandbox::triage::Availability;
 use crate::session::{self, Kind, Purpose};
 use crate::{logs, plan_usage, progress, prompt};
@@ -29,20 +31,109 @@ pub(crate) const CHECK: &str = "check.json";
 /// The file in the workspace holding this account's crontab entries.
 pub(crate) const CRONJOBS: &str = "cronjobs.json";
 
-/// How a tick that completed ended.
+/// How a tick that completed ended: what it proposed, the questions it
+/// asked, and which of those the Day shift hasn't heard of.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Ended {
-    pub proposals: usize,
-    pub questions: usize,
+    pub actions: Vec<Action>,
+    pub questions: Vec<Question>,
+    /// The questions no earlier tick left open, in the order asked.
+    pub new: Vec<Question>,
+    /// The Open threads, where the Day shift answers a question.
+    pub open_md: PathBuf,
 }
 
 impl Ended {
     pub fn summary(&self) -> String {
-        let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
         format!(
             "Steward tick complete: {}, {}",
-            plural(self.proposals, "proposal"),
-            plural(self.questions, "question")
+            plural(self.actions.len(), "proposal"),
+            plural(self.questions.len(), "question")
         )
+    }
+
+    /// Whether the tick has something for the Day shift to hear about by
+    /// email: a question no earlier tick left open.
+    pub fn tells_the_day_shift(&self) -> bool {
+        !self.new.is_empty()
+    }
+
+    /// The Run notification's subject: how many new questions there are.
+    pub fn subject(&self, host: &str) -> String {
+        format!(
+            "[thirdshift] Steward tick on {}: {}",
+            crate::notification::notification_field(host),
+            plural(self.new.len(), "new question")
+        )
+    }
+
+    /// What the Run notification adds: each new question, with the command
+    /// it proposes, those still open from earlier ticks, and the tick's
+    /// proposals. Text the session wrote is indented under its label, a
+    /// line at a time, with every control character shown, so none of it
+    /// can pass for one of the notification's own lines.
+    pub fn notification(&self) -> String {
+        let mut text = String::new();
+        if !self.new.is_empty() {
+            text += &format!(
+                "\nNew questions: answer each under its heading in {}, or dismiss its Needs you row.\n",
+                self.open_md.display()
+            );
+        }
+        for question in &self.new {
+            text += &format!("\nQuestion {}:\n", question.id);
+            for line in question.question.lines() {
+                text += &format!("    {}\n", crate::cronjobs::report_line(line));
+            }
+            if let Some(command) = &question.command {
+                text += &format!("  Proposed: {}\n", crate::cronjobs::report_line(command));
+            }
+            text += &format!(
+                "  Dismiss:  thirdshift dismiss {}{}\n",
+                super::questions::SELECTOR,
+                question.id
+            );
+        }
+        let still_open: Vec<&str> = self
+            .questions
+            .iter()
+            .filter(|question| !self.new.contains(question))
+            .map(|question| question.id.as_str())
+            .collect();
+        if !still_open.is_empty() {
+            text += &format!("\nStill open:   {}\n", still_open.join(", "));
+        }
+        if !self.actions.is_empty() {
+            text += "\nProposals:\n";
+            for action in &self.actions {
+                text += &format!(
+                    "  {}\n    {}\n",
+                    crate::cronjobs::report_line(&action.command),
+                    crate::cronjobs::report_line(&action.reason)
+                );
+            }
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text
+    }
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// Whether a tick's Run notification is emailed at all: when the User
+/// config asks every Command for one, or names an address for it. Which
+/// endings are emailed is the notification's own call: a completed tick
+/// only for a new question, a failed one only as the User config asks of
+/// any failed Command.
+pub(crate) fn notification_ask(settings: &crate::config::EmailSettings) -> NotificationAsk {
+    if settings.always || settings.unless_merged || settings.to.is_some() {
+        NotificationAsk::Send(None)
+    } else {
+        NotificationAsk::Skip
     }
 }
 
@@ -105,9 +196,12 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
             backup.display()
         ));
     }
+    let new = super::questions::record(&config.logs_dir, &output.questions, started)?;
     Ok(Ended {
-        proposals: output.actions.len(),
-        questions: output.questions.len(),
+        actions: output.actions,
+        questions: output.questions,
+        new,
+        open_md: super::fleet_directory(&home).join(super::memory::OPEN),
     })
 }
 
@@ -267,6 +361,9 @@ fn report(output: &Output) {
             question.id,
             shown(&question.question)
         ));
+        if let Some(command) = &question.command {
+            logs::print(&format!("Proposed for {}: {}", question.id, shown(command)));
+        }
     }
     if output.fleet.is_some() {
         logs::print(&format!("{} rewritten", super::memory::FLEET));

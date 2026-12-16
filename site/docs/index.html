@@ -438,6 +438,38 @@ records why.</p>
 <p>A tick carries out no actions. It lists each action the session wants, with
 its command, as <code>Proposed:</code> in its Command log, and each question as
 <code>Question &lt;id&gt;:</code>. Its last line counts them.</p>
+<details class="fold"><summary><h4>Steward questions</h4></summary>
+<div class="manual-content" id="steward-questions">
+<p>A question is something only you can decide. Each has an <code>id</code> that stays the
+same from tick to tick while it is open, and may carry the exact command the
+tick proposes. Each open question waits in <strong>Needs you</strong> as a <code>Question</code> row
+in <code>status</code>, <code>status --json</code> (<code>source</code> <code>steward_question</code>, <code>needs_you_kind</code>
+<code>question</code>, with <code>question.id</code>, <code>question.text</code>, <code>question.command</code> and
+<code>answer_in</code>) and the Console, showing the question and any proposed command,
+which the Console can copy.</p>
+<p>A tick with a question no earlier tick left open sends one email, its Run
+notification, that holds every new question with its proposed command, names
+those still open and lists the tick&#39;s proposals. A tick that asks the same
+questions again sends none, and a quiet tick sends nothing. The email goes to
+<code>email.to</code>, from <code>email.from</code>, with the Resend key <code>email-test</code> uses. With no
+address configured, no email is sent and the rows still appear. A tick that
+fails waits in Needs you like any failed Command, and is emailed only when
+<code>email.always</code> or <code>email.unless_merged</code> asks for every Command&#39;s
+notification; it leaves the open questions as they were.</p>
+<p>A question&#39;s row leaves Needs you when:</p>
+<ul>
+<li>you answer it in <code>~/.thirdshift/fleet/open.md</code>, writing text after the
+<code>Answer:</code> line under the heading that names its <code>id</code>. The next tick reads
+the answer, moves it to <code>fleet.md</code> and stops asking;</li>
+<li>a later tick no longer asks it; or</li>
+<li>you dismiss it: <code>thirdshift dismiss steward-question:&lt;id&gt;</code>, or <strong>Dismiss</strong> in
+the Console. A dismissed question asked again unchanged stays dismissed; if
+its text or proposed command changes, its row comes back. <code>--undo</code> takes the
+dismissal back.</li>
+</ul>
+<p>Question text and commands are the session&#39;s own words: the email indents
+them under their labels and shows control characters, and the Console and
+<code>status</code> escape them.</p>
 <p>The fleet&#39;s memory is in <code>~/.thirdshift/fleet/</code>:</p>
 <ul>
 <li><code>fleet.md</code>: standing facts and your decisions that can&#39;t be looked up. A
@@ -453,6 +485,7 @@ reads Activity log lines from there.</li>
 <p>With no <code>fleet.md</code>, the first tick writes one from what it finds and asks you
 to confirm it. Output the tick can&#39;t check fails the tick and changes none of
 these files, <code>last-tick</code> included.</p>
+</div></details>
 </div></details>
 </div></details>
 <details class="fold"><summary><h2>Show and read one Command</h2></summary>

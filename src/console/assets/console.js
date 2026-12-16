@@ -528,7 +528,8 @@ function contextLink(link) {
 // Copy the rendered facts, including child Commands, without fetching or exposing logs.
 function commandContext(row) {
   const facts = row.cloneNode(true);
-  const reservation = row.dataset.state === 'Reservation';
+  // A held reservation or a Steward question has no Command record to show.
+  const reservation = ['Reservation', 'Question'].includes(row.dataset.state);
   const release = reservation ? facts.querySelector(':scope > .peek-cli [data-copy-cli]') : null;
   release?.closest('.peek-cli').remove();
   for (const control of facts.querySelectorAll('button, form, [role="status"], .new, .heartbeat, .gist')) control.remove();

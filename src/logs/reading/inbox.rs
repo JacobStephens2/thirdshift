@@ -92,6 +92,7 @@ pub(in crate::logs) enum NeedsYouKind {
     Triage,
     Finding,
     Reservation,
+    Question,
 }
 
 impl NeedsYouKind {
@@ -105,6 +106,7 @@ impl NeedsYouKind {
             Self::Triage => "Triage",
             Self::Finding => "Finding",
             Self::Reservation => "Reservation",
+            Self::Question => "Question",
         }
     }
 
@@ -117,7 +119,8 @@ impl NeedsYouKind {
             | Self::Paused
             | Self::Triage
             | Self::Finding
-            | Self::Reservation => 2,
+            | Self::Reservation
+            | Self::Question => 2,
         }
     }
 }
