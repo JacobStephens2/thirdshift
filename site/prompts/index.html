@@ -7909,11 +7909,11 @@ thirdshift checks this strictly and writes the fleet's files itself. Output it c
         <summary><h4 id="file-thirdshift-steward-reference-md"><code>thirdshift-steward/REFERENCE.md</code></h4></summary>
         <pre class="job-text"><code># Fleet reference
 
-Consult this during a tick. This user's hosts, routing and decisions are in `~/.thirdshift/fleet/fleet.md`; where the two differ, that file wins. An unattended `thirdshift steward` tick runs none of the commands below: it proposes them.
+Consult this during a tick. This user's hosts, routing and decisions are in `fleet.md`, copied into your working directory; where the two differ, that file wins. An unattended `thirdshift steward` tick runs none of the commands below: it proposes them.
 
 ## Failure catalogue
 
-Read the Command log tail first (`~/.thirdshift/logs/&lt;owner&gt;/&lt;repo&gt;/commands/&lt;kind&gt;/&lt;stamp&gt;.log` on the host that ran it). Its `Stopped at:`, `Preserved:` and `Recovery:` lines say where the run stopped and how to resume it.
+Read the Command log tail first (`&lt;owner&gt;/&lt;repo&gt;/commands/&lt;kind&gt;/&lt;stamp&gt;.log` under the logs directory the Session prompt names, on the host that ran it). Its `Stopped at:`, `Preserved:` and `Recovery:` lines say where the run stopped and how to resume it.
 
 | Symptom in the log | Class | Action |
 |---|---|---|

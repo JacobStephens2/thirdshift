@@ -758,10 +758,8 @@ pub fn session_dir(repo: &Repo) -> PathBuf {
 /// Before [`configured`], which is a programming error.
 pub(crate) fn machine_session_dir() -> PathBuf {
     let record = record();
-    let logs_dir = record
-        .logs_directory()
-        .expect("the machine's logs are asked for before the User config is loaded");
-    home_under(&logs_dir, None)
+    record
+        .machine_root()
         .join("commands")
         .join(record.command_kind().folder())
 }

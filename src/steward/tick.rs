@@ -83,8 +83,13 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         &user_config,
         first_tick,
     );
+    let sandbox = Sandbox {
+        workspace: &workspace,
+        bwrap: &bwrap,
+        read_token_files: &config.triage_read_token_files,
+    };
     on_routes(config, harness, |choice, route| {
-        session(choice, route, &workspace, &bwrap, &prompt)
+        session(choice, route, &sandbox, &prompt)
     })?;
     let output = Output::read(&workspace, first_tick)?;
     report(&output);
@@ -102,30 +107,53 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
     })
 }
 
+/// What every route's sandbox is made from: the tick's workspace, the
+/// Bubblewrap that confines it, and the GitHub read tokens the User config
+/// names for Triage, which the sandbox masks like any other credential.
+struct Sandbox<'a> {
+    workspace: &'a Path,
+    bwrap: &'a Path,
+    read_token_files: &'a crate::config::triage::ReadTokenFiles,
+}
+
+/// Context on the error of a route whose Harness can't run here, so the
+/// tick moves to the next route.
+#[derive(Debug)]
+struct HarnessCannotRun;
+
+impl std::fmt::Display for HarnessCannotRun {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("its Harness can't run here")
+    }
+}
+
 /// The tick's session on `choice`, in a sandbox of its own: a sandbox binds
 /// one Harness's files, so a later route gets a new one.
-fn session(
-    choice: &Choice,
-    route: usize,
-    workspace: &Path,
-    bwrap: &Path,
-    prompt: &str,
-) -> Result<()> {
+fn session(choice: &Choice, route: usize, sandbox: &Sandbox, prompt: &str) -> Result<()> {
     let mut choice = choice.clone();
-    choice.check_without_probe()?;
-    let sandbox = crate::sandbox::triage::prepare(
-        &Git::new(workspace),
-        workspace,
+    choice
+        .check_without_probe()
+        .map_err(|error| error.context(HarnessCannotRun))?;
+    let launch = crate::sandbox::triage::prepare(
+        &Git::new(sandbox.workspace),
+        sandbox.workspace,
         choice.harness,
-        bwrap,
+        sandbox.bwrap,
         true,
-        &Default::default(),
+        sandbox.read_token_files,
     )?;
     let logs = session::Logs::of_steward_tick(route);
-    let (result, _) =
-        session::Sessions::within_sandboxed(&logs, workspace, &choice, &sandbox, |sessions| {
+    let (result, _) = session::Sessions::within_sandboxed(
+        &logs,
+        sandbox.workspace,
+        &choice,
+        &launch,
+        |sessions| {
+            // Triage's launch policy with no token: the session gets no
+            // GitHub credentials at all, which is what a tick needs.
             sessions.run_to_final_message(Purpose::Triage(None), Kind::Steward, prompt)
-        });
+        },
+    );
     result.map(drop)
 }
 
@@ -177,12 +205,16 @@ fn on_routes(
 /// usage limit or a Harness error a wire frame reported, never a
 /// cybersecurity safeguard refusal, or a Harness that can't run here.
 fn routable(error: &anyhow::Error) -> bool {
-    match error.downcast_ref::<crate::harness::interpretation::SessionFailure>() {
+    use crate::harness::interpretation::{SafeguardRefusal, SessionFailure};
+    if error.is::<SafeguardRefusal>() {
+        return false;
+    }
+    match error.downcast_ref::<SessionFailure>() {
         Some(failure) => {
             !failure.safeguard_refused
                 && (failure.plan_usage_exhausted || failure.is_harness_error())
         }
-        None => format!("{error:#}").contains("is not on PATH"),
+        None => error.is::<HarnessCannotRun>(),
     }
 }
 
@@ -207,5 +239,23 @@ fn report(output: &Output) {
     }
     if output.fleet.is_some() {
         logs::print(&format!("{} rewritten", super::memory::FLEET));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_missing_harness_cli_is_routable() {
+        let error =
+            anyhow::anyhow!("rustup is not on PATH").context("could not prepare the sandbox");
+        assert!(!routable(&error));
+    }
+
+    #[test]
+    fn a_harness_that_cannot_run_is_routable() {
+        let error = anyhow::anyhow!("claude is not on PATH").context(HarnessCannotRun);
+        assert!(routable(&error));
     }
 }

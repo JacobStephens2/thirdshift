@@ -132,7 +132,7 @@ fn line(name: &str, value: &str) -> Result<()> {
         value.chars().count() <= MAX_LINE,
         "{name} is longer than {MAX_LINE} characters"
     );
-    if value.chars().any(char::is_control) {
+    if value.chars().any(crate::cronjobs::breaks_a_line) {
         bail!("{name} must be one line of printable text");
     }
     Ok(())
@@ -213,6 +213,13 @@ mod tests {
         for case in cases {
             assert!(read(case.clone(), false).is_err(), "{case}");
         }
+    }
+
+    #[test]
+    fn a_note_with_a_unicode_line_separator_is_refused() {
+        let mut output = quiet();
+        output["note"] = json!("one\u{2028}two");
+        assert!(read(output, false).is_err());
     }
 
     #[test]

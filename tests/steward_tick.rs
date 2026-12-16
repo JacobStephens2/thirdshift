@@ -451,8 +451,16 @@ fn a_tick_stopped_at_a_plan_usage_limit_moves_to_the_next_route() {
         "{}",
         result.stderr
     );
-    assert_eq!(machine_files(&scenario, "-steward.logs.jsonl").len(), 2);
+    assert_eq!(machine_files(&scenario, ".logs.jsonl").len(), 2);
     assert!(fleet_file(&scenario, &format!("notes/{}.md", today())).is_some());
+    // The second route's Session trace is numbered as any Command's is.
+    let route_two = machine_files(&scenario, "-steward-route-2.logs.jsonl");
+    assert_eq!(route_two.len(), 1, "{route_two:?}");
+    let name = status_row(&scenario)["name"].as_str().unwrap().to_string();
+    for session in ["steward", "steward-route-2"] {
+        let read = scenario.run(&["logs", &name, "--session", session]);
+        assert_eq!(read.code, Some(0), "{session}: {}", read.stderr);
+    }
 }
 
 #[test]
@@ -563,4 +571,49 @@ printf '%s\n' '{event}'
         listener.accept().is_err(),
         "the session connected to the ssh agent"
     );
+}
+
+/// A GitHub read token the User config names for Triage, at a path outside
+/// the stores the sandbox always masks, stays out of a tick's session.
+#[test]
+fn a_tick_session_cannot_read_the_configured_triage_read_token_file() {
+    if !bwrap_starts_or_skip("steward read token") {
+        return;
+    }
+    let scenario = Scenario::new();
+    scenario.user_config_is(&format!(
+        "{CONFIG}[triage]\nread_token_file = \"~/tokens/read-token\"\n"
+    ));
+    scenario.use_real_triage_sandbox();
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    let token = scenario.path("home/tokens/read-token");
+    fs::create_dir_all(token.parent().unwrap()).unwrap();
+    fs::write(&token, "ghs_fixturereadtoken").unwrap();
+    fs::write(
+        token.with_added_extension("info"),
+        r#"{"expires_at":"2099-01-01T00:00:00Z","permissions":{"issues":"read"}}"#,
+    )
+    .unwrap();
+    let output = quiet();
+    fs::remove_file(scenario.path("bin/claude")).unwrap();
+    support::write_executable(
+        &scenario.path("bin/claude"),
+        &format!(
+            r#"#!/bin/bash
+set -eu
+if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
+if grep -q ghs_fixturereadtoken {token:?} 2>/dev/null; then echo 'read the GitHub token' >&2; exit 36; fi
+cat > steward-tick.json <<'JSON'
+{output}
+JSON
+echo '{{"type":"system","subtype":"init","session_id":"steward-token"}}'
+echo '{{"type":"result","subtype":"success","is_error":false,"result":"Tick written."}}'
+"#
+        ),
+    );
+
+    let result = scenario.run(&["steward"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
 }

@@ -1007,16 +1007,21 @@ impl<O: Outside> Record<O> {
         root_under(logs_dir, repo)
     }
 
+    /// The root of the logs of Commands that belong to the machine, not a
+    /// repository.
+    pub(super) fn machine_root(&self) -> PathBuf {
+        let logs_dir = self
+            .logs_dir
+            .as_deref()
+            .expect("the root of the machine's logs is asked for before the User config is loaded");
+        super::home_under(logs_dir, None)
+    }
+
     /// The root of `work`'s logs: its repository's, or the machine's.
     fn work_root(&self, work: Work) -> PathBuf {
         match work.repo() {
             Some(repo) => self.root(&repo),
-            None => super::home_under(
-                self.logs_dir.as_deref().expect(
-                    "the root of the machine's logs is asked for before the User config is loaded",
-                ),
-                None,
-            ),
+            None => self.machine_root(),
         }
     }
 
