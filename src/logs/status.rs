@@ -93,11 +93,25 @@ pub(crate) struct Read {
     snapshot: Snapshot,
     kept: super::github::Kept,
     now: chrono::DateTime<Local>,
-    reservations: Vec<serde_json::Value>,
+    /// Needs you rows no Command backs: reservations, and a steward that
+    /// has missed its ticks.
+    generated: Vec<serde_json::Value>,
 }
 
 impl Read {
+    /// A read that records when it first saw new steward entries in the
+    /// crontab, so they get three ticks of their own.
     pub fn capture(config: &UserConfig, refresh: bool) -> Result<Self> {
+        Self::capture_with(config, refresh, true)
+    }
+
+    /// A read that writes nothing at all, refreshing nothing and recording
+    /// no steward entries: what the Fleet check needs.
+    fn capture_unchanged(config: &UserConfig) -> Result<Self> {
+        Self::capture_with(config, false, false)
+    }
+
+    fn capture_with(config: &UserConfig, refresh: bool, remember: bool) -> Result<Self> {
         if refresh {
             crate::reservation::inbox::refresh(config);
         }
@@ -108,11 +122,15 @@ impl Read {
         } else {
             super::github::load_for_snapshot(&config.logs_dir, &snapshot)
         };
+        let mut generated = crate::reservation::inbox::rows(config);
+        generated.extend(
+            crate::steward::missed::read(config, live_steward_tick(&snapshot), remember).row,
+        );
         Ok(Self {
             snapshot,
             kept,
             now,
-            reservations: crate::reservation::inbox::rows(config),
+            generated,
         })
     }
 
@@ -124,7 +142,7 @@ impl Read {
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()?;
-        commands.extend(self.reservations.iter().cloned());
+        commands.extend(self.generated.iter().cloned());
         Ok(Status {
             version: rows::VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
@@ -165,7 +183,7 @@ impl Read {
 
     pub fn inbox(&self, config: &UserConfig) -> Result<Inbox> {
         let mut inbox = inbox::from_read(config, &self.snapshot, &self.kept, self.now)?;
-        inbox.add_reservations(&self.reservations, self.now)?;
+        inbox.add_generated(&self.generated, self.now)?;
         Ok(inbox)
     }
 
@@ -193,6 +211,24 @@ impl Read {
     pub fn times(&self, hours: f64, by_repository: bool) -> Result<time::Views> {
         time::from_read(self, hours, by_repository)
     }
+}
+
+/// When the oldest live steward tick of this account started.
+fn live_steward_tick(snapshot: &Snapshot) -> Option<chrono::DateTime<Local>> {
+    snapshot
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let super::reading::Entry::Record(command) = entry else {
+                return None;
+            };
+            (command.account.is_none()
+                && command.state == "live"
+                && command.record.kind == "Steward tick")
+                .then(|| chrono::DateTime::parse_from_rfc3339(&command.record.started_at).ok())?
+        })
+        .min()
+        .map(|started| started.with_timezone(&Local))
 }
 
 /// One Inbox row as `thirdshift steward --check` lists it.
@@ -253,7 +289,7 @@ pub(crate) struct StewardRows {
 /// This machine's rows, with the GitHub answer the Inbox last kept: unlike
 /// `status`, the check makes no GitHub call here and writes nothing.
 pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
-    let read = Read::capture(config, false)?;
+    let read = Read::capture_unchanged(config)?;
     let document = read.local_document(config, false)?.check_cli()?;
     let age_seconds = read.kept.age.map(|age| age.as_secs());
     let mut rows = StewardRows {
@@ -269,6 +305,12 @@ pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
         running: Vec::new(),
     };
     for row in &document.commands {
+        // Each row is listed by what `show`, `stop` and `dismiss` take. The
+        // steward's own missed ticks are no Command, and the tick that reads
+        // this is the one that would end them.
+        if matches!(row.command().facts, rows::Cli::MissedTicks(_)) {
+            continue;
+        }
         let listed = || StewardRow {
             selector: row.command().selector().to_owned(),
             line: row.line(),

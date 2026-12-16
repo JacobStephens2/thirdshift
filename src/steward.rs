@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod check;
 pub(crate) mod memory;
+pub(crate) mod missed;
 pub(crate) mod output;
+pub(crate) mod schedule;
 pub(crate) mod tick;
 
 /// The fleet directory under `home`, where the steward keeps its memory

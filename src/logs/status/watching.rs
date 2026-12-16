@@ -27,6 +27,10 @@ pub(crate) fn watching(config: &UserConfig) -> Result<Watching> {
     if let Some(at) = crate::reservation::inbox::next_change(config) {
         deadline(at, now, &mut watching);
     }
+    let live = super::live_steward_tick(&snapshot);
+    if let Some(at) = crate::steward::missed::read(config, live, false).next_change {
+        deadline(at, now, &mut watching);
+    }
     if let Some(at) = snapshot
         .evaluate_inbox(config.inbox_days, &kept)
         .next_change()

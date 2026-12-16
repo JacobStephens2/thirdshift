@@ -1,7 +1,7 @@
 //! What a steward remembers between ticks, in its fleet directory:
 //! `fleet.md`, the standing facts; `open.md`, the open threads;
-//! `notes/<date>.md`, one line per tick; and `last-tick`, when the last
-//! completed tick started. A session never writes these: thirdshift does,
+//! `notes/<date>.md`, one line per tick; `last-tick`, when the last
+//! completed tick started; and `last-tick-ended`, when it ended. A session never writes these: thirdshift does,
 //! once the tick's output is valid.
 
 use std::fs::{self, File, OpenOptions};
@@ -12,11 +12,15 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local, TimeDelta};
 
 use super::check::{LAST_TICK, TIME_FORMAT};
+use super::missed::Mark;
 use super::output::Output;
 
 pub(super) const FLEET: &str = "fleet.md";
 pub(super) const OPEN: &str = "open.md";
 pub(super) const NOTES: &str = "notes";
+/// When the last completed tick ended, with how long the machine had been
+/// suspended by then, beside `last-tick`.
+pub(super) const TICK_ENDED: &str = "last-tick-ended";
 /// The days of notes a tick reads: today and the six before it.
 const NOTE_DAYS: i64 = 7;
 
@@ -74,8 +78,8 @@ impl Memory {
 
     /// Write what a valid tick returned: back up `fleet.md` and replace it
     /// if the tick changed it, rewrite `open.md`, add the tick's note line,
-    /// then move `last-tick` to `started`, the tick's start. Returns the
-    /// backup's path, if it made one.
+    /// then move `last-tick` to `started`, the tick's start, and
+    /// `last-tick-ended` to now. Returns the backup's path, if it made one.
     pub fn write(&self, output: &Output, started: DateTime<Local>) -> Result<Option<PathBuf>> {
         let mut backup = None;
         if let Some(fleet) = &output.fleet {
@@ -102,6 +106,10 @@ impl Memory {
         replace(
             &self.directory.join(LAST_TICK),
             &format!("{}\n", started.format(TIME_FORMAT)),
+        )?;
+        replace(
+            &self.directory.join(TICK_ENDED),
+            &serde_json::to_string(&Mark::now())?,
         )?;
         Ok(backup)
     }
@@ -150,7 +158,7 @@ fn read_if_present(path: &Path) -> Result<Option<String>> {
 }
 
 /// Replace `path` with `text` atomically, so a reader never sees half of it.
-fn replace(path: &Path, text: &str) -> Result<()> {
+pub(super) fn replace(path: &Path, text: &str) -> Result<()> {
     let directory = path.parent().context("a fleet file has no directory")?;
     let mut file = tempfile::NamedTempFile::new_in(directory)
         .with_context(|| format!("could not write {}", path.display()))?;
@@ -190,6 +198,7 @@ mod tests {
             fs::read_to_string(directory.path().join(FLEET)).unwrap(),
             "new facts\n"
         );
+        let written = Local::now();
         assert_eq!(
             memory.write(&output(Some("new facts\n")), started).unwrap(),
             None,
@@ -202,6 +211,12 @@ mod tests {
         assert_eq!(
             fs::read_to_string(directory.path().join(LAST_TICK)).unwrap(),
             "2026-12-15 10:00:00\n"
+        );
+        let ended: Mark =
+            serde_json::from_slice(&fs::read(directory.path().join(TICK_ENDED)).unwrap()).unwrap();
+        assert!(
+            ended.at >= written,
+            "the second write's end, not the first's"
         );
     }
 
