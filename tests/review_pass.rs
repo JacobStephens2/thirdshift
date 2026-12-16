@@ -932,7 +932,8 @@ fn author_pass_skips_reviewed_and_pushed_heads_but_takes_new_commits() {
 }
 
 /// #2553: a GitHub App's installation token cannot read `/user`. The Pass
-/// still finds the markers its App posted and reviews only the new head.
+/// still finds the markers its App posted and reviews only the new head, though
+/// GraphQL spells the App `<app>` and REST its comments' author `<app>[bot]`.
 #[test]
 fn author_pass_under_a_github_app_login_finds_its_own_markers() {
     let scenario = Scenario::new();
@@ -965,7 +966,7 @@ case "$1 $2" in
 esac
 for arg do
     if [ "$arg" = 'query={viewer{login}}' ]; then
-        printf '%s\n' '{"data":{"viewer":{"login":"example-app[bot]"}}}'
+        printf '%s\n' '{"data":{"viewer":{"login":"example-app"}}}'
         exit 0
     fi
 done
