@@ -123,12 +123,12 @@ struct Response {
 }
 
 pub(super) fn propose(
+    github: &GitHub,
     config: &UserConfig,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     directory: &Path,
 ) -> Result<Vec<Proposal>> {
-    let github = GitHub::new();
     let bugs = github.closed_bugs(&config.scoring.owners, start, end)?;
     let mut proposals = Vec::new();
     for (index, bug) in bugs.into_iter().enumerate() {

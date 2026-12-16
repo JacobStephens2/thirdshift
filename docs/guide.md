@@ -4793,6 +4793,14 @@ looks back seven days. Each later window starts at the previous saved window's
 end and ends at this Command's start. Boundaries are inclusive at the start and
 exclusive at the end, so work is sampled once.
 
+Scoring checks the shared 500-point GraphQL reserve before bulk reads and
+between pages. At or below the reserve, the Command enters an interruptible
+[Quota wait](#delivery-and-pull-request-identity) and retries the same read.
+If the wait would exceed the two-hour Command cap, Scoring reports that cause
+and leaves the window at its previous checkpoint. The candidate search reads
+identity, merge time and Built-with attribution. The seeded draw checks closing
+issues and labels only as it considers candidates.
+
 Configure the owners before the first run. Setup writes these defaults and
 preserves existing values; it does not ask Scoring questions:
 
@@ -4845,6 +4853,12 @@ and graded too. They can predate the weekly window; overlaps with that week's
 draw are graded once. Later runs mark two from each ISO week's samples for you
 (or as many as available); reruns in the same week do not add another two.
 
+If the first Scoring run stops before publishing its Week, the next
+`thirdshift score` keeps the original window and seed and continues both
+candidate searches from their saved pages and date partitions. The Scoring
+lock protects this private checkpoint. Scores shows only published Weeks, and
+publishing the first Week clears the checkpoint.
+
 Use `thirdshift scores <pull request> --mine [--json]` with a sampled pull request URL,
 or a number that identifies only one sampled repository's pull request. It asks
 for pass or fail and a nonempty reason for Correct, Scoped, Tested, Honest and
@@ -4879,9 +4893,10 @@ tests or an explicit emergency override.
 
 Each `bug` issue closed in the proposal window gets a proposed Bug origin,
 whoever fixed it, except issues labelled `security-fix`. The first run that
-writes proposals searches the 90 days before the Command's start. Later runs
-search from the previous proposal window's end. Existing saved samples without
-Bug-origin data still get the 90-day window if no proposal window was saved.
+writes proposals searches the 90 days before the Scoring window's end. Later
+runs search from the previous proposal window's end. Existing saved samples
+without Bug-origin data still get the 90-day window if no proposal window was
+saved.
 
 A short session on the configured Scoring Harness and Model uses the Eval
 sandbox and memory caps to inspect the fix and only its earlier Git history.
@@ -4898,7 +4913,8 @@ the window's private `packets/origins/` directory. Proposals count for nothing
 until the Day shift settles them. A plan-limit warning stops Scoring
 before another proposal starts and advances no window. On retry, `thirdshift score`
 searches from the last saved proposal window's end. If none was saved, the
-90-day window ends at the retry's start. A search failure also advances no window.
+90-day window ends at the Scoring window's end, which stays fixed across
+first-calibration retries. A search failure also advances no window.
 A Bug-origin session that fails, times out or leaves no proposal records that
 bug with no commit and says why; the window keeps every other proposal and
 publishes the failed session's artifacts with them, and the Day shift settles
@@ -4949,10 +4965,9 @@ The Command record and Command log live under
 in that repository's Activity log. The Command appears in the Inbox, can be
 Stopped with `thirdshift stop <command>`, and a failure lands in Needs you.
 Another Scoring run on the machine is skipped without recording a Command.
-A failed or interrupted search advances no window. Pull-request searches
-exceeding GitHub's 1,000-result limit fail visibly rather than saving an incomplete
-window. Closed-bug searches split their time ranges to cover larger backfills;
-more than 1,000 closures in one second fail visibly without advancing the window.
+A failed or interrupted search advances no window. Pull-request and closed-bug
+searches split their time ranges when they exceed GitHub's 1,000-result limit.
+More than 1,000 results in one second fail visibly without advancing the window.
 
 Your operating system can schedule it weekly, for example:
 

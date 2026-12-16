@@ -31,8 +31,11 @@ struct Packet {
     ci: Vec<Check>,
 }
 
-pub(super) fn write(github: &GitHub, pr: &PullRequest, dir: &Path) -> Result<()> {
-    let input = github.scoring_packet(pr)?;
+pub(super) fn write(github: &GitHub, pr: &PullRequest, dir: &Path) -> Result<bool> {
+    let Some(input) = github.scoring_packet(pr)? else {
+        progress_skip(pr);
+        return Ok(false);
+    };
     for commit in [&input.merge_commit, &input.base_commit] {
         if commit.len() != 40 || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             bail!("Scoring packet has an invalid commit");
@@ -86,7 +89,14 @@ pub(super) fn write(github: &GitHub, pr: &PullRequest, dir: &Path) -> Result<()>
             .collect(),
     };
     fs::write(dir.join("packet.json"), serde_json::to_vec_pretty(&packet)?)?;
-    Ok(())
+    Ok(true)
+}
+
+fn progress_skip(pr: &PullRequest) {
+    crate::progress::step(format_args!(
+        "skipping Scoring candidate {}: issue is labelled security-fix",
+        pr.url
+    ));
 }
 
 fn blind(text: Text) -> Text {

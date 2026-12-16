@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{Connection, GitHub, PullRequest, issue_branch};
+use super::{BranchEligibility, Connection, GitHub, LinkedIssue, PullRequest, scoring_identity};
 use crate::issue::IssueUrl;
 use crate::scoring::packet::{Check, Text};
 
@@ -32,31 +32,44 @@ struct Commit {
     oid: String,
 }
 
-#[derive(Deserialize)]
-struct LinkedIssue {
-    url: String,
-}
-
 impl GitHub {
-    pub(crate) fn scoring_packet(&self, pr: &PullRequest) -> Result<PacketInput> {
-        let identity = IssueUrl::parse(&format!(
-            "https://github.com/{}/issues/{}",
-            pr.repository, pr.number
-        ))?;
+    /// `Ok(None)` keeps the pull request out of the sample if its issue
+    /// gained `security-fix` after the draw checked eligibility.
+    pub(crate) fn scoring_packet(&self, pr: &PullRequest) -> Result<Option<PacketInput>> {
+        let identity = scoring_identity(pr)?;
         let json = self.issue_query(&identity, METADATA, None)?;
         let metadata: Metadata =
             serde_json::from_value(json["data"]["repository"]["pullRequest"].clone())
                 .context("invalid Scoring packet metadata")?;
-        if metadata.closing_issues_references.page_info.has_next_page {
-            bail!("Scoring packet cannot read all linked issues");
+        let links = metadata.closing_issues_references;
+        if links.has_security_fix(pr)? {
+            return Ok(None);
         }
-        let mut linked: Vec<_> = metadata
-            .closing_issues_references
+        let mut linked: Vec<_> = links
             .nodes
-            .into_iter()
-            .map(|issue| IssueUrl::parse(&issue.url))
+            .iter()
+            .map(|issue| {
+                IssueUrl::parse(
+                    issue
+                        .url
+                        .as_deref()
+                        .context("Scoring packet linked issue has no URL")?,
+                )
+            })
             .collect::<Result<_>>()?;
-        if let Some(issue) = issue_branch(&pr.repository, &metadata.head_ref_name)?
+        let branch_issue = match self.scoring_branch_eligibility(
+            &identity,
+            &metadata.head_ref_name,
+            !linked.is_empty(),
+        )? {
+            BranchEligibility::Eligible(issue) => issue,
+            BranchEligibility::SecurityFix => return Ok(None),
+            BranchEligibility::MissingIssue(issue) => {
+                bail!("Scoring packet has no originating issue at {}", issue.url);
+            }
+            BranchEligibility::UnreadableIssue(_, error) => return Err(error),
+        };
+        if let Some(issue) = branch_issue
             && !linked
                 .iter()
                 .any(|other| other.identity() == issue.identity())
@@ -87,7 +100,7 @@ impl GitHub {
                 conclusion: Some(text(&status, "state")?.into()),
             });
         }
-        Ok(PacketInput {
+        Ok(Some(PacketInput {
             merge_commit: metadata.merge_commit.oid,
             base_commit: metadata.base_ref_oid,
             issues,
@@ -96,7 +109,7 @@ impl GitHub {
                 body: metadata.body,
             },
             ci,
-        })
+        }))
     }
 
     pub(in crate::github) fn scoring_issue_at(
@@ -161,7 +174,10 @@ const METADATA: &str = r#"query ScoringPacket($owner: String!, $repo: String!, $
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       title body baseRefOid headRefName headRefOid mergeCommit { oid }
-      closingIssuesReferences(first: 100) { pageInfo { hasNextPage } nodes { url } }
+      closingIssuesReferences(first: 100) {
+        pageInfo { hasNextPage }
+        nodes { url labels(first: 100) { nodes { name } pageInfo { hasNextPage } } }
+      }
     }
   }
 }"#;
