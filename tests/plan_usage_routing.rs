@@ -49,7 +49,7 @@ fn claude_sessions(scenario: &Scenario) -> Vec<Value> {
 const ROUTES: &str = "[harness]\nroutes = [\"claude\", \"codex\"]\n";
 
 #[test]
-fn safeguard_refusal_on_implement_does_not_route() {
+fn a_safeguard_refusal_on_implement_routes_to_the_next_harness() {
     let scenario = Scenario::new();
     scenario.user_config_is("[harness]\nroutes = ['codex', 'grok']\n");
     scenario.agent_does(&format!(
@@ -62,15 +62,27 @@ fi
 "#
     ));
     let result = scenario.run(&[&scenario.issue_url(7)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(
         scenario
             .grok_calls()
             .iter()
-            .all(|call| !call["prompt"].is_string()),
+            .any(|call| call["prompt"].is_string()),
         "{}",
         result.stderr
     );
-    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("routed after Codex's cybersecurity safeguard refusal on codex"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        !scenario.saved_plan_usage()["harnesses"]["codex"]["cooldown"].is_object(),
+        "a refusal creates no cooldown: {}",
+        scenario.saved_plan_usage()
+    );
 }
 
 #[test]

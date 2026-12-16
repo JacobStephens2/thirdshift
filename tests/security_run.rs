@@ -741,7 +741,7 @@ exec -a muse "$FAKE_2431_MUSE" "$@"
 }
 
 #[test]
-fn a_security_fix_ticket_does_not_reroute_a_pre_turn_safeguard_refusal() {
+fn a_security_fix_ticket_reroutes_a_pre_turn_safeguard_refusal() {
     let scenario = with_reproduced_findings(&["high"]);
     scenario.user_config_is("[security]\nharness = 'codex'\n[harness]\ndefault = 'grok'\n");
     scenario.agent_does_in_session(1, &stage_fix("GHSA-finding-0"));
@@ -756,11 +756,21 @@ fn a_security_fix_ticket_does_not_reroute_a_pre_turn_safeguard_refusal() {
 
     let result = scenario.run(&["secure", "security-fix"]);
     assert!(
-        scenario.grok_calls().is_empty(),
-        "a safeguard refusal triggered a fallback: {}",
+        scenario
+            .grok_calls()
+            .iter()
+            .any(|call| call["branch"] == "issue-8"),
+        "a safeguard refusal did not take the next route: {}",
         result.stderr
     );
-    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("routed after Codex's cybersecurity safeguard refusal on codex"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
 }
 
 #[test]

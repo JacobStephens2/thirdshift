@@ -56,6 +56,8 @@ pub enum Dispatch<'a> {
         base: &'a str,
         claim_generation: usize,
         first_pr_bodies: &'a FirstPrBodies,
+        /// The labels the Ready issue search already read.
+        labels: &'a crate::labels::Labels,
     },
 }
 
@@ -221,6 +223,25 @@ pub struct LaunchAndGitHub<'a> {
     /// `harness`, if anything, once [`Outside::check_harness`] has checked
     /// it.
     pub security_review_harness: Option<Choice>,
+}
+
+impl LaunchAndGitHub<'_> {
+    /// A Ready issue labelled `security-finding` or `security-fix` starts on
+    /// the Security routes, as a dispatched Security fix does. The command's
+    /// Harness, Model or Effort still wins. The ordinary Harness was already
+    /// checked; a different Security choice is checked here.
+    fn harness_for_ready_issue(&self, labels: &crate::labels::Labels) -> Result<Choice> {
+        if !crate::asks::issue_uses_security_routes(labels) {
+            return Ok(self.harness.clone());
+        }
+        let mut choice = self
+            .flags
+            .security_fix_harness(self.config, self.flags.security_harness(self.config));
+        if !choice.runs_as(self.harness) {
+            choice.check()?;
+        }
+        Ok(choice)
+    }
 }
 
 impl Outside for LaunchAndGitHub<'_> {
@@ -436,7 +457,17 @@ impl Outside for LaunchAndGitHub<'_> {
             Dispatch::SecurityFix { .. } => self
                 .flags
                 .security_fix_harness(self.config, self.harness.clone()),
-            Dispatch::ArchitectPlan { .. } | Dispatch::ReadyIssue { .. } => self.harness.clone(),
+            Dispatch::ArchitectPlan { .. } => self.harness.clone(),
+            Dispatch::ReadyIssue { labels, .. } => match self.harness_for_ready_issue(labels) {
+                Ok(choice) => choice,
+                Err(error) => {
+                    return Ended {
+                        outcome: Err(error.into()),
+                        base_fix: None,
+                        advice: Vec::new(),
+                    };
+                }
+            },
         };
         let (issue, asks, base, is_spec) = match dispatch {
             Dispatch::SecurityFix {

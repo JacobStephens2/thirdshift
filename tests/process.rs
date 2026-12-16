@@ -7012,6 +7012,47 @@ fn argv_of(call: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
+#[test]
+fn a_step_that_names_only_a_model_is_not_rerouted_after_a_refusal() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\nroutes = [\"claude\", \"codex\"]\n");
+    write_process(
+        &scenario,
+        "pinned-model",
+        "\
+version = 1
+description = \"Model without a harness\"
+
+[[steps]]
+name = \"specify\"
+skill = \"to-spec\"
+model = \"opus\"
+",
+    );
+    // The Model probe is a text-mode call with no session result file. Refusing
+    // it never starts the Step, so it cannot show whether the Step was rerouted.
+    scenario.agent_does(
+        r#"
+if [ -z "${FAKE_CLAUDE_AFTER_RESULT:-}" ]; then
+    exit 0
+fi
+printf '%s\n' '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: [cyber] Private refusal evidence"}' > "$FAKE_CLAUDE_AFTER_RESULT"
+exit 1
+"#,
+    );
+
+    let result = scenario.run(&["process", "pinned-model"]);
+
+    assert!(
+        scenario.codex_calls().is_empty(),
+        "a step model was rerouted: {}",
+        result.stderr
+    );
+    let claude = claude_sessions(&scenario);
+    assert_eq!(claude.len(), 1, "{}", result.stderr);
+    assert_flag(&claude[0], "--model", "opus");
+}
+
 fn assert_flag(call: &serde_json::Value, flag: &str, value: &str) {
     let argv = argv_of(call);
     let at = argv

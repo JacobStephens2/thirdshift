@@ -567,6 +567,9 @@ pub(crate) enum Ask {
 pub(crate) struct Outcome {
     ended: Ended,
     log: Option<PathBuf>,
+    /// Every configured route refused. Self-merge still stays held, and the
+    /// Claim is `agent-failed`.
+    routes_refused: bool,
 }
 
 enum Ended {
@@ -590,11 +593,12 @@ impl Outcome {
     /// The review and its last Session trace. Exhausted Harness-error
     /// routing fails the Command through its usual Recovery.
     pub fn of(result: Result<Review>, log: Option<PathBuf>) -> Result<Self> {
-        let ended = match result {
-            Ok(review) => Ended::Complete(review),
+        let (ended, routes_refused) = match result {
+            Ok(review) => (Ended::Complete(review), false),
             Err(error) if error.is::<HarnessRoutesFailed>() => return Err(error),
             Err(error) => {
-                if let Some(refusal) = error.downcast_ref::<SafeguardRefusal>() {
+                let routes_refused = crate::harness::interpretation::every_route_refused(&error);
+                let ended = if let Some(refusal) = error.downcast_ref::<SafeguardRefusal>() {
                     Ended::Incomplete(format!("Security review refused: {refusal}"))
                 } else if let Some(invalid) = error.downcast_ref::<InvalidReport>() {
                     Ended::Incomplete(format!("{invalid}"))
@@ -612,10 +616,15 @@ impl Outcome {
                     }
                 } else {
                     Ended::Incomplete("Security review incomplete: session failed, ended early or omitted a valid final line; see Session trace".to_string())
-                }
+                };
+                (ended, routes_refused)
             }
         };
-        Ok(Self { ended, log })
+        Ok(Self {
+            ended,
+            log,
+            routes_refused,
+        })
     }
 
     pub fn hold(&self) -> Option<Hold> {
@@ -635,6 +644,7 @@ impl Outcome {
         Some(Hold {
             reason,
             log: self.log.clone(),
+            routes_refused: self.routes_refused,
         })
     }
 
@@ -665,12 +675,21 @@ impl Outcome {
 pub(crate) struct Hold {
     reason: String,
     log: Option<PathBuf>,
+    /// Every configured route refused. The pull request stays ready, and the
+    /// Claim is still swapped for `agent-failed`.
+    routes_refused: bool,
 }
 
 impl Hold {
     /// The Security review's Session trace, if it started a session.
     pub fn log(&self) -> Option<&Path> {
         self.log.as_deref()
+    }
+
+    /// Whether every route refused, so the Claim is `agent-failed` while
+    /// Self-merge stays held.
+    pub(crate) fn routes_refused(&self) -> bool {
+        self.routes_refused
     }
 }
 

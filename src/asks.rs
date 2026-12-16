@@ -401,6 +401,14 @@ impl Flags {
     }
 }
 
+/// Whether a Ticket run on an issue with `labels` starts on the Security
+/// routes: it carries `security-fix` or `security-finding`. An explicit
+/// command choice still wins over that start.
+pub(crate) fn issue_uses_security_routes(labels: &crate::labels::Labels) -> bool {
+    labels.has(crate::security::fixing::SECURITY_FIX)
+        || labels.names().any(crate::github::is_security_finding_label)
+}
+
 /// What a factory Command that `asked` for its Harness, Model and Effort
 /// runs its sessions on: as asked, else `config`'s. A Command that asked
 /// for none of them takes the first of `harness.routes`, which Plan usage
