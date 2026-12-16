@@ -80,6 +80,9 @@ mod plan_usage;
 #[path = "console/idle.rs"]
 mod idle;
 
+#[path = "console/unwatchable.rs"]
+mod unwatchable;
+
 #[path = "console/watching.rs"]
 mod watching;
 
@@ -126,6 +129,10 @@ impl Console {
     }
 
     fn start_mode(binary: &Path, home: &Path, no_sign_in: bool) -> Self {
+        Self::start_command(Self::command(binary, home, no_sign_in))
+    }
+
+    fn command(binary: &Path, home: &Path, no_sign_in: bool) -> Command {
         // Page controls inspect Cron jobs; keep host crontabs and their tool's
         // startup IO outside these fixtures, including the idle-store checks.
         let bin = home.join("console-fixture-bin");
@@ -149,13 +156,17 @@ impl Console {
             .env("HOME", home)
             .env("PATH", std::env::join_paths(paths).unwrap())
             .env_remove("RESEND_API_KEY");
-        Self::start_command(command)
+        command
     }
 
-    fn start_command(mut command: Command) -> Self {
+    fn start_command(command: Command) -> Self {
+        Self::start_command_logging(command, Stdio::inherit())
+    }
+
+    fn start_command_logging(mut command: Command, stderr: Stdio) -> Self {
         let mut child = command
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         let stdout = child.stdout.take().unwrap();
@@ -216,12 +227,19 @@ impl Drop for Console {
 }
 
 fn sse_event(stream: &mut impl BufRead) -> String {
+    next_sse_event(stream).expect("stream closed")
+}
+
+/// The next whole event, or `None` once the stream ends.
+fn next_sse_event(stream: &mut impl BufRead) -> Option<String> {
     let mut message = String::new();
     loop {
         let mut line = String::new();
-        assert!(stream.read_line(&mut line).unwrap() > 0, "stream closed");
+        if stream.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
         if line.trim().is_empty() && !message.is_empty() {
-            return message;
+            return Some(message);
         }
         message.push_str(&line);
     }
