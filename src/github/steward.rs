@@ -115,6 +115,31 @@ impl GitHub {
         Ok(issues)
     }
 
+    /// The URL of an open issue in `repo`, an `owner/repo`, titled exactly
+    /// `title`, if there is one: a steward files no second issue for it.
+    pub(crate) fn open_issue_titled(&self, repo: &str, title: &str) -> Result<Option<String>> {
+        let json = self.steward_json(&[
+            "issue",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "open",
+            "--json",
+            "title,url",
+            "--limit",
+            "1000",
+        ])?;
+        let issues = json
+            .as_array()
+            .context("gh issue list did not return a list")?;
+        Ok(issues
+            .iter()
+            .find(|issue| issue["title"].as_str() == Some(title))
+            .and_then(|issue| issue["url"].as_str())
+            .map(str::to_owned))
+    }
+
     fn steward_json(&self, args: &[&str]) -> Result<Value> {
         let output = self.raw_output_with_input(args, None)?;
         if !output.status.success() {

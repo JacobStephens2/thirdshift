@@ -1,6 +1,7 @@
 //! Dismiss an Inbox row from the CLI or Console, or take a dismissal back, keeping
 //! each dismissal beside its Command record as a Stop request is kept.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -9,9 +10,12 @@ use serde::{Deserialize, Serialize};
 
 use super::reading::{Group, InboxItem, Observation, Snapshot};
 use crate::config::UserConfig;
+use crate::issue::IssueUrl;
 
 /// The stored kind of a dismissed Ready for review row.
 pub(crate) const READY_KIND: &str = "Ready";
+/// The source of a dismissal a Steward tick made.
+const STEWARD_SOURCE: &str = "steward";
 
 /// One Inbox row a dismissal covers, within its Command record. A dispatched
 /// Spec run or Ticket run shares its outer Command's record, so the selector
@@ -27,6 +31,9 @@ pub(crate) struct DismissedRow {
     pub at: String,
     #[serde(default)]
     pub from_console: bool,
+    /// A Steward tick made it, on its own machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_steward: bool,
 }
 
 impl DismissedRow {
@@ -35,7 +42,13 @@ impl DismissedRow {
     }
 
     fn source(&self) -> &'static str {
-        if self.from_console { "Console" } else { "CLI" }
+        if self.from_steward {
+            STEWARD_SOURCE
+        } else if self.from_console {
+            "Console"
+        } else {
+            "CLI"
+        }
     }
 
     pub(crate) fn view(&self, current_kind: Option<&str>) -> DismissalView {
@@ -63,6 +76,9 @@ pub(crate) struct DismissalView {
 
 impl DismissalView {
     pub(crate) fn line(&self) -> String {
+        if self.source == STEWARD_SOURCE {
+            return format!("dismissed by {} at {}", self.who, self.dismissed_at);
+        }
         format!(
             "dismissed by {} from the {} at {}",
             self.who, self.source, self.dismissed_at
@@ -164,7 +180,7 @@ fn row_for(
     github: &super::github::Kept,
     input: &str,
     days: i64,
-    undo: bool,
+    request: &Request,
 ) -> Result<DismissalTarget> {
     let selected = snapshot.resolve(input)?;
     selected.observation.require_writable("dismiss")?;
@@ -191,17 +207,44 @@ fn row_for(
         .observation
         .selector()
         .with_context(|| format!("cannot dismiss {input}: row has no Command record"))?;
-    let found = snapshot
-        .evaluate_inbox(days, github)
-        .into_target(&selector)
-        .with_context(|| {
-            format!("cannot dismiss {input}: row is not in Needs you or Ready for review")
-        })?;
+    let found = snapshot.evaluate_inbox(days, github).into_target(&selector);
+    let steward = request.actor.is_steward();
+    if steward
+        && !found
+            .as_ref()
+            .is_some_and(|row| row.group == Group::NeedsYou)
+    {
+        return Err(StewardBlock::NoLongerWaiting(input.to_owned()).into());
+    }
+    let found = found.with_context(|| {
+        format!("cannot dismiss {input}: row is not in Needs you or Ready for review")
+    })?;
+    // A waiting Security finding is not resolved work. Dismissing the failure
+    // it came with leaves this kind, and the Day shift is who dismisses it.
+    if steward && found.needs_you_kind == Some(super::reading::NeedsYouKind::Finding) {
+        return Err(StewardBlock::Finding(input.to_owned()).into());
+    }
+    let current = steward.then(crate::github::GitHub::new);
+    let mut checked = BTreeSet::new();
     for item in std::iter::once(&found).chain(found.collapsed.iter()) {
         let Observation::Record(command) = item.command else {
             bail!("cannot dismiss {input}: row has no Command record");
         };
         item.command.require_writable("dismiss")?;
+        // A Dismissal covers every Command this row represents. Confirm
+        // each linked issue before writing any part of a steward Dismissal.
+        if let (Some(current), Some(issue)) = (&current, &command.record.issue) {
+            let issue = IssueUrl::parse(&issue.url)?;
+            if checked.insert(issue.identity()) {
+                let read = current.issue(&issue)?;
+                if !read.is_open {
+                    return Err(StewardBlock::Closed(issue.identity().to_string()).into());
+                }
+                if read.labels.has(crate::claim::AGENT_FAILED) {
+                    return Err(StewardBlock::Unresolved(issue.identity().to_string()).into());
+                }
+            }
+        }
         target
             .members
             .push((command.record_path.clone(), command.dismissal_key()));
@@ -220,7 +263,7 @@ fn row_for(
     };
     target.kind = match kind {
         Some(kind) => kind,
-        None if undo => String::new(),
+        None if request.undo => String::new(),
         None => {
             bail!(
                 "cannot dismiss {input}: row is in {}, not Needs you or Ready for review",
@@ -281,6 +324,33 @@ pub(crate) struct Request {
     pub actor: super::Actor,
     pub undo: bool,
 }
+
+/// Fresh state that prevented a steward Dismissal before any record changed.
+#[derive(Debug)]
+pub(crate) enum StewardBlock {
+    NoLongerWaiting(String),
+    Closed(String),
+    Unresolved(String),
+    Finding(String),
+}
+
+impl std::fmt::Display for StewardBlock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoLongerWaiting(selector) => {
+                write!(formatter, "{selector} is no longer in Needs you")
+            }
+            Self::Closed(issue) => write!(formatter, "{issue} is closed"),
+            Self::Unresolved(issue) => write!(formatter, "{issue} still has agent-failed"),
+            Self::Finding(selector) => write!(
+                formatter,
+                "{selector} is a Security finding still waiting for the Day shift"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for StewardBlock {}
 
 #[derive(Deserialize)]
 pub(crate) struct Change {
@@ -347,7 +417,8 @@ pub(crate) fn print_remote(value: serde_json::Value, json: bool) -> Result<()> {
 /// Shared mutation: Console callers supply their authenticated account; the CLI
 /// supplies its Unix user. Neither caller changes GitHub or the live Command.
 pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
-    let Request { actor, undo } = request;
+    let actor = &request.actor;
+    let undo = request.undo;
     let at = chrono::Local::now().to_rfc3339();
     let config = UserConfig::load()?;
     let snapshot = Snapshot::for_user(&config, chrono::Local::now())?;
@@ -390,7 +461,7 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
             dismissed: !row["dismissal"].is_null(),
         }
     } else {
-        row_for(&snapshot, &github, input, config.inbox_days, undo)?
+        row_for(&snapshot, &github, input, config.inbox_days, &request)?
     };
     if target.members.is_empty() {
         bail!("cannot dismiss {input}: row has no Command record");
@@ -437,6 +508,7 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
             who: actor.who().to_owned(),
             at: at.clone(),
             from_console: actor.is_console(),
+            from_steward: actor.is_steward(),
         };
         dismissal.get_or_insert_with(|| row.view(None));
         file.rows.push(row);

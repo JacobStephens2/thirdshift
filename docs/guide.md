@@ -289,7 +289,7 @@ The Fleet result's `repositories` contain `repository` and `machines` (each with
 
 Times are RFC 3339; ages are nonnegative seconds. `repository` is null for a Command that belongs to the machine (see [Logs](#logs)); the Console's `/api/v1/status` lists such Commands only when asked with `machine_commands=true`, as a paired machine does, because a Fleet machine on an older version cannot read them. `model` and `effort` are null when left to the Harness. `issue` is null for a Pass with no issue; `session_log`, `issue_branch`, `pull_request`, `outcome`, `cause`, `ended_at`, `parent_record` and `parent_dispatch` are nullable, and retained records also preserve an optional recorded `pull_request_title` for Command log and Session trace headings (refreshed by `github-inbox.json` titles when available). When a Release run published its GitHub Release, the record also includes optional `release_url` (`https://github.com/<owner>/<repo>/releases/tag/v<version>`), omitted when absent and optional nullable in the OpenAPI schema. Command kinds are `Run`, `Spec run`, `Architect run`, `Pickup run`, `Security run`, `Triage run`, `Base fix` and `Steward tick`, a Command that belongs to the machine. Text output and the Console display the stored `Run` kind as **Ticket run**; Command records, the Activity log and JSON retain `Run`, including when reading older records ([ADR 0022](adr/0022-ticket-runs-and-plain-schedules.md)). `name` identifies an issue or a Pass's kind and stamp. `dispatched` is an array of the Ticket runs or Spec runs a Pass dispatched, with the same fields as its parent (and an empty `dispatched` array); it shares the Pass's process identity and Command log. It retains its own outcome, end time, cause, Issue branch and pull request. The retained Command record has the same fields, including dispatched work, without the computed `state`, `stage`, `source`, `command_log` and `children` or empty leaf `dispatched` arrays. Older records without an end time use their last modification time. `active_runs` is the count above, computed from the same observations as `commands`, whatever `--all` asks; the Console shows the same total. `idle_passes` contains one entry per repository and kind whose latest Activity log line is a skip; it is independent of `commands`, and never creates a Command record or log for a skipped Pass.
 
-Each top-level `commands` entry adds the computed `group` (`needs you`, `ready for review`, `landing`, `working`, `done`, `resolved` or `history`), nullable `needs_you_kind` (`silent`, `slow`, `died`, `failed`, `paused`, `triage`, `finding`, `reservation`, `question`, `missed`), `landing` (also true for a Needs you item referenced from Landing), `stopping` (true while a live Command given a [Stop](#stopping-a-command) is still ending), and `count`. A row a later Command took up also carries `left_from` (the waiting group it left), `left_reason` (`taken up by a later Command`) and `left_at` (that Command's start); rows still waiting, that never waited, or that aged out omit all three. With `group` and `needs_you_kind`, `stopping` gives the row's state word shown in text output and the Console; `state` stays the Command's own. A dismissed row also carries `dismissal` with `who`, `dismissed_at`, `source` (`CLI` or `Console`), the current covered `kind`, and all covered `kinds` in dismissal order. While a live row has no problem, `kind` is the last kind dismissed. Rows waiting on an uncovered kind, and rows never dismissed, omit `dismissal`. A collapsed failure has a `collapsed` array containing the other Commands, each with its own group and kind. These fields are observations, absent from durable records and `show`; child Ticket runs remain within their Command. A steward's [Missed ticks](#missed-ticks) row has `source` `steward`, `kind` `Steward tick`, a null `repository`, `selector` `steward:missed-ticks`, `needs_you_kind` `missed`, `schedule`, nullable `last_tick` (the owning machine's local time, as `YYYY-mm-dd HH:MM:SS`) and `started_at`, that tick's start or, with none, when the entry was first read. The durable `security_findings_waiting` flag defaults to false for older records.
+Each top-level `commands` entry adds the computed `group` (`needs you`, `ready for review`, `landing`, `working`, `done`, `resolved` or `history`), nullable `needs_you_kind` (`silent`, `slow`, `died`, `failed`, `paused`, `triage`, `finding`, `reservation`, `question`, `missed`), `landing` (also true for a Needs you item referenced from Landing), `stopping` (true while a live Command given a [Stop](#stopping-a-command) is still ending), and `count`. A row a later Command took up also carries `left_from` (the waiting group it left), `left_reason` (`taken up by a later Command`) and `left_at` (that Command's start); rows still waiting, that never waited, or that aged out omit all three. With `group` and `needs_you_kind`, `stopping` gives the row's state word shown in text output and the Console; `state` stays the Command's own. A dismissed row also carries `dismissal` with `who`, `dismissed_at`, `source` (`CLI`, `Console`, or `steward` for a [Steward tick](#steward-tick)'s, whose `who` is `the steward`), the current covered `kind`, and all covered `kinds` in dismissal order. While a live row has no problem, `kind` is the last kind dismissed. Rows waiting on an uncovered kind, and rows never dismissed, omit `dismissal`. A collapsed failure has a `collapsed` array containing the other Commands, each with its own group and kind. These fields are observations, absent from durable records and `show`; child Ticket runs remain within their Command. A steward's [Missed ticks](#missed-ticks) row has `source` `steward`, `kind` `Steward tick`, a null `repository`, `selector` `steward:missed-ticks`, `needs_you_kind` `missed`, `schedule`, nullable `last_tick` (the owning machine's local time, as `YYYY-mm-dd HH:MM:SS`) and `started_at`, that tick's start or, with none, when the entry was first read. The durable `security_findings_waiting` flag defaults to false for older records.
 
 `state` is `live`, `died`, `ended`, or `unknown` when historical evidence has no ending. `stage` is null before the first known stage. Readers skip unknown stage names. Known stages are `implement`, `Resume`, `Security review`, `pull request`, `CI watch`, `Repair`, `Self-merge`, `cleanup`, `Tickets`, `Spec review`, `Architecture review`, `Triage`, `Security audit`, `Security reproduction`, `Security fix publishing`, `Security close check`, `dispatched Run` and `dispatched Spec run`. A Pass retains its own stages while its dispatched work records its stages separately. A Pickup run or Security run enters `dispatched Run` or `dispatched Spec run` when it dispatches, so its row reads, for example, `dispatched Spec run · 19 hr 46 min`, timed from the dispatch, and `died at dispatched Spec run` if its process goes. A Pickup run's `issue.title` is the one its Ready issue was listed with; older records have null.
 
@@ -437,7 +437,8 @@ A tick:
    Harness, Model and Effort the command names, else the first of
    `harness.routes` Plan usage allows. A session stopped at a Plan usage limit
    or a Harness error starts again on the next route;
-3. checks what the session returns, then writes the fleet's memory.
+3. checks what the session returns, carries out the allowed actions that pass
+   its checks, then writes the fleet's memory.
 
 The session is read-only. It runs in the sandbox a `--read-machine` Triage run
 uses: it can read the machine, its logs included, but it has no GitHub
@@ -446,9 +447,52 @@ scratch. Where Bubblewrap can't start that sandbox, the tick refuses and says
 why. [ADR 0038](adr/0038-a-steward-tick-runs-read-only.md)
 records why.
 
-A tick carries out no actions. It lists each action the session wants, with
-its command, as `Proposed:` in its Command log, and each question as
-`Question <id>:`. Its last line counts them.
+A tick carries out these actions on its own machine, when the session asks
+for them:
+
+- retry a failed Command: start its Recovery command again, for a Ticket run,
+  Spec run, Review run, Fix run, Security run or Custom process;
+- start a failed Command's issue again on another Harness;
+- dismiss a Needs you row whose work is resolved;
+- correct factory labels: put `ready-for-agent` back, or take `agent-failed`
+  off.
+
+A tick never publishes text on its own. An issue the session wants filed, at
+`needs-triage`, or a comment with dated evidence, is a proposal: its line
+shows the exact `gh issue create` or `gh issue comment` command for you to
+read and run, on one line, with the body as a Bash `$'…'` string and marked as
+written by AI.
+
+Anything else is a proposal too, with its exact command for you to run:
+changes to the User config or a crontab, deletions and ending a process. An action the
+tick doesn't recognise, or whose fields fail its checks, is not done either,
+and its line says why; the tick's other actions still run.
+
+thirdshift checks each action itself, whatever the session says. Its target
+must be a Needs you row or an open `agent-failed` issue in the tick's Fleet
+check. `ready-for-agent` goes back only where the issue's last Claim took it
+off, and only while the issue still passes the Trusted account rules. A
+row whose issue still has `agent-failed` stays in Needs you, and so
+does a Security finding that is still waiting. A
+proposed issue or comment is flagged `not done:` with why when it would go to a
+repository outside the fleet (one whose owner `steward.owners` doesn't name, or
+that this machine doesn't run and the check doesn't name) or comment on an
+issue outside the check, and skipped when an open issue has its title or the
+issue is closed. No proposal carries anything from a private Security finding
+or advisory. A proposal with private material in its command shows `Not done:`
+and why, with the command withheld. If the proposal's reason contains private
+material, thirdshift flags and withholds the reason. The same failure is retried
+at most twice in seven days. After that the tick asks you instead, as a question. The tick
+reads the state again just before each action, and skips one that no longer
+applies. An action that fails stops none of the others. A refused action is a
+proposal.
+
+A Command the tick starts runs from the repository's Launch directory and
+outlives the tick. The Activity log and the Console log (`thirdshift console
+log`) name `the steward in steward-<stamp>` as the one who asked. The tick's
+Command log and its line in the notes list what came of each action as
+`Done:`, `Skipped:`, `Failed:`, `Proposed:`, `Not done:` or `Asked:`, and each
+question as `Question <id>:`. Its last line counts them.
 
 #### Steward questions
 
@@ -461,9 +505,10 @@ in `status`, `status --json` (`source` `steward_question`, `needs_you_kind`
 which the Console can copy.
 
 A tick with a question no earlier tick left open, or a proposal the last
-completed tick didn't make, sends one email, its Run notification. A tick
-carries nothing out, so each proposal is a failure or chore it could not
-resolve itself. The email holds every new question with its proposed command,
+completed tick didn't make, sends one email, its Run notification. A
+proposal is what the tick may not do itself, so each one is a failure or chore
+it could not resolve. Only a proposal with an exact command counts here. The
+email holds every new question with its proposed command,
 names those still open and lists the tick's proposals, new ones first. A tick
 that asks the same questions and makes the same proposals again sends none,
 and a quiet tick sends nothing. The email goes to `email.to`, from
@@ -496,12 +541,14 @@ The fleet's memory is in `~/.thirdshift/fleet/`:
 - `open.md`: the open threads, rewritten by every tick. Each says what it
   waits on, what has been tried, and its question. Write your answer under the
   question: the next tick reads it.
-- `notes/<YYYY-mm-dd>.md`: one line per tick. A tick reads the last seven
-  days.
+- `notes/<YYYY-mm-dd>.md`: one line per tick, with what came of each of its
+  actions under it. A tick reads the last seven days.
 - `last-tick`: when the last completed tick started. The next Fleet check
   reads Activity log lines from there.
 - `last-tick-ended`: when that tick ended, with how long the machine had been
   suspended by then.
+- `retries.json`: when the steward retried each failure in the last seven
+  days.
 
 With no `fleet.md`, the first tick writes one from what it finds and asks you
 to confirm it. Output the tick can't check fails the tick and changes none of

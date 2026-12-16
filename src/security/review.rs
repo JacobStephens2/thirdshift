@@ -444,7 +444,8 @@ fn load_report(report: &Path, review: &Result<Review>) -> Result<Vec<(OldFinding
 }
 
 const MAX_REPORT_BYTES: u64 = 1024 * 1024;
-const MIN_FRAGMENT_CHARS: usize = 8;
+/// Shorter text is too common to tell apart from ordinary prose.
+pub(crate) const MIN_FRAGMENT_CHARS: usize = 8;
 
 /// Identifying text from this repository's private Security reports.
 /// Delivery captures it before a later session: that session can read the
@@ -460,6 +461,11 @@ impl PrivateReportMaterial {
         self.fragments
             .iter()
             .any(|fragment| text.contains(fragment))
+    }
+
+    /// The identifying text, for a caller that must also match it reworded.
+    pub(crate) fn fragments(&self) -> &[String] {
+        &self.fragments
     }
 }
 
@@ -477,7 +483,7 @@ pub(crate) fn private_report_material_if_configured(repo: &Repo) -> PrivateRepor
     )
 }
 
-fn private_report_material_under(logs_root: &Path) -> PrivateReportMaterial {
+pub(crate) fn private_report_material_under(logs_root: &Path) -> PrivateReportMaterial {
     let mut fragments = Vec::new();
     let root = logs_root.join("security-reviews");
     if is_real_dir(&root)

@@ -40,6 +40,7 @@ mod resources;
 mod restart;
 mod scoring;
 mod start;
+pub(crate) use start::{Started, detached as start_detached};
 mod start_controls;
 mod stop;
 mod subscription;
@@ -69,6 +70,20 @@ use crate::github::InboxCi;
 use crate::logs::status::{self, Inbox, Row};
 
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/console/assets");
+
+/// Add what the steward did to this machine's Console log, naming `actor`,
+/// the steward in its tick, as the one who asked.
+pub(crate) fn record_steward_action(
+    actor: &crate::logs::Actor,
+    message: &str,
+) -> anyhow::Result<()> {
+    let who = actor
+        .steward_name()
+        .context("only the steward's actions are recorded this way")?;
+    let root = crate::config::home()?.join(".thirdshift");
+    std::fs::create_dir_all(&root)?;
+    accounts::record_steward_action(&root, &who, message)
+}
 
 fn hostname() -> String {
     crate::host::name().unwrap_or_else(|| "unknown".into())

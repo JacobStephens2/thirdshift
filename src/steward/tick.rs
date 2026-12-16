@@ -1,9 +1,9 @@
 //! `thirdshift steward`: one steward tick. thirdshift gathers the fleet
 //! check's facts, starts one read-only session with the steward skill,
-//! checks what it returns, and writes the fleet's memory itself. In this
-//! version a tick carries out no actions: each one its session wants is
-//! recorded as a proposal. Its questions become Needs you rows, and its Run
-//! notification is emailed only when one of them is new.
+//! checks what it returns, carries out the actions on the allowed list that
+//! pass its own checks, records the rest as proposals, and writes the
+//! fleet's memory itself. Its questions become Needs you rows, and its Run
+//! notification is emailed only when a question or proposal is new.
 //!
 //! The session runs in the read-only whole-machine sandbox a Triage run uses
 //! (ADR 0038): it reads issue text and logs other people can influence, so
@@ -16,8 +16,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
+use super::act::{Carried, Outcome, Steward};
 use super::memory::Memory;
-use super::output::{Action, Output, Question};
+use super::output::{Output, Proposal, Question};
 use super::questions::New;
 use crate::config::UserConfig;
 use crate::git::Git;
@@ -32,11 +33,18 @@ pub(crate) const CHECK: &str = "check.json";
 /// The file in the workspace holding this account's crontab entries.
 pub(crate) const CRONJOBS: &str = "cronjobs.json";
 
-/// How a tick that completed ended: what it proposed, the questions it
-/// asked, and which of those the Day shift hasn't heard of.
+/// How a tick that completed ended: what came of its actions, the questions
+/// it asked, and which of those and its proposals the Day shift hasn't heard
+/// of.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Ended {
-    pub actions: Vec<Action>,
+    pub done: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    /// How many actions were not done, each a proposal.
+    pub proposed: usize,
+    /// The proposals with an exact command for the Day shift to run.
+    pub proposals: Vec<Proposal>,
     pub questions: Vec<Question>,
     /// The questions and proposals the last completed tick didn't leave.
     pub new: New,
@@ -45,18 +53,46 @@ pub(crate) struct Ended {
 }
 
 impl Ended {
+    fn of(
+        carried: &[Carried],
+        proposals: Vec<Proposal>,
+        questions: Vec<Question>,
+        new: New,
+        open_md: PathBuf,
+    ) -> Self {
+        let count = |matches: fn(&Outcome) -> bool| {
+            carried
+                .iter()
+                .filter(|carried| matches(&carried.outcome))
+                .count()
+        };
+        Self {
+            done: count(|outcome| matches!(outcome, Outcome::Done(_))),
+            skipped: count(|outcome| matches!(outcome, Outcome::Skipped(_))),
+            failed: count(|outcome| matches!(outcome, Outcome::Failed(_))),
+            proposed: count(|outcome| matches!(outcome, Outcome::Proposed { .. })),
+            proposals,
+            questions,
+            new,
+            open_md,
+        }
+    }
+
     pub fn summary(&self) -> String {
         format!(
-            "Steward tick complete: {}, {}",
-            plural(self.actions.len(), "proposal"),
+            "Steward tick complete: {} done, {} skipped, {} failed, {}, {}",
+            self.done,
+            self.skipped,
+            self.failed,
+            plural(self.proposed, "proposal"),
             plural(self.questions.len(), "question")
         )
     }
 
     /// Whether the tick has something for the Day shift to hear about by
     /// email: a question or a proposal the last completed tick didn't leave.
-    /// A tick carries nothing out, so each proposal is a failure or chore it
-    /// could not resolve itself.
+    /// A proposal is what the tick may not do itself, so each one is a
+    /// failure or chore it could not resolve.
     pub fn tells_the_day_shift(&self) -> bool {
         !self.new.questions.is_empty() || !self.new.proposals.is_empty()
     }
@@ -115,20 +151,20 @@ impl Ended {
         if !still_open.is_empty() {
             text += &format!("\nStill open:   {}\n", still_open.join(", "));
         }
-        let (new, again): (Vec<&Action>, Vec<&Action>) = self
-            .actions
+        let (new, again): (Vec<&Proposal>, Vec<&Proposal>) = self
+            .proposals
             .iter()
-            .partition(|action| self.new.proposals.contains(action));
-        for (label, actions) in [("New proposals", new), ("Proposed again", again)] {
-            if actions.is_empty() {
+            .partition(|proposal| self.new.proposals.contains(proposal));
+        for (label, proposals) in [("New proposals", new), ("Proposed again", again)] {
+            if proposals.is_empty() {
                 continue;
             }
             text += &format!("\n{label}:\n");
-            for action in actions {
+            for proposal in proposals {
                 text += &format!(
                     "  {}\n    {}\n",
-                    shown(&action.command),
-                    shown(&action.reason)
+                    shown(&proposal.command),
+                    shown(&proposal.reason)
                 );
             }
         }
@@ -179,7 +215,8 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
              A tick reads text other people can write, so it never runs unconfined."
         ),
     };
-    let check = serde_json::to_string_pretty(&super::check::Check::read(config)?)?;
+    let facts = super::check::Check::read(config)?;
+    let check = serde_json::to_string_pretty(&facts)?;
     let first_tick = !memory.has_fleet()?;
     let cronjobs = crate::cronjobs::show(true).unwrap_or_else(|error| {
         serde_json::json!({"state": "unread", "reason": format!("{error:#}")}).to_string()
@@ -216,12 +253,15 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         Ok(())
     })?;
     let (_workspace, workspace) = finished.context("the steward session ran on no route")?;
-    let output = Output::read(&workspace, first_tick)?;
-    report(&output);
-    // Read before any file changes: a tick that can't read what the last
-    // one left fails with the fleet's memory as it was.
+    let mut output = Output::read(&workspace, first_tick)?;
+    // Read before any file changes or action: a tick that can't read what
+    // the last one left fails with the fleet's memory as it was.
     let left = super::questions::Left::read(&config.logs_dir)?;
-    let backup = memory.write(&output, started)?;
+    let mut steward = Steward::new(config, &facts, memory.directory().to_owned())?;
+    let carried = steward.carry_out(&output.actions, &mut output.questions);
+    report(&output, &carried);
+    let lines: Vec<String> = carried.iter().map(Carried::line).collect();
+    let backup = memory.write(&output, &lines, started)?;
     if let Some(backup) = backup {
         progress::step(format_args!(
             "{} backed up to {}",
@@ -229,13 +269,15 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
             backup.display()
         ));
     }
-    let new = left.replace(&output.questions, &output.actions, started)?;
-    Ok(Ended {
-        actions: output.actions,
-        questions: output.questions,
+    let proposals: Vec<_> = carried.iter().filter_map(Carried::proposal).collect();
+    let new = left.replace(&output.questions, &proposals, started)?;
+    Ok(Ended::of(
+        &carried,
+        proposals,
+        output.questions,
         new,
-        open_md: super::open_threads(&home),
-    })
+        super::open_threads(&home),
+    ))
 }
 
 /// What every route's workspace starts with: the fleet check's facts, this
@@ -376,17 +418,13 @@ fn routable(error: &anyhow::Error) -> bool {
     }
 }
 
-/// Show what the tick returned in its Command log: its note, each action as
-/// a proposal, and each question.
-fn report(output: &Output) {
+/// Show what the tick returned in its Command log: its note, what came of
+/// each action, and each question.
+fn report(output: &Output, carried: &[Carried]) {
     let shown = |text: &str| crate::cronjobs::report_line(text);
     logs::print(&format!("Steward note: {}", shown(&output.note)));
-    for action in &output.actions {
-        logs::print(&format!(
-            "Proposed: {} ({})",
-            shown(&action.command),
-            shown(&action.reason)
-        ));
+    for carried in carried {
+        logs::print(&shown(&carried.line()));
     }
     for question in &output.questions {
         logs::print(&format!(

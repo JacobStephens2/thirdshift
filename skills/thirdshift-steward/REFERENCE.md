@@ -1,6 +1,6 @@
 # Fleet reference
 
-Consult this during a tick. This user's hosts, routing and decisions are in `fleet.md`, copied into your working directory; where the two differ, that file wins. An unattended `thirdshift steward` tick runs none of the commands below: it proposes them.
+Consult this during a tick. This user's hosts, routing and decisions are in `fleet.md`, copied into your working directory; where the two differ, that file wins. An unattended `thirdshift steward` tick runs none of the commands below itself: it asks thirdshift for an allowed action (`retry`, `rerun`, `dismiss`, `label`) where one fits, asks for an issue or comment with `file` or `comment`, which thirdshift only proposes, and proposes the rest.
 
 ## Failure catalogue
 
@@ -8,8 +8,8 @@ Read the Command log tail first (`<owner>/<repo>/commands/<kind>/<stamp>.log` un
 
 | Symptom in the log | Class | Action |
 |---|---|---|
-| Rate limit, HTTP 5xx, `503 UNAVAILABLE`, timeout, host overload, a harness plan limit already routed elsewhere | transient | Retry: remove `agent-failed` **and** re-add `ready-for-agent` (the Claim removed it), then dismiss the row. |
-| `This content was flagged for possible cybersecurity risk` (codex implementing a `security-finding` or `security-fix` Ticket) | refusal | Clear `agent-failed`, then rerun the issue on a host whose other harness is logged in: `thirdshift <issue URL> harness <other>`, with the repo's usual Pass words. Dismiss the original row. |
+| Rate limit, HTTP 5xx, `503 UNAVAILABLE`, timeout, host overload, a harness plan limit already routed elsewhere | transient | Retry: `retry` the row, or `label` the issue to take off `agent-failed` **and** put back `ready-for-agent` (the Claim removed it), then dismiss the row. |
+| `This content was flagged for possible cybersecurity risk` (codex implementing a `security-finding` or `security-fix` Ticket) | refusal | `rerun` the row on this host's other logged-in harness, which starts `thirdshift <issue URL> harness <other>` with the run's own Pass words; on another host, propose that command. Dismiss the original row. |
 | `Security review refused: Codex's cybersecurity safeguard` | refusal | Point that host's `[security] harness` at another logged-in harness, with a backup. Then run the logged Recovery command. |
 | `Security review incomplete: … omitted a valid final line` | check the trace | Read the Session trace's last `result`. If a valid `Security review: {…}` line came before a stray last line (seen with agy), run the Recovery command. If the session says why it stopped (missing dependencies, say), retry once, then hand it to the user. |
 | `Security review left N unaddressed introduced finding(s)` | real | Read the finding in the PR body. It is usually a product decision, so give the user the options. Once they decide, post the decision on the issue and run the Recovery command. |

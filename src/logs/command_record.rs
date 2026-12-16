@@ -664,7 +664,7 @@ impl CommandRecord {
             Work::PickupRun(_) => format!("pickup-{stamp}"),
             Work::Experiment(_) => format!("experiment-{stamp}"),
             Work::Process { name, .. } => format!("process-{name}-{stamp}"),
-            Work::StewardTick => format!("steward-{stamp}"),
+            Work::StewardTick => steward_tick_name(stamp),
             Work::Run(issue) | Work::BaseFix(issue) | Work::SpecRun(issue) => {
                 format!("{}#{}", issue.repo_slug(), issue.number)
             }
@@ -740,6 +740,12 @@ impl CommandRecord {
             .rev()
             .find(|stage| StageName::known(&stage.name))
     }
+}
+
+/// The Command name of the Steward tick stamped `stamp`, which names the
+/// steward wherever it asked.
+pub(crate) fn steward_tick_name(stamp: &str) -> String {
+    format!("steward-{stamp}")
 }
 
 #[cfg(test)]

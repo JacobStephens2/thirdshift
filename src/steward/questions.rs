@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::output::{Action, Question};
+use super::output::{Proposal, Question};
 use crate::config::UserConfig;
 
 /// The open questions, in the machine's log folder beside the steward's
@@ -71,7 +71,7 @@ fn read(logs_dir: &Path) -> Result<File> {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct New {
     pub questions: Vec<Question>,
-    pub proposals: Vec<Action>,
+    pub proposals: Vec<Proposal>,
 }
 
 /// What the last completed tick left, read before a tick changes any file,
@@ -89,13 +89,13 @@ impl Left {
         })
     }
 
-    /// Make this tick's `questions` the open ones and its `actions` the
-    /// proposals, as of `at`, keeping when each still-open question was first
+    /// Make this tick's `questions` the open ones and its `proposals` the
+    /// ones it left, as of `at`, keeping when each still-open question was first
     /// asked. Returns those the Day shift hasn't heard of.
     pub fn replace(
         self,
         questions: &[Question],
-        actions: &[Action],
+        proposals: &[Proposal],
         at: DateTime<Local>,
     ) -> Result<New> {
         let before = self.file;
@@ -118,9 +118,9 @@ impl Left {
                 }
             })
             .collect();
-        new.proposals = actions
+        new.proposals = proposals
             .iter()
-            .filter(|action| !before.proposals.contains(&action.command))
+            .filter(|proposal| !before.proposals.contains(&proposal.command))
             .cloned()
             .collect();
         let path = path(&self.logs_dir);
@@ -129,9 +129,9 @@ impl Left {
         let mut staged = tempfile::NamedTempFile::new_in(folder)?;
         staged.write_all(&serde_json::to_vec_pretty(&File {
             questions: open.clone(),
-            proposals: actions
+            proposals: proposals
                 .iter()
-                .map(|action| action.command.clone())
+                .map(|proposal| proposal.command.clone())
                 .collect(),
         })?)?;
         staged
@@ -310,8 +310,8 @@ mod tests {
         }
     }
 
-    fn action(command: &str) -> Action {
-        Action {
+    fn proposal(command: &str) -> Proposal {
+        Proposal {
             command: command.into(),
             reason: "Why.".into(),
         }
@@ -320,12 +320,12 @@ mod tests {
     fn replace(
         logs: &Path,
         questions: &[Question],
-        actions: &[Action],
+        proposals: &[Proposal],
         at: DateTime<Local>,
     ) -> New {
         Left::read(logs)
             .unwrap()
-            .replace(questions, actions, at)
+            .replace(questions, proposals, at)
             .unwrap()
     }
 
@@ -335,16 +335,19 @@ mod tests {
         let logs = logs.path();
         let first = Local::now();
         let asked = [question("a", "A?"), question("b", "B?")];
-        let retry = [action("thirdshift retry 7")];
+        let retry = [proposal("thirdshift retry 7")];
         let new = replace(logs, &asked, &retry, first);
         assert_eq!(new.questions, asked);
         assert_eq!(new.proposals, retry);
         let later = first + chrono::TimeDelta::hours(1);
         let again = [question("b", "B, still?"), question("c", "C?")];
-        let more = [action("thirdshift retry 7"), action("thirdshift dismiss x")];
+        let more = [
+            proposal("thirdshift retry 7"),
+            proposal("thirdshift dismiss x"),
+        ];
         let new = replace(logs, &again, &more, later);
         assert_eq!(new.questions, [question("c", "C?")]);
-        assert_eq!(new.proposals, [action("thirdshift dismiss x")]);
+        assert_eq!(new.proposals, [proposal("thirdshift dismiss x")]);
         let open = read(logs).unwrap().questions;
         assert_eq!(open[0].asked_at, first.to_rfc3339());
         assert_eq!(open[0].question, "B, still?");
