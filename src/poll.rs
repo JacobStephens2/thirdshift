@@ -21,6 +21,13 @@ pub fn configure_waiting_lines(interval: Duration) {
     let _ = WAITING_LINE_INTERVAL.set(interval);
 }
 
+pub(crate) fn waiting_line_interval() -> Duration {
+    WAITING_LINE_INTERVAL
+        .get()
+        .copied()
+        .unwrap_or(Duration::from_secs(5 * 60))
+}
+
 /// Report a waiting state immediately, whenever it changes, and again
 /// after the configured interval. Each emitted line starts a fresh interval.
 pub struct WaitingLine<T> {
@@ -34,10 +41,7 @@ impl<T: PartialEq> WaitingLine<T> {
         Self {
             reported: None,
             last_line: Instant::now(),
-            interval: WAITING_LINE_INTERVAL
-                .get()
-                .copied()
-                .unwrap_or(Duration::from_secs(5 * 60)),
+            interval: waiting_line_interval(),
         }
     }
 

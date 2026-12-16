@@ -241,11 +241,23 @@ impl Recording {
         let recording = self.clone();
         let private = input.private;
         let stop_at_limit = input.stop_at_limit || matches!(self.owner, Ok(None));
+        let session_log = logs::session::path(log);
+        let working_logs = self
+            .command_log()
+            .map(|command| crate::process::WorkingLogs {
+                kind,
+                command,
+                session: &session_log,
+                private,
+            });
         let executed = process::streaming(
             adapter,
             invocation,
             input.stdin,
-            input.deadline,
+            crate::process::StreamOptions {
+                deadline: input.deadline,
+                working_logs,
+            },
             stream,
             move |output, stream| {
                 let followed = follow(

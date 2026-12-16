@@ -1,12 +1,11 @@
 //! Prepare Harness environment and stop behavior for the shared execution owner.
 
 use std::process::{ChildStdout, Output};
-use std::time::Instant;
 
 use anyhow::Result;
 
 use super::Adapter;
-use crate::process::{self, Control, Interruption, Invocation, Streamed};
+use crate::process::{self, Control, Interruption, Invocation, StreamOptions, Streamed};
 
 pub(super) fn output(
     adapter: &dyn Adapter,
@@ -34,7 +33,7 @@ pub(crate) fn streaming<T: Send + 'static>(
     adapter: &dyn Adapter,
     invocation: &mut dyn Invocation,
     input: Option<&str>,
-    deadline: Option<Instant>,
+    options: StreamOptions<'_>,
     state: T,
     consume: impl FnOnce(ChildStdout, &mut T) -> Result<()> + Send + 'static,
 ) -> Result<Streamed<T>> {
@@ -53,7 +52,7 @@ pub(crate) fn streaming<T: Send + 'static>(
             interruption: Interruption::Ordinary,
             stop: &|child| adapter.stop(child),
         },
-        deadline,
+        options,
         state,
         consume,
     )
