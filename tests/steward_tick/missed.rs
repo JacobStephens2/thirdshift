@@ -256,8 +256,11 @@ fn cron_jobs_list_a_steward_entry_for_the_machine_and_say_when_its_schedule_cann
     );
     let host = up_two_days();
     let host = env(&host);
+    assert!(
+        missed_row(&scenario, &host).is_some(),
+        "the readable entry's ticks still count"
+    );
 
-    assert_eq!(missed_row(&scenario, &host), None, "an unreadable schedule");
     let json = scenario.run(&["cronjobs", "--json"]);
     assert_eq!(json.code, Some(0), "{}", json.stderr);
     let jobs: Value = serde_json::from_str(&json.stdout).unwrap();
@@ -281,5 +284,62 @@ fn cron_jobs_list_a_steward_entry_for_the_machine_and_say_when_its_schedule_cann
         ],
         "{}",
         text.stdout
+    );
+
+    crontab_is(
+        &scenario,
+        "@reboot thirdshift steward
+",
+    );
+    assert_eq!(
+        missed_row(&scenario, &host),
+        None,
+        "only an unreadable schedule"
+    );
+}
+
+#[test]
+fn an_unreadable_second_entry_does_not_hide_an_hourly_one_that_missed_its_ticks() {
+    let scenario = scenario(CONFIG);
+    write_fleet_file(&scenario, "last-tick", &format!("{}\n", ago(5 * 60)));
+    crontab_is(
+        &scenario,
+        &format!("{HOURLY}\n@reboot thirdshift steward\n"),
+    );
+    entries_seen_at(
+        &scenario,
+        &[HOURLY, "@reboot thirdshift steward"],
+        chrono::Local::now() - chrono::TimeDelta::days(1),
+    );
+    let host = up_two_days();
+    let host = env(&host);
+    let row = missed_row(&scenario, &host).expect("the hourly entry missed five ticks");
+    assert_eq!(row["needs_you_kind"], "missed", "{row:#}");
+}
+
+/// The Fleet check lists Needs you rows by what `show` and `dismiss` take;
+/// the steward's own missed ticks have no such selector, so it leaves them out.
+#[test]
+fn the_fleet_check_leaves_out_the_stewards_own_missed_ticks() {
+    let scenario = scenario(CONFIG);
+    crontab_is(&scenario, &format!("{HOURLY}\n"));
+    write_fleet_file(&scenario, "last-tick", &format!("{}\n", ago(5 * 60)));
+    entries_seen_at(
+        &scenario,
+        &[HOURLY],
+        chrono::Local::now() - chrono::TimeDelta::days(1),
+    );
+    let host = up_two_days();
+    let host = env(&host);
+    assert!(missed_row(&scenario, &host).is_some(), "five ticks missed");
+
+    let check = scenario.run_with_env(&["steward", "--check", "--json"], &host);
+
+    let check: Value =
+        serde_json::from_str(&check.stdout).unwrap_or_else(|_| panic!("{}", check.stderr));
+    assert_eq!(check["needs_you"]["state"], "read", "{check:#}");
+    assert!(
+        !check.to_string().contains("steward:missed-ticks"),
+        "{check:#}"
     );
 }

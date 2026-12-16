@@ -481,10 +481,12 @@ steward entry waits for three ticks of its own, counted from when `status` or
 the Console first read it (`~/.thirdshift/logs/_machine/steward-entries.json`).
 A tick counts as due a minute after cron's minute for it.
 
-There is no row with no steward entry, a commented-out one, or a schedule
-thirdshift can't read, such as `@reboot`: Cron jobs (`thirdshift cronjobs`
-and the Console page) says so on that entry. The row leaves when a tick completes or the entry is removed. No
-Command backs it, so it has no logs, Details or Dismiss. A paired Console
+There is no row with no steward entry or a commented-out one. An entry whose
+schedule thirdshift can't read, such as `@reboot`, adds no ticks to count, so
+with only such entries there is no row: Cron jobs (`thirdshift cronjobs` and
+the Console page) says so on that entry. The row leaves when a tick completes
+or the entry is removed. No Command backs it, so it has no logs, Details or
+Dismiss, and the [Fleet check](#fleet-check) leaves it out. A paired Console
 shows it on its machine.
 
 ## Show and read one Command
@@ -3631,8 +3633,9 @@ A dismissed row's Resolved retention runs from its dismissal. A later GitHub set
 `thirdshift dismiss widgets#7` gives a row in Needs you or Ready for review a
 **Dismissal**: the row leaves that group, and nothing else changes. It accepts
 the same Command names as `show`: `owner/repo#number`, an Issue URL, a Pass's
-`kind-stamp` name, or a record's path. Any row in either group can be dismissed,
-live ones included: a dismissed live row moves to Working or Landing with its
+`kind-stamp` name, or a record's path. Any Command's row in either group can be
+dismissed, live ones included (a steward's [Missed ticks](#missed-ticks) row is
+no Command and leaves only when a tick completes): a dismissed live row moves to Working or Landing with its
 health line still showing, and its Ticket runs keep running. An ended one goes to
 Done, Resolved or History by its age, and Resolved holds it for `inbox.days`
 after the dismissal. Dismissing a collapsed failure dismisses every Command it

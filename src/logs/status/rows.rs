@@ -209,7 +209,7 @@ impl Row {
                 history.account.as_deref(),
             ),
             Cli::Reservation(row) => (Some(row.repository.as_str()), "", None),
-            Cli::Steward(_) => (None, "", None),
+            Cli::MissedTicks(_) => (None, "", None),
         };
         super::ready::Member {
             repository,
@@ -244,7 +244,7 @@ pub(super) enum Source {
     History,
     Reservation,
     /// A steward that has missed its ticks.
-    Steward,
+    MissedTicks,
 }
 
 impl Source {
@@ -252,7 +252,7 @@ impl Source {
         match value["source"].as_str() {
             Some("command_record") => Self::Record,
             Some("reservation") => Self::Reservation,
-            Some("steward") => Self::Steward,
+            Some("steward") => Self::MissedTicks,
             _ => Self::History,
         }
     }
@@ -504,7 +504,7 @@ pub(super) enum Cli {
     Record(Box<Record>),
     History(CommandSummary),
     Reservation(Reservation),
-    Steward(MissedTicks),
+    MissedTicks(MissedTicks),
 }
 
 pub(super) struct Record {
@@ -594,7 +594,7 @@ impl Cli {
             }
             Source::History => Self::History(CommandSummary::deserialize(value)?),
             Source::Reservation => Self::Reservation(Reservation::deserialize(value)?),
-            Source::Steward => Self::Steward(MissedTicks::deserialize(value)?),
+            Source::MissedTicks => Self::MissedTicks(MissedTicks::deserialize(value)?),
         })
     }
 
@@ -603,7 +603,7 @@ impl Cli {
             Self::Record(record) => &record.view.state,
             Self::History(_) => "unknown",
             Self::Reservation(_) => "held",
-            Self::Steward(_) => "missed",
+            Self::MissedTicks(_) => "missed",
         }
     }
 
@@ -616,7 +616,7 @@ impl Cli {
                 .or(Some(&record.facts.started_at)),
             Self::History(row) => row.ended_at.as_deref().or(Some(&row.started_at)),
             Self::Reservation(row) => Some(&row.started_at),
-            Self::Steward(row) => Some(&row.started_at),
+            Self::MissedTicks(row) => Some(&row.started_at),
         }
     }
 }
@@ -666,11 +666,17 @@ pub(super) struct Console {
     pub has_parent: bool,
     end_time_estimated: bool,
     pub count: usize,
-    pub reservation: Option<ReservationDisplay>,
-    pub missed_ticks: Option<MissedTicks>,
+    /// What a row no Command backs shows instead of a Command's facts.
+    pub generated: Option<Generated>,
     pub release_command: Option<String>,
     pub id: String,
     pub order: RowOrder,
+}
+
+/// A row no Command backs.
+pub(super) enum Generated {
+    Reservation(ReservationDisplay),
+    MissedTicks(MissedTicks),
 }
 
 pub(super) struct ReservationDisplay {
@@ -714,14 +720,17 @@ impl Console {
             has_parent: !value["parent_record"].is_null(),
             end_time_estimated: value["end_time_estimated"] == true,
             count: value["count"].as_u64().unwrap_or(1) as usize,
-            reservation: (source == Source::Reservation).then(|| ReservationDisplay {
-                reference: text(&value["reservation"]["reference"]),
-                blocking: text(&value["blocking"]),
-                owner_description: text(&value["owner_description"]),
-            }),
-            missed_ticks: (source == Source::Steward)
-                .then(|| MissedTicks::deserialize(value))
-                .transpose()?,
+            generated: match source {
+                Source::Reservation => Some(Generated::Reservation(ReservationDisplay {
+                    reference: text(&value["reservation"]["reference"]),
+                    blocking: text(&value["blocking"]),
+                    owner_description: text(&value["owner_description"]),
+                })),
+                Source::MissedTicks => {
+                    Some(Generated::MissedTicks(MissedTicks::deserialize(value)?))
+                }
+                Source::Record | Source::History => None,
+            },
             release_command: value["release_command"].as_str().map(str::to_owned),
         })
     }

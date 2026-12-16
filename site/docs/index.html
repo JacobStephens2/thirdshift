@@ -467,10 +467,12 @@ was off before its last start, or suspended, doesn&#39;t count. A new or changed
 steward entry waits for three ticks of its own, counted from when <code>status</code> or
 the Console first read it (<code>~/.thirdshift/logs/_machine/steward-entries.json</code>).
 A tick counts as due a minute after cron&#39;s minute for it.</p>
-<p>There is no row with no steward entry, a commented-out one, or a schedule
-thirdshift can&#39;t read, such as <code>@reboot</code>: Cron jobs (<code>thirdshift cronjobs</code>
-and the Console page) says so on that entry. The row leaves when a tick completes or the entry is removed. No
-Command backs it, so it has no logs, Details or Dismiss. A paired Console
+<p>There is no row with no steward entry or a commented-out one. An entry whose
+schedule thirdshift can&#39;t read, such as <code>@reboot</code>, adds no ticks to count, so
+with only such entries there is no row: Cron jobs (<code>thirdshift cronjobs</code> and
+the Console page) says so on that entry. The row leaves when a tick completes
+or the entry is removed. No Command backs it, so it has no logs, Details or
+Dismiss, and the <a href="#fleet-check">Fleet check</a> leaves it out. A paired Console
 shows it on its machine.</p>
 </div></details>
 </div></details>
@@ -3488,8 +3490,9 @@ the Command as <code>Stopping</code>.</p>
 <p><code>thirdshift dismiss widgets#7</code> gives a row in Needs you or Ready for review a
 <strong>Dismissal</strong>: the row leaves that group, and nothing else changes. It accepts
 the same Command names as <code>show</code>: <code>owner/repo#number</code>, an Issue URL, a Pass&#39;s
-<code>kind-stamp</code> name, or a record&#39;s path. Any row in either group can be dismissed,
-live ones included: a dismissed live row moves to Working or Landing with its
+<code>kind-stamp</code> name, or a record&#39;s path. Any Command&#39;s row in either group can be
+dismissed, live ones included (a steward&#39;s <a href="#missed-ticks">Missed ticks</a> row is
+no Command and leaves only when a tick completes): a dismissed live row moves to Working or Landing with its
 health line still showing, and its Ticket runs keep running. An ended one goes to
 Done, Resolved or History by its age, and Resolved holds it for <code>inbox.days</code>
 after the dismissal. Dismissing a collapsed failure dismisses every Command it

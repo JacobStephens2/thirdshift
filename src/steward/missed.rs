@@ -6,30 +6,27 @@
 //! that failed was missed. Time the machine spent off or suspended counts
 //! for nothing, and a new entry waits for three ticks of its own.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::check::{LAST_TICK, TIME_FORMAT};
+use super::memory::TICK_ENDED;
 use super::schedule::Schedule;
 use crate::config::UserConfig;
 use crate::cronjobs::{CommandKind, CronJob};
 
 /// Ticks in a row that must pass without one completing before Needs you
 /// shows the steward.
-const MISSED: usize = 3;
+const MISSED_BEFORE_SHOWN: usize = 3;
 /// How long after its minute a tick counts as due: long enough for cron to
 /// start it and for its Command record to say it is live.
 const GRACE: TimeDelta = TimeDelta::minutes(1);
 /// How far ahead [`Missed::next_change`] looks for the third due tick.
 const HORIZON: TimeDelta = TimeDelta::days(400);
-/// The steward's record of when its last completed tick ended, in its
-/// fleet directory beside `last-tick`.
-pub(super) const TICK_ENDED: &str = "last-tick-ended";
 /// When this account's steward entries were first read, under the
 /// machine's logs.
 const ENTRIES_SEEN: &str = "steward-entries.json";
@@ -95,7 +92,7 @@ impl Facts<'_> {
         let mut due = Vec::new();
         for schedule in self.schedules {
             let mut after = start;
-            for _ in 0..MISSED {
+            for _ in 0..MISSED_BEFORE_SHOWN {
                 let Some(next) = schedule.next_after(after, until) else {
                     break;
                 };
@@ -105,7 +102,9 @@ impl Facts<'_> {
         }
         due.sort();
         due.dedup();
-        let third = Local.from_local_datetime(due.get(MISSED - 1)?).earliest()?;
+        let third = Local
+            .from_local_datetime(due.get(MISSED_BEFORE_SHOWN - 1)?)
+            .earliest()?;
         Some(third + GRACE)
     }
 
@@ -204,14 +203,17 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
         }
         return Missed::default();
     }
-    let Ok(schedules) = jobs
-        .iter()
-        .map(|job| Schedule::parse(&job.schedule))
-        .collect::<Result<Vec<_>, _>>()
-    else {
-        return Missed::default();
-    };
     let seen = seen(&seen_path, &jobs, remember);
+    // An entry whose schedule can't be read adds no ticks to count. Its
+    // ticks that complete still move `last-tick`, so leaving it out can
+    // only miss a row, never show a false one.
+    let (schedules, readable): (Vec<_>, Vec<_>) = jobs
+        .iter()
+        .filter_map(|job| Some((Schedule::parse(&job.schedule).ok()?, job.schedule.as_str())))
+        .unzip();
+    if schedules.is_empty() {
+        return Missed::default();
+    }
     let fleet = crate::config::home()
         .map(|home| super::fleet_directory(&home))
         .unwrap_or_default();
@@ -236,11 +238,7 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
             next_change: Some(third),
         };
     }
-    let schedule = jobs
-        .iter()
-        .map(|job| job.schedule.as_str())
-        .collect::<Vec<_>>()
-        .join("; ");
+    let schedule = readable.join("; ");
     let since = last_tick
         .and_then(|started| Local.from_local_datetime(&started).earliest())
         .unwrap_or(seen.at);
@@ -277,8 +275,12 @@ fn seen(path: &Path, jobs: &[CronJob], remember: bool) -> Mark {
         return recorded.seen;
     }
     let seen = Mark::now();
-    if remember {
-        let _ = write_json(path, &Seen { entries, seen });
+    if remember
+        && let Some(directory) = path.parent()
+        && std::fs::create_dir_all(directory).is_ok()
+        && let Ok(text) = serde_json::to_string(&Seen { entries, seen })
+    {
+        let _ = super::memory::replace(path, &text);
     }
     seen
 }
@@ -291,17 +293,6 @@ fn read_last_tick(fleet: &Path) -> Option<NaiveDateTime> {
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
-/// Replace `path` with `value` atomically, so a reader never sees half of it.
-pub(super) fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let directory: PathBuf = path.parent().context("no directory")?.to_owned();
-    std::fs::create_dir_all(&directory)?;
-    let mut file = tempfile::NamedTempFile::new_in(&directory)?;
-    serde_json::to_writer(&mut file, value)?;
-    file.persist(path)
-        .with_context(|| format!("could not write {}", path.display()))?;
-    Ok(())
 }
 
 fn host_booted() -> Option<DateTime<Local>> {
