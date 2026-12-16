@@ -87,6 +87,11 @@ impl Paths {
         }
     }
 
+    /// The home folder `.thirdshift` is in.
+    fn home(&self) -> &std::path::Path {
+        self.root.parent().unwrap_or(&self.root)
+    }
+
     fn notice(&self, result: notify::Result<Event>, revision: &mut Revision) {
         let event = match result {
             Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
@@ -141,6 +146,12 @@ impl Paths {
                 revision.commands += 1;
                 revision.accounts += 1;
             }
+            // An answer under a Steward question in the Open threads takes
+            // its row out of Needs you.
+            let open_threads = crate::steward::open_threads(self.home());
+            if path == open_threads || Some(path.as_path()) == open_threads.parent() {
+                revision.commands += 1;
+            }
             if path == self.root.join("console-accounts.json") {
                 revision.accounts += 1;
             }
@@ -175,6 +186,10 @@ impl Paths {
         for (path, recursive) in [
             (self.root.clone(), RecursiveMode::NonRecursive),
             (self.root.join("console"), RecursiveMode::Recursive),
+            (
+                crate::steward::fleet_directory(self.home()),
+                RecursiveMode::NonRecursive,
+            ),
             (self.logs.clone(), RecursiveMode::Recursive),
             (
                 self.executable.parent().unwrap().to_path_buf(),

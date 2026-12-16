@@ -917,7 +917,7 @@ fn steward_tick(asked: &harness::Asked) -> ExitCode {
     };
     let (config, mut started) = match command::start(
         Begin::StewardTick,
-        |_| notification::NotificationAsk::Skip,
+        |config| steward::tick::notification_ask(&config.email),
         About::StewardTick,
     ) {
         Ok(started) => started,

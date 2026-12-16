@@ -363,6 +363,7 @@ fn legacy(
         resume_command: None,
         fix_command: None,
         release_command: None,
+        proposed_command: None,
         generated: false,
         left: state.left,
         harness: String::new(),
@@ -449,7 +450,10 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
                 fields.departure.as_ref().map(|departure| departure.line()),
             ),
             can_dismiss: summary.account.is_none()
-                && matches!(command.source(), Source::Record | Source::Reservation)
+                && matches!(
+                    command.source(),
+                    Source::Record | Source::Reservation | Source::Question
+                )
                 && waiting_for_dismissal
                 && command.collapsed_are_owned_records(),
         },
@@ -581,6 +585,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
             .map(str::to_owned),
         fix_command: None,
         release_command: prepared.release_command.map(str::to_owned),
+        proposed_command: None,
         generated: prepared.generated.is_some(),
         left: prepared.state.left,
         harness: format!(
@@ -613,6 +618,20 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
                 reservation.blocking, reservation.owner_description
             );
             row.timing.age = format!("Held for {}", elapsed(facts.started_at, now));
+            row.harness.clear();
+        }
+        Some(Generated::Question(question)) => {
+            row.state = "Question".into();
+            row.title = question.id.clone();
+            row.subject = "Steward question".into();
+            row.subject_url = None;
+            row.now_line = question.text.clone();
+            row.proposed_command = question.command.clone();
+            row.cause = match &question.answer_in {
+                Some(path) => format!("Answer it under its heading in {path}, or dismiss it."),
+                None => "Answer it under its heading in open.md, or dismiss it.".into(),
+            };
+            row.timing.age = format!("Open for {}", elapsed(facts.started_at, now));
             row.harness.clear();
         }
         Some(Generated::MissedTicks(missed)) => {

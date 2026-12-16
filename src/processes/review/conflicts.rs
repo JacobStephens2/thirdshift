@@ -94,6 +94,7 @@ pub(super) fn eligible(
         ticket_lines: &[],
         review: None,
         triage: None,
+        steward: None,
         failed_reproduction: None,
         pre_audit_failure: None,
         security_findings: None,

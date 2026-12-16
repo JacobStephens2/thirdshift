@@ -289,7 +289,7 @@ The Fleet result's `repositories` contain `repository` and `machines` (each with
 
 Times are RFC 3339; ages are nonnegative seconds. `repository` is null for a Command that belongs to the machine (see [Logs](#logs)); the Console's `/api/v1/status` lists such Commands only when asked with `machine_commands=true`, as a paired machine does, because a Fleet machine on an older version cannot read them. `model` and `effort` are null when left to the Harness. `issue` is null for a Pass with no issue; `session_log`, `issue_branch`, `pull_request`, `outcome`, `cause`, `ended_at`, `parent_record` and `parent_dispatch` are nullable, and retained records also preserve an optional recorded `pull_request_title` for Command log and Session trace headings (refreshed by `github-inbox.json` titles when available). When a Release run published its GitHub Release, the record also includes optional `release_url` (`https://github.com/<owner>/<repo>/releases/tag/v<version>`), omitted when absent and optional nullable in the OpenAPI schema. Command kinds are `Run`, `Spec run`, `Architect run`, `Pickup run`, `Security run`, `Triage run`, `Base fix` and `Steward tick`, a Command that belongs to the machine. Text output and the Console display the stored `Run` kind as **Ticket run**; Command records, the Activity log and JSON retain `Run`, including when reading older records ([ADR 0022](adr/0022-ticket-runs-and-plain-schedules.md)). `name` identifies an issue or a Pass's kind and stamp. `dispatched` is an array of the Ticket runs or Spec runs a Pass dispatched, with the same fields as its parent (and an empty `dispatched` array); it shares the Pass's process identity and Command log. It retains its own outcome, end time, cause, Issue branch and pull request. The retained Command record has the same fields, including dispatched work, without the computed `state`, `stage`, `source`, `command_log` and `children` or empty leaf `dispatched` arrays. Older records without an end time use their last modification time. `active_runs` is the count above, computed from the same observations as `commands`, whatever `--all` asks; the Console shows the same total. `idle_passes` contains one entry per repository and kind whose latest Activity log line is a skip; it is independent of `commands`, and never creates a Command record or log for a skipped Pass.
 
-Each top-level `commands` entry adds the computed `group` (`needs you`, `ready for review`, `landing`, `working`, `done`, `resolved` or `history`), nullable `needs_you_kind` (`silent`, `slow`, `died`, `failed`, `paused`, `triage`, `finding`, `reservation`, `missed`), `landing` (also true for a Needs you item referenced from Landing), `stopping` (true while a live Command given a [Stop](#stopping-a-command) is still ending), and `count`. A row a later Command took up also carries `left_from` (the waiting group it left), `left_reason` (`taken up by a later Command`) and `left_at` (that Command's start); rows still waiting, that never waited, or that aged out omit all three. With `group` and `needs_you_kind`, `stopping` gives the row's state word shown in text output and the Console; `state` stays the Command's own. A dismissed row also carries `dismissal` with `who`, `dismissed_at`, `source` (`CLI` or `Console`), the current covered `kind`, and all covered `kinds` in dismissal order. While a live row has no problem, `kind` is the last kind dismissed. Rows waiting on an uncovered kind, and rows never dismissed, omit `dismissal`. A collapsed failure has a `collapsed` array containing the other Commands, each with its own group and kind. These fields are observations, absent from durable records and `show`; child Ticket runs remain within their Command. A steward's [Missed ticks](#missed-ticks) row has `source` `steward`, `kind` `Steward tick`, a null `repository`, `selector` `steward:missed-ticks`, `needs_you_kind` `missed`, `schedule`, nullable `last_tick` (the owning machine's local time, as `YYYY-mm-dd HH:MM:SS`) and `started_at`, that tick's start or, with none, when the entry was first read. The durable `security_findings_waiting` flag defaults to false for older records.
+Each top-level `commands` entry adds the computed `group` (`needs you`, `ready for review`, `landing`, `working`, `done`, `resolved` or `history`), nullable `needs_you_kind` (`silent`, `slow`, `died`, `failed`, `paused`, `triage`, `finding`, `reservation`, `question`, `missed`), `landing` (also true for a Needs you item referenced from Landing), `stopping` (true while a live Command given a [Stop](#stopping-a-command) is still ending), and `count`. A row a later Command took up also carries `left_from` (the waiting group it left), `left_reason` (`taken up by a later Command`) and `left_at` (that Command's start); rows still waiting, that never waited, or that aged out omit all three. With `group` and `needs_you_kind`, `stopping` gives the row's state word shown in text output and the Console; `state` stays the Command's own. A dismissed row also carries `dismissal` with `who`, `dismissed_at`, `source` (`CLI` or `Console`), the current covered `kind`, and all covered `kinds` in dismissal order. While a live row has no problem, `kind` is the last kind dismissed. Rows waiting on an uncovered kind, and rows never dismissed, omit `dismissal`. A collapsed failure has a `collapsed` array containing the other Commands, each with its own group and kind. These fields are observations, absent from durable records and `show`; child Ticket runs remain within their Command. A steward's [Missed ticks](#missed-ticks) row has `source` `steward`, `kind` `Steward tick`, a null `repository`, `selector` `steward:missed-ticks`, `needs_you_kind` `missed`, `schedule`, nullable `last_tick` (the owning machine's local time, as `YYYY-mm-dd HH:MM:SS`) and `started_at`, that tick's start or, with none, when the entry was first read. The durable `security_findings_waiting` flag defaults to false for older records.
 
 `state` is `live`, `died`, `ended`, or `unknown` when historical evidence has no ending. `stage` is null before the first known stage. Readers skip unknown stage names. Known stages are `implement`, `Resume`, `Security review`, `pull request`, `CI watch`, `Repair`, `Self-merge`, `cleanup`, `Tickets`, `Spec review`, `Architecture review`, `Triage`, `Security audit`, `Security reproduction`, `Security fix publishing`, `Security close check`, `dispatched Run` and `dispatched Spec run`. A Pass retains its own stages while its dispatched work records its stages separately. A Pickup run or Security run enters `dispatched Run` or `dispatched Spec run` when it dispatches, so its row reads, for example, `dispatched Spec run · 19 hr 46 min`, timed from the dispatch, and `died at dispatched Spec run` if its process goes. A Pickup run's `issue.title` is the one its Ready issue was listed with; older records have null.
 
@@ -449,6 +449,45 @@ records why.
 A tick carries out no actions. It lists each action the session wants, with
 its command, as `Proposed:` in its Command log, and each question as
 `Question <id>:`. Its last line counts them.
+
+#### Steward questions
+
+A question is something only you can decide. Each has an `id` that stays the
+same from tick to tick while it is open, and may carry the exact command the
+tick proposes. Each open question waits in **Needs you** as a `Question` row
+in `status`, `status --json` (`source` `steward_question`, `needs_you_kind`
+`question`, with `question.id`, `question.text`, `question.command` and
+`answer_in`) and the Console, showing the question and any proposed command,
+which the Console can copy.
+
+A tick with a question no earlier tick left open, or a proposal the last
+completed tick didn't make, sends one email, its Run notification. A tick
+carries nothing out, so each proposal is a failure or chore it could not
+resolve itself. The email holds every new question with its proposed command,
+names those still open and lists the tick's proposals, new ones first. A tick
+that asks the same questions and makes the same proposals again sends none,
+and a quiet tick sends nothing. The email goes to `email.to`, from
+`email.from`, with the Resend key `email-test` uses. With no address
+configured, no email is sent and the rows still appear; where Resend can't be
+used, the tick warns in its Command log and runs on without emailing. A tick that
+fails waits in Needs you like any failed Command, and is emailed only when
+`email.always` or `email.unless_merged` asks for every Command's
+notification; it leaves the open questions as they were.
+
+A question's row leaves Needs you when:
+
+- you answer it in `~/.thirdshift/fleet/open.md`, writing text after the
+  `Answer:` line under the heading that names its `id`. The next tick reads
+  the answer, moves it to `fleet.md` and stops asking;
+- a later tick no longer asks it; or
+- you dismiss it: `thirdshift dismiss steward-question:<id>`, or **Dismiss** in
+  the Console. A dismissed question asked again unchanged stays dismissed; if
+  its text or proposed command changes, its row comes back. `--undo` takes the
+  dismissal back.
+
+Question text and commands are the session's own words: the email indents
+them under their labels and shows control characters, and the Console and
+`status` escape them.
 
 The fleet's memory is in `~/.thirdshift/fleet/`:
 

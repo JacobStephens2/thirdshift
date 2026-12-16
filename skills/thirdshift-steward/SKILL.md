@@ -35,7 +35,7 @@ When there is no `fleet.md`, this is a **first tick**. Survey the User config, `
 ## Each tick
 
 1. **Read the fleet.** Read every section of `check.json`, `open.md` and the notes. Done when you have read every line.
-2. **Triage each new failure.** For every failed run and every new Needs you row, read its cause in the Command log tail, or the Session trace's last message for a Security review. Classify it with REFERENCE.md's failure catalogue. Done when each one has a proposed action or a reason to leave it, kept in `open.md`.
+2. **Triage each new failure.** For every failed run and every new Needs you row, read its cause in the Command log tail, or the Session trace's last message for a Security review. Classify it with REFERENCE.md's failure catalogue. Done when each one has a proposed action or a reason to leave it, kept in `open.md`. A failure that needs the Day shift's decision, not just a command run, is a question, with the command you'd run as its `command`.
 3. **Clear Needs you.** For each row whose work is resolved (merged, ready for review, or superseded by a rerun), propose its Dismissal: `thirdshift dismiss <kind>-<stamp>`.
 4. **Watch the slow signals:** the quota floor, Harness Plan usage, runs past their usual length, and chained work such as a Spec's Tickets or a CI-red main. Done when each is fine or has an action or question.
 5. **Look for the repeat.** Compare this tick's failures with the notes. A shape seen two or three times is a **pattern**: name it, find its root cause in the code or config, and propose the fix.
@@ -52,7 +52,21 @@ Propose, and ask when a choice is the Day shift's, for any of these:
 - spending a scarce plan (any Harness near its weekly limit);
 - choosing between product behaviours.
 
-A question has an `id`, lowercase letters, digits and hyphens. Keep the same `id` for the same question on every tick until it is answered, so the Day shift hears about it once. Put the question, with what it waits on, in `open.md` too, so the Day shift can write the answer under it.
+A question has an `id`, lowercase letters, digits and hyphens. Keep the same `id`, and the same wording while its facts are unchanged, on every tick until it is answered, so the Day shift hears about it once: thirdshift emails only a question whose `id` was not open after the last tick, and a dismissed question comes back when its text or command changes. When the answer you expect is a command to run, give it as the question's `command`.
+
+Put the question in `open.md` too, under a heading that is its `id`, with what it waits on and an empty `Answer:` line for the Day shift:
+
+```markdown
+## pause-sandbox-crons
+
+Pause the sandbox repository's crons? They failed on the last three ticks.
+
+Answer:
+```
+
+Text after `Answer:` takes the question out of Needs you, so leave it empty until the Day shift writes there.
+
+The Day shift is emailed about each new question, and about each proposal whose command the last tick didn't propose. Keep a proposal's command the same while it still applies, so a repeated proposal sends nothing.
 
 Filing an issue or a comment that describes a pattern needs dated evidence from at least two occurrences.
 
@@ -66,7 +80,10 @@ Write `steward-tick.json` in the working directory, one JSON object:
   "open": "The whole new open.md.",
   "fleet": null,
   "actions": [{"command": "thirdshift dismiss pickup-20261215T100000-0500", "reason": "Its issue merged."}],
-  "questions": [{"id": "confirm-fleet-md", "question": "Is this fleet.md right?"}]
+  "questions": [
+    {"id": "confirm-fleet-md", "question": "Is this fleet.md right?"},
+    {"id": "pause-sandbox-crons", "question": "Pause the sandbox crons?", "command": "crontab -l | grep -v sandbox | crontab -"}
+  ]
 }
 ```
 
@@ -74,6 +91,6 @@ Write `steward-tick.json` in the working directory, one JSON object:
 - `open`: the whole file, rewritten every tick. Keep each thread's waiting-on, what was tried, and its question and any answer.
 - `fleet`: the whole new `fleet.md` when a standing fact or decision changed, else `null`. thirdshift backs up the old one first.
 - `actions`: each command on one line, with its reason on one line.
-- `questions`: empty on a quiet tick.
+- `questions`: each with its `id`, the `question` (it may run to several lines) and, if it proposes one, its `command` on one line. Empty on a quiet tick.
 
 thirdshift checks this strictly and writes the fleet's files itself. Output it can't check fails the tick and changes nothing, so the next tick starts from the same memory. A quiet tick is a short note, the same `open.md`, and nothing else.

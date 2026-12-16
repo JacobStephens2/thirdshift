@@ -23,6 +23,24 @@ fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Op
                 row.blocking, row.release_command
             );
         }
+        Cli::Question(row) => {
+            // The session wrote this text: show its control characters
+            // rather than let them move the terminal or start a row.
+            for line in row.question.text.lines() {
+                println!("{indent}  {}", crate::cronjobs::report_line(line));
+            }
+            if let Some(command) = &row.question.command {
+                println!(
+                    "{indent}  Proposed: {}",
+                    crate::cronjobs::report_line(command)
+                );
+            }
+            println!(
+                "{indent}  Answer under its heading in {}, or: thirdshift dismiss {}",
+                row.answer_in.as_deref().unwrap_or("open.md"),
+                command.selector()
+            );
+        }
         Cli::Record(record) => {
             super::print_tickets(&record.facts, &format!("{indent}  "));
             super::print_pause(&record.facts, indent);
@@ -44,6 +62,12 @@ fn head_line(command: CliCommand<'_>, state: &str, indent: &str, machine: Option
             format!(
                 "{indent}{tag}{} · {state} · {}",
                 row.repository, row.reference
+            )
+        }
+        Cli::Question(row) => {
+            format!(
+                "{indent}{tag}Steward question · {state} · {}",
+                row.question.id
             )
         }
         Cli::MissedTicks(row) => {

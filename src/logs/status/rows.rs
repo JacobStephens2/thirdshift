@@ -209,6 +209,7 @@ impl Row {
                 history.account.as_deref(),
             ),
             Cli::Reservation(row) => (Some(row.repository.as_str()), "", None),
+            Cli::Question(_) => (None, "", None),
             Cli::MissedTicks(_) => (None, "", None),
         };
         super::ready::Member {
@@ -243,6 +244,7 @@ pub(super) enum Source {
     Record,
     History,
     Reservation,
+    Question,
     /// A steward that has missed its ticks.
     MissedTicks,
 }
@@ -252,6 +254,7 @@ impl Source {
         match value["source"].as_str() {
             Some("command_record") => Self::Record,
             Some("reservation") => Self::Reservation,
+            Some("steward_question") => Self::Question,
             Some("steward") => Self::MissedTicks,
             _ => Self::History,
         }
@@ -504,6 +507,7 @@ pub(super) enum Cli {
     Record(Box<Record>),
     History(CommandSummary),
     Reservation(Reservation),
+    Question(Question),
     MissedTicks(MissedTicks),
 }
 
@@ -541,6 +545,21 @@ pub(super) struct Reservation {
     pub blocking: String,
     pub owner_description: String,
     pub release_command: String,
+}
+
+/// A Steward question still open, as its machine lists it.
+#[derive(Deserialize)]
+pub(super) struct Question {
+    pub started_at: String,
+    pub question: QuestionText,
+    pub answer_in: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct QuestionText {
+    pub id: String,
+    pub text: String,
+    pub command: Option<String>,
 }
 
 /// A steward that has missed three scheduled ticks in a row, as the
@@ -594,6 +613,7 @@ impl Cli {
             }
             Source::History => Self::History(CommandSummary::deserialize(value)?),
             Source::Reservation => Self::Reservation(Reservation::deserialize(value)?),
+            Source::Question => Self::Question(Question::deserialize(value)?),
             Source::MissedTicks => Self::MissedTicks(MissedTicks::deserialize(value)?),
         })
     }
@@ -603,6 +623,7 @@ impl Cli {
             Self::Record(record) => &record.view.state,
             Self::History(_) => "unknown",
             Self::Reservation(_) => "held",
+            Self::Question(_) => "open",
             Self::MissedTicks(_) => "missed",
         }
     }
@@ -616,6 +637,7 @@ impl Cli {
                 .or(Some(&record.facts.started_at)),
             Self::History(row) => row.ended_at.as_deref().or(Some(&row.started_at)),
             Self::Reservation(row) => Some(&row.started_at),
+            Self::Question(row) => Some(&row.started_at),
             Self::MissedTicks(row) => Some(&row.started_at),
         }
     }
@@ -676,7 +698,17 @@ pub(super) struct Console {
 /// A row no Command backs.
 pub(super) enum Generated {
     Reservation(ReservationDisplay),
+    Question(QuestionDisplay),
     MissedTicks(MissedTicks),
+}
+
+/// A Steward question's row: its `id`, its text, the command it proposes
+/// and the file the Day shift answers it in.
+pub(super) struct QuestionDisplay {
+    pub id: String,
+    pub text: String,
+    pub command: Option<String>,
+    pub answer_in: Option<String>,
 }
 
 pub(super) struct ReservationDisplay {
@@ -725,6 +757,12 @@ impl Console {
                     reference: text(&value["reservation"]["reference"]),
                     blocking: text(&value["blocking"]),
                     owner_description: text(&value["owner_description"]),
+                })),
+                Source::Question => Some(Generated::Question(QuestionDisplay {
+                    id: text(&value["question"]["id"]),
+                    text: text(&value["question"]["text"]),
+                    command: value["question"]["command"].as_str().map(str::to_owned),
+                    answer_in: value["answer_in"].as_str().map(str::to_owned),
                 })),
                 Source::MissedTicks => {
                     Some(Generated::MissedTicks(MissedTicks::deserialize(value)?))
