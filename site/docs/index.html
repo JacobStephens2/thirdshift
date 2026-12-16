@@ -459,7 +459,8 @@ and its line says why; the tick&#39;s other actions still run.</p>
 must be a Needs you row or an open <code>agent-failed</code> issue in the tick&#39;s Fleet
 check. <code>ready-for-agent</code> goes back only where the issue&#39;s last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
-row whose issue still has <code>agent-failed</code> stays in Needs you. A
+row whose issue still has <code>agent-failed</code> stays in Needs you, and so
+does a Security finding that is still waiting. A
 proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
 repository outside the fleet (one whose owner <code>steward.owners</code> doesn&#39;t name, or
 that this machine doesn&#39;t run and the check doesn&#39;t name) or comment on an

@@ -21,7 +21,7 @@ A tick never publishes free text on its own. The session may still ask, with `fi
 Every other action is a proposal too, with the exact command for the Day shift: a change to the User config or a crontab, a deletion, or ending a process. An action with a `do` that thirdshift doesn't recognise, or whose fields fail its checks, is not done and is shown as such with why; it fails neither the tick nor the tick's other actions. Each allowed action also passes checks that don't depend on the session:
 
 - Its target is a Needs you row or an open `agent-failed` issue in this tick's Fleet check.
-- A row whose issue still has `agent-failed` stays in Needs you. For a row that represents several failed Commands, thirdshift checks every linked issue before granting the Dismissal.
+- A row whose issue still has `agent-failed` stays in Needs you. For a row that represents several failed Commands, thirdshift checks every linked issue before granting the Dismissal. A waiting Security finding stays too: a tick does not dismiss that kind, so dismissing the failure it came with leaves the finding for the Day shift.
 - `ready-for-agent` goes back only where the issue's last Claim took it off, on an issue that still passes the Trusted account rules and is no Security finding or fix. The steward never adds it to any other issue.
 - One failure, by its issue or else its Command, is retried at most twice in seven days, counted in the fleet directory's `retries.json`. Past that, the action becomes a Steward question.
 

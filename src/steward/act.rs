@@ -480,7 +480,7 @@ impl<'a> Steward<'a> {
         ) {
             Ok(_) => Ok(Outcome::Done("dismissed".into())),
             Err(error) => match error.downcast::<StewardBlock>() {
-                Ok(block @ StewardBlock::Unresolved(_)) => {
+                Ok(block @ (StewardBlock::Unresolved(_) | StewardBlock::Finding(_))) => {
                     Ok(refused(Some(dismiss_command(selector)), block.to_string()))
                 }
                 Ok(block) => Ok(Outcome::Skipped(block.to_string())),

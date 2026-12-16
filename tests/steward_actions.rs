@@ -806,6 +806,130 @@ fn standards_retry_cap_uses_issue_identity() {
     );
 }
 
+/// A waiting Security finding is not resolved work. The session can ask to
+/// dismiss its Needs you row; thirdshift must leave the row for the Day shift.
+#[test]
+fn a_waiting_security_finding_stays_in_needs_you() {
+    let scenario = scenario();
+    scenario.waiting_security_finding();
+    let now = chrono::Local::now().to_rfc3339();
+    let record = json!({
+        "version": 1, "kind": "Security run", "repository": "acme/widgets",
+        "name": "security-20261216T120000-0500",
+        "issue": null,
+        "hostname": "factory", "process_id": 0, "process_start": "gone",
+        "harness": "codex", "model": null, "effort": null,
+        "started_at": now, "ended_at": now, "stages": [], "session_log": null,
+        "outcome": "findings recorded", "cause": null,
+        "issue_branch": null, "pull_request": null,
+        "security_findings_waiting": true
+    });
+    write(
+        &scenario,
+        &format!("{RECORDS}/security-fixture.command.json"),
+        &record.to_string(),
+    );
+    let row = needs_you_row(&scenario);
+    let before = scenario.run(&["status", "--local", "--all", "--json"]);
+    let before: Value = serde_json::from_str(&before.stdout).unwrap();
+    let finding = before["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["name"] == "security-20261216T120000-0500")
+        .unwrap_or_else(|| panic!("no security run in {before:#}"));
+    assert_eq!(finding["group"], "needs you", "{finding:#}");
+    assert_eq!(finding["needs_you_kind"], "finding", "{finding:#}");
+    session_returns(
+        &scenario,
+        json!([{"do": "dismiss", "row": row, "reason": "The finding is resolved."}]),
+    );
+
+    let result = scenario.run(&["steward"]);
+
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    let out = all(&result);
+    assert!(
+        out.contains("is a Security finding still waiting for the Day shift"),
+        "{out}"
+    );
+    assert!(!out.contains("Done: dismiss"), "{out}");
+    let status = scenario.run(&["status", "--local", "--all", "--json"]);
+    assert_eq!(status.code, Some(0), "{}", status.stderr);
+    let status: Value = serde_json::from_str(&status.stdout).unwrap();
+    let finding = status["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["name"] == "security-20261216T120000-0500")
+        .unwrap_or_else(|| panic!("no security run in {status:#}"));
+    assert_eq!(finding["group"], "needs you", "{finding:#}\n{out}");
+    assert_eq!(finding["needs_you_kind"], "finding", "{finding:#}\n{out}");
+    assert!(finding["dismissal"].is_null(), "{finding:#}");
+}
+
+/// Dismissing the failure a Security run hid does not dismiss the finding.
+/// A second request in the same tick stays a proposal.
+#[test]
+fn dismissing_a_security_failure_leaves_its_waiting_finding() {
+    let scenario = scenario();
+    scenario.waiting_security_finding();
+    let now = chrono::Local::now().to_rfc3339();
+    let record = json!({
+        "version": 1, "kind": "Security run", "repository": "acme/widgets",
+        "name": "security-20261216T120000-0500",
+        "issue": null,
+        "hostname": "factory", "process_id": 0, "process_start": "gone",
+        "harness": "codex", "model": null, "effort": null,
+        "started_at": now, "ended_at": now, "stages": [], "session_log": null,
+        "outcome": "failed", "cause": "audit failed",
+        "issue_branch": null, "pull_request": null,
+        "security_findings_waiting": true
+    });
+    write(
+        &scenario,
+        &format!("{RECORDS}/security-fixture.command.json"),
+        &record.to_string(),
+    );
+    let row = needs_you_row(&scenario);
+    session_returns(
+        &scenario,
+        json!([
+            {"do": "dismiss", "row": row, "reason": "The failure is resolved."},
+            {"do": "dismiss", "row": row, "reason": "The finding is resolved."}
+        ]),
+    );
+
+    let result = scenario.run(&["steward"]);
+
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    let out = all(&result);
+    assert!(
+        out.contains(&format!("Done: dismiss {row}: dismissed")),
+        "{out}"
+    );
+    assert!(
+        out.contains("is a Security finding still waiting for the Day shift"),
+        "{out}"
+    );
+    let status = scenario.run(&["status", "--local", "--all", "--json"]);
+    assert_eq!(status.code, Some(0), "{}", status.stderr);
+    let status: Value = serde_json::from_str(&status.stdout).unwrap();
+    let finding = status["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["name"] == "security-20261216T120000-0500")
+        .unwrap_or_else(|| panic!("no security run in {status:#}"));
+    assert_eq!(finding["group"], "needs you", "{finding:#}\n{out}");
+    assert_eq!(finding["needs_you_kind"], "finding", "{finding:#}\n{out}");
+    let covered = finding["dismissal"]["kinds"].as_array();
+    assert!(
+        covered.is_none_or(|kinds| !kinds.iter().any(|kind| kind == "Finding")),
+        "{finding:#}"
+    );
+}
+
 #[test]
 fn standards_unresolved_work_stays_in_needs_you() {
     let scenario = scenario();

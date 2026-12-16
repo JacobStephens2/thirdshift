@@ -472,7 +472,8 @@ thirdshift checks each action itself, whatever the session says. Its target
 must be a Needs you row or an open `agent-failed` issue in the tick's Fleet
 check. `ready-for-agent` goes back only where the issue's last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
-row whose issue still has `agent-failed` stays in Needs you. A
+row whose issue still has `agent-failed` stays in Needs you, and so
+does a Security finding that is still waiting. A
 proposed issue or comment is flagged `not done:` with why when it would go to a
 repository outside the fleet (one whose owner `steward.owners` doesn't name, or
 that this machine doesn't run and the check doesn't name) or comment on an

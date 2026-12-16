@@ -219,6 +219,11 @@ fn row_for(
     let found = found.with_context(|| {
         format!("cannot dismiss {input}: row is not in Needs you or Ready for review")
     })?;
+    // A waiting Security finding is not resolved work. Dismissing the failure
+    // it came with leaves this kind, and the Day shift is who dismisses it.
+    if steward && found.needs_you_kind == Some(super::reading::NeedsYouKind::Finding) {
+        return Err(StewardBlock::Finding(input.to_owned()).into());
+    }
     let current = steward.then(crate::github::GitHub::new);
     let mut checked = BTreeSet::new();
     for item in std::iter::once(&found).chain(found.collapsed.iter()) {
@@ -326,6 +331,7 @@ pub(crate) enum StewardBlock {
     NoLongerWaiting(String),
     Closed(String),
     Unresolved(String),
+    Finding(String),
 }
 
 impl std::fmt::Display for StewardBlock {
@@ -336,6 +342,10 @@ impl std::fmt::Display for StewardBlock {
             }
             Self::Closed(issue) => write!(formatter, "{issue} is closed"),
             Self::Unresolved(issue) => write!(formatter, "{issue} still has agent-failed"),
+            Self::Finding(selector) => write!(
+                formatter,
+                "{selector} is a Security finding still waiting for the Day shift"
+            ),
         }
     }
 }
