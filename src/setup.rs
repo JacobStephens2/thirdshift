@@ -2234,7 +2234,13 @@ always = false # quiet, please
 
     #[test]
     fn with_no_public_github_email_or_none_readable_the_git_email_is_suggested() {
-        for github in [Ok(None), Ok(Some("")), Err("gh: HTTP 401")] {
+        for github in [
+            Ok(None),
+            Ok(Some("")),
+            Err("gh: HTTP 401"),
+            // A GitHub App's installation token cannot read `/user` (#2553).
+            Err("gh: Resource not accessible by integration (HTTP 403)"),
+        ] {
             let to = suggested(github, Ok("me@example.org"));
 
             assert_eq!(to.as_deref(), Some("me@example.org"), "{github:?}");

@@ -189,7 +189,7 @@ impl GitHub {
 
 /// Whether two logins name one account. REST spells a GitHub App's bot
 /// `<app>[bot]`, and GraphQL spells it `<app>`.
-fn same_account(a: &str, b: &str) -> bool {
+pub(super) fn same_account(a: &str, b: &str) -> bool {
     fn bare(login: &str) -> &str {
         login.strip_suffix("[bot]").unwrap_or(login)
     }
