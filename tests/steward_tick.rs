@@ -434,10 +434,10 @@ fn a_tick_stopped_at_a_plan_usage_limit_moves_to_the_next_route() {
     write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
     let limit = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
         "rateLimitType": "five_hour", "resetsAt": 4_000_000_000_i64}});
+    // Each route gets a workspace of its own: the marker lives outside them.
+    let marker = scenario.path("limit-reached");
     scenario.agent_does(&returns(
-        &format!(
-            "if [ ! -e .limit-reached ]; then touch .limit-reached; echo '{limit}'; exit 1; fi"
-        ),
+        &format!("if [ ! -e {marker:?} ]; then touch {marker:?}; echo '{limit}'; exit 1; fi"),
         &quiet(),
     ));
 
@@ -616,4 +616,62 @@ echo '{{"type":"result","subtype":"success","is_error":false,"result":"Tick writ
     let result = scenario.run(&["steward"]);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
+}
+
+/// A session that stops on a Plan usage limit after planting a symlink in
+/// its workspace's Git directory can't make thirdshift, preparing the next
+/// route outside the sandbox, write through that link to a host file.
+#[test]
+fn a_later_route_does_not_write_through_links_the_last_session_planted() {
+    if !bwrap_starts_or_skip("steward route workspace") {
+        return;
+    }
+    let scenario = Scenario::new();
+    scenario.user_config_is(&format!(
+        "{CONFIG}[harness]\nroutes = ['claude', 'codex']\n"
+    ));
+    scenario.use_real_triage_sandbox();
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    let outside = scenario.path("host-evidence");
+    fs::write(&outside, "host evidence").unwrap();
+    let elsewhere = scenario.path("host-info");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let limit = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
+        "rateLimitType": "five_hour", "resetsAt": 4_000_000_000_i64}});
+    fs::remove_file(scenario.path("bin/claude")).unwrap();
+    support::write_executable(
+        &scenario.path("bin/claude"),
+        &format!(
+            r#"#!/bin/bash
+set -eu
+if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
+ln -sfn {outside:?} .git/thirdshift-exclude.lock
+rm -rf .git/info
+ln -s {elsewhere:?} .git/info
+echo '{{"type":"system","subtype":"init","session_id":"steward-plant"}}'
+echo '{limit}'
+exit 1
+"#
+        ),
+    );
+
+    let result = scenario.run(&["steward"]);
+
+    assert!(
+        result.stderr.contains("trying the next route"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(&outside).unwrap(),
+        "host evidence",
+        "{}",
+        result.stderr
+    );
+    assert!(
+        fs::read_dir(&elsewhere).unwrap().next().is_none(),
+        "thirdshift wrote into a directory the session linked: {}",
+        result.stderr
+    );
 }

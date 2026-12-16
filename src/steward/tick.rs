@@ -13,7 +13,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use chrono::Local;
+use chrono::{DateTime, Local};
 
 use super::memory::Memory;
 use super::output::Output;
@@ -58,39 +58,43 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
              A tick reads text other people can write, so it never runs unconfined."
         ),
     };
-    let check = super::check::Check::read(config)?;
+    let check = serde_json::to_string_pretty(&super::check::Check::read(config)?)?;
     let first_tick = !memory.has_fleet()?;
-    let workspace = tempfile::Builder::new()
-        .prefix("steward-")
-        .tempdir_in(crate::scratch::temp_dir().unwrap_or_else(std::env::temp_dir))
-        .context("could not create the steward session's workspace")?;
-    let workspace = workspace.path().canonicalize()?;
-    Git::new(&workspace)
-        .run(&["init", "--quiet"])
-        .context("could not prepare the steward session's workspace")?;
-    fs::write(workspace.join(CHECK), serde_json::to_string_pretty(&check)?)?;
     let cronjobs = crate::cronjobs::show(true).unwrap_or_else(|error| {
         serde_json::json!({"state": "unread", "reason": format!("{error:#}")}).to_string()
     });
-    fs::write(workspace.join(CRONJOBS), cronjobs)?;
-    memory.copy_into(&workspace, started)?;
-    let skill = crate::skills::find(&workspace, "thirdshift-steward")?;
-    let (home, user_config) = crate::config::home_and_path()?;
-    let prompt = prompt::steward_tick(
-        &skill.path,
-        &super::fleet_directory(&home),
-        &config.logs_dir,
-        &user_config,
-        first_tick,
-    );
-    let sandbox = Sandbox {
-        workspace: &workspace,
-        bwrap: &bwrap,
-        read_token_files: &config.triage_read_token_files,
+    let inputs = Inputs {
+        check: &check,
+        cronjobs: &cronjobs,
+        memory,
+        started,
     };
+    let (home, user_config) = crate::config::home_and_path()?;
+    let mut finished = None;
     on_routes(config, harness, |choice, route| {
-        session(choice, route, &sandbox, &prompt)
+        // A route's session may leave links anywhere in its workspace, and
+        // thirdshift prepares a session's workspace outside the sandbox: so
+        // each route starts from a workspace no session has had.
+        let workspace = inputs.workspace()?;
+        let path = workspace.path().canonicalize()?;
+        let skill = crate::skills::find(&path, "thirdshift-steward")?;
+        let prompt = prompt::steward_tick(
+            &skill.path,
+            &super::fleet_directory(&home),
+            &config.logs_dir,
+            &user_config,
+            first_tick,
+        );
+        let sandbox = Sandbox {
+            workspace: &path,
+            bwrap: &bwrap,
+            read_token_files: &config.triage_read_token_files,
+        };
+        session(choice, route, &sandbox, &prompt)?;
+        finished = Some((workspace, path));
+        Ok(())
     })?;
+    let (_workspace, workspace) = finished.context("the steward session ran on no route")?;
     let output = Output::read(&workspace, first_tick)?;
     report(&output);
     let backup = memory.write(&output, started)?;
@@ -105,6 +109,33 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         proposals: output.actions.len(),
         questions: output.questions.len(),
     })
+}
+
+/// What every route's workspace starts with: the fleet check's facts, this
+/// account's crontab entries, and the fleet's memory as the tick started.
+struct Inputs<'a> {
+    check: &'a str,
+    cronjobs: &'a str,
+    memory: &'a Memory,
+    started: DateTime<Local>,
+}
+
+impl Inputs<'_> {
+    /// A new workspace holding the inputs, in a Git repository of its own.
+    fn workspace(&self) -> Result<tempfile::TempDir> {
+        let workspace = tempfile::Builder::new()
+            .prefix("steward-")
+            .tempdir_in(crate::scratch::temp_dir().unwrap_or_else(std::env::temp_dir))
+            .context("could not create the steward session's workspace")?;
+        let path = workspace.path();
+        Git::new(path)
+            .run(&["init", "--quiet"])
+            .context("could not prepare the steward session's workspace")?;
+        fs::write(path.join(CHECK), self.check)?;
+        fs::write(path.join(CRONJOBS), self.cronjobs)?;
+        self.memory.copy_into(path, self.started)?;
+        Ok(workspace)
+    }
 }
 
 /// What every route's sandbox is made from: the tick's workspace, the
