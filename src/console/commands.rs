@@ -30,6 +30,15 @@ pub(super) async fn processes() -> Response {
     .await
 }
 
+/// `steward --check --json`. Its unread sections are part of the answer.
+pub(super) async fn steward_check() -> Response {
+    api::read(api::Format::Json, || {
+        let config = crate::config::UserConfig::load()?;
+        Ok(Json(crate::steward::check::Check::read(&config)?).into_response())
+    })
+    .await
+}
+
 pub(super) fn process_name(name: &str) -> Result<()> {
     ensure!(
         crate::args::one_path_component(name),

@@ -15,6 +15,7 @@ pub(crate) mod accounts;
 mod actor;
 pub(crate) use actor::Actor;
 mod activity;
+pub(crate) use activity::{ActivityLine, lines_since as activity_lines_since};
 mod command_record;
 pub mod dismiss;
 mod effects;

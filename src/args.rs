@@ -97,6 +97,10 @@ pub enum Command {
     Resources {
         json: bool,
     },
+    /// `steward --check`: print a steward tick's facts and exit.
+    StewardCheck {
+        json: bool,
+    },
     PlanUsage(crate::plan_usage::Action),
     Console {
         no_sign_in: bool,
@@ -992,6 +996,19 @@ pub fn parse(args: &[String]) -> Result<Command> {
             });
         }
         Some("plan-usage") => return plan_usage(&args[1..]).map(Command::PlanUsage),
+        Some("steward") => {
+            let usage = "usage: thirdshift steward --check [--json]";
+            let (mut check, mut json) = (false, false);
+            for flag in &args[1..] {
+                match flag.as_str() {
+                    "--check" if !check => check = true,
+                    "--json" if !json => json = true,
+                    _ => bail!(usage),
+                }
+            }
+            ensure!(check, usage);
+            return Ok(Command::StewardCheck { json });
+        }
         Some("resources") => {
             return match &args[1..] {
                 [] => Ok(Command::Resources { json: false }),

@@ -398,6 +398,40 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
                 "command_kind": {"type": ["string", "null"], "description": "Conservative owning-machine Command recognition; null when unknown"}
             }))), "pass_starts": array(record)
         })),
+        View::StewardCheck => {
+            let section = |facts: Value| {
+                json!({"oneOf": [
+                    object(json!({"state": {"const": "read"}, "facts": facts})),
+                    object(json!({"state": {"const": "unread"}, "reason": {"type": "string"}}))
+                ]})
+            };
+            let quota = object(json!({
+                "remaining": integer, "limit": {"type": ["integer", "null"]},
+                "reset_at": {"type": "string", "format": "date-time"}
+            }));
+            let row = object(json!({"selector": text, "line": text}));
+            object(json!({
+                "version": version, "hostname": text, "now": text,
+                "since": {"oneOf": [{"type": "null"}, object(json!({"at": text, "last_tick": {"type": "boolean"}}))]},
+                "quota": section(object(json!({"rest": quota.clone(), "graphql": quota}))),
+                "agent_failed": section(array(object(json!({
+                    "repository": text, "number": integer, "title": text,
+                    "labels": array(text.clone()), "url": text
+                })))),
+                "activity": section(array(object(json!({"repository": text, "at": text, "text": text})))),
+                "running": section(array(row.clone())),
+                "needs_you": section(object(json!({
+                    "github_answer": object(json!({
+                        "age_seconds": {"type": ["integer", "null"]},
+                        "last_answered_at": {"type": ["string", "null"]},
+                        "failure": {"type": ["string", "null"]},
+                        "stale": {"type": "boolean"}
+                    })),
+                    "rows": array(row)
+                }))),
+                "left_out": integer
+            }))
+        }
         View::LaunchDirectories => object(json!({
             "directories": array(object(json!({"repository": text, "path": text})))
         })),
@@ -624,6 +658,7 @@ fn action_body(view: View) -> Value {
         | View::FleetRun
         | View::Resources
         | View::ResourceStatus
+        | View::StewardCheck
         | View::Metrics
         | View::PlanUsage
         | View::Inbox

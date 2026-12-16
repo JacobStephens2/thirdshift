@@ -273,6 +273,7 @@ enum View {
     FleetRun,
     Resources,
     ResourceStatus,
+    StewardCheck,
     Metrics,
     ReportMetrics,
     PlanUsage,
@@ -352,6 +353,7 @@ impl PageRoute {
                 | View::StartOptions
                 | View::Resources
                 | View::ResourceStatus
+                | View::StewardCheck
                 | View::Metrics
                 | View::ReportMetrics
                 | View::PlanUsage
@@ -843,6 +845,14 @@ const PAGES: &[PageRoute] = &[
         view: View::ResourceStatus,
     },
     PageRoute {
+        path: "/api/v1/steward/check",
+        api: "/api/v1/steward/check",
+        scope: Some(Scope::Read),
+        cli: &["thirdshift steward --check --json"],
+        method: Method::GET,
+        view: View::StewardCheck,
+    },
+    PageRoute {
         path: "/cronjobs",
         api: "/api/v1/cronjobs",
         scope: Some(Scope::Read),
@@ -1246,6 +1256,7 @@ fn router(no_sign_in: bool, changes: changes::Receiver) -> Router {
             (View::SettleBugOrigin, Method::POST) => post(bug_origins::submit),
             (View::Resources, Method::GET) => get(resources::show),
             (View::ResourceStatus, Method::GET) => get(resources::status),
+            (View::StewardCheck, Method::GET) => get(commands::steward_check),
             (View::Metrics, Method::GET) => get(metrics::show),
             // A summary outgrows the Console's 16 KiB form limit.
             (View::ReportMetrics, Method::POST) => {

@@ -21,6 +21,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("CronJobs", "cronjobs"),
     ("LaunchDirectories", "launch-directories"),
     ("Resources", "resources"),
+    ("StewardCheck", "steward --check"),
     ("PlanUsage", "plan-usage"),
     ("Console", "console"),
     ("ConsoleInstall", "console install"),

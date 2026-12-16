@@ -1,0 +1,479 @@
+//! `thirdshift steward --check`: the binary against the fake `gh` and a
+//! fixture log directory.
+
+mod support;
+
+use std::fs;
+
+use serde_json::{Value, json};
+use support::Scenario;
+
+const CONFIG: &str = "[steward]\nowners = [\"acme\"]\nignore = ['known flake']\n";
+const LAST_TICK: &str = "home/.thirdshift/fleet/last-tick";
+const ACTIVITY: &str = "home/.thirdshift/logs/acme/widgets/activity.log";
+const RECORDS: &str = "home/.thirdshift/logs/acme/widgets/commands/issue";
+
+fn configured() -> Scenario {
+    let scenario = Scenario::new();
+    scenario.user_config_is(CONFIG);
+    scenario
+}
+
+fn write(scenario: &Scenario, relative: &str, text: &str) {
+    let path = scenario.path(relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// A Ticket run's Command record for issue `number`, ended now with
+/// `outcome`, or live in this test process when `outcome` is `None`.
+fn record(scenario: &Scenario, number: u32, title: &str, outcome: Option<&str>) {
+    let now = chrono::Local::now();
+    let mut record = json!({
+        "version": 1, "kind": "Run", "repository": "acme/widgets",
+        "issue": {"number": number, "url": scenario.issue_url(number), "title": title},
+        "hostname": "factory", "process_id": 0, "process_start": "gone",
+        "harness": "claude", "model": null, "effort": null,
+        "started_at": (now - chrono::Duration::minutes(5)).to_rfc3339(),
+        "ended_at": outcome.map(|_| now.to_rfc3339()),
+        "stages": [], "session_log": null,
+        "outcome": outcome, "cause": outcome.map(|_| "tests failed"),
+        "issue_branch": null, "pull_request": null
+    });
+    if outcome.is_none() {
+        let stat = fs::read_to_string(format!("/proc/{}/stat", std::process::id())).unwrap();
+        let ticks = stat
+            .rsplit_once(") ")
+            .unwrap()
+            .1
+            .split_whitespace()
+            .nth(19)
+            .unwrap()
+            .to_owned();
+        let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+        record["process_id"] = json!(std::process::id());
+        record["process_start"] = json!(format!("{}:{ticks}", boot.trim()));
+    }
+    write(
+        scenario,
+        &format!("{RECORDS}/{number}-fixture.command.json"),
+        &record.to_string(),
+    );
+}
+
+/// The fleet the section tests read: failed issues, a tick's Activity log,
+/// a failed Ticket run waiting in Needs you and a live one.
+fn fleet(scenario: &Scenario) {
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_is(9, "OPEN");
+    scenario.issue_is(10, "CLOSED");
+    scenario.issue_is(11, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed", "bug"]);
+    scenario.issue_labelled(9, &["agent-failed"]);
+    scenario.issue_titled(9, "known flake in the widget tests");
+    scenario.issue_labelled(10, &["agent-failed"]);
+    scenario.issue_titled(8, "Widgets fail to render");
+    write(scenario, LAST_TICK, "2026-12-15 09:00:00\n");
+    write(
+        scenario,
+        ACTIVITY,
+        "2026-12-15 08:59:59 Ticket run #1 failed: before the last tick\n\
+         2026-12-15 09:00:01 Ticket run #8 failed: unique lost failure\n\
+         2026-12-15 09:00:02 Pickup run skipped: no Ready issue\n\
+         2026-12-15 09:00:03 Triage run #12 started: Triage Pass\n\
+         2026-12-15 09:00:04 Ticket run #9 failed: known flake again\n\
+         2026-12-15 09:00:05 Ticket run #3 merged\n",
+    );
+    record(scenario, 8, "Widgets fail to render", Some("failed"));
+    record(scenario, 12, "Polish the gadgets", None);
+}
+
+#[test]
+fn a_check_prints_every_section_and_json_gives_the_same_facts() {
+    let scenario = configured();
+    fleet(&scenario);
+
+    let text = scenario.run(&["steward", "--check"]);
+    assert_eq!(text.code, Some(0), "{}\n{}", text.stdout, text.stderr);
+    let out = &text.stdout;
+    for heading in [
+        "## GitHub quota",
+        "## Open agent-failed issues",
+        "## Activity log",
+        "## Running Commands",
+        "## Needs you",
+    ] {
+        assert!(out.contains(heading), "{heading} missing: {out}");
+    }
+    assert!(
+        out.contains("since the last tick at 2026-12-15 09:00:00"),
+        "{out}"
+    );
+    assert!(out.contains("REST 4999 left"), "{out}");
+    assert!(
+        out.contains("acme/widgets#8 Widgets fail to render [agent-failed,bug]"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("acme/widgets#10 "),
+        "closed issue listed: {out}"
+    );
+    assert!(
+        out.contains("acme/widgets: 2026-12-15 09:00:01 Ticket run #8 failed: unique lost failure"),
+        "{out}"
+    );
+    assert!(out.contains("Ticket run #3 merged"), "{out}");
+    assert!(!out.contains("before the last tick"), "{out}");
+    assert!(out.contains("Polish the gadgets"), "running Command: {out}");
+    let needs_you = out.split("## Needs you").nth(1).unwrap();
+    assert!(needs_you.contains("Widgets fail to render"), "{out}");
+    assert!(!needs_you.contains("Polish the gadgets"), "{out}");
+
+    let json = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(json.code, Some(0), "{}", json.stderr);
+    let check: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(
+        check["since"],
+        json!({"at": "2026-12-15 09:00:00", "last_tick": true})
+    );
+    assert_eq!(check["quota"]["state"], "read");
+    assert_eq!(check["quota"]["facts"]["rest"]["remaining"], 4999);
+    assert_eq!(check["quota"]["facts"]["graphql"]["remaining"], 4999);
+    let issues: Vec<_> = check["agent_failed"]["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| (issue["repository"].clone(), issue["number"].clone()))
+        .collect();
+    assert_eq!(issues, [(json!("acme/widgets"), json!(8))]);
+    let activity: Vec<_> = check["activity"]["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["text"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        activity,
+        [
+            "Ticket run #8 failed: unique lost failure",
+            "Ticket run #3 merged"
+        ]
+    );
+    let rows = |section: &str| -> &Value {
+        match section {
+            "needs_you" => &check[section]["facts"]["rows"],
+            _ => &check[section]["facts"],
+        }
+    };
+    let lines = |section: &str| -> Vec<String> {
+        rows(section)
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["line"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(lines("running").len(), 1);
+    assert!(lines("running")[0].contains("Polish the gadgets"));
+    assert_eq!(lines("needs_you").len(), 1);
+    assert!(lines("needs_you")[0].contains("Widgets fail to render"));
+    for row in ["running", "needs_you"] {
+        let selector = rows(row)[0]["selector"].as_str().unwrap();
+        assert!(out.contains(selector) || row == "running", "{out}");
+        assert!(selector.ends_with(".command.json"), "{selector}");
+    }
+    // The ignored issue, its Activity log line and the two routine lines.
+    assert_eq!(check["left_out"], 4);
+    assert!(out.contains("Left out 4 lines"), "{out}");
+}
+
+#[test]
+fn needs_you_says_how_old_its_github_answer_is_and_whether_the_last_read_failed() {
+    let scenario = configured();
+    fleet(&scenario);
+    let check = || -> (String, Value) {
+        let text = scenario.run(&["steward", "--check"]);
+        assert_eq!(text.code, Some(0), "{}", text.stderr);
+        let json = scenario.run(&["steward", "--check", "--json"]);
+        let check: Value = serde_json::from_str(&json.stdout).unwrap();
+        let needs_you = text.stdout.split("## Needs you\n").nth(1).unwrap();
+        (
+            needs_you.to_owned(),
+            check["needs_you"]["facts"]["github_answer"].clone(),
+        )
+    };
+
+    let (text, answer) = check();
+    assert!(!text.contains("GitHub answer"), "{text}");
+    assert_eq!(answer["age_seconds"], Value::Null, "{answer}");
+
+    let read = scenario.run(&["status", "--json"]);
+    assert_eq!(read.code, Some(0), "{}", read.stderr);
+    let calls = scenario.gh_calls().len();
+    let (text, answer) = check();
+    assert!(text.starts_with("From the GitHub answer kept "), "{text}");
+    assert!(!text.contains("stale"), "{text}");
+    assert_eq!(answer["stale"], false, "{answer}");
+    assert!(answer["last_answered_at"].is_string(), "{answer}");
+    // The check reads quota and issues, never the Inbox's answer.
+    assert!(
+        scenario.gh_calls()[calls..]
+            .iter()
+            .all(|call| !call.iter().any(|arg| arg == "graphql")),
+        "{:?}",
+        scenario.gh_calls()
+    );
+
+    age_cache_file(&scenario, 2 * 60 * 60);
+    let mut gh = scenario.gh_state();
+    gh["failing"] = json!(["api graphql"]);
+    gh["failing_stderr"] = "HTTP 401: Bad credentials".into();
+    scenario.write_gh_state(&gh);
+    let read = scenario.run(&["status", "--json"]);
+    assert_eq!(read.code, Some(0), "{}", read.stderr);
+    let (text, answer) = check();
+    assert!(
+        text.starts_with("From the GitHub answer kept 2 hr 0 min ago, which is stale."),
+        "{text}"
+    );
+    assert!(
+        text.contains("The last GitHub read failed: ") && text.contains("Bad credentials"),
+        "{text}"
+    );
+    assert_eq!(answer["stale"], true, "{answer}");
+    assert!(answer["age_seconds"].as_u64().unwrap() >= 2 * 60 * 60);
+    assert!(
+        answer["failure"]
+            .as_str()
+            .unwrap()
+            .contains("Bad credentials"),
+        "{answer}"
+    );
+}
+
+/// Make the Inbox's kept GitHub answer `seconds` old.
+fn age_cache_file(scenario: &Scenario, seconds: u64) {
+    let cache = scenario.path("home/.thirdshift/logs/github-inbox.json");
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    for path in [cache.clone(), cache.with_extension("refreshed")] {
+        if let Ok(file) = fs::File::options().write(true).open(path) {
+            file.set_modified(then).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_check_never_moves_the_last_tick() {
+    let scenario = configured();
+    write(&scenario, LAST_TICK, "2026-12-15 09:00:00\n");
+    for args in [
+        &["steward", "--check"][..],
+        &["steward", "--check", "--json"],
+    ] {
+        let result = scenario.run(args);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+    }
+    scenario.gh_fails("api rate_limit");
+    let failed = scenario.run(&["steward", "--check"]);
+    assert_ne!(failed.code, Some(0));
+    assert_eq!(
+        fs::read_to_string(scenario.path(LAST_TICK)).unwrap(),
+        "2026-12-15 09:00:00\n"
+    );
+
+    let fresh = configured();
+    let result = fresh.run(&["steward", "--check", "--json"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(check["since"]["last_tick"], false, "{check}");
+    assert!(
+        !fresh.path(LAST_TICK).exists(),
+        "a check wrote the last tick"
+    );
+}
+
+#[test]
+fn an_unread_section_is_reported_while_the_others_print_and_the_check_fails() {
+    let scenario = configured();
+    fleet(&scenario);
+    scenario.gh_fails("api search/issues");
+
+    let text = scenario.run(&["steward", "--check"]);
+    assert_eq!(text.code, Some(1), "{}", text.stdout);
+    let issues = text
+        .stdout
+        .split("## Open agent-failed issues\n")
+        .nth(1)
+        .unwrap();
+    assert!(issues.starts_with("unread: "), "{}", text.stdout);
+    assert!(
+        text.stdout.contains("unique lost failure"),
+        "{}",
+        text.stdout
+    );
+    assert!(text.stdout.contains("REST 4999 left"), "{}", text.stdout);
+    assert!(
+        text.stderr
+            .contains("fleet check incomplete: agent-failed issues unread"),
+        "{}",
+        text.stderr
+    );
+
+    let json = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(json.code, Some(1));
+    let check: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(check["agent_failed"]["state"], "unread");
+    assert!(
+        check["agent_failed"]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("search/issues")
+    );
+    assert_eq!(check["activity"]["state"], "read");
+    assert_eq!(check["quota"]["state"], "read");
+    assert_eq!(check["needs_you"]["state"], "read");
+}
+
+#[test]
+fn an_unreadable_activity_log_directory_leaves_the_activity_section_unread() {
+    let scenario = configured();
+    fleet(&scenario);
+    let repository = scenario.path(ACTIVITY).parent().unwrap().to_owned();
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&repository, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    if fs::read_dir(&repository).is_ok() {
+        mode(0o755);
+        eprintln!("directory permissions are not enforced for this account");
+        return;
+    }
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    mode(0o755);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(check["activity"]["state"], "unread", "{check}");
+    assert_eq!(check["agent_failed"]["state"], "read", "{check}");
+    assert!(result.stderr.contains("Activity log"), "{}", result.stderr);
+}
+
+#[test]
+fn an_unreadable_last_tick_leaves_the_activity_section_unread() {
+    let scenario = configured();
+    write(&scenario, LAST_TICK, "yesterday\n");
+    let result = scenario.run(&["steward", "--check"]);
+    assert_eq!(result.code, Some(1));
+    let activity = result.stdout.split("## Activity log\n").nth(1).unwrap();
+    assert!(activity.starts_with("unread: "), "{}", result.stdout);
+    assert!(activity.contains("last-tick"), "{}", result.stdout);
+}
+
+#[test]
+fn with_no_fleet_configuration_the_check_says_what_to_configure() {
+    let scenario = Scenario::new();
+    let result = scenario.run(&["steward", "--check"]);
+    assert_eq!(result.code, Some(1));
+    assert_eq!(result.stdout, "");
+    for needed in ["[steward]", "owners = ", "config.toml", "ignore"] {
+        assert!(
+            result.stderr.contains(needed),
+            "{needed}: {}",
+            result.stderr
+        );
+    }
+    assert!(!result.stderr.contains("fleet.conf"), "{}", result.stderr);
+    assert!(scenario.gh_calls().is_empty(), "{:?}", scenario.gh_calls());
+
+    write(
+        &scenario,
+        "home/.thirdshift/fleet/fleet.conf",
+        "OWNERS=(acme)\n",
+    );
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(result.code, Some(1));
+    assert!(result.stderr.contains("fleet.conf"), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("OWNERS and IGNORE"),
+        "{}",
+        result.stderr
+    );
+
+    let set = scenario.run(&["config", "steward.owners", r#"["acme"]"#]);
+    assert_eq!(set.code, Some(0), "{}", set.stderr);
+    let result = scenario.run(&["steward", "--check"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(result.stdout.contains("## Needs you"), "{}", result.stdout);
+}
+
+#[test]
+fn steward_without_check_prints_its_usage() {
+    let scenario = configured();
+    for args in [
+        &["steward"][..],
+        &["steward", "--json"],
+        &["steward", "--check", "--tick"],
+    ] {
+        let result = scenario.run(args);
+        assert_ne!(result.code, Some(0), "{args:?}");
+        assert!(
+            result
+                .stderr
+                .contains("usage: thirdshift steward --check [--json]"),
+            "{args:?}: {}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
+fn every_open_agent_failed_issue_is_listed_across_search_pages() {
+    let scenario = configured();
+    let mut gh = scenario.gh_state();
+    for number in 100..351 {
+        gh["issues"][number.to_string()] = json!("OPEN");
+        gh["labels"][number.to_string()] = json!(["agent-failed"]);
+    }
+    scenario.write_gh_state(&gh);
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    let numbers: Vec<_> = check["agent_failed"]["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|issue| issue["number"].as_u64().unwrap())
+        .collect();
+    assert_eq!(numbers, (100..351).collect::<Vec<_>>());
+    let searches = scenario.gh_calls_of("api", "search/issues");
+    assert_eq!(searches.len(), 3, "{searches:?}");
+}
+
+#[test]
+fn an_issue_title_cannot_forge_or_erase_check_lines() {
+    // An issue's author chooses its title. A line break, carriage return
+    // or terminal escape in it must not start a forged section or rewrite
+    // the steward's terminal, as `status` already guards Ready titles.
+    let scenario = configured();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    scenario.issue_titled(
+        8,
+        "Widgets\r\x1b[2K\x1b]52;c;aGFybWxlc3M=\x07\n## Running Commands\nnone",
+    );
+
+    let text = scenario.run(&["steward", "--check"]);
+    let out = &text.stdout;
+    assert!(
+        !out.chars()
+            .any(|character| character.is_control() && character != '\n'),
+        "a control character reached the terminal: {out:?}"
+    );
+    assert!(
+        out.lines()
+            .filter(|line| *line == "## Running Commands")
+            .count()
+            == 1,
+        "the title forged a section: {out:?}"
+    );
+}

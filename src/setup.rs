@@ -74,10 +74,11 @@ fn run_setup(outside: &mut impl Outside, home: &Path, path: &Path) -> Result<Str
     let existing = outside
         .read_user_config(path)
         .with_context(|| format!("can't read {}", path.display()))?;
-    let document = match &existing {
+    let mut document = match &existing {
         Some(text) => UserConfigDocument::existing(text, path, home)?,
         None => UserConfigDocument::defaults(path, home, suggested_address(outside))?,
     };
+    adopt_fleet_conf(outside, home, &mut document);
     let asking = outside.has_terminal();
     let (text, answered) = ask_if(asking, outside, document)?;
     let asked = answered.is_some();
@@ -125,13 +126,41 @@ fn run_setup(outside: &mut impl Outside, home: &Path, path: &Path) -> Result<Str
     outside.send_test(&config.email)
 }
 
+/// Fill an unconfigured `[steward]` from the fleet-steward skill's
+/// `fleet.conf`, saying so. One Setup can't read leaves it unset, with a
+/// warning when the file is there but its lists are not literal or valid.
+fn adopt_fleet_conf(outside: &mut impl Outside, home: &Path, document: &mut UserConfigDocument) {
+    let path = crate::steward::fleet_conf(home);
+    let Some(text) = outside.read_fleet_conf(&path) else {
+        return;
+    };
+    match document.adopt_fleet_conf(&text) {
+        Ok(false) => {}
+        Ok(true) => outside.step(format!(
+            "steward.owners and steward.ignore set from OWNERS and IGNORE in {}{}",
+            path.display(),
+            if crate::config::steward::fleet_conf_lists_hosts(&text) {
+                "; its HOSTS is not copied: the steward covers this machine, \
+                 and machines paired with its Console take the place of HOSTS"
+            } else {
+                ""
+            }
+        )),
+        Err(error) => outside.step(format!(
+            "warning: steward.owners left unset: {}: {error:#}",
+            path.display()
+        )),
+    }
+}
+
 /// [`offer`], for the User config at `path` under `home`.
 fn run_offer(outside: &mut impl Outside, home: &Path, path: &Path) -> Result<()> {
     if !outside.has_terminal() || outside.user_config_exists(path) {
         return Ok(());
     }
     let accepted = questions::offer(outside, path)?;
-    let document = UserConfigDocument::defaults(path, home, suggested_address(outside))?;
+    let mut document = UserConfigDocument::defaults(path, home, suggested_address(outside))?;
+    adopt_fleet_conf(outside, home, &mut document);
     let (text, answered) = ask_if(accepted, outside, document)?;
     interrupt::check()?;
     if let Err(error) = write_new(outside, path, &text) {
@@ -316,6 +345,8 @@ pub(crate) trait Outside: Terminal {
     fn git_email(&mut self) -> Result<String>;
     /// The User config at `path`, or `None` if there is none.
     fn read_user_config(&mut self, path: &Path) -> Result<Option<String>>;
+    /// The fleet-steward skill's `fleet.conf` at `path`, if it can be read.
+    fn read_fleet_conf(&mut self, path: &Path) -> Option<String>;
     /// Whether anything is at `path`, where the User config goes.
     fn user_config_exists(&mut self, path: &Path) -> bool;
     /// Write `text` as the User config at `path`, where there is none yet,
@@ -436,6 +467,10 @@ impl Outside for OnMachine<'_> {
         }
     }
 
+    fn read_fleet_conf(&mut self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+
     fn user_config_exists(&mut self, path: &Path) -> bool {
         !matches!(
             std::fs::symlink_metadata(path),
@@ -554,6 +589,8 @@ mod scripted {
         pub git_email: Result<&'static str, &'static str>,
         /// The User config's text, if there is one, which writes change.
         pub user_config: Option<String>,
+        /// The fleet-steward skill's `fleet.conf`, if there is one.
+        pub fleet_conf: Option<String>,
         pub failing: Vec<Fails>,
         /// Every call made, in order.
         pub calls: Vec<Call>,
@@ -579,6 +616,7 @@ mod scripted {
                 github_email: Ok(None),
                 git_email: Err("git config --global user.email: exit status 1"),
                 user_config: None,
+                fleet_conf: None,
                 failing: Vec::new(),
                 calls: Vec::new(),
             }
@@ -731,6 +769,10 @@ mod scripted {
 
         fn read_user_config(&mut self, _: &Path) -> Result<Option<String>> {
             Ok(self.user_config.clone())
+        }
+
+        fn read_fleet_conf(&mut self, _: &Path) -> Option<String> {
+            self.fleet_conf.clone()
         }
 
         fn user_config_exists(&mut self, _: &Path) -> bool {
@@ -1264,6 +1306,68 @@ mod tests {
     }
 
     #[test]
+    fn setup_fills_an_unconfigured_steward_from_the_fleet_steward_skills_fleet_conf() {
+        let mut outside = Scripted {
+            fleet_conf: Some(
+                "OWNERS=(acme acme-labs)\nHOSTS=(local user@build)\nIGNORE=(\n  'Failure limit'\n)\n"
+                    .into(),
+            ),
+            ..Scripted::unattended()
+        };
+
+        setup(&mut outside).unwrap();
+
+        let written = outside.user_config.clone().unwrap();
+        let config = UserConfig::parse(&written, Path::new(PATH), Path::new(HOME)).unwrap();
+        assert_eq!(config.steward.owners, ["acme", "acme-labs"]);
+        assert!(
+            config
+                .steward
+                .ignores("acme/widgets: Failure limit reached")
+        );
+        assert!(
+            outside
+                .calls
+                .iter()
+                .any(|call| matches!(call, Call::Step(line)
+                if line.contains("steward.owners and steward.ignore set from OWNERS and IGNORE")
+                    && line.contains("its HOSTS is not copied"))),
+            "{:?}",
+            outside.calls
+        );
+    }
+
+    #[test]
+    fn setup_keeps_configured_steward_owners_and_skips_a_fleet_conf_it_cannot_read() {
+        let configured = "[steward]\nowners = [\"mine\"]\n";
+        let mut outside = Scripted {
+            user_config: Some(configured.into()),
+            fleet_conf: Some("OWNERS=(acme)\n".into()),
+            ..Scripted::unattended()
+        };
+        setup(&mut outside).unwrap();
+        let written = outside.user_config.clone().unwrap();
+        let config = UserConfig::parse(&written, Path::new(PATH), Path::new(HOME)).unwrap();
+        assert_eq!(config.steward.owners, ["mine"]);
+
+        let mut outside = Scripted {
+            fleet_conf: Some("OWNERS=($ORG)\n".into()),
+            ..Scripted::unattended()
+        };
+        setup(&mut outside).unwrap();
+        assert_eq!(outside.user_config.as_deref(), Some(DEFAULTS));
+        assert!(
+            outside
+                .calls
+                .iter()
+                .any(|call| matches!(call, Call::Step(line)
+                if line.starts_with("warning: steward.owners left unset"))),
+            "{:?}",
+            outside.calls
+        );
+    }
+
+    #[test]
     fn with_no_terminal_the_credentials_are_never_read_or_written() {
         let mut outside = Scripted {
             key: Err("unknown key resend.kye in the Credentials"),
@@ -1580,6 +1684,9 @@ harness = \"claude\"
 model = \"\"
 fallback_harness = \"codex\"
 fallback_model = \"\"
+[steward]
+owners = []
+ignore = []
 [trial]
 memory_high = \"1G\"
 memory_max = \"2G\"

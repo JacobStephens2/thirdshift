@@ -86,6 +86,11 @@
 //! are the issue numbers, and `gh api repos/<repo>/issues/<number> --jq .id`
 //! answers with one.
 //!
+//! `gh api -X GET search/issues -f q=<query> -f per_page=<n> -f page=<n>`
+//! answers one page of the repository's issues matching the query's
+//! `label:`, `state:` and `user:` qualifiers, as GitHub's issue search does;
+//! another owner's search finds none.
+//!
 //! `gh api user` answers with the signed-in user's profile, whose public
 //! `email` is `user_email`, else null. `gh fake fails 'api user'` makes it
 //! fail.
@@ -1132,6 +1137,65 @@ fn issue_list(state: &Json, flags: &Flags) {
     println!("{}", Array(listed));
 }
 
+/// `gh api -X GET search/issues -f q=... -f per_page=<n> -f page=<n>`: the
+/// fake repository's issues matching the query's `label:`, `state:` and
+/// `user:` qualifiers, one page of them.
+fn search_issues(state: &Json, flags: &Flags) {
+    assert_eq!(flag(flags, "X"), Some("GET"));
+    let fields: BTreeMap<_, _> = flags
+        .get("f")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|field| field.split_once('=').unwrap())
+        .collect();
+    let (mut label, mut wanted_state, mut user) = (None, "ALL".to_owned(), None);
+    for qualifier in fields["q"].split_whitespace() {
+        match qualifier.split_once(':') {
+            Some(("label", name)) => label = Some(name),
+            Some(("state", name)) => wanted_state = name.to_uppercase(),
+            Some(("user", name)) => user = Some(name),
+            Some(("is", "issue")) => {}
+            _ => die(
+                &format!("fake gh: unsupported search qualifier {qualifier}"),
+                2,
+            ),
+        }
+    }
+    let repo = state.at("repo").str();
+    let owner = repo.split('/').next().unwrap();
+    let matching: Vec<_> = if user.is_none_or(|user| user.eq_ignore_ascii_case(owner)) {
+        matching_issues(state, &wanted_state, label)
+    } else {
+        Vec::new()
+    };
+    let per_page: usize = fields.get("per_page").map_or(30, |n| n.parse().unwrap());
+    let page: usize = fields.get("page").map_or(1, |n| n.parse().unwrap());
+    let items = matching
+        .iter()
+        .skip((page - 1) * per_page)
+        .take(per_page)
+        .map(|(n, issue_state)| {
+            let mut issue = issue_fields(state, &n.to_string(), issue_state);
+            issue.set("html_url", issue.at("url").clone());
+            issue.set("number", number(*n));
+            issue.set(
+                "repository_url",
+                string(format!("https://api.github.com/repos/{repo}")),
+            );
+            issue
+        })
+        .collect();
+    println!(
+        "{}",
+        object([
+            ("total_count", number(matching.len() as i64)),
+            ("incomplete_results", Json::Bool(false)),
+            ("items", Array(items)),
+        ])
+    );
+}
+
 /// Issues matching a state and optional label, newest first, for both the
 /// CLI listing and the REST listing.
 fn matching_issues<'a>(
@@ -1507,6 +1571,10 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
     let path = &positional[0];
     if let Some(comparison) = state.get("comparisons").and_then(|all| all.get(path)) {
         println!("{comparison}");
+        return;
+    }
+    if path == "search/issues" {
+        search_issues(state, flags);
         return;
     }
     if path == "rate_limit" {
