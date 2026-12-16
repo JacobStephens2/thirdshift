@@ -69,18 +69,9 @@ impl Notices {
         let (sender, notices) = mpsc::channel();
         std::thread::spawn(move || {
             let mut stream = BufReader::new(response);
-            let mut message = String::new();
-            loop {
-                let mut line = String::new();
-                if !matches!(stream.read_line(&mut line), Ok(read) if read > 0) {
+            while let Some(notice) = next_sse_event(&mut stream) {
+                if sender.send(notice).is_err() {
                     return;
-                }
-                if line.trim().is_empty() && !message.is_empty() {
-                    if sender.send(std::mem::take(&mut message)).is_err() {
-                        return;
-                    }
-                } else {
-                    message.push_str(&line);
                 }
             }
         });
@@ -130,6 +121,19 @@ fn lines(log: &Path, both: [&str; 2]) -> usize {
         .count()
 }
 
+/// Wait until the Console has logged each error `count` times.
+fn logged(log: &Path, errors: &[[&str; 2]], count: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while errors.iter().any(|error| lines(log, *error) < count) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "errors not logged {count} times:\n{}",
+            fs::read_to_string(log).unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn an_unwatchable_directory_leaves_later_command_records_live() {
     let home = tempfile::tempdir().unwrap();
@@ -138,6 +142,7 @@ fn an_unwatchable_directory_leaves_later_command_records_live() {
     let Some(_unreadable) = Unreadable::before_records(home.path()) else {
         return;
     };
+    dangling_lock(home.path());
     let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
     let notices = Notices::open(&console);
     let first = notices.within(Duration::from_secs(5));
@@ -146,7 +151,8 @@ fn an_unwatchable_directory_leaves_later_command_records_live() {
     while notices.within(Duration::from_secs(1)).is_some() {}
     fixture["issue"]["title"] = json!("Changed beside unreadable scratch");
     replace_record(home.path(), 81, &fixture);
-    let notice = notices.within(Duration::from_secs(3));
+    // Well short of the 60s recovery scan.
+    let notice = notices.within(Duration::from_secs(20));
     assert!(
         notice.is_some_and(|notice| notice.contains("event: commands")),
         "a Command record change waited for the 60s recovery scan"
@@ -175,23 +181,28 @@ fn persistent_watch_errors_are_reported_once_until_they_clear() {
         home.path(),
         true,
     );
-    command.env("THIRDSHIFT_RECOVERY_INTERVAL_MS", "200");
+    command.env("THIRDSHIFT_RECOVERY_INTERVAL_MS", "1000");
     let console = Console::start_command_logging(command, fs::File::create(&log).unwrap().into());
     let notices = Notices::open(&console);
     let first = notices.within(Duration::from_secs(5));
     assert!(first.is_some_and(|notice| notice.contains("event: commands")));
 
+    let scratch = "scratch/work/work";
+    let errors = [
+        ["filesystem observer", scratch],
+        ["filesystem observer", "SingletonLock"],
+    ];
     // First meeting the errors is a change; meeting them again is not.
+    logged(&log, &errors, 1);
     std::thread::sleep(Duration::from_millis(500));
     while notices.within(Duration::ZERO).is_some() {}
-    // Many recovery scans meet the same two errors.
-    let notice = notices.within(Duration::from_millis(2000));
+    // Several recovery scans meet the same two errors.
+    let notice = notices.within(Duration::from_millis(4500));
     assert!(
         notice.is_none(),
         "an unchanged watch error woke the Inbox: {notice:?}\n{}",
         fs::read_to_string(&log).unwrap()
     );
-    let scratch = "scratch/work/work";
     let shown = fs::read_to_string(&log).unwrap();
     assert_eq!(lines(&log, ["can't watch", scratch]), 1, "{shown}");
     assert_eq!(lines(&log, ["filesystem observer", scratch]), 1, "{shown}");
@@ -204,9 +215,12 @@ fn persistent_watch_errors_are_reported_once_until_they_clear() {
     // Repaired, then broken again: each error is reported once more.
     unreadable.mode(0o755);
     fs::remove_file(&lock).unwrap();
-    std::thread::sleep(Duration::from_millis(1500));
+    // Enough recovery scans for the errors to clear.
+    std::thread::sleep(Duration::from_millis(5000));
     unreadable.mode(0o000);
     dangling_lock(home.path());
+    logged(&log, &errors, 2);
+    // A further scan must not report them a third time.
     std::thread::sleep(Duration::from_millis(1500));
     let shown = fs::read_to_string(&log).unwrap();
     assert_eq!(lines(&log, ["filesystem observer", scratch]), 2, "{shown}");

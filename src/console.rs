@@ -1691,6 +1691,17 @@ fn query_url(query: &Option<String>) -> reqwest::Url {
     .expect("fixed URL")
 }
 
+/// A Console interval or deadline, which tests may shorten in debug builds.
+fn timing(variable: &str, seconds: u64) -> std::time::Duration {
+    std::env::var(variable)
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map(std::time::Duration::from_millis)
+        .unwrap_or(std::time::Duration::from_secs(seconds))
+}
+
 fn query_value(query: &Option<String>, key: &str) -> String {
     query_url(query)
         .query_pairs()

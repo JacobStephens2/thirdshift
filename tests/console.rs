@@ -227,12 +227,19 @@ impl Drop for Console {
 }
 
 fn sse_event(stream: &mut impl BufRead) -> String {
+    next_sse_event(stream).expect("stream closed")
+}
+
+/// The next whole event, or `None` once the stream ends.
+fn next_sse_event(stream: &mut impl BufRead) -> Option<String> {
     let mut message = String::new();
     loop {
         let mut line = String::new();
-        assert!(stream.read_line(&mut line).unwrap() > 0, "stream closed");
+        if stream.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
         if line.trim().is_empty() && !message.is_empty() {
-            return message;
+            return Some(message);
         }
         message.push_str(&line);
     }

@@ -71,19 +71,26 @@ impl Registration {
 /// previous tick has cleared, and is written again if it comes back.
 #[derive(Default)]
 struct Reported {
-    current: BTreeMap<String, String>,
-    met: BTreeSet<String>,
+    current: BTreeMap<ErrorSubject, String>,
+    met: BTreeSet<ErrorSubject>,
+}
+
+/// What an error is about: its paths, or its message when it names none.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum ErrorSubject {
+    Paths(Vec<PathBuf>),
+    Pathless(String),
 }
 
 impl Reported {
     /// Whether the error is new, changed, or back after clearing.
     fn fresh(&mut self, error: &notify::Error) -> bool {
-        let key = if error.paths.is_empty() {
-            error.to_string()
-        } else {
-            format!("{:?}", error.paths)
-        };
         let message = error.to_string();
+        let key = if error.paths.is_empty() {
+            ErrorSubject::Pathless(message.clone())
+        } else {
+            ErrorSubject::Paths(error.paths.clone())
+        };
         self.met.insert(key.clone());
         if self.current.get(&key) == Some(&message) {
             return false;
@@ -124,15 +131,7 @@ impl Registrations {
                 let _ = watcher.unwatch(path);
                 self.refused.retain(|_, (root, _)| root != path);
             }
-            for (refused, error) in register(watcher, path, *mode) {
-                self.report(&refused, &error);
-                let retry = if refused == *path {
-                    *mode
-                } else {
-                    RecursiveMode::Recursive
-                };
-                self.refused.insert(refused, (path.clone(), retry));
-            }
+            self.watch_tree(watcher, path, *mode, path);
             self.watched.insert(path.clone(), registration);
         }
         self.watched.retain(|path, _| {
@@ -155,25 +154,32 @@ impl Registrations {
             if std::fs::symlink_metadata(&path).is_err() {
                 continue;
             }
-            for (refused, error) in register(watcher, &path, mode) {
-                self.report(&refused, &error);
-                let retry = if refused == path {
-                    mode
-                } else {
-                    RecursiveMode::Recursive
-                };
-                self.refused.insert(refused, (root.clone(), retry));
-            }
+            self.watch_tree(watcher, &path, mode, &root);
         }
         self.reported.round();
     }
 
-    fn report(&mut self, refused: &std::path::Path, error: &notify::Error) {
-        if self.reported.fresh(error) {
-            eprintln!(
-                "thirdshift Console: can't watch {} (using 60s fallback): {error}",
-                refused.display()
-            );
+    /// Watch `path` within the registered `root`, keeping each refusal.
+    fn watch_tree(
+        &mut self,
+        watcher: &mut impl Watcher,
+        path: &std::path::Path,
+        mode: RecursiveMode,
+        root: &std::path::Path,
+    ) {
+        for (refused, error) in register(watcher, path, mode) {
+            if self.reported.fresh(&error) {
+                eprintln!(
+                    "thirdshift Console: can't watch {} (using 60s fallback): {error}",
+                    refused.display()
+                );
+            }
+            let retry = if refused == path {
+                mode
+            } else {
+                RecursiveMode::Recursive
+            };
+            self.refused.insert(refused, (root.to_path_buf(), retry));
         }
     }
 }
@@ -197,10 +203,12 @@ fn register(
         .filter(|refused| refused.starts_with(path))
         .cloned()
         .unwrap_or_else(|| path.to_path_buf());
-    if refused == path
-        || mode == RecursiveMode::NonRecursive
-        || matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
-    {
+    // At the watch limit, later directories were never tried; retry the
+    // whole tree once watches are free.
+    if matches!(error.kind, notify::ErrorKind::MaxFilesWatch) {
+        return vec![(path.to_path_buf(), error)];
+    }
+    if refused == path || mode == RecursiveMode::NonRecursive {
         return vec![(refused, error)];
     }
     let entries = match std::fs::read_dir(path) {
@@ -327,6 +335,12 @@ impl Paths {
         }
     }
 
+    /// Clear event errors the previous recovery scan did not meet again.
+    /// Scans start at ticks, so the previous one has finished by the next.
+    fn end_error_round(&self) {
+        self.errors.lock().unwrap().round();
+    }
+
     fn watches(&self) -> BTreeMap<PathBuf, RecursiveMode> {
         let mut paths = BTreeMap::new();
         for (path, recursive) in [
@@ -376,17 +390,6 @@ impl Paths {
         }
         paths
     }
-}
-
-/// Tests shorten the minute between recovery scans in debug builds.
-fn recovery_interval() -> Duration {
-    std::env::var("THIRDSHIFT_RECOVERY_INTERVAL_MS")
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|millis| *millis > 0)
-        .map(Duration::from_millis)
-        .unwrap_or(Duration::from_secs(60))
 }
 
 fn quota_warning() -> Option<String> {
@@ -449,7 +452,8 @@ pub(super) fn observe(
     let source_changes = notifier.clone();
     let observer = tokio::spawn(async move {
         let mut previous = Revision::default();
-        let mut recovery_tick = tokio::time::interval(recovery_interval());
+        let mut recovery_tick =
+            tokio::time::interval(super::timing("THIRDSHIFT_RECOVERY_INTERVAL_MS", 60));
         recovery_tick.tick().await;
         loop {
             let fallback = tokio::select! {
@@ -466,8 +470,7 @@ pub(super) fn observe(
             if fallback {
                 watched.retry(&mut watcher);
                 recovered.retry(&mut recovery);
-                // The previous scan has finished; this one reports anew.
-                paths.read().unwrap().errors.lock().unwrap().round();
+                paths.read().unwrap().end_error_round();
                 if let Err(error) = recovery.poll() {
                     eprintln!("thirdshift Console: filesystem recovery: {error}");
                 }
@@ -582,9 +585,11 @@ mod tests {
         assert!(revision == Revision::default());
     }
 
-    /// Refuses one path, as inotify refuses a mode-000 directory.
+    /// Refuses one path, as inotify refuses a mode-000 directory, and
+    /// counts the attempts to watch it.
     struct Refusing {
-        refuse: PathBuf,
+        target: PathBuf,
+        refuse: bool,
         attempts: usize,
     }
 
@@ -594,10 +599,13 @@ mod tests {
         }
 
         fn watch(&mut self, path: &std::path::Path, _: RecursiveMode) -> notify::Result<()> {
-            if path != self.refuse {
+            if path != self.target {
                 return Ok(());
             }
             self.attempts += 1;
+            if !self.refuse {
+                return Ok(());
+            }
             let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
             Err(notify::Error::io(denied).add_path(path.to_path_buf()))
         }
@@ -622,7 +630,8 @@ mod tests {
             temp.path().join("thirdshift"),
         );
         let mut watcher = Refusing {
-            refuse: paths.logs.clone(),
+            target: paths.logs.clone(),
+            refuse: true,
             attempts: 0,
         };
         let mut registrations = Registrations::default();
@@ -634,13 +643,70 @@ mod tests {
             registrations.retry(&mut watcher);
         }
         assert_eq!(watcher.attempts, 3);
-        assert_eq!(registrations.reported.current.len(), 1);
-        // Repaired: the retry succeeds and the error clears at the next tick.
-        watcher.refuse = PathBuf::new();
+        // Repaired: one retry succeeds and no more are needed.
+        watcher.refuse = false;
         registrations.retry(&mut watcher);
         registrations.retry(&mut watcher);
-        assert!(registrations.refused.is_empty());
-        assert!(registrations.reported.current.is_empty());
+        registrations.reconcile(&mut watcher, &paths);
+        assert_eq!(watcher.attempts, 4);
+    }
+
+    /// Stands in for inotify at its watch limit: a recursive watch of the
+    /// logs root stops at `logs/a`, before reaching `logs/b`.
+    struct Limited {
+        full: bool,
+        logs: PathBuf,
+        watched: Vec<PathBuf>,
+    }
+
+    impl Watcher for Limited {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            unreachable!()
+        }
+
+        fn watch(&mut self, path: &std::path::Path, _: RecursiveMode) -> notify::Result<()> {
+            if self.full && path.starts_with(&self.logs) {
+                return Err(notify::Error::new(notify::ErrorKind::MaxFilesWatch)
+                    .add_path(self.logs.join("a")));
+            }
+            self.watched.push(path.to_path_buf());
+            Ok(())
+        }
+
+        fn unwatch(&mut self, _: &std::path::Path) -> notify::Result<()> {
+            Ok(())
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    #[test]
+    fn later_siblings_are_watched_once_the_watch_limit_eases() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".thirdshift");
+        std::fs::create_dir_all(root.join("logs/a")).unwrap();
+        std::fs::create_dir_all(root.join("logs/b")).unwrap();
+        let paths = Paths::new(
+            root.clone(),
+            root.join("logs"),
+            temp.path().join("thirdshift"),
+        );
+        let mut watcher = Limited {
+            full: true,
+            logs: paths.logs.clone(),
+            watched: Vec::new(),
+        };
+        let mut registrations = Registrations::default();
+        registrations.reconcile(&mut watcher, &paths);
+        watcher.full = false;
+        registrations.retry(&mut watcher);
+        assert!(
+            watcher.watched.contains(&paths.logs),
+            "the logs tree stays on the 60s fallback: {:?}",
+            watcher.watched
+        );
     }
 
     #[test]
