@@ -945,14 +945,15 @@ fn with_functions_of(script: &str, code: &str) -> Output {
     )
 }
 
-/// A release workflow run that failed in the Rocky Linux smoke check.
+/// A release workflow run that failed in the host job after the build passed.
 fn failed_release() -> Value {
     json!({
         "conclusion": "failure",
         "jobs": [
             {"name": "plan", "conclusion": "success"},
-            {"name": "custom-release-smoke / rocky", "conclusion": "failure"},
-            {"name": "host", "conclusion": "skipped"},
+            {"name": "custom-release-smoke / rocky", "conclusion": "success"},
+            {"name": "host", "conclusion": "failure"},
+            {"name": "custom-publish-crates", "conclusion": "skipped"},
         ],
     })
 }
@@ -964,14 +965,35 @@ fn assert_release_failed(release: &Release, output: &Output, merge: &str) {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(output));
     let err = stderr(output);
     let run = release.release_run();
-    assert!(err.contains("custom-release-smoke / rocky"), "{err}");
-    assert!(!err.contains("plan"), "{err}");
+    assert!(err.contains("host at "), "{err}");
+    assert!(!err.contains("custom-release-smoke / rocky"), "{err}");
+    assert!(!err.contains("custom-publish-crates"), "{err}");
     assert!(err.contains(run["url"].as_str().unwrap()), "{err}");
+    assert_release_recovery(release, &err);
+    assert_eq!(release.origin_tag("v0.2.0").as_deref(), Some(merge));
+}
+
+fn assert_release_recovery(release: &Release, err: &str) {
+    let run = release.release_run();
+    let id = run["databaseId"].as_u64().unwrap();
+    let pr = release.pr("release-0.2.0");
+    let url = pr["url"].as_str().unwrap();
     assert!(
-        err.contains(&format!("gh run rerun --failed {}", run["databaseId"])),
+        err.contains(&format!("Recover with a full rerun (gh run rerun {id})")),
         "{err}"
     );
-    assert_eq!(release.origin_tag("v0.2.0").as_deref(), Some(merge));
+    assert!(
+        err.contains(&format!(
+            "gh run rerun --failed {id} is quicker when only a late job failed and the failure did not involve artifacts"
+        )),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!(
+            "The Day shift should merge the release bump PR {url} once the workflow succeeds"
+        )),
+        "{err}"
+    );
 }
 
 const GREEN: &str = r#"[{"name": "test", "conclusion": "success", "pending_polls": 2}]"#;
@@ -1187,7 +1209,8 @@ fn a_failed_release_workflow_still_reports_failure_when_its_details_cannot_be_re
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let err = stderr(&output);
     assert!(err.contains("release workflow failed"), "{err}");
-    assert!(err.contains("tag is left for the Day shift"), "{err}");
+    assert!(err.contains("The tag is left in place."), "{err}");
+    assert_release_recovery(&release, &err);
     assert_eq!(
         release.origin_tag("v0.2.0"),
         Some(release.pr_head("release-0.2.0"))
@@ -1984,12 +2007,12 @@ fn a_rerun_after_the_failed_jobs_were_rerun_reports_the_new_attempt() {
     let first = release.run("0.2.0");
     assert_eq!(first.status.code(), Some(1), "{}", stderr(&first));
     // `gh run rerun --failed`: a new attempt of the same run, in progress for
-    // the Release run's first reads, whose rerun smoke check passes.
+    // the Release run's first reads, whose rerun host job passes.
     let attempt = json!({
         "databaseId": release.release_run()["databaseId"],
         "conclusion": "success",
         "pending_polls": 2,
-        "jobs": [{"name": "custom-release-smoke / rocky", "conclusion": "success"}],
+        "jobs": [{"name": "host", "conclusion": "success"}],
     });
     release.gh(&["fake", "run", &attempt.to_string()]);
 

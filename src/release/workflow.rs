@@ -75,6 +75,7 @@ pub(super) fn finish(
             .as_ref()
             .context("release tag has no bump pull request; restore or open its exact-bump PR")?;
         links.record_pull_request(&pr.url);
+        let bump_pr_url = pr.url.clone();
         let merged = github.pr_state(&pr.issue, &pr.url)? == PrState::Merged;
         if !same_tag || cut.tagged.is_none() {
             if !merged {
@@ -123,7 +124,7 @@ pub(super) fn finish(
                 poll::pause()?;
             }
         }
-        wait_for_release(github, &cut.head)?;
+        wait_for_release(github, &cut.head, &bump_pr_url)?;
         let url = github.release_published(&cut.tag())?.with_context(|| {
             format!(
                 "release workflow succeeded but {} is not published; inspect GitHub Releases before retrying",

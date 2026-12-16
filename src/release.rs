@@ -423,9 +423,12 @@ fn check_bump(
 }
 
 /// Names the failed jobs and the run, or the bare conclusion when the
-/// run's details cannot be read, with the rerun that recovers it.
+/// run's details cannot be read, with the recommended rerun commands.
 fn release_failure(github: &GitHub, run: &crate::github::release::ReleasePushRun) -> String {
-    let rerun = format!("recover with gh run rerun --failed {}", run.id);
+    let id = run.id;
+    let rerun = format!(
+        "Recover with a full rerun (gh run rerun {id}). gh run rerun --failed {id} is quicker when only a late job failed and the failure did not involve artifacts."
+    );
     match github.release_workflow_jobs(run.id) {
         Ok(detail) => {
             let failed = detail
@@ -440,16 +443,16 @@ fn release_failure(github: &GitHub, run: &crate::github::release::ReleasePushRun
                 .map(|job| job.name.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("{failed} at {}; {rerun}", detail.url)
+            format!("{failed} at {}. {rerun}", detail.url)
         }
         Err(error) => format!(
-            "{} (job details unavailable: {error:#}); {rerun}",
+            "{} (job details unavailable: {error:#}). {rerun}",
             run.conclusion.as_deref().unwrap_or("no conclusion")
         ),
     }
 }
 
-fn wait_for_release(github: &GitHub, head: &str) -> Result<()> {
+fn wait_for_release(github: &GitHub, head: &str, bump_pr_url: &str) -> Result<()> {
     let mut line = poll::WaitingLine::new();
     let started = Instant::now();
     loop {
@@ -458,7 +461,7 @@ fn wait_for_release(github: &GitHub, head: &str) -> Result<()> {
             if run.status == "completed" {
                 if run.conclusion.as_deref() != Some("success") {
                     anyhow::bail!(
-                        "release workflow failed: {}; tag is left for the Day shift",
+                        "release workflow failed: {} The tag is left in place. The Day shift should merge the release bump PR {bump_pr_url} once the workflow succeeds, if the PR is still open.",
                         release_failure(github, run)
                     );
                 }
