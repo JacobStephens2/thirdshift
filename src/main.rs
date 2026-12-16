@@ -327,6 +327,7 @@ fn main() -> ExitCode {
         Ok(Command::LaunchDirectories { json }) => return printed(launch_directories::show(json)),
         Ok(Command::Resources { json }) => return printed(resources::show(json)),
         Ok(Command::StewardCheck { json }) => return steward_check(json),
+        Ok(Command::StewardTick { harness }) => return steward_tick(&harness),
         Ok(Command::PlanUsage(action)) => return printed(plan_usage::execute(action)),
         Ok(Command::Config { key, value, json }) => {
             return printed(console::config(key.as_deref(), value.as_deref(), json));
@@ -896,6 +897,37 @@ fn printed(result: anyhow::Result<String>) -> ExitCode {
         }
         Err(error) => failure(&error),
     }
+}
+
+/// `steward`: one steward tick, skipped with success while another runs.
+#[cfg(target_os = "linux")]
+fn steward_tick(asked: &harness::Asked) -> ExitCode {
+    let memory = match config::home() {
+        Ok(home) => steward::memory::Memory::new(steward::fleet_directory(&home)),
+        Err(error) => return failure(&error),
+    };
+    let _lock = match memory.lock() {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            logs::start_notice::skipped("another steward tick is running on this machine");
+            progress::step("Steward tick skipped: another steward tick is running on this machine");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => return failure(&error),
+    };
+    let (config, mut started) = match command::start(
+        Begin::StewardTick,
+        |_| notification::NotificationAsk::Skip,
+        About::StewardTick,
+    ) {
+        Ok(started) => started,
+        Err(failure) => return failure,
+    };
+    let harness = asks::choice(asked, &config);
+    started.built_with(&harness);
+    started.finish(Ending::Steward(
+        steward::tick::run(&config, &memory, &harness).map_err(Into::into),
+    ))
 }
 
 /// `steward --check`: print every section it read, then exit nonzero when

@@ -40,6 +40,8 @@ pub enum Kind {
     /// The recheck of a fixed finding's proof-of-concept test against the
     /// merged Base branch, `security-close-check`.
     SecurityCloseCheck,
+    /// A steward tick's one read-only session, `steward`.
+    Steward,
 }
 
 impl Kind {
@@ -62,13 +64,14 @@ impl Kind {
             Self::SecurityReproduction(n) => format!("security-reproduction-{n}"),
             Self::SecurityFixPublishing => "security-fix-publishing".to_string(),
             Self::SecurityCloseCheck => "security-close-check".to_string(),
+            Self::Steward => "steward".to_string(),
         }
     }
 
     /// The kind `token` names, if any. A numbered kind's number is read as
     /// `--session repair` has always read a Repair's.
     fn read(token: &str) -> Option<Self> {
-        const UNNUMBERED: [Kind; 12] = [
+        const UNNUMBERED: [Kind; 13] = [
             Kind::ReleaseSummary,
             Kind::Triage,
             Kind::TriageCorrection,
@@ -81,6 +84,7 @@ impl Kind {
             Kind::SecurityAudit,
             Kind::SecurityFixPublishing,
             Kind::SecurityCloseCheck,
+            Kind::Steward,
         ];
         let numbered = |prefix: &str| {
             let n = token.strip_prefix(prefix)?.parse::<u32>().ok()?;
@@ -198,6 +202,7 @@ impl Logged {
             (Kind::ArchitectureReview, _) => Stage::ArchitectureReview,
             (Kind::Triage | Kind::TriageCorrection, _) => Stage::Triage,
             (Kind::ReleaseSummary, _) => Stage::ReleaseSummary,
+            (Kind::Steward, _) => Stage::Steward,
             (Kind::SecurityAudit, _) => Stage::SecurityAudit,
             (Kind::SecurityReproduction(_), _) => Stage::SecurityReproduction,
             (Kind::SecurityFixPublishing, _) => Stage::SecurityFixPublishing,
@@ -249,7 +254,7 @@ mod tests {
     use super::*;
 
     /// Every kind, the numbered ones with a number of their own.
-    const KINDS: [(Kind, &str); 12] = [
+    const KINDS: [(Kind, &str); 13] = [
         (Kind::Triage, "triage"),
         (Kind::TriageCorrection, "triage-correction"),
         (Kind::Implementation, "implement"),
@@ -262,6 +267,7 @@ mod tests {
         (Kind::SecurityReproduction(12), "security-reproduction-12"),
         (Kind::SecurityFixPublishing, "security-fix-publishing"),
         (Kind::SecurityCloseCheck, "security-close-check"),
+        (Kind::Steward, "steward"),
     ];
 
     #[test]

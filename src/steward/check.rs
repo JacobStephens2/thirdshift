@@ -25,9 +25,9 @@ mod routine;
 /// The JSON document's version.
 const VERSION: u32 = 1;
 /// The steward's record of its last completed tick, in its fleet directory.
-const LAST_TICK: &str = "last-tick";
+pub(super) const LAST_TICK: &str = "last-tick";
 /// The local time format of `last-tick` and the check's own times.
-const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
+pub(super) const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// One section of the check: its facts, or why they couldn't be read.
 #[derive(Debug, Serialize)]

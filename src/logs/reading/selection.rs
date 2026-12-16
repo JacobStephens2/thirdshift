@@ -22,6 +22,7 @@ const COMMAND_PREFIXES: &[(&str, &str)] = &[
     ("Scoring run", "scoring"),
     ("Experiment", "experiment"),
     ("Process", "process"),
+    ("Steward tick", "steward"),
 ];
 
 const ENCODED_PATH_PREFIX: &str = "path-bytes:";

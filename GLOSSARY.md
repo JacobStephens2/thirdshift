@@ -120,7 +120,7 @@ _Avoid_: rate limit (includes transient throttling), quota window
 ### Factory work
 
 **Command**:
-One invocation of thirdshift that does factory work: a **Ticket run** or **Spec run** started on an **Issue URL**, an **Architect run**, a **Pickup run**, a **Security run**, a **Review run**, a **Fix run**, a **Triage run**, a **Release run**, a **Scoring run**, an **Experiment**, or a **Custom process**. Each belongs to a repository, or to the machine when its work covers no one repository. A child Ticket run, whether for a **Spec**'s **Ticket** or a **Base fix**, and a **Ticket run** or **Spec run** a Custom process starts, are part of the command that started them, not commands of their own. Interruption stops its ordinary CLI work and prevents more from starting, while Failed ticket run salvage, confirmed Self-merge completion, Claim ending and Spec accounting still finish; finishing never clears the recorded interruption.
+One invocation of thirdshift that does factory work: a **Ticket run** or **Spec run** started on an **Issue URL**, an **Architect run**, a **Pickup run**, a **Security run**, a **Review run**, a **Fix run**, a **Triage run**, a **Release run**, a **Scoring run**, an **Experiment**, a **Custom process**, or a **Steward tick**. Each belongs to a repository, or to the machine when its work covers no one repository, as a Steward tick does. A child Ticket run, whether for a **Spec**'s **Ticket** or a **Base fix**, and a **Ticket run** or **Spec run** a Custom process starts, are part of the command that started them, not commands of their own. Interruption stops its ordinary CLI work and prevents more from starting, while Failed ticket run salvage, confirmed Self-merge completion, Claim ending and Spec accounting still finish; finishing never clears the recorded interruption.
 _Avoid_: invocation, job
 
 **Paused Command**:
@@ -393,6 +393,22 @@ _Avoid_: cluster, network, hosts
 **Fleet check**:
 What `thirdshift steward --check` and its **Console** API twin read for a fleet steward about one machine, changing nothing: the GitHub quota, the open `agent-failed` issues of the owners the **User config** names, **Activity log** lines since the steward's last completed tick, live **Commands** and **Needs you**, with how old the kept GitHub answer behind Needs you is. It leaves out routine lines and those the User config says to ignore, and reports a part it can't read as unread, never as quiet. It covers its own machine; the rest of its **Fleet** comes later.
 _Avoid_: fleet status, health check
+
+**Steward tick**:
+One **Command** that tends the machine's **Fleet** once and ends, started by `thirdshift steward`, as the operating system's scheduler starts a **Pass**. It belongs to the machine, not a repository, and takes no issue, opens no pull request and makes no **Claim**. thirdshift gathers the **Fleet check**, then starts one read-only session with the `thirdshift-steward` skill on the **Harness** the command names, else the **User config**'s routes. The session holds no GitHub credentials, no ssh and no writable path outside its workspace and scratch; where that isolation can't start, the tick refuses. It returns its note, the new **Open threads**, any change to the **Fleet memory**'s standing facts, the actions it wants and its **Steward questions** as data thirdshift checks before writing any file. Output it can't check fails the tick and leaves the memory and the last tick's time as they were. Every action is a proposal for the **Day shift**; none is carried out. A tick started while another runs on the machine is skipped, successfully.
+_Avoid_: steward run, steward loop
+
+**Fleet memory**:
+What a **Steward tick** remembers between ticks, in the machine's fleet directory, `~/.thirdshift/fleet/`: `fleet.md`, the fleet's standing facts and the **Day shift**'s decisions that can't be looked up in the **User config** or the crontab; `open.md`, the **Open threads**; `notes/<date>.md`, one line per tick, of which a tick reads the last seven days; and `last-tick`, when the last completed tick started. Only thirdshift writes it, from a tick's checked output, and it backs up `fleet.md` before changing it. With no `fleet.md`, the first tick writes one from what it finds and asks the Day shift to confirm it.
+_Avoid_: steward state, steward notes
+
+**Open threads**:
+The **Fleet memory**'s `open.md`, rewritten by every **Steward tick**: each piece of fleet work still open, what it waits on, what has been tried, and its **Steward question** if it has one, with any answer the **Day shift** wrote under it. The next tick reads that answer.
+_Avoid_: todo list, backlog
+
+**Steward question**:
+Something only the **Day shift** can decide that a **Steward tick** returns, with an identity that stays the same while it is open, so a later tick that asks it again is known to be repeating it. The Day shift answers it by writing the answer under it in the **Open threads**.
+_Avoid_: prompt, ask
 
 **Stop**:
 Ending a live **Command** on request, from the CLI or the **Console**. It is an interruption, and the Command cleans up as after any other, but its issue is left for the **Day shift**: labelled `needs-triage`, with `ready-for-agent` not put back, unless the Stop asks for the issue to go back in line. Stop waits for the Command to end, then reports its outcome and any branch or pull request it left. The **Activity log** records who asked for it. A Stop of a **Spec run** stops its **Ticket runs** with it.

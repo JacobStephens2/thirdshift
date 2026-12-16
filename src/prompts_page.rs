@@ -21,7 +21,7 @@ use crate::skills::SKILLS;
 
 use Sender::{
     ArchitectRun, Experiment, FixRun, Process, ReleaseRun, ReviewRun, ScoringRun, SecurityRun,
-    TriageRun, Trial, Units,
+    StewardTick, TriageRun, Trial, Units,
 };
 
 /// A press unit on the home page, which each prompt and skill links back to.
@@ -107,6 +107,7 @@ enum Sender {
     /// An Architect run, which the press units, a Ticket run's, don't cover.
     ArchitectRun,
     TriageRun,
+    StewardTick,
     ReleaseRun,
     /// A Security run, before any dispatched Ticket run.
     SecurityRun,
@@ -369,6 +370,19 @@ fn prompts() -> Vec<Prompt> {
                 std::path::Path::new(SKILL_PATH),
                 "<Report>",
                 &[CATEGORY.into()],
+                false,
+            ),
+        },
+        Prompt {
+            id: "prompt-steward-tick",
+            title: "Steward tick",
+            when: "Starts the one read-only session of a steward tick, in the sandbox a --read-machine Triage run uses, after thirdshift gathers the fleet check and copies the fleet's memory. thirdshift checks the JSON it returns and writes fleet.md, open.md, the day's note and last-tick itself; every action is a proposal. The first-tick sentence replaces the memory sentence when there is no fleet.md.",
+            sender: StewardTick,
+            text: prompt::steward_tick(
+                std::path::Path::new(SKILL_PATH),
+                std::path::Path::new("~/.thirdshift/fleet"),
+                std::path::Path::new("~/.thirdshift/logs"),
+                std::path::Path::new("~/.thirdshift/config.toml"),
                 false,
             ),
         },
@@ -859,6 +873,7 @@ fn skill_used_by(skill: &str) -> String {
             "the Security audit, in a Security run, or a Security review".to_string()
         }
         "thirdshift-triage" => "a Triage run, investigating a Report".to_string(),
+        "thirdshift-steward" => "a steward tick, reading the fleet".to_string(),
         "thirdshift-to-questionnaire" => {
             "a Triage run, when an issue needs a person's answer".to_string()
         }
@@ -1073,6 +1088,7 @@ fn sent_by(sender: &Sender) -> String {
         Units(units) => unit_links(units),
         ArchitectRun => "an Architect run, before any unit".to_string(),
         TriageRun => "a Triage run".to_string(),
+        StewardTick => "a steward tick".to_string(),
         ReleaseRun => "a Release run".to_string(),
         SecurityRun => "a Security run, before any unit".to_string(),
         Experiment => "an Experiment, after its Trials".to_string(),

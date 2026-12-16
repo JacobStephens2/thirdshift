@@ -392,6 +392,8 @@ stage_names! {
     Grading => "grading",
     Triage => "Triage",
     ReleaseSummary => "Release summary",
+    /// A steward tick's one read-only session.
+    Steward => "steward",
     /// A Pickup run or Security run waiting on the Run it dispatched.
     DispatchedRun => "dispatched Run",
     /// A Pickup run or Security run waiting on the Spec run it dispatched.
@@ -415,7 +417,8 @@ impl StageName {
             | Work::ReleaseRun(_)
             | Work::TriageRun { .. }
             | Work::Experiment(_)
-            | Work::Process { .. } => Self::DispatchedRun,
+            | Work::Process { .. }
+            | Work::StewardTick => Self::DispatchedRun,
         }
     }
 
@@ -642,7 +645,8 @@ impl CommandRecord {
                 | Work::ReleaseRun(_)
                 | Work::TriageRun { .. }
                 | Work::Experiment(_)
-                | Work::Process { .. } => None,
+                | Work::Process { .. }
+                | Work::StewardTick => None,
             },
         });
         let name = match work {
@@ -660,6 +664,7 @@ impl CommandRecord {
             Work::PickupRun(_) => format!("pickup-{stamp}"),
             Work::Experiment(_) => format!("experiment-{stamp}"),
             Work::Process { name, .. } => format!("process-{name}-{stamp}"),
+            Work::StewardTick => format!("steward-{stamp}"),
             Work::Run(issue) | Work::BaseFix(issue) | Work::SpecRun(issue) => {
                 format!("{}#{}", issue.repo_slug(), issue.number)
             }
@@ -671,7 +676,7 @@ impl CommandRecord {
             } else {
                 work.kind().to_string()
             },
-            repository: Some(work.repo().slug()),
+            repository: work.repo().map(|repo| repo.slug()),
             name,
             issue,
             architecture_review_issue: None,

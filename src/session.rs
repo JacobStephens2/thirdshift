@@ -208,6 +208,19 @@ impl Logs {
         }
     }
 
+    /// The logs of a steward tick, in the machine's own folder, its
+    /// session on the zero-based `route` it walked to.
+    pub(crate) fn of_steward_tick(route: usize) -> Self {
+        Logs {
+            name: match route {
+                0 => "steward".to_string(),
+                route => format!("steward-route-{}", route + 1),
+            },
+            dir: logs::machine_session_dir(),
+            recording: OnceCell::new(),
+        }
+    }
+
     pub fn of_triage_run(repo: &Repo) -> Self {
         Logs {
             name: "triage".to_string(),

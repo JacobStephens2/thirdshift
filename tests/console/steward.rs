@@ -54,3 +54,56 @@ fn the_steward_check_api_answers_the_cli_json() {
     }
     assert_eq!(observed, cli);
 }
+
+/// A steward tick's record, as `thirdshift steward` writes it in the
+/// machine's folder: no repository, its one `steward` stage and Session trace.
+#[test]
+fn the_console_shows_a_steward_tick_on_the_machine() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    configure(home);
+    let name = "steward-20261215T100000-0500";
+    let folder = home.join(".thirdshift/logs/_machine/commands/steward");
+    fs::create_dir_all(&folder).unwrap();
+    let started = (chrono::Local::now() - chrono::Duration::minutes(5)).to_rfc3339();
+    let trace = folder.join(format!("{name}~fixture-steward.logs.jsonl"));
+    fs::write(&trace, "").unwrap();
+    let record = serde_json::json!({
+        "version": 2, "kind": "Steward tick", "repository": null, "name": name,
+        "issue": null, "hostname": "fixture", "process_id": 0, "process_start": "gone",
+        "harness": "claude", "model": null, "effort": null,
+        "started_at": started, "ended_at": started,
+        "stages": [{"name": "steward", "began_at": started, "session_log": trace}],
+        "session_log": trace, "outcome": "failed",
+        "cause": "the steward session's steward-tick.json is not valid tick output",
+        "issue_branch": null, "pull_request": null
+    });
+    fs::write(
+        folder.join(format!("{name}.command.json")),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        folder.join(format!("{name}.log")),
+        "Steward tick starting\n",
+    )
+    .unwrap();
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home);
+
+    let inbox = console.get("/").text().unwrap();
+    let needs_you = section(&inbox, "needs you");
+    assert!(
+        needs_you.contains(&format!("{name} on the machine")),
+        "{needs_you}"
+    );
+    assert!(
+        needs_you.contains("<span class=\"command-kind\">Steward tick</span>"),
+        "{needs_you}"
+    );
+    let peek = console.get(&format!("/peek?command={name}"));
+    assert_eq!(peek.status(), 200);
+    assert!(peek.text().unwrap().contains("not valid tick output"));
+    let log = console.get(&format!("/log?command={name}"));
+    assert_eq!(log.status(), 200);
+    assert!(log.text().unwrap().contains("Steward tick starting"));
+}
