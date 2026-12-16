@@ -8,7 +8,9 @@ mod support;
 mod missed;
 
 use std::fs;
+use std::io::Write as _;
 use std::os::unix::net::UnixListener;
+use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -250,11 +252,12 @@ fn the_interactive_shell_and_scheduled_tick_use_the_same_lock() {
 
     let ready = scenario.path("interactive.out");
     let mut interactive = shell()
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(fs::File::create(&ready).unwrap())
         .spawn()
         .unwrap();
-    let input = interactive.stdin.take().unwrap();
+    let mut input = interactive.stdin.take().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     let acquired = loop {
         if fs::read_to_string(&ready)
@@ -269,17 +272,27 @@ fn the_interactive_shell_and_scheduled_tick_use_the_same_lock() {
         std::thread::sleep(Duration::from_millis(20));
     };
     let scheduled = acquired.then(|| scenario.run(&["steward"]));
+    let background = acquired.then(|| writeln!(input, "sleep 60 >/dev/null 2>&1 </dev/null &"));
     drop(input);
-    assert!(interactive.wait().unwrap().success());
+    let ended = interactive.wait();
+    let lock = fs::File::open(scenario.path(&format!("{FLEET}/tick.lock"))).unwrap();
+    let after_exit = lock.try_lock();
+    let stopped = Command::new("kill")
+        .args(["-TERM", "--", &format!("-{}", interactive.id())])
+        .status();
+    assert!(ended.unwrap().success());
     let scheduled = scheduled.expect("the documented interactive shell acquired the lock");
     assert_eq!(scheduled.code, Some(0), "{}", scheduled.stderr);
     assert!(scheduled.stderr.contains("Steward tick skipped"));
     assert!(sessions(scenario.claude_calls()).is_empty());
     assert_eq!(fleet_file(&scenario, "last-tick"), None);
 
-    let lock = fs::File::open(scenario.path(&format!("{FLEET}/tick.lock"))).unwrap();
-    lock.try_lock()
-        .expect("exiting the interactive shell released the tick lock");
+    background.unwrap().unwrap();
+    assert!(
+        stopped.unwrap().success(),
+        "the background child was still alive"
+    );
+    after_exit.expect("exiting the interactive shell released the tick lock");
     let blocked = shell().stdin(Stdio::null()).output().unwrap();
     assert_eq!(blocked.status.code(), Some(75), "{blocked:?}");
     assert!(blocked.stdout.is_empty(), "{blocked:?}");

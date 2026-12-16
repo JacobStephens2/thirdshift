@@ -19,7 +19,7 @@ you can send to the same shell:
 
 ```sh
 mkdir -p "$HOME/.thirdshift/fleet" &&
-exec flock --no-fork --nonblock --conflict-exit-code 75 \
+exec flock --close --nonblock --conflict-exit-code 75 \
   "$HOME/.thirdshift/fleet/tick.lock" \
   bash -c 'printf "%s\n" "Steward tick lock acquired"; exec bash -s'
 ```
@@ -28,8 +28,9 @@ Wait for `Steward tick lock acquired` before starting. Exit 75 means a tick
 already holds the lock. Report that and stop. If the managed shell or lock
 is unavailable, stop the interactive tick. Run the check, memory reads,
 actions and writes through this same shell. If it exits early, acquire the
-lock again and start with fresh facts and memory. Exit the shell when done
-or before ending the turn to release the lock. Leave the lock file in place.
+lock again and start with fresh facts and memory. Exit the shell and wait
+for the managed command to finish when done or before ending the turn.
+`flock` then releases the lock. Leave the lock file in place.
 
 ## Run one tick
 

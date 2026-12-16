@@ -35,10 +35,12 @@ unavailable or refuses the action, keep it as a proposal.
 ## Open threads
 
 In `open.md`, keep what each thread is waiting on and what was tried. For a
-question use a Markdown heading containing its stable id (lowercase letters,
-digits and hyphens). Use that same id and wording on later ticks while the
-facts stay the same. Put any proposed command before the final `Answer:`
-line so the tick can tell an unanswered question from an answered one.
+question use a Markdown heading containing its stable id. Use 1–64 ASCII
+characters, with a lowercase letter or digit first, followed by lowercase
+letters, digits or hyphens. Keep the same id and wording on later ticks
+while the facts stay the same. Put any proposed command before the final
+`Answer:` line so the tick can tell an unanswered question from an answered
+one.
 
 ```markdown
 ## pause-sandbox-crons

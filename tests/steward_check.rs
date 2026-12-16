@@ -358,26 +358,36 @@ fn an_unread_section_is_reported_while_the_others_print_and_the_check_fails() {
 
 #[test]
 fn an_unreadable_activity_log_directory_leaves_the_activity_section_unread() {
+    use std::os::unix::fs::PermissionsExt as _;
     let scenario = configured();
     fleet(&scenario);
-    let repository = scenario.path(ACTIVITY).parent().unwrap().to_owned();
-    let mode = |mode| {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&repository, fs::Permissions::from_mode(mode)).unwrap();
-    };
-    mode(0o000);
-    if fs::read_dir(&repository).is_ok() {
-        mode(0o755);
-        eprintln!("directory permissions are not enforced for this account");
-        return;
+    let logs = scenario.path("home/.thirdshift/logs");
+    for directory in [logs.clone(), logs.join("acme"), logs.join("acme/widgets")] {
+        let saved = fs::metadata(&directory).unwrap().permissions();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&directory).is_ok();
+        let result = (!readable).then(|| scenario.run(&["steward", "--check", "--json"]));
+        fs::set_permissions(&directory, saved).unwrap();
+        let Some(result) = result else {
+            eprintln!("directory permissions are not enforced for this account");
+            return;
+        };
+        assert_eq!(result.code, Some(1), "{directory:?}: {}", result.stderr);
+        let check: Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(
+            check["activity"]["state"], "unread",
+            "{directory:?}: {check}"
+        );
+        assert_eq!(
+            check["agent_failed"]["state"], "read",
+            "{directory:?}: {check}"
+        );
+        assert!(result.stderr.contains("Activity log"), "{}", result.stderr);
     }
-    let result = scenario.run(&["steward", "--check", "--json"]);
-    mode(0o755);
-    assert_eq!(result.code, Some(1), "{}", result.stderr);
-    let check: Value = serde_json::from_str(&result.stdout).unwrap();
-    assert_eq!(check["activity"]["state"], "unread", "{check}");
-    assert_eq!(check["agent_failed"]["state"], "read", "{check}");
-    assert!(result.stderr.contains("Activity log"), "{}", result.stderr);
+    assert_eq!(
+        fs::read_to_string(scenario.path(LAST_TICK)).unwrap(),
+        "2026-12-15 09:00:00\n"
+    );
 }
 
 #[test]

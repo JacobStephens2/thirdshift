@@ -491,6 +491,17 @@ mod tests {
         with("questions", json!([{"id": "Has Spaces", "question": "Q?"}]));
         with(
             "questions",
+            json!([{"id": "-leading-hyphen", "question": "Q?"}]),
+        );
+        with(
+            "questions",
+            json!([{
+                "id": "pause-nightly-sandbox-widget-integration-crons-after-the-network-failure",
+                "question": "Q?"
+            }]),
+        );
+        with(
+            "questions",
             json!([{"id": "a", "question": "Q?"}, {"id": "a", "question": "R?"}]),
         );
         with("questions", json!([{"id": "a", "question": " "}]));
