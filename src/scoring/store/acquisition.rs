@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{PullRequest, Store, Week};
 use crate::config::scoring::Settings;
-use crate::github::{GitHub, scoring::CandidateSearch};
-use crate::{progress, scoring::sample};
+use crate::github::GitHub;
+use crate::progress;
+use crate::scoring::{sample, search::CandidateSearch};
 
 // Week readers only load .json entries. The writer holds the Scoring lock
 // from loading or creating this checkpoint through Week publication.
@@ -115,7 +116,7 @@ impl Store {
                 return Err(error).context("could not read Scoring calibration checkpoint");
             }
         };
-        let [weekly, historical] = CandidateSearch::fetch_all(github, searches, |searches| {
+        let [weekly, historical] = CandidateSearch::run(github, searches, |searches| {
             Acquisition {
                 selection,
                 searches,
