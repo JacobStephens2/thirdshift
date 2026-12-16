@@ -3,12 +3,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use super::{
-    Connection, GitHub, PullRequest, issue_of_branch, loosely_named_issue, scoring_identity,
-};
+use super::{BranchEligibility, Connection, GitHub, LinkedIssue, PullRequest, scoring_identity};
 use crate::issue::IssueUrl;
 use crate::scoring::packet::{Check, Text};
-use crate::security::fixing::SECURITY_FIX;
 
 pub(crate) struct PacketInput {
     pub merge_commit: String,
@@ -35,17 +32,6 @@ struct Commit {
     oid: String,
 }
 
-#[derive(Deserialize)]
-struct LinkedIssue {
-    url: String,
-    labels: Connection<Label>,
-}
-
-#[derive(Deserialize)]
-struct Label {
-    name: String,
-}
-
 impl GitHub {
     /// `Ok(None)` keeps the pull request out of the sample if its issue
     /// gained `security-fix` after the draw checked eligibility.
@@ -55,53 +41,43 @@ impl GitHub {
         let metadata: Metadata =
             serde_json::from_value(json["data"]["repository"]["pullRequest"].clone())
                 .context("invalid Scoring packet metadata")?;
-        if metadata.closing_issues_references.page_info.has_next_page {
-            bail!("Scoring packet cannot read all linked issues");
-        }
-        if metadata
-            .closing_issues_references
-            .nodes
-            .iter()
-            .any(|issue| issue.labels.page_info.has_next_page)
-        {
-            bail!(
-                "Scoring cannot verify all linked issue labels for {}",
-                pr.url
-            );
-        }
-        if metadata
-            .closing_issues_references
-            .nodes
-            .iter()
-            .any(|issue| {
-                issue
-                    .labels
-                    .nodes
-                    .iter()
-                    .any(|label| SECURITY_FIX.is_named(&label.name))
-            })
-        {
+        let links = metadata.closing_issues_references;
+        if links.has_security_fix(pr)? {
             return Ok(None);
         }
-        let mut linked: Vec<_> = metadata
-            .closing_issues_references
+        let mut linked: Vec<_> = links
             .nodes
             .iter()
-            .map(|issue| IssueUrl::parse(&issue.url))
+            .map(|issue| {
+                IssueUrl::parse(
+                    issue
+                        .url
+                        .as_deref()
+                        .context("Scoring packet linked issue has no URL")?,
+                )
+            })
             .collect::<Result<_>>()?;
-        let branch_issue = issue_of_branch(&identity.repo(), &metadata.head_ref_name);
-        if let Some(issue) = &branch_issue
+        let branch_issue = match self.scoring_branch_eligibility(
+            &identity,
+            &metadata.head_ref_name,
+            !linked.is_empty(),
+        )? {
+            BranchEligibility::Eligible(issue) => issue,
+            BranchEligibility::SecurityFix => return Ok(None),
+            BranchEligibility::MissingIssue(issue) => {
+                bail!("Scoring packet has no originating issue at {}", issue.url);
+            }
+            BranchEligibility::UnreadableIssue(_, error) => return Err(error),
+        };
+        if let Some(issue) = branch_issue
             && !linked
                 .iter()
                 .any(|other| other.identity() == issue.identity())
         {
-            linked.push(issue.clone());
+            linked.push(issue);
         }
         if linked.is_empty() {
             bail!("Scoring packet has no originating issue");
-        }
-        if self.branch_names_security_fix(&pr.repository, &metadata.head_ref_name, branch_issue)? {
-            return Ok(None);
         }
         let issues = linked
             .iter()
@@ -134,33 +110,6 @@ impl GitHub {
             },
             ci,
         }))
-    }
-
-    /// Apply the draw's branch exclusion again when preparing the packet.
-    fn branch_names_security_fix(
-        &self,
-        repository: &str,
-        head_ref_name: &str,
-        branch_issue: Option<IssueUrl>,
-    ) -> Result<bool> {
-        if branch_issue.is_none()
-            && let Some(issue) = loosely_named_issue(repository, head_ref_name)
-        {
-            // A missing loosely named issue leaves eligibility unchanged.
-            // An unreadable issue fails only this packet.
-            return match self.scoring_branch_labels(&issue) {
-                Ok(Some(labels)) => Ok(labels.has(SECURITY_FIX)),
-                Ok(None) => Ok(false),
-                Err(error) => Err(error),
-            };
-        }
-        let Some(issue) = branch_issue else {
-            return Ok(false);
-        };
-        match self.scoring_branch_labels(&issue)? {
-            Some(labels) => Ok(labels.has(SECURITY_FIX)),
-            None => bail!("Scoring packet has no originating issue at {}", issue.url),
-        }
     }
 
     pub(in crate::github) fn scoring_issue_at(

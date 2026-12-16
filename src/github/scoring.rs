@@ -34,14 +34,14 @@ struct CandidateIdentity {
 }
 
 #[derive(PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-struct ScreenedCandidate {
+struct SeenCandidate {
     key: PullRequestKey,
     merged_at: DateTime<Utc>,
 }
 
 impl CandidateIdentity {
-    fn screened(&self) -> ScreenedCandidate {
-        ScreenedCandidate {
+    fn seen(&self) -> SeenCandidate {
+        SeenCandidate {
             key: PullRequestKey::new(&self.repository.name_with_owner, self.number),
             merged_at: self.merged_at,
         }
@@ -85,12 +85,43 @@ struct SearchResult {
 
 #[derive(Deserialize)]
 struct LinkedIssue {
+    url: Option<String>,
     labels: Connection<Label>,
 }
 
 #[derive(Deserialize)]
 struct Label {
     name: String,
+}
+
+impl Connection<LinkedIssue> {
+    fn has_security_fix(&self, pr: &PullRequest) -> Result<bool> {
+        if self.page_info.has_next_page
+            || self
+                .nodes
+                .iter()
+                .any(|issue| issue.labels.page_info.has_next_page)
+        {
+            bail!(
+                "Scoring cannot verify all linked issue labels for {}",
+                pr.url
+            );
+        }
+        Ok(self.nodes.iter().any(|issue| {
+            issue
+                .labels
+                .nodes
+                .iter()
+                .any(|label| SECURITY_FIX.is_named(&label.name))
+        }))
+    }
+}
+
+enum BranchEligibility {
+    Eligible(Option<IssueUrl>),
+    SecurityFix,
+    MissingIssue(IssueUrl),
+    UnreadableIssue(IssueUrl, anyhow::Error),
 }
 
 /// A depth-first search over the configured owners and date partitions.
@@ -108,9 +139,12 @@ struct Partition {
     start: DateTime<Utc>,
     end: DateTime<Utc>,
     after: Option<String>,
-    screened: BTreeSet<ScreenedCandidate>,
-    // Previously fetched by an ancestor range and not yet seen in this one.
-    overlap: BTreeSet<ScreenedCandidate>,
+    #[serde(default)]
+    issue_count: Option<usize>,
+    #[serde(rename = "screened")]
+    seen: BTreeSet<SeenCandidate>,
+    // Previously fetched in an earlier pass or an ancestor range.
+    overlap: BTreeSet<SeenCandidate>,
 }
 
 impl Partition {
@@ -118,17 +152,19 @@ impl Partition {
         self.start <= merged_at && merged_at < self.end
     }
 
-    fn has_screened(&self, candidate: &ScreenedCandidate) -> bool {
-        self.screened.contains(candidate) || self.overlap.contains(candidate)
+    fn has_seen(&self, candidate: &SeenCandidate) -> bool {
+        self.seen.contains(candidate) || self.overlap.contains(candidate)
     }
 }
 
 enum Page {
     SplitAt(DateTime<Utc>),
+    Restart,
     Candidates {
         candidates: Vec<PullRequest>,
         after: Option<String>,
-        screened: Vec<ScreenedCandidate>,
+        issue_count: usize,
+        seen: Vec<SeenCandidate>,
     },
 }
 
@@ -143,7 +179,8 @@ impl CandidateSearch {
                     start,
                     end,
                     after: None,
-                    screened: BTreeSet::new(),
+                    issue_count: None,
+                    seen: BTreeSet::new(),
                     overlap: BTreeSet::new(),
                 })
                 .collect(),
@@ -173,7 +210,7 @@ impl CandidateSearch {
             Page::SplitAt(middle) => {
                 // A count can grow past the cap mid-search. Both child ranges
                 // keep the identities from the parent's saved pages.
-                let (earlier_overlap, later_overlap) = std::mem::take(&mut partition.screened)
+                let (earlier_overlap, later_overlap) = std::mem::take(&mut partition.seen)
                     .into_iter()
                     .chain(std::mem::take(&mut partition.overlap))
                     .partition(|candidate| candidate.merged_at < middle);
@@ -182,26 +219,35 @@ impl CandidateSearch {
                     start: partition.start,
                     end: middle,
                     after: None,
-                    screened: BTreeSet::new(),
+                    issue_count: None,
+                    seen: BTreeSet::new(),
                     overlap: earlier_overlap,
                 };
                 partition.start = middle;
                 partition.after = None;
+                partition.issue_count = None;
                 partition.overlap = later_overlap;
                 self.pending.push(earlier);
+            }
+            Page::Restart => {
+                partition.after = None;
+                partition.issue_count = None;
+                partition.overlap.append(&mut partition.seen);
             }
             Page::Candidates {
                 candidates,
                 after,
-                screened,
+                issue_count,
+                seen,
             } => {
                 self.candidates.extend(candidates);
                 if after.is_some() {
                     partition.after = after;
-                    for candidate in &screened {
+                    partition.issue_count = Some(issue_count);
+                    for candidate in &seen {
                         partition.overlap.remove(candidate);
                     }
-                    partition.screened.extend(screened);
+                    partition.seen.extend(seen);
                 } else {
                     self.pending.pop();
                 }
@@ -232,8 +278,8 @@ const ELIGIBILITY: &str = r#"query ScoringEligibility($owner: String!, $repo: St
   }
 }"#;
 
-// A split can overlap previously completed pages. Identify their nodes
-// without fetching the candidate bodies a second time.
+// A split or restart can overlap completed pages. Identify their nodes
+// without fetching candidate bodies on pages we already have.
 const SEARCH_IDENTITIES: &str = r#"query ScoringCandidateIdentities($partition: String!, $after: String) {
   search(query: $partition, type: ISSUE, first: 50, after: $after) {
     issueCount pageInfo { hasNextPage endCursor }
@@ -287,6 +333,11 @@ impl GitHub {
                     partition.start + chrono::TimeDelta::seconds(seconds / 2),
                 ));
             }
+            // A changed result count can shift unread candidates ahead of the
+            // saved cursor. Reconcile against the saved identities from the start.
+            if partition.after.is_some() && partition.issue_count != Some(found.issue_count) {
+                return Ok(Page::Restart);
+            }
             let after = if found.page_info.has_next_page {
                 let cursor = found
                     .page_info
@@ -300,19 +351,16 @@ impl GitHub {
                 None
             };
             let mut candidates = Vec::new();
-            let mut screened = Vec::new();
+            let mut seen = Vec::new();
             if identities_only {
                 for node in found.nodes {
                     let identity: CandidateIdentity = serde_json::from_value(node)
                         .context("invalid Scoring pull request identity")?;
                     if partition.includes(identity.merged_at) {
-                        screened.push(identity.screened());
+                        seen.push(identity.seen());
                     }
                 }
-                if !screened
-                    .iter()
-                    .all(|candidate| partition.has_screened(candidate))
-                {
+                if !seen.iter().all(|candidate| partition.has_seen(candidate)) {
                     identities_only = false;
                     continue;
                 }
@@ -323,8 +371,8 @@ impl GitHub {
                     if !partition.includes(pr.identity.merged_at) {
                         continue;
                     }
-                    let key = pr.identity.screened();
-                    if !partition.has_screened(&key)
+                    let key = pr.identity.seen();
+                    if !partition.has_seen(&key)
                         && let Some(pr) = PullRequest::from_body(
                             pr.identity.repository.name_with_owner,
                             pr.identity.number,
@@ -335,13 +383,14 @@ impl GitHub {
                     {
                         candidates.push(pr);
                     }
-                    screened.push(key);
+                    seen.push(key);
                 }
             }
             return Ok(Page::Candidates {
                 candidates,
                 after,
-                screened,
+                issue_count: found.issue_count,
+                seen,
             });
         }
     }
@@ -386,58 +435,57 @@ impl GitHub {
             serde_json::from_value(json["data"]["repository"]["pullRequest"].clone())
                 .with_context(|| format!("invalid Scoring eligibility for {}", pr.url))?;
         let links = details.closing_issues_references;
-        if links.page_info.has_next_page
-            || links
-                .nodes
-                .iter()
-                .any(|issue| issue.labels.page_info.has_next_page)
-        {
-            bail!(
-                "Scoring cannot verify all linked issue labels for {}; window was not advanced",
-                pr.url
-            );
-        }
-        if links.nodes.iter().any(|issue| {
-            issue
-                .labels
-                .nodes
-                .iter()
-                .any(|label| SECURITY_FIX.is_named(&label.name))
-        }) {
+        if links.has_security_fix(pr)? {
             return Ok(false);
         }
-        // GitHub does not infer closing links for every non-default Base branch.
-        if let Some(issue) = issue_of_branch(&identity.repo(), &details.head_ref_name) {
-            return match self.scoring_branch_labels(&issue)? {
-                Some(labels) => Ok(!labels.has(SECURITY_FIX)),
-                None => {
-                    progress::step(format_args!(
-                        "skipping Scoring candidate {}: no originating issue at {}",
-                        pr.url, issue.url
-                    ));
-                    Ok(false)
-                }
-            };
+        let has_linked_issue = !links.nodes.is_empty();
+        match self.scoring_branch_eligibility(
+            &identity,
+            &details.head_ref_name,
+            has_linked_issue,
+        )? {
+            BranchEligibility::Eligible(issue) => Ok(has_linked_issue || issue.is_some()),
+            BranchEligibility::SecurityFix => Ok(false),
+            BranchEligibility::MissingIssue(issue) => {
+                progress::step(format_args!(
+                    "skipping Scoring candidate {}: no originating issue at {}",
+                    pr.url, issue.url
+                ));
+                Ok(false)
+            }
+            BranchEligibility::UnreadableIssue(issue, error) => {
+                progress::step(format_args!(
+                    "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
+                    pr.url, issue.url
+                ));
+                Ok(false)
+            }
         }
-        if links.nodes.is_empty() {
-            return Ok(false);
+    }
+
+    // A canonical Issue branch can supply the originating issue when GitHub
+    // supplies no closing link. A loosely named branch can only exclude a PR.
+    fn scoring_branch_eligibility(
+        &self,
+        identity: &IssueUrl,
+        branch: &str,
+        has_linked_issue: bool,
+    ) -> Result<BranchEligibility> {
+        let (issue, canonical) = match issue_of_branch(&identity.repo(), branch) {
+            Some(issue) => (Some(issue), true),
+            None if has_linked_issue => (loosely_named_issue(&identity.repo_slug(), branch), false),
+            None => (None, false),
+        };
+        let Some(issue) = issue else {
+            return Ok(BranchEligibility::Eligible(None));
+        };
+        match self.scoring_branch_labels(&issue) {
+            Ok(Some(labels)) if labels.has(SECURITY_FIX) => Ok(BranchEligibility::SecurityFix),
+            Ok(None) if canonical => Ok(BranchEligibility::MissingIssue(issue)),
+            Ok(_) => Ok(BranchEligibility::Eligible(canonical.then_some(issue))),
+            Err(error) if canonical || error.is::<quota::wait::WaitCapExceeded>() => Err(error),
+            Err(error) => Ok(BranchEligibility::UnreadableIssue(issue, error)),
         }
-        // A noncanonical branch can only exclude work whose branch names a
-        // Security fix or whose loosely named issue cannot be verified.
-        if let Some(issue) = loosely_named_issue(&pr.repository, &details.head_ref_name) {
-            return match self.scoring_branch_labels(&issue) {
-                Ok(labels) => Ok(!labels.is_some_and(|labels| labels.has(SECURITY_FIX))),
-                Err(error) if error.is::<quota::wait::WaitCapExceeded>() => Err(error),
-                Err(error) => {
-                    progress::step(format_args!(
-                        "skipping Scoring candidate {}: can't verify branch issue {}: {error:#}",
-                        pr.url, issue.url
-                    ));
-                    Ok(false)
-                }
-            };
-        }
-        Ok(true)
     }
 
     fn scoring_branch_labels(&self, issue: &IssueUrl) -> Result<Option<Labels>> {

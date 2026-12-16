@@ -242,10 +242,12 @@ impl GitHub {
                 .and_then(|json| Quota::rest(&json["resources"][resource.name()]))
             {
                 Ok(quota) => {
-                    let reset = quota.low(Utc::now()).then_some(quota.reset_at);
+                    let above_reserve = quota.remaining > RESERVE;
+                    let reset =
+                        (!above_reserve && quota.reset_at > Utc::now()).then_some(quota.reset_at);
                     // An uncached App may need GraphQL to identify itself.
                     // Leave room for that point and probe again if it was used.
-                    let allow_viewer = !viewer_attempted && quota.remaining > RESERVE;
+                    let allow_viewer = !viewer_attempted && above_reserve;
                     let mut recheck = false;
                     self.record_observation(&host, resource, quota, || {
                         recheck = allow_viewer;
@@ -313,13 +315,14 @@ impl GitHub {
         self.quota_waits()
     }
 
-    /// The reset to wait for, or `None` when the probe shows the reserve
-    /// available: the window reset after the request failed, so no Quota
-    /// wait is recorded and any stored one is cleared.
+    /// A probe with available reserve normally gives the caller an immediate
+    /// retry. A repeated Scoring GraphQL rejection can outweigh that reading
+    /// for this Command. The shared store still keeps the measured balance.
     pub(super) fn record_quota_failure(
         &self,
         args: &[&str],
         resource: Resource,
+        repeated_scoring_rejection: bool,
     ) -> Option<DateTime<Utc>> {
         let host = identity::host(args);
         let json = self.quota_probe(&host).unwrap_or(Value::Null);
@@ -335,7 +338,9 @@ impl GitHub {
         // observed as a wait until the fallback reset. Below the reserve the
         // Command waits even for a reset just passed (to it plus the safety
         // minute), though only a future reset is recorded as a Quota wait.
-        let reset = (!quota.reserve_available()).then_some(quota.reset_at);
+        let reset = (!quota.reserve_available()
+            || (repeated_scoring_rejection && quota.reset_at > Utc::now()))
+        .then_some(quota.reset_at);
         self.record_observation(&host, resource, quota, || {
             self.quota_policy.allows_viewer_without_probe()
         });

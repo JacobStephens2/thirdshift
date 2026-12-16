@@ -1587,13 +1587,19 @@ impl GitHub {
             }
             match quota::Limit::of(args, &output.stderr) {
                 Some(quota::Limit::Primary(resource)) => {
-                    match self.record_quota_failure(args, resource) {
+                    let scoring_graphql = self.quota_policy == quota::Policy::Scoring
+                        && resource == quota::Resource::Graphql;
+                    match self.record_quota_failure(
+                        args,
+                        resource,
+                        scoring_graphql && reset_retried,
+                    ) {
                         Some(reset) if self.quota_policy.can_wait() => {
                             match quota::command::wait(reset, resource, self.interruption) {
                                 Ok(true) => {}
                                 Ok(false) => return Ok(Some(output)),
                                 Err(error)
-                                    if self.quota_policy == quota::Policy::WaitOnLimit
+                                    if !scoring_graphql
                                         && error.is::<quota::wait::WaitCapExceeded>() =>
                                 {
                                     return Ok(Some(output));
@@ -1602,8 +1608,8 @@ impl GitHub {
                             }
                         }
                         Some(_) => return Ok(Some(output)),
-                        // The window reset after the request failed: retry
-                        // once now rather than wait a whole window.
+                        // The window may have reset after the request failed.
+                        // Try once immediately before treating the probe as stale.
                         None if self.quota_policy.can_wait()
                             && quota::command::active()
                             && !reset_retried =>

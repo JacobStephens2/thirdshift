@@ -1113,6 +1113,93 @@ fn a_scoring_quota_wait_beyond_the_cap_names_the_cap() {
 }
 
 #[test]
+fn scoring_does_not_spend_the_last_500_graphql_points() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["rate_limits"] = serde_json::json!({
+        "graphql": {"remaining": 500, "reset_in_seconds": 10800},
+    });
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["score"]);
+    assert!(
+        scenario.gh_calls_of("api", "graphql").is_empty(),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("Quota wait would exceed the two-hour Command cap"),
+        "{}",
+        result.stderr
+    );
+    assert!(weeks(&scenario).is_empty());
+}
+
+#[test]
+fn repeated_scoring_rate_limit_with_stale_probe_reports_wait_cap() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=51)
+        .map(|number| pr(number, "acme/widgets", "claude", "opus", false))
+        .collect();
+    state["rate_limits"] = serde_json::json!({
+        "graphql": {"remaining": 600, "reset_in_seconds": 10800},
+    });
+    state["fail_next"] = serde_json::json!({
+        "call": "api graphql", "with_arg": "after=50", "times": 2,
+        "error": "gh: API rate limit exceeded for user ID 42",
+    });
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["score"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        candidate_searches(&scenario)
+            .iter()
+            .any(|call| call.iter().any(|arg| arg == "after=50"))
+    );
+    assert!(
+        result
+            .stderr
+            .contains("Quota wait would exceed the two-hour Command cap"),
+        "{}",
+        result.stderr
+    );
+    assert!(weeks(&scenario).is_empty());
+}
+
+#[test]
+fn scoring_keeps_the_week_when_a_rest_only_packet_read_hits_the_wait_cap() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    let merge = scenario.origin_git(&["rev-parse", "main"]);
+    state["scoring_prs"] = serde_json::json!([pr(1, "acme/widgets", "claude", "opus", false)]);
+    state["fail_next"] = serde_json::json!({
+        "call": "api --paginate",
+        "with_arg": format!("repos/acme/widgets/commits/{}/check-runs?per_page=100", merge.trim()),
+        "times": 1,
+        "error": "gh: API rate limit exceeded for user ID 42",
+        "rate_limits": {"core": {"remaining": 0, "reset_in_seconds": 10800}},
+    });
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["score"]);
+    assert_eq!(scenario.gh_state()["fail_next"]["times"], 0);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("skipping Scoring packet"),
+        "{}",
+        result.stderr
+    );
+    let retained = saved_weeks(&scenario);
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0]["sample"], serde_json::json!([]));
+}
+
+#[test]
 fn scoring_rechecks_reserve_after_identity_lookup_spends_a_point() {
     let scenario = scenario();
     let gh = scenario.path("bin/gh");
@@ -1129,7 +1216,7 @@ case "$1 $2" in
         exit 1
         ;;
     'api rate_limit')
-        remaining=500
+        remaining=501
         if [ -f "$SCORING_POINT_SPENT" ]; then remaining=499; fi
         reset=$(($(date +%s) + 10800))
         printf '{"resources":{"graphql":{"remaining":%s,"reset":%s}}}\n' "$remaining" "$reset"
@@ -1147,7 +1234,6 @@ for arg do
             if [ -f "$SCORING_POINT_SPENT" ]; then
                 touch "$SCORING_SEARCH_BELOW_RESERVE"
             fi
-            touch "$SCORING_POINT_SPENT"
             ;;
     esac
 done
@@ -1166,6 +1252,10 @@ exec "$SCORING_GH_DELEGATE" "$@"
                 searched_below_reserve.to_str().unwrap(),
             ),
         ],
+    );
+    assert!(
+        spent.exists(),
+        "the fixture must exercise the GraphQL viewer lookup"
     );
     assert!(!searched_below_reserve.exists(), "{}", result.stderr);
     assert!(
@@ -1376,6 +1466,49 @@ fn initial_scoring_resumes_after_a_failed_candidate_page() {
         assert_eq!(published[0][key], acquisition[key], "{key}");
     }
     assert!(!checkpoint.exists());
+}
+
+#[test]
+fn resumed_scoring_keeps_unread_candidates_when_a_saved_page_shrinks() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    let merged_at = (Utc::now() - chrono::TimeDelta::days(30))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    state["scoring_prs"] = (1..=51)
+        .map(|number| {
+            let mut candidate = pr(number, "acme/widgets", "claude", "opus", false);
+            candidate["mergedAt"] = merged_at.as_str().into();
+            if number < 51 {
+                candidate["body"] = "<!-- thirdshift:built-with -->".into();
+            }
+            candidate
+        })
+        .collect();
+    state["fail_next"] = serde_json::json!({
+        "call": "api graphql", "with_arg": "after=50", "times": 1,
+        "error": "interrupted page acquisition",
+    });
+    scenario.write_gh_state(&state);
+
+    let failed = scenario.run(&["score"]);
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    assert!(failed.stderr.contains("interrupted page acquisition"));
+    assert!(weeks(&scenario).is_empty());
+    assert!(scenario.path(CALIBRATION_CHECKPOINT).exists());
+
+    let mut state = scenario.gh_state();
+    state["scoring_prs"][0]["body"] = "Marker removed by a PR body edit".into();
+    scenario.write_gh_state(&state);
+
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    let retained = saved_weeks(&scenario);
+    assert_eq!(retained.len(), 1);
+    assert_eq!(
+        retained[0]["sample"][0]["number"], 51,
+        "{:?}",
+        retained[0]["sample"]
+    );
 }
 
 #[test]
