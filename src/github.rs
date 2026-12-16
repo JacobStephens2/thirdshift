@@ -694,9 +694,18 @@ impl GitHub {
         // release its own Claim. An active Claim cannot become a hand-back.
         label_events
             .sort_by_key(|(at, name, _)| (*at, name.is_some_and(|name| label.is_named(name))));
+        let mut last_claim = None;
+        let mut claim_took_label = false;
         for (at, name, applied) in label_events {
             if applied && name.is_some_and(|name| crate::claim::IN_PROGRESS.is_named(name)) {
                 claim_generation += 1;
+                last_claim = Some(at);
+                claim_took_label = false;
+            }
+            // A Claim swaps the label for its own in one edit, so GitHub
+            // records both at the Claim's timestamp.
+            if !applied && name.is_some_and(|name| label.is_named(name)) && last_claim == Some(at) {
+                claim_took_label = true;
             }
             history = history.after(name, applied, label);
             if applied && name.is_some_and(|name| label.is_named(name)) {
@@ -727,6 +736,7 @@ impl GitHub {
             handed_back: matches!(history, ClaimHistory::HandedBack),
             claim_generation,
             claimed: matches!(history, ClaimHistory::Claimed),
+            claim_took_label,
         })
     }
 
@@ -1888,6 +1898,9 @@ pub struct Candidate {
     /// A Claim is active at the history sample, even if a prior issue listing
     /// still showed only `ready-for-agent`.
     pub claimed: bool,
+    /// The last Claim took the label the Pickup run lists issues by off the
+    /// issue, in the edit that made it.
+    pub claim_took_label: bool,
 }
 
 impl Candidate {

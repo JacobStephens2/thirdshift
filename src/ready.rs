@@ -784,6 +784,7 @@ mod tests {
             Ok(Candidate {
                 claim_generation: facts.map_or(0, |facts| facts.claim_generation),
                 claimed: false,
+                claim_took_label: false,
                 parent: facts.and_then(|facts| facts.parent.clone()),
                 sub_issue_is_open: facts
                     .map(|facts| facts.sub_issue_is_open.clone())

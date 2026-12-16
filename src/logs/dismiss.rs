@@ -12,6 +12,8 @@ use crate::config::UserConfig;
 
 /// The stored kind of a dismissed Ready for review row.
 pub(crate) const READY_KIND: &str = "Ready";
+/// The source of a dismissal a Steward tick made.
+const STEWARD_SOURCE: &str = "steward";
 
 /// One Inbox row a dismissal covers, within its Command record. A dispatched
 /// Spec run or Ticket run shares its outer Command's record, so the selector
@@ -27,6 +29,9 @@ pub(crate) struct DismissedRow {
     pub at: String,
     #[serde(default)]
     pub from_console: bool,
+    /// A Steward tick made it, on its own machine.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_steward: bool,
 }
 
 impl DismissedRow {
@@ -35,7 +40,13 @@ impl DismissedRow {
     }
 
     fn source(&self) -> &'static str {
-        if self.from_console { "Console" } else { "CLI" }
+        if self.from_steward {
+            STEWARD_SOURCE
+        } else if self.from_console {
+            "Console"
+        } else {
+            "CLI"
+        }
     }
 
     pub(crate) fn view(&self, current_kind: Option<&str>) -> DismissalView {
@@ -63,6 +74,9 @@ pub(crate) struct DismissalView {
 
 impl DismissalView {
     pub(crate) fn line(&self) -> String {
+        if self.source == STEWARD_SOURCE {
+            return format!("dismissed by {} at {}", self.who, self.dismissed_at);
+        }
         format!(
             "dismissed by {} from the {} at {}",
             self.who, self.source, self.dismissed_at
@@ -408,6 +422,7 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
             who: actor.who().to_owned(),
             at: at.clone(),
             from_console: actor.is_console(),
+            from_steward: actor.is_steward(),
         };
         dismissal.get_or_insert_with(|| row.view(None));
         file.rows.push(row);

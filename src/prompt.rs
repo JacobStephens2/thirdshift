@@ -133,7 +133,9 @@ pub fn steward_tick(
     format!(
         "{}\nThis is one steward tick. You run read-only: you have no GitHub credentials, no ssh, \
          and no writable path outside this working directory and your private `$TMPDIR`. \
-         Carry out no action: return each one you want, with its exact command, as a proposal.\n\
+         Carry out no action yourself: return each one you want. thirdshift checks and carries out \
+         those on its allowed list, named by `do`, and records anything else, with its exact command, \
+         as a proposal.\n\
          This working directory holds `{}` (this machine's fleet check), `{}` (its crontab entries), \
          the fleet's memory as copies of `fleet.md` and `open.md`, and `notes/` with the last seven days of notes. \
          {memory} The originals are in `{}`, this machine's thirdshift logs are under `{}`, \
@@ -142,7 +144,8 @@ pub fn steward_tick(
          End by writing your output to `{}` in this working directory, as one JSON object: \
          {{\"note\": one line for today's notes, \"open\": the whole new open.md, \
          \"fleet\": the whole new fleet.md or null to leave it, \
-         \"actions\": [{{\"command\", \"reason\"}}], \
+         \"actions\": [{{\"do\": \"retry\" | \"rerun\" | \"dismiss\" | \"label\" | \"file\" | \"comment\", \
+         its fields as the skill gives them, \"reason\"}} or {{\"command\", \"reason\"}} for a proposal], \
          \"questions\": [{{\"id\": a lowercase-hyphenated id that stays the same while the question is open, \"question\"}}]}}. \
          thirdshift checks it and writes the fleet's files; output it can't check changes nothing.\n\n{HEADLESS}",
         skill_preamble("thirdshift-steward", skill_path),

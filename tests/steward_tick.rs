@@ -116,9 +116,9 @@ fn a_quiet_tick_adds_a_note_rewrites_open_md_and_moves_the_last_tick() {
 
     assert_eq!(result.code, Some(0), "{}\n{}", result.stdout, result.stderr);
     assert!(
-        result
-            .stderr
-            .contains("Steward tick complete: 0 proposals, 0 questions"),
+        result.stderr.contains(
+            "Steward tick complete: 0 done, 0 skipped, 0 failed, 0 proposals, 0 questions"
+        ),
         "{}",
         result.stderr
     );

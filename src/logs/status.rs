@@ -196,12 +196,58 @@ impl Read {
 }
 
 /// One Inbox row as `thirdshift steward --check` lists it.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub(crate) struct StewardRow {
     /// What `show`, `stop` and `dismiss` take for this row.
     pub selector: String,
     /// The row's first `status` line.
     pub line: String,
+    /// What a steward action reads about the row's Command; not in the
+    /// check's output.
+    #[serde(skip)]
+    pub facts: RowFacts,
+}
+
+/// A steward row's Command, as its record has it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RowFacts {
+    /// Whether a Command record of this OS account backs the row.
+    pub recorded: bool,
+    /// `owner/repo`, or none for a Command that belongs to the machine.
+    pub repository: Option<String>,
+    /// The Issue URL it worked on, if it had one.
+    pub issue: Option<String>,
+    pub harness: Option<String>,
+    /// The command that continues or retries it, as its Recovery gives it.
+    pub recovery: Option<String>,
+    pub outcome: Option<String>,
+}
+
+impl RowFacts {
+    fn of(facts: &rows::Cli) -> Self {
+        match facts {
+            rows::Cli::Record(record) => {
+                let facts = &record.facts;
+                Self {
+                    recorded: record.view.account.is_none(),
+                    repository: facts.repository.clone(),
+                    issue: facts.issue.as_ref().map(|issue| issue.url.clone()),
+                    harness: Some(facts.harness.clone()),
+                    recovery: facts.resume_command.clone(),
+                    outcome: facts.outcome.clone(),
+                }
+            }
+            rows::Cli::History(summary) => Self {
+                recorded: false,
+                repository: summary.repository.clone(),
+                issue: summary.issue.as_ref().map(|issue| issue.url.clone()),
+                harness: None,
+                recovery: None,
+                outcome: summary.outcome.clone(),
+            },
+            rows::Cli::Reservation(_) => Self::default(),
+        }
+    }
 }
 
 /// The Inbox's kept GitHub answer that Needs you rows were grouped from,
@@ -272,6 +318,7 @@ pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
         let listed = || StewardRow {
             selector: row.command().selector().to_owned(),
             line: row.line(),
+            facts: RowFacts::of(row.command().facts),
         };
         if row.metadata.group == Group::NeedsYou {
             rows.needs_you.rows.push(listed());

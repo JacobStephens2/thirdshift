@@ -1,8 +1,8 @@
 //! `thirdshift steward`: one steward tick. thirdshift gathers the fleet
 //! check's facts, starts one read-only session with the steward skill,
-//! checks what it returns, and writes the fleet's memory itself. In this
-//! version a tick carries out no actions: each one its session wants is
-//! recorded as a proposal.
+//! checks what it returns, carries out the actions on the allowed list that
+//! pass its own checks, records the rest as proposals, and writes the
+//! fleet's memory itself.
 //!
 //! The session runs in the read-only whole-machine sandbox a Triage run uses
 //! (ADR 0038): it reads issue text and logs other people can influence, so
@@ -15,6 +15,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
+use super::act::{Carried, Outcome, Steward};
 use super::memory::Memory;
 use super::output::Output;
 use crate::config::UserConfig;
@@ -29,17 +30,40 @@ pub(crate) const CHECK: &str = "check.json";
 /// The file in the workspace holding this account's crontab entries.
 pub(crate) const CRONJOBS: &str = "cronjobs.json";
 
-/// How a tick that completed ended.
+/// How a tick that completed ended: what came of its actions, and how many
+/// questions it asked.
 pub(crate) struct Ended {
+    pub done: usize,
+    pub skipped: usize,
+    pub failed: usize,
     pub proposals: usize,
     pub questions: usize,
 }
 
 impl Ended {
+    fn of(carried: &[Carried], questions: usize) -> Self {
+        let count = |matches: fn(&Outcome) -> bool| {
+            carried
+                .iter()
+                .filter(|carried| matches(&carried.outcome))
+                .count()
+        };
+        Self {
+            done: count(|outcome| matches!(outcome, Outcome::Done(_))),
+            skipped: count(|outcome| matches!(outcome, Outcome::Skipped(_))),
+            failed: count(|outcome| matches!(outcome, Outcome::Failed(_))),
+            proposals: count(|outcome| matches!(outcome, Outcome::Proposed { .. })),
+            questions,
+        }
+    }
+
     pub fn summary(&self) -> String {
         let plural = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
         format!(
-            "Steward tick complete: {}, {}",
+            "Steward tick complete: {} done, {} skipped, {} failed, {}, {}",
+            self.done,
+            self.skipped,
+            self.failed,
             plural(self.proposals, "proposal"),
             plural(self.questions, "question")
         )
@@ -58,7 +82,8 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
              A tick reads text other people can write, so it never runs unconfined."
         ),
     };
-    let check = serde_json::to_string_pretty(&super::check::Check::read(config)?)?;
+    let facts = super::check::Check::read(config)?;
+    let check = serde_json::to_string_pretty(&facts)?;
     let first_tick = !memory.has_fleet()?;
     let cronjobs = crate::cronjobs::show(true).unwrap_or_else(|error| {
         serde_json::json!({"state": "unread", "reason": format!("{error:#}")}).to_string()
@@ -95,9 +120,12 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         Ok(())
     })?;
     let (_workspace, workspace) = finished.context("the steward session ran on no route")?;
-    let output = Output::read(&workspace, first_tick)?;
-    report(&output);
-    let backup = memory.write(&output, started)?;
+    let mut output = Output::read(&workspace, first_tick)?;
+    let mut steward = Steward::new(config, &facts, memory.directory().to_owned())?;
+    let carried = steward.carry_out(&output.actions, &mut output.questions);
+    report(&output, &carried);
+    let lines: Vec<String> = carried.iter().map(Carried::line).collect();
+    let backup = memory.write(&output, &lines, started)?;
     if let Some(backup) = backup {
         progress::step(format_args!(
             "{} backed up to {}",
@@ -105,10 +133,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
             backup.display()
         ));
     }
-    Ok(Ended {
-        proposals: output.actions.len(),
-        questions: output.questions.len(),
-    })
+    Ok(Ended::of(&carried, output.questions.len()))
 }
 
 /// What every route's workspace starts with: the fleet check's facts, this
@@ -249,17 +274,13 @@ fn routable(error: &anyhow::Error) -> bool {
     }
 }
 
-/// Show what the tick returned in its Command log: its note, each action as
-/// a proposal, and each question.
-fn report(output: &Output) {
+/// Show what the tick returned in its Command log: its note, what came of
+/// each action, and each question.
+fn report(output: &Output, carried: &[Carried]) {
     let shown = |text: &str| crate::cronjobs::report_line(text);
     logs::print(&format!("Steward note: {}", shown(&output.note)));
-    for action in &output.actions {
-        logs::print(&format!(
-            "Proposed: {} ({})",
-            shown(&action.command),
-            shown(&action.reason)
-        ));
+    for carried in carried {
+        logs::print(&shown(&carried.line()));
     }
     for question in &output.questions {
         logs::print(&format!(

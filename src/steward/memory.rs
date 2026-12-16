@@ -46,6 +46,11 @@ impl Memory {
         }
     }
 
+    /// The fleet directory.
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     /// Whether `fleet.md` exists. Without it, this is a first tick.
     pub fn has_fleet(&self) -> Result<bool> {
         let path = self.directory.join(FLEET);
@@ -73,10 +78,15 @@ impl Memory {
     }
 
     /// Write what a valid tick returned: back up `fleet.md` and replace it
-    /// if the tick changed it, rewrite `open.md`, add the tick's note line,
-    /// then move `last-tick` to `started`, the tick's start. Returns the
-    /// backup's path, if it made one.
-    pub fn write(&self, output: &Output, started: DateTime<Local>) -> Result<Option<PathBuf>> {
+    /// if the tick changed it, rewrite `open.md`, add the tick's note line
+    /// with what came of each action under it, then move `last-tick` to
+    /// `started`, the tick's start. Returns the backup's path, if it made one.
+    pub fn write(
+        &self,
+        output: &Output,
+        actions: &[String],
+        started: DateTime<Local>,
+    ) -> Result<Option<PathBuf>> {
         let mut backup = None;
         if let Some(fleet) = &output.fleet {
             let path = self.directory.join(FLEET);
@@ -97,7 +107,13 @@ impl Memory {
             .create(true)
             .append(true)
             .open(&note)
-            .and_then(|mut file| writeln!(file, "- {} {}", started.format("%H:%M:%S"), output.note))
+            .and_then(|mut file| {
+                let mut lines = format!("- {} {}\n", started.format("%H:%M:%S"), output.note);
+                for action in actions {
+                    lines.push_str(&format!("  - {}\n", crate::cronjobs::report_line(action)));
+                }
+                file.write_all(lines.as_bytes())
+            })
             .with_context(|| format!("could not add the tick's note to {}", note.display()))?;
         replace(
             &self.directory.join(LAST_TICK),
@@ -183,7 +199,9 @@ mod tests {
         let memory = Memory::new(directory.path().to_owned());
         let started = Local.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap();
         fs::write(directory.path().join(FLEET), "old facts\n").unwrap();
-        let backup = memory.write(&output(Some("new facts\n")), started).unwrap();
+        let backup = memory
+            .write(&output(Some("new facts\n")), &[], started)
+            .unwrap();
         let backup = backup.expect("a backup");
         assert_eq!(fs::read_to_string(backup).unwrap(), "old facts\n");
         assert_eq!(
@@ -191,13 +209,19 @@ mod tests {
             "new facts\n"
         );
         assert_eq!(
-            memory.write(&output(Some("new facts\n")), started).unwrap(),
+            memory
+                .write(
+                    &output(Some("new facts\n")),
+                    &["Done: dismiss x: dismissed (Merged.)".into()],
+                    started
+                )
+                .unwrap(),
             None,
             "an unchanged fleet.md needs no backup"
         );
         assert_eq!(
             fs::read_to_string(directory.path().join("notes/2026-12-15.md")).unwrap(),
-            "- 10:00:00 Quiet tick.\n- 10:00:00 Quiet tick.\n"
+            "- 10:00:00 Quiet tick.\n- 10:00:00 Quiet tick.\n  - Done: dismiss x: dismissed (Merged.)\n"
         );
         assert_eq!(
             fs::read_to_string(directory.path().join(LAST_TICK)).unwrap(),

@@ -7,16 +7,36 @@ This departs from [ADR 0013](0013-every-harness-runs-unattended-and-fully-truste
 - **It reads text other people write.** Issue titles in the fleet check, Command logs and Session traces carry text from issue authors and from agents that read issue authors. A sentence there can tell a session to run a command.
 - **Its reach is the fleet's.** A steward's job is every machine and repository it tends, so a session talked into acting would act everywhere, unattended, by the hour.
 
-So the session returns what it wants as data: its note, the new `open.md`, any change to `fleet.md`, its actions, each with an exact command, and its questions. thirdshift validates it strictly; output it can't check fails the tick and changes no fleet file. In this version every action is recorded as a proposal for the Day shift. Carrying out allowed actions (retry a failure, start a Recovery on another Harness, dismiss a resolved row, correct labels, file or comment with dated evidence) comes later and stays thirdshift's: it checks each action against that list before acting, and an action outside it stays a proposal.
+So the session returns what it wants as data: its note, the new `open.md`, any change to `fleet.md`, its actions and its questions. thirdshift validates it strictly; output it can't check fails the tick and changes no fleet file.
+
+Carrying out an action stays thirdshift's, outside the sandbox, on the tick's own machine (#2512). It carries out only these, named by the action's `do`:
+
+- `retry`: start a failed Command's Recovery command again, when it is a Ticket run, Spec run, Review run, Fix run, Security run or Custom process;
+- `rerun`: start a failed Command's issue again on another Harness;
+- `dismiss`: dismiss a Needs you row whose work is resolved;
+- `label`: put `ready-for-agent` back on an issue, or take `agent-failed` off it;
+- `file`: file an issue, labelled `needs-triage`;
+- `comment`: comment on an issue.
+
+Every other action is a proposal, with the exact command for the Day shift: a change to the User config or a crontab, a deletion, ending a process, and anything thirdshift doesn't recognise. Each allowed action also passes checks that don't depend on the session:
+
+- Its target is a Needs you row or an open `agent-failed` issue in this tick's Fleet check. An issue is filed only in a repository whose owner `steward.owners` names and which this machine runs or the check names.
+- `ready-for-agent` goes back only where the issue's last Claim took it off, on an issue that still passes the Trusted account rules and is no Security finding or fix. The steward never adds it to any other issue.
+- An issue or comment carries nothing from a private Security finding or advisory: no text from a private Security review report or a recorded finding, and no advisory link. A Security finding or fix gets no comment.
+- One failure, by its issue or else its Command, is retried at most twice in seven days, counted in the fleet directory's `retries.json`. Past that, the action becomes a Steward question.
+
+thirdshift reads the state again just before each action and skips one that no longer applies. An action that fails stops none of the others. A Command it starts runs detached, in a session of its own, from the repository's Launch directory, so it outlives the tick. The Activity log and the Console log name the steward, with its tick, as the one who asked, and the tick's Command log and notes show what came of each action. An action thirdshift refuses is a proposal, with its exact command unless running it would publish private text.
 
 ## Considered Options
 
 - **A fully trusted session, as every other Harness runs (ADR 0013).** Rejected for the reasons above: the fleet-wide reach of a tick makes an injected instruction far more costly than in one Run's worktree.
 - **The interactive `fleet-steward` skill from cron with a bare Harness command.** Rejected: nothing would show a tick that hung, was refused or reached a plan limit, and it would run with the operator's ssh keys and GitHub credentials.
 - **Running unconfined with a warning where Bubblewrap can't start, as Triage does.** Rejected: Triage's fallback covers issues trusted by repository membership, but a tick always reads untrusted text, so there is no trusted case to fall back for.
+- **Letting the session name actions as free-form commands that thirdshift parses.** Rejected: a command line to parse is a second format to keep strict, and filing or commenting needs a body no one-line command holds well. An allowed action is a typed object; thirdshift writes the exact command only where it shows one.
 
 ## Consequences
 
 - A host where Bubblewrap or unprivileged user namespaces are unavailable, as on stock Ubuntu with `kernel.apparmor_restrict_unprivileged_userns = 1`, can't run ticks until they are enabled; each refused tick is a failed Command in Needs you, saying why.
 - The session's `$HOME` is a private copy, so the prompt names the fleet directory, the logs and the User config by their real paths.
 - A sandbox binds one Harness's files, so a tick that walks `[harness] routes` prepares a new sandbox for each route it moves to.
+- A tick acts only on its own machine. Other Fleet machines' rows and failures are proposals until a tick reaches them through the Console API.

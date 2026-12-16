@@ -10,10 +10,15 @@ pub(crate) struct Actor {
     from_console: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     console_holder: Option<String>,
+    /// The Steward tick that asked, by its Command name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    steward_tick: Option<String>,
 }
 
 impl Actor {
     pub(crate) const START_ENV: &str = "THIRDSHIFT_STARTED_BY";
+    /// Who the steward is, wherever it is named as an actor.
+    pub(crate) const STEWARD: &str = "the steward";
 
     pub(super) fn starting() -> Option<Self> {
         std::env::var(Self::START_ENV)
@@ -26,7 +31,18 @@ impl Actor {
             who: super::unix_user(action)?,
             from_console: false,
             console_holder: None,
+            steward_tick: None,
         })
+    }
+
+    /// The steward, asking from the Steward tick named `tick`.
+    pub fn steward(tick: &str) -> Self {
+        Self {
+            who: Self::STEWARD.into(),
+            from_console: false,
+            console_holder: None,
+            steward_tick: Some(tick.into()),
+        }
     }
 
     pub fn console(who: String, holder: Option<String>) -> Self {
@@ -34,6 +50,7 @@ impl Actor {
             who,
             from_console: true,
             console_holder: holder,
+            steward_tick: None,
         }
     }
 
@@ -44,14 +61,38 @@ impl Actor {
     pub fn is_console(&self) -> bool {
         self.from_console
     }
+
+    pub fn is_steward(&self) -> bool {
+        self.steward_tick.is_some()
+    }
 }
 
 impl fmt::Display for Actor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(tick) = &self.steward_tick {
+            return write!(f, "by {} in {tick}", self.who);
+        }
         match (self.from_console, &self.console_holder) {
             (true, Some(holder)) => write!(f, "by {} from the Console on {holder}", self.who),
             (true, None) => write!(f, "from the Console by {}", self.who),
             (false, _) => write!(f, "from the CLI by {}", self.who),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_steward_is_named_with_its_tick() {
+        let actor = Actor::steward("steward-20261215T100000-0500");
+        assert_eq!(
+            actor.to_string(),
+            "by the steward in steward-20261215T100000-0500"
+        );
+        let carried: Actor = serde_json::from_str(&serde_json::to_string(&actor).unwrap()).unwrap();
+        assert!(carried.is_steward() && !carried.is_console());
+        assert_eq!(carried.to_string(), actor.to_string());
     }
 }

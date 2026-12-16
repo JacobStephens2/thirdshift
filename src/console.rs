@@ -26,6 +26,15 @@ mod look;
 mod metrics;
 mod plan_usage;
 pub use look::{export_theme, import_theme, sections, theme};
+
+/// Add what the Steward tick named `tick` did to this machine's Console log,
+/// naming the steward in that tick as the one who asked.
+pub(crate) fn record_steward_action(tick: &str, message: &str) -> anyhow::Result<()> {
+    let root = crate::config::home()?.join(".thirdshift");
+    std::fs::create_dir_all(&root)?;
+    let actor = format!("{} in {tick}", crate::logs::Actor::STEWARD);
+    accounts::record_steward_action(&root, &actor, message)
+}
 mod openapi;
 pub use openapi::print as openapi;
 mod changes;
@@ -39,7 +48,7 @@ pub(crate) mod report;
 mod resources;
 mod restart;
 mod scoring;
-mod start;
+pub(crate) mod start;
 mod start_controls;
 mod stop;
 mod subscription;

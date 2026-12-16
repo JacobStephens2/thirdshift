@@ -19,6 +19,11 @@ const MAX_LINE: usize = 1000;
 const MAX_QUESTION: usize = 4000;
 const MAX_ITEMS: usize = 50;
 const MAX_ID: usize = 64;
+/// The longest issue body or comment a tick files.
+const MAX_BODY: usize = 32 * 1024;
+const MAX_TITLE: usize = 256;
+const MAX_LABEL: usize = 50;
+const MAX_LABELS: usize = 10;
 
 /// A tick's validated output.
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -30,24 +35,212 @@ pub(crate) struct Output {
     pub open: String,
     /// The whole new `fleet.md`, or null to leave it as it is.
     pub fleet: Option<String>,
-    /// What the session wants done. A tick carries none of it out: each is
-    /// recorded as a proposal for the Day shift.
+    /// What the session wants done. thirdshift carries out those on the
+    /// allowed list that pass its checks; the rest are proposals.
     pub actions: Vec<Action>,
     /// What only the Day shift can answer.
     pub questions: Vec<Question>,
 }
 
-/// One action the session wants, with the exact command that does it.
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+/// One action the session wants: one thirdshift may carry out, named by
+/// its `do`, or anything else as the exact command that does it, which stays
+/// a proposal for the Day shift.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub(crate) enum Action {
+    Allowed(Allowed),
+    Proposal(Proposal),
+}
+
+impl<'de> Deserialize<'de> for Action {
+    /// An action with `do` is one of the allowed kinds, else a proposal, so
+    /// either kind's error names what is wrong with it.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("do").is_some() {
+            Allowed::deserialize(value)
+                .map(Self::Allowed)
+                .map_err(D::Error::custom)
+        } else {
+            Proposal::deserialize(value)
+                .map(Self::Proposal)
+                .map_err(D::Error::custom)
+        }
+    }
+}
+
+/// An action on the allowed list, which thirdshift checks and may carry out
+/// itself on this machine. `row` is a Needs you row's selector from this
+/// tick's fleet check; `issue` is `owner/repo#<number>` or an Issue URL.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "do", rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum Allowed {
+    /// Start a failed Command's Recovery command again.
+    Retry { row: String, reason: String },
+    /// Start a failed Command's issue again on another Harness.
+    Rerun {
+        row: String,
+        harness: String,
+        reason: String,
+    },
+    /// Dismiss a Needs you row whose work is resolved.
+    Dismiss { row: String, reason: String },
+    /// Add and take off factory labels.
+    Label {
+        issue: String,
+        #[serde(default)]
+        add: Vec<String>,
+        #[serde(default)]
+        remove: Vec<String>,
+        reason: String,
+    },
+    /// File an issue, which starts at `needs-triage`.
+    File {
+        repository: String,
+        title: String,
+        body: String,
+        reason: String,
+    },
+    /// Comment on an issue.
+    Comment {
+        issue: String,
+        body: String,
+        reason: String,
+    },
+}
+
+impl Allowed {
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Retry { reason, .. }
+            | Self::Rerun { reason, .. }
+            | Self::Dismiss { reason, .. }
+            | Self::Label { reason, .. }
+            | Self::File { reason, .. }
+            | Self::Comment { reason, .. } => reason,
+        }
+    }
+
+    fn check(&self) -> Result<()> {
+        line("an action's reason", self.reason())?;
+        match self {
+            Self::Retry { row, .. } | Self::Dismiss { row, .. } => line("an action's row", row),
+            Self::Rerun { row, harness, .. } => {
+                line("an action's row", row)?;
+                ensure!(
+                    crate::harness::Harness::named(harness).is_some(),
+                    "unknown Harness {harness:?}"
+                );
+                Ok(())
+            }
+            Self::Label {
+                issue, add, remove, ..
+            } => {
+                issue_reference(issue)?;
+                ensure!(
+                    !add.is_empty() || !remove.is_empty(),
+                    "a label action adds or takes off no label"
+                );
+                ensure!(
+                    add.len() + remove.len() <= MAX_LABELS,
+                    "a label action names more than {MAX_LABELS} labels"
+                );
+                for label in add.iter().chain(remove) {
+                    line("a label", label)?;
+                    ensure!(
+                        label.chars().count() <= MAX_LABEL && !label.contains(','),
+                        "label {label:?} is not a label name"
+                    );
+                }
+                ensure!(
+                    !add.iter()
+                        .any(|label| remove.iter().any(|other| other.eq_ignore_ascii_case(label))),
+                    "a label action adds and takes off the same label"
+                );
+                Ok(())
+            }
+            Self::File {
+                repository,
+                title,
+                body,
+                ..
+            } => {
+                repository_reference(repository)?;
+                line("an issue's title", title)?;
+                ensure!(
+                    title.chars().count() <= MAX_TITLE,
+                    "an issue's title is longer than {MAX_TITLE} characters"
+                );
+                body_text("an issue's body", body)
+            }
+            Self::Comment { issue, body, .. } => {
+                issue_reference(issue)?;
+                body_text("a comment", body)
+            }
+        }
+    }
+}
+
+/// A proposal: the exact command the Day shift would run, and why.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Action {
+pub(crate) struct Proposal {
     pub command: String,
     pub reason: String,
 }
 
+/// The issue `reference` names, as `owner/repo#<number>` or an Issue URL.
+pub(crate) fn issue_reference(reference: &str) -> Result<crate::issue::IssueUrl> {
+    let url = match reference.split_once('#') {
+        Some((repository, number)) => {
+            let repository = repository_reference(repository)?;
+            format!(
+                "https://github.com/{}/{}/issues/{number}",
+                repository.owner, repository.name
+            )
+        }
+        None => reference.to_owned(),
+    };
+    let issue = crate::issue::IssueUrl::parse(&url)
+        .ok()
+        .filter(|issue| issue.number > 0 && is_name(&issue.owner) && is_name(&issue.repo))
+        .with_context(|| format!("{reference:?} is not owner/repo#<number> or an Issue URL"))?;
+    Ok(issue)
+}
+
+/// The repository `reference` names, as `owner/repo`.
+pub(crate) fn repository_reference(reference: &str) -> Result<crate::issue::Repo> {
+    match reference.split_once('/') {
+        Some((owner, name)) if is_name(owner) && is_name(name) => Ok(crate::issue::Repo {
+            owner: owner.into(),
+            name: name.into(),
+        }),
+        _ => bail!("{reference:?} is not owner/repo"),
+    }
+}
+
+/// An owner's or a repository's name, as GitHub allows them.
+fn is_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 100
+        && name != "."
+        && name != ".."
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+}
+
+/// `value` is non-empty Markdown, short enough for an issue or a comment.
+fn body_text(name: &str, value: &str) -> Result<()> {
+    text(name, value, MAX_BODY)?;
+    ensure!(!value.trim().is_empty(), "{name} is empty");
+    Ok(())
+}
+
 /// One question for the Day shift. Its `id` stays the same while the
 /// question is open, so a later tick can tell it has asked it already.
-#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Question {
     pub id: String,
@@ -85,8 +278,13 @@ impl Output {
             "more than {MAX_ITEMS} actions"
         );
         for action in &self.actions {
-            line("an action's command", &action.command)?;
-            line("an action's reason", &action.reason)?;
+            match action {
+                Action::Allowed(allowed) => allowed.check()?,
+                Action::Proposal(proposal) => {
+                    line("an action's command", &proposal.command)?;
+                    line("an action's reason", &proposal.reason)?;
+                }
+            }
         }
         ensure!(
             self.questions.len() <= MAX_ITEMS,
@@ -212,6 +410,54 @@ mod tests {
         cases.push(missing);
         for case in cases {
             assert!(read(case.clone(), false).is_err(), "{case}");
+        }
+    }
+
+    #[test]
+    fn allowed_actions_and_proposals_are_read_apart() {
+        let mut output = quiet();
+        output["actions"] = json!([
+            {"do": "retry", "row": "pickup-20261215T100000-0500", "reason": "Rate limit."},
+            {"do": "rerun", "row": "acme/widgets#12", "harness": "claude", "reason": "Refused."},
+            {"do": "dismiss", "row": "acme/widgets#12", "reason": "Merged."},
+            {"do": "label", "issue": "acme/widgets#12", "add": ["ready-for-agent"],
+             "remove": ["agent-failed"], "reason": "Transient."},
+            {"do": "file", "repository": "acme/widgets", "title": "Quota floors hourly",
+             "body": "2026-12-14 and 2026-12-15: floored at 10:58.", "reason": "Pattern."},
+            {"do": "comment", "issue": "https://github.com/acme/widgets/issues/12",
+             "body": "Seen again 2026-12-15.", "reason": "Evidence."},
+            {"command": "crontab -e", "reason": "Space out idle crons."}
+        ]);
+        let read = read(output, false).unwrap();
+        assert_eq!(read.actions.len(), 7);
+        assert!(matches!(
+            &read.actions[0],
+            Action::Allowed(Allowed::Retry { row, .. }) if row == "pickup-20261215T100000-0500"
+        ));
+        assert!(
+            matches!(&read.actions[6], Action::Proposal(proposal) if proposal.command == "crontab -e")
+        );
+    }
+
+    #[test]
+    fn an_allowed_action_that_is_malformed_is_refused() {
+        for action in [
+            json!({"do": "delete", "path": "/tmp/x", "reason": "Disk."}),
+            json!({"do": "retry", "row": "x", "reason": "Why.", "command": "rm -rf ~"}),
+            json!({"do": "rerun", "row": "x", "harness": "nonesuch", "reason": "Why."}),
+            json!({"do": "label", "issue": "acme/widgets#12", "reason": "Nothing."}),
+            json!({"do": "label", "issue": "acme/widgets#12", "add": ["a"], "remove": ["A"],
+                   "reason": "Both."}),
+            json!({"do": "label", "issue": "widgets#12", "add": ["a"], "reason": "No owner."}),
+            json!({"do": "file", "repository": "acme", "title": "T", "body": "B", "reason": "R."}),
+            json!({"do": "file", "repository": "acme/widgets", "title": "two\nlines",
+                   "body": "B", "reason": "R."}),
+            json!({"do": "comment", "issue": "acme/widgets#0", "body": "B", "reason": "R."}),
+            json!({"do": "comment", "issue": "acme/widgets#3", "body": " ", "reason": "R."}),
+        ] {
+            let mut output = quiet();
+            output["actions"] = json!([action.clone()]);
+            assert!(read(output, false).is_err(), "{action}");
         }
     }
 
