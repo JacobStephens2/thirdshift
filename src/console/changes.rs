@@ -186,7 +186,7 @@ impl Registrations {
 
 /// Watch `path`, or as much of its tree as allows it. A recursive watch
 /// stops at the first directory that refuses, leaving later siblings
-/// unwatched, so watch each subdirectory of a refusing tree on its own.
+/// unwatched, so watch those beside the refusing one on their own.
 /// Returns each refusing directory with its error.
 fn register(
     watcher: &mut impl Watcher,
@@ -211,16 +211,42 @@ fn register(
     if refused == path || mode == RecursiveMode::NonRecursive {
         return vec![(refused, error)];
     }
+    beside(watcher, path, refused, error)
+}
+
+/// Watch the rest of `path` after its recursive watch stopped at `refused`.
+/// The walk is depth-first and keeps what it watched, so `path` and each
+/// directory on the way down to `refused` are already watched recursively.
+/// Walking them again would cost one walk per level of a deep tree, so only
+/// the directories beside that way are watched afresh.
+fn beside(
+    watcher: &mut impl Watcher,
+    path: &std::path::Path,
+    refused: PathBuf,
+    error: notify::Error,
+) -> Vec<(PathBuf, notify::Error)> {
     let entries = match std::fs::read_dir(path) {
         Ok(entries) => entries,
         Err(_) => return vec![(refused, error)],
     };
+    let mut error = Some(error);
+    let mut refusals = Vec::new();
     // Symbolic links are not followed, so a link cycle cannot recurse.
-    entries
+    for entry in entries
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .flat_map(|entry| register(watcher, &entry.path(), RecursiveMode::Recursive))
-        .collect()
+    {
+        let child = entry.path();
+        if child != refused && refused.starts_with(&child) {
+            let error = error.take().expect("one directory leads to the refusal");
+            refusals.extend(beside(watcher, &child, refused.clone(), error));
+        } else if child != refused {
+            refusals.extend(register(watcher, &child, RecursiveMode::Recursive));
+        }
+    }
+    // The refusing directory itself, or one reached through a link.
+    refusals.extend(error.map(|error| (refused, error)));
+    refusals
 }
 
 struct Paths {

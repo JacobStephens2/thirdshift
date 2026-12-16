@@ -232,3 +232,31 @@ fn persistent_watch_errors_are_reported_once_until_they_clear() {
     // The repaired directory stays watched natively.
     assert_eq!(lines(&log, ["can't watch", scratch]), 1, "{shown}");
 }
+
+/// A deep tree with one unwatchable directory at the bottom, as another
+/// account's watched log root can hold. Watching the rest of it must cost
+/// about one walk, not one walk per level, or the Console stops answering.
+#[test]
+fn a_deep_tree_with_one_unwatchable_directory_does_not_stall_startup() {
+    let home = tempfile::tempdir().unwrap();
+    configure_local(home.path());
+    let mut level = home.path().join(".thirdshift/logs/acme/deep");
+    fs::create_dir_all(&level).unwrap();
+    for _ in 0..300 {
+        for side in 0..10 {
+            fs::create_dir(level.join(format!("s{side}"))).unwrap();
+        }
+        level = level.join("c");
+        fs::create_dir(&level).unwrap();
+    }
+    let refusing = Unreadable(level.join("x"));
+    fs::create_dir(&refusing.0).unwrap();
+    refusing.mode(0o000);
+    if fs::read_dir(&refusing.0).is_ok() {
+        eprintln!("skipped: this user can read mode-000 directories");
+        return;
+    }
+    // Startup waits 10s for the Console's address; one walk takes well under 1s.
+    let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
+    assert!(console.get("/").status().is_success());
+}
