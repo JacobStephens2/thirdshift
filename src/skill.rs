@@ -80,7 +80,7 @@ pub(crate) fn run_session_ending(
             .args(invocation.args)
             .current_dir(worktree),
         invocation.stdin.as_deref(),
-        None,
+        crate::process::StreamOptions::default(),
         adapter.interpretation(worktree, prompt),
         |output, interpretation| {
             for line in BufReader::new(output).lines() {

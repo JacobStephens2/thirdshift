@@ -1,25 +1,22 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, writeFile, readFile, rm } = require('node:fs/promises');
 const { tmpdir, hostname } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
-const { chromium } = require('./playwright.cjs');
+const { join } = require('node:path');
+const { testFixtures } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
+const { chromium, keepInboxSubscribed } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 
 test('Working identifies live Review and Fix targets locally and across the Fleet', { skip: process.platform !== 'linux' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'thirdshift-working-targets-'));
-  const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
+  const binary = consoleBinary();
   const children = [];
   let browser;
   t.after(async () => {
     await browser?.close();
-    for (const { child, exited } of children) {
-      if (child.exitCode === null) child.kill();
-      await exited;
-    }
+    await Promise.all(children.map(child => child.close()));
     await rm(root, { recursive: true, force: true });
   });
   const homes = ['local', 'remote'].map(name => join(root, name));
@@ -29,14 +26,10 @@ test('Working identifies live Review and Fix targets locally and across the Flee
     const dir = join(home, '.thirdshift/logs/acme/widgets/commands/fix');
     await mkdir(dir, { recursive: true });
     await writeFile(join(home, '.thirdshift/config.toml'), '[console]\nport = 0\n');
-    const child = spawn(binary, ['console', '--no-sign-in'], {
-      env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100' }, stdio: ['ignore', 'pipe', 'inherit'],
+    const child = await testFixtures(t).startConsole({
+      env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100' },
     });
-    const running = { child, exited: once(child, 'exit') };
-    children.push(running);
-    const lines = createInterface({ input: child.stdout });
-    try { [running.origin] = await once(lines, 'line', { signal: AbortSignal.timeout(15000) }); }
-    finally { lines.close(); }
+    children.push(child);
     const stat = await readFile(`/proc/${child.pid}/stat`, 'utf8');
     const start = `${(await readFile('/proc/sys/kernel/random/boot_id', 'utf8')).trim()}:${stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]}`;
     for (const [name, kind, number] of [
@@ -61,6 +54,10 @@ test('Working identifies live Review and Fix targets locally and across the Flee
   cli(homes[0], ['console', 'fleet', 'add', 'remote', children[1].origin], `${token}\n`);
   browser = await chromium.launch({ headless: true });
   const page = await browser.newPage();
+  // A Fleet poll between one page's live stream closing and the next one's
+  // opening drops the idle answer, and the new page shows only local rows
+  // until its catch-up read (#2522, #2529).
+  await keepInboxSubscribed(page, children[0].origin);
   for (const [width, height, capture] of [[1440, 900, 'DESKTOP'], [390, 844, 'MOBILE']]) {
     await page.setViewportSize({ width, height });
     for (const section of ['overview', 'working']) {

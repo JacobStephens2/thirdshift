@@ -96,7 +96,7 @@ The headless agent CLI that runs an agent session, named as its CLI is: Claude C
 _Avoid_: agent, provider, backend
 
 **Harness error**:
-A session that ends with its **Harness**'s own structured execution error. **Plan-usage limits** and safeguard refusals are separate outcomes. A safeguard refusal starts the **Step** again on the next untried route, as a Harness error does, and creates no cooldown. A Harness, Model or Effort the command or a Step chose is not rerouted, and neither is an **Experiment** or a **Scoring run**. When every route refuses, the **Command** fails with that refusal as its cause.
+A session that ends with its **Harness**'s own structured execution error. A session thirdshift ends at the **Silence limit** is treated as one. **Plan-usage limits** and safeguard refusals are separate outcomes. A safeguard refusal starts the **Step** again on the next untried route, as a Harness error does, and creates no cooldown. A Harness, Model or Effort the command or a Step chose is not rerouted, and neither is an **Experiment** or a **Scoring run**. When every route refuses, the **Command** fails with that refusal as its cause.
 _Avoid_: crash, Internal error (Grok's diagnostic)
 
 **Model**:
@@ -413,14 +413,18 @@ An ending at a **Sign-off hold** or a **Self-merge check** appears in Ready for 
 _Avoid_: dashboard, feed, queue
 
 **Needs you**:
-The **Inbox**'s first group: what won't come right unless the **Day shift** acts. Live problems come first, **Silent** Ticket runs, then **Slow** ones that have run twice their **Usual range**, and then the ended ones: a Command that died, one that failed, a **Paused Command** no **Pickup run** will retake, a **Stop** that left its issue `needs-triage`, and a **Security finding** waiting on a decision. An ended one leaves once GitHub shows it settled: its issue closed or its pull request merged, or those of the Spec run or Ticket run it dispatched, or, for a Stop, `needs-triage` taken off, or, for findings, none still waiting. It also leaves when a later Command on the same issue or pull request starts on the machine, a **Fix run** included, even without a linked issue. Age clears only one GitHub can't speak for, such as a Command with no issue or pull request, once it is older than the period the **User config** sets. Any of them, live or ended, leaves on a **Dismissal**.
+The **Inbox**'s first group: what won't come right unless the **Day shift** acts. Live problems come first, **Silent** Commands, then **Slow** Ticket runs that have run twice their **Usual range**, and then the ended ones: a Command that died, one that failed, a **Paused Command** no **Pickup run** will retake, a **Stop** that left its issue `needs-triage`, and a **Security finding** waiting on a decision. An ended one leaves once GitHub shows it settled: its issue closed or its pull request merged, or those of the Spec run or Ticket run it dispatched, or, for a Stop, `needs-triage` taken off, or, for findings, none still waiting. It also leaves when a later Command on the same issue or pull request starts on the machine, a **Fix run** included, even without a linked issue. Age clears only one GitHub can't speak for, such as a Command with no issue or pull request, once it is older than the period the **User config** sets. Any of them, live or ended, leaves on a **Dismissal**.
 It also holds reservations no host can test that blocked a **Pass** and have
 been held over a day; these leave when released, replaced or dismissed.
 _Avoid_: alerts, attention, triage queue
 
 **Silent**:
-A live **Ticket run** whose **Session trace** and **Command log** have both stopped growing for longer than the silent time the **User config** sets, 10 minutes unless set, not counting **Suspended time**: it may be stuck. Stages that wait on something else, such as CI watch, write a line at intervals while they wait, so silence means the same thing in every stage. A stall is silence, not a long stage: a Ticket run that is past its **Usual range** but still logging is **Slow**.
+A live **Command** whose **Session trace** and **Command log** have both stopped growing for the silent time the **User config** sets, 10 minutes unless set, excluding **Suspended time**. CPU activity in a session's child processes counts as working. When both logs are quiet, the Command writes a working line at intervals if those processes used CPU. Stages that wait on something else, such as CI watch, write a line at intervals while they wait. A Ticket run past its **Usual range** that keeps logging is **Slow**. A session that stays this way for the **Silence limit** is ended.
 _Avoid_: stalled, stuck, hung
+
+**Silence limit**:
+How long an agent session of any **Command** may stay quiet, an Experiment's **Trials** and their Graders aside, which keep their own timeout, counted as **Silent** counts it, before thirdshift ends it with its whole process tree: 120 minutes unless the **User config** sets another, and off at 0. thirdshift treats the ending as a **Harness error**: the session's commits are kept, its uncommitted changes discarded, and its **Step** starts again on the next route; with none left, or a pinned **Harness**, the Command fails with its **Recovery**. The **Command log** and the **Run notification** say how long the session was quiet and which of its processes were still alive. Stages that wait on something else, such as CI watch, are not sessions and are never ended.
+_Avoid_: timeout, watchdog, hang limit
 
 **Slow**:
 A live **Ticket run** whose stage has gone past the top of that stage's **Usual range** while its logs keep growing. It is still working, so it shows on its row in Working or Landing; only once it reaches twice that top, and at least five minutes past it, does it enter **Needs you**.

@@ -1,8 +1,58 @@
 use super::*;
 use crate::issue::IssueUrl;
-use crate::logs::effects::OnMachine;
+use crate::logs::effects::{OnMachine, Outside};
 
 const STAMP: &str = "20261003T120000-0400";
+
+#[test]
+fn working_appends_cannot_overlap_the_suspension_mtime_restore() {
+    use std::fs::{FileTimes, TryLockError};
+    use std::time::{Duration, SystemTime};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("command.log");
+    let mut recorder = create(&path).unwrap();
+    recorder
+        .set_times(FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(900)))
+        .unwrap();
+    let original = recorder.metadata().unwrap().modified().unwrap();
+    assert!(
+        append_working_line(&path, "implement: still working", || {
+            assert!(matches!(recorder.try_lock(), Err(TryLockError::WouldBlock)));
+            true
+        })
+        .unwrap()
+    );
+    let after_work = recorder.metadata().unwrap().modified().unwrap();
+    assert!(after_work > original);
+    OnMachine
+        .suspension_line(&mut recorder, "host was suspended")
+        .unwrap();
+    assert_eq!(recorder.metadata().unwrap().modified().unwrap(), after_work);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "implement: still working\nhost was suspended\n"
+    );
+}
+
+#[test]
+fn a_reader_holding_the_log_lock_cannot_block_working_or_suspension_lines() {
+    use std::time::{Duration, Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("command.log");
+    let mut recorder = create(&path).unwrap();
+    // A sandboxed session that can only read the log can still lock it.
+    let reader = File::open(&path).unwrap();
+    reader.lock().unwrap();
+    let started = Instant::now();
+    assert!(!append_working_line(&path, "implement: still working", || true).unwrap());
+    OnMachine
+        .suspension_line(&mut recorder, "host was suspended")
+        .unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "host was suspended\n");
+}
 
 #[test]
 fn real_files_keep_interleaved_command_output_and_records_separate() {

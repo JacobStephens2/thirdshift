@@ -10,6 +10,8 @@ When every allowed route is unavailable, scheduled **Passes** skip without sleep
 
 A session Step with configured routes also starts again on the next untried available route after a **Harness error**, using the same fresh-session and worktree restart rules. Harness errors create no cooldown. If no route can take over after a Harness error, the Command fails through its usual Recovery path.
 
+A session thirdshift ends at the **Silence limit** (#2502) is routed as a Harness error too, although no Harness reported it: a hung session is a fault of that session on that route, not of the issue, and starting the Step again elsewhere, with its commits kept, is the same remedy. It likewise adds no cooldown, since a hang says nothing about the route's Plan usage.
+
 ## Addendum — Safeguard refusals
 
 A safeguard refusal starts the Step again on the next untried available route, under the same fresh-session and worktree restart rules as a **Harness error**, and this includes a **Security review**. It creates no cooldown. The Command log and the Session traces name the refusal and both Harnesses. A Harness, Model or Effort chosen by the command or a Step stays pinned, as do **Experiments** and **Scoring runs**.

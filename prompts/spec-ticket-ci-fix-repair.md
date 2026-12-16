@@ -13,7 +13,8 @@ Failed checks:
 Read the failure logs (e.g. `gh run view <run-id> --log-failed`), find the root cause, and fix it. Do not skip, disable, or weaken tests or checks to make them pass.
 Keep disposable command/test logs inside `.validation-logs/` in this worktree. This directory is excluded from Git and discarded by worktree cleanup. Never stage or commit validation logs. Remove untracked validation logs before committing and before ending the session. Reproduce with the failing test file or filter before running a full suite. Do not run full test suites with `--debug` or verbose trace flags to isolate a failure. Do not use `sleep`/`tail` polling loops; run commands in the foreground with a sufficient timeout. Inspect large logs with bounded streaming tools rather than reading entire files into memory.
 
-Run the affected checks locally. Commit only changed files, and push <branch> only when needed to publish real changes or required upstream reconciliation.
+Run the repository's selected local checks before publishing. Green CI for the exact head satisfies local validation. Leave the full suite to CI when CI covers it. Leave CI watch to thirdshift.
+Commit only changed files, and push <branch> only when needed to publish real changes or required upstream reconciliation.
 
 For Visual evidence, run interactive UI verification locally in this Worktree with the `thirdshift-verify-ui` skill without calling `gh` or uploading attachments (`--attach`): leave Visual evidence off this child Ticket PR, because Spec review captures and attaches unified Before and After Visual evidence when writing the Spec PR body.
 
