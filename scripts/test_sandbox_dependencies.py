@@ -1,6 +1,7 @@
 """Run the Rust CI sandbox dependency step against a faked APT."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import textwrap
@@ -31,6 +32,12 @@ FAKES = {
 }
 
 
+WORKFLOW = ROOT / ".github/workflows/rust-tests.yml"
+STEP = step_script(WORKFLOW, "run", "Install sandbox dependencies")
+# The bound the step passes to `scripts/ci-retry ATTEMPTS DELAY`.
+ATTEMPTS = int(re.search(r"^scripts/ci-retry (\d+) \d+ sudo apt-get ", STEP, re.M)[1])
+
+
 class SandboxDependencies(unittest.TestCase):
     def run_step(self, update_failures):
         with tempfile.TemporaryDirectory() as directory:
@@ -44,8 +51,7 @@ class SandboxDependencies(unittest.TestCase):
             log = root / "log"
             log.touch()
             result = subprocess.run(
-                ["bash", "-e", "-c", step_script(
-                    ROOT / ".github/workflows/rust-tests.yml", "run", "Install sandbox dependencies")],
+                ["bash", "-e", "-c", STEP], cwd=ROOT,
                 env=dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", LOG=str(log),
                          STATE=str(root / "state"), UPDATE_FAILURES=str(update_failures)),
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
@@ -70,7 +76,8 @@ class SandboxDependencies(unittest.TestCase):
     def test_index_refresh_gives_up_after_bounded_attempts(self):
         result, log = self.run_step(update_failures=99)
         self.assertNotEqual(result.returncode, 0, "an incomplete refresh must still fail")
-        self.assertEqual(len(self.updates(log)), 3, log)
+        self.assertGreater(ATTEMPTS, 1)
+        self.assertEqual(len(self.updates(log)), ATTEMPTS, log)
         self.assertEqual(self.installs(log), [], "install must not run on stale indexes")
 
     def test_clean_refresh_does_not_wait(self):
