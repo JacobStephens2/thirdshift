@@ -1717,12 +1717,9 @@ mod tests {
         assert!(calls.iter().any(|call| matches!(call,
             Call::Step(line) if line.ends_with("no other route is available"))));
 
-        let refused = anyhow::Error::new(SessionFailure::plan_usage_limit("claude", true))
-            .context(SafeguardRefusal::ClaudeCyber);
         for failure in [
             anyhow::Error::new(SessionFailure::exited("claude", 1)),
             anyhow!("claude exited 429: rate limited"),
-            refused,
         ] {
             let (taken, calls, moves) =
                 route(claude_then_codex(), vec![], false, vec![Err(failure)]);
@@ -1730,6 +1727,30 @@ mod tests {
             assert_eq!(sessions_run(&calls).len(), 1);
             assert_eq!(moves, ["on claude"]);
         }
+
+        // A safeguard refusal is not one of those failures: it starts the
+        // Step again on the next route, the same way a Harness error does.
+        let refused = anyhow::Error::new(SessionFailure::plan_usage_limit("claude", true))
+            .context(SafeguardRefusal::ClaudeCyber);
+        let (taken, calls, moves) = route(
+            claude_then_codex(),
+            vec![],
+            false,
+            vec![Err(refused), ended(None, &[], "done")],
+        );
+        assert_eq!(taken.unwrap().as_deref(), Some("done"));
+        assert_eq!(moves, ["on claude", "on codex", "reset"]);
+        assert_eq!(
+            sessions_run(&calls),
+            [
+                &session("implement", None, "do it"),
+                &session("implement-route-2", None, "do it"),
+            ]
+        );
+        assert!(calls.iter().any(|call| matches!(call,
+        Call::Step(line) if line.contains(
+            "routed after Claude Code's [cyber] safeguard refusal on claude"
+        ))));
     }
 
     #[test]
