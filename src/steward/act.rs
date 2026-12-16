@@ -2,14 +2,18 @@
 //!
 //! thirdshift, not the session, does each action on the allowed list, and
 //! only after checks that don't depend on the session: its target is a row
-//! or failure in this tick's fleet check, an issue or comment goes only to a
-//! repository the fleet covers and carries nothing private, `ready-for-agent`
-//! goes back only where a Claim took it off an issue that still passes the
-//! Trusted account rules, and one failure is retried only so often. Each
-//! action reads its state again just before it runs, and is skipped when it
-//! no longer applies. An action that fails stops none of the others.
-//! Anything refused stays a proposal, with the exact command where one is
-//! safe to run.
+//! or failure in this tick's fleet check, `ready-for-agent` goes back only
+//! where a Claim took it off an issue that still passes the Trusted account
+//! rules, and one failure is retried only so often. Each action reads its
+//! state again just before it runs, and is skipped when it no longer
+//! applies. An action that fails stops none of the others.
+//!
+//! A tick never publishes text on its own: an issue to file or a comment to
+//! post is always a proposal, with the exact `gh` command for the Day shift,
+//! flagged where it would go outside the fleet. Anything refused stays a
+//! proposal too, with the exact command where one is safe to run. No
+//! proposal's command carries private Security text: one that would is shown
+//! without it.
 
 use std::collections::BTreeSet;
 
@@ -211,14 +215,23 @@ impl<'a> Steward<'a> {
         let mut carried = Vec::new();
         for action in actions {
             let one = match action {
-                Action::Proposal(proposal) => Carried {
-                    what: proposal.command.clone(),
-                    reason: proposal.reason.clone(),
-                    outcome: Outcome::Proposed {
-                        command: Some(proposal.command.clone()),
-                        refused: None,
-                    },
-                },
+                Action::Proposal(proposal) => {
+                    match private::exposes(&self.config.logs_dir, &proposal.command) {
+                        Some(why) => Carried {
+                            what: "a proposed command".into(),
+                            reason: proposal.reason.clone(),
+                            outcome: refused(None, why),
+                        },
+                        None => Carried {
+                            what: proposal.command.clone(),
+                            reason: proposal.reason.clone(),
+                            outcome: Outcome::Proposed {
+                                command: Some(proposal.command.clone()),
+                                refused: None,
+                            },
+                        },
+                    }
+                }
                 Action::Unrecognised(unrecognised) => Carried {
                     what: unrecognised.what.clone(),
                     reason: unrecognised.reason.clone(),
@@ -278,8 +291,8 @@ impl<'a> Steward<'a> {
                 title,
                 body,
                 ..
-            } => self.file(repository, title, body),
-            Allowed::Comment { issue, body, .. } => self.comment(issue, body),
+            } => self.propose_file(repository, title, body),
+            Allowed::Comment { issue, body, .. } => self.propose_comment(issue, body),
         };
         result.unwrap_or_else(|error| Outcome::Failed(one_line(&format!("{error:#}"))))
     }
@@ -540,7 +553,11 @@ impl<'a> Steward<'a> {
             .map(|untrusted| format!("it fails the Trusted account rules: {untrusted}")))
     }
 
-    fn file(&mut self, repository: &str, title: &str, body: &str) -> Result<Outcome> {
+    /// The issue the session wants filed, as a proposal: never filed by a
+    /// tick. Its command files it at `needs-triage`, and is flagged where the
+    /// fleet doesn't cover its repository; one quoting private Security text
+    /// has no command.
+    fn propose_file(&mut self, repository: &str, title: &str, body: &str) -> Result<Outcome> {
         let repo = super::output::repository_reference(repository)?;
         if let Some(why) = private::exposes(&self.config.logs_dir, &format!("{title}\n{body}")) {
             return Ok(refused(None, why));
@@ -552,25 +569,14 @@ impl<'a> Steward<'a> {
         if let Some(url) = self.github.open_issue_titled(&repo.slug(), title)? {
             return Ok(Outcome::Skipped(format!("{url} is open with this title")));
         }
-        let filed = self.github.create_issue_in(
-            &repo,
-            title,
-            &self.generated(body),
-            &[crate::labels::NEEDS_TRIAGE],
-        )?;
-        crate::logs::activity_for(
-            &repo,
-            format_args!(
-                "#{} filed {}: {}",
-                filed.number,
-                self.actor(),
-                one_line(title)
-            ),
-        );
-        Ok(Outcome::Done(format!("filed {}", filed.url)))
+        Ok(proposed(command))
     }
 
-    fn comment(&mut self, issue: &str, body: &str) -> Result<Outcome> {
+    /// The comment the session wants posted, as a proposal: never posted by
+    /// a tick. Its command is flagged where the issue is outside this tick's
+    /// facts or the fleet; one quoting private Security text, or on a
+    /// Security finding or fix, has no command.
+    fn propose_comment(&mut self, issue: &str, body: &str) -> Result<Outcome> {
         let issue = super::output::issue_reference(issue)?;
         if let Some(why) = private::exposes(&self.config.logs_dir, body) {
             return Ok(refused(None, why));
@@ -598,12 +604,7 @@ impl<'a> Steward<'a> {
         if !read.is_open {
             return Ok(Outcome::Skipped(format!("{} is closed", reference(&issue))));
         }
-        self.github.comment_issue(&issue, &self.generated(body))?;
-        crate::logs::activity_for(
-            &issue.repo(),
-            format_args!("#{} commented on {}", issue.number, self.actor()),
-        );
-        Ok(Outcome::Done("commented".into()))
+        Ok(proposed(command))
     }
 
     /// Why the fleet doesn't cover `repo`, if it doesn't: its owner must be
@@ -629,14 +630,6 @@ impl<'a> Steward<'a> {
             return Ok(None);
         }
         Ok(Some(format!("the fleet doesn't cover {slug}")))
-    }
-
-    /// `body`, marked as written by AI in this tick.
-    fn generated(&self, body: &str) -> String {
-        format!(
-            "> *This was generated by AI during a thirdshift steward tick, {}.*\n\n{body}",
-            self.tick
-        )
     }
 }
 
@@ -711,6 +704,13 @@ fn thirdshift(words: &[String]) -> String {
         "thirdshift {}",
         shlex::try_join(words.iter().map(String::as_str)).unwrap_or_default()
     )
+}
+
+fn proposed(command: String) -> Outcome {
+    Outcome::Proposed {
+        command: Some(command),
+        refused: None,
+    }
 }
 
 fn refused(command: Option<String>, why: impl Into<String>) -> Outcome {
@@ -803,7 +803,7 @@ fn file_command(repo: &Repo, title: &str, body: &str) -> String {
         "gh issue create --repo {} --label needs-triage --title {} --body {}",
         quote(&repo.slug()),
         quote(title),
-        quote(body)
+        quote_text(&generated(body))
     )
 }
 
@@ -812,8 +812,43 @@ fn comment_command(issue: &IssueUrl, body: &str) -> String {
         "gh issue comment {} --repo {} --body {}",
         issue.number,
         quote(&issue.repo_slug()),
-        quote(body)
+        quote_text(&generated(body))
     )
+}
+
+/// `body`, marked as written by AI in a steward tick. The mark names no
+/// tick, so a proposal's command stays the same while it still applies.
+fn generated(body: &str) -> String {
+    format!("> *This was generated by AI during a thirdshift steward tick.*\n\n{body}")
+}
+
+/// `text` as one shell word on one line, so a proposal's command can be
+/// copied from its line and run as it is: quoted as [`quote`] does, or, when
+/// it holds a line break or other control character, as a Bash `$'…'`
+/// string with each escaped.
+fn quote_text(text: &str) -> String {
+    let breaks =
+        |character: char| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}');
+    if !text.chars().any(breaks) {
+        return quote(text);
+    }
+    let mut quoted = String::from("$'");
+    for character in text.chars() {
+        match character {
+            '\\' => quoted.push_str("\\\\"),
+            '\'' => quoted.push_str("\\'"),
+            '\n' => quoted.push_str("\\n"),
+            '\t' => quoted.push_str("\\t"),
+            '\r' => quoted.push_str("\\r"),
+            '\0' => {}
+            character if breaks(character) => {
+                quoted.push_str(&format!("\\u{:04x}", u32::from(character)));
+            }
+            character => quoted.push(character),
+        }
+    }
+    quoted.push('\'');
+    quoted
 }
 
 fn quote(word: &str) -> String {
@@ -865,6 +900,30 @@ mod tests {
         assert!(line.contains("harness claude"), "{line}");
         assert!(!line.contains("codex") && !line.contains("gpt-5"), "{line}");
         assert!(line.contains("no-merge"), "{line}");
+    }
+
+    #[test]
+    fn a_proposed_body_is_one_shell_word_on_one_line_that_bash_reads_back() {
+        let body = "2026-12-15: it's \\n here,\nthen\ttabbed $HOME `id` \"q\" \u{7}\u{2028}end";
+        let quoted = quote_text(body);
+        assert!(!quoted.chars().any(char::is_control), "{quoted}");
+        assert!(!quoted.contains('\u{2028}'), "{quoted}");
+        let read = std::process::Command::new("bash")
+            .args(["-c", &format!("printf %s {quoted}")])
+            .output()
+            .unwrap();
+        assert!(read.status.success(), "{read:?}");
+        assert_eq!(String::from_utf8(read.stdout).unwrap(), body);
+        assert_eq!(quote_text("one line"), "'one line'");
+        let command = comment_command(
+            &IssueUrl::parse("https://github.com/acme/widgets/issues/12").unwrap(),
+            "Seen again.",
+        );
+        assert_eq!(
+            command,
+            "gh issue comment 12 --repo acme/widgets --body $'> *This was generated by AI \
+             during a thirdshift steward tick.*\\n\\nSeen again.'"
+        );
     }
 
     #[test]

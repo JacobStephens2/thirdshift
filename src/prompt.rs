@@ -133,9 +133,9 @@ pub fn steward_tick(
     format!(
         "{}\nThis is one steward tick. You run read-only: you have no GitHub credentials, no ssh, \
          and no writable path outside this working directory and your private `$TMPDIR`. \
-         Carry out no action yourself: return each one you want. thirdshift checks and carries out \
-         those on its allowed list, named by `do`, and records anything else, with its exact command, \
-         as a proposal.\n\
+         Carry out no action yourself: return each one you want. thirdshift checks each one named by `do` \
+         and carries out those on its allowed list; an issue to file or a comment to post, and anything else, \
+         it records with its exact command as a proposal.\n\
          This working directory holds `{}` (this machine's fleet check), `{}` (its crontab entries), \
          the fleet's memory as copies of `fleet.md` and `open.md`, and `notes/` with the last seven days of notes. \
          {memory} The originals are in `{}`, this machine's thirdshift logs are under `{}`, \

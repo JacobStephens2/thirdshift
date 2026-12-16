@@ -455,22 +455,30 @@ for them:
 - start a failed Command's issue again on another Harness;
 - dismiss a Needs you row whose work is resolved;
 - correct factory labels: put `ready-for-agent` back, or take `agent-failed`
-  off;
-- file an issue, which starts at `needs-triage`, or comment on one, with dated
-  evidence.
+  off.
 
-Anything else is a proposal, with its exact command for you to run: changes to
-the User config or a crontab, deletions and ending a process. An action the
+A tick never publishes text on its own. An issue the session wants filed, at
+`needs-triage`, or a comment with dated evidence, is a proposal: its line
+shows the exact `gh issue create` or `gh issue comment` command for you to
+read and run, on one line, with the body as a Bash `$'…'` string and marked as
+written by AI.
+
+Anything else is a proposal too, with its exact command for you to run:
+changes to the User config or a crontab, deletions and ending a process. An action the
 tick doesn't recognise, or whose fields fail its checks, is not done either,
 and its line says why; the tick's other actions still run.
 
 thirdshift checks each action itself, whatever the session says. Its target
 must be a Needs you row or an open `agent-failed` issue in the tick's Fleet
-check, and an issue is filed only in a repository of an owner `steward.owners`
-names that this machine runs or the check names. `ready-for-agent` goes back
-only where the issue's last Claim took it off, and only while the issue still
-passes the Trusted account rules. An issue or comment carries nothing from a
-private Security finding or advisory. The same failure is retried at most twice
+check. `ready-for-agent` goes back only where the issue's last Claim took it
+off, and only while the issue still passes the Trusted account rules. A
+proposed issue or comment is flagged `not done:` with why when it would go to a
+repository outside the fleet (one whose owner `steward.owners` doesn't name, or
+that this machine doesn't run and the check doesn't name) or comment on an
+issue outside the check, and skipped when an open issue has its title or the
+issue is closed. No proposal carries anything from a private Security finding
+or advisory: one that would, including one written as a plain command, shows
+`Not done:` and why, without its command. The same failure is retried at most twice
 in seven days; after that the tick asks you instead, as a question. The tick
 reads the state again just before each action, and skips one that no longer
 applies. An action that fails stops none of the others. A refused action is a

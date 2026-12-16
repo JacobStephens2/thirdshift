@@ -1,6 +1,6 @@
 # Fleet reference
 
-Consult this during a tick. This user's hosts, routing and decisions are in `fleet.md`, copied into your working directory; where the two differ, that file wins. An unattended `thirdshift steward` tick runs none of the commands below itself: it asks thirdshift for an allowed action (`retry`, `rerun`, `dismiss`, `label`, `file`, `comment`) where one fits, and proposes the rest.
+Consult this during a tick. This user's hosts, routing and decisions are in `fleet.md`, copied into your working directory; where the two differ, that file wins. An unattended `thirdshift steward` tick runs none of the commands below itself: it asks thirdshift for an allowed action (`retry`, `rerun`, `dismiss`, `label`) where one fits, asks for an issue or comment with `file` or `comment`, which thirdshift only proposes, and proposes the rest.
 
 ## Failure catalogue
 

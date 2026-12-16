@@ -444,21 +444,28 @@ Spec run, Review run, Fix run, Security run or Custom process;</li>
 <li>start a failed Command&#39;s issue again on another Harness;</li>
 <li>dismiss a Needs you row whose work is resolved;</li>
 <li>correct factory labels: put <code>ready-for-agent</code> back, or take <code>agent-failed</code>
-off;</li>
-<li>file an issue, which starts at <code>needs-triage</code>, or comment on one, with dated
-evidence.</li>
+off.</li>
 </ul>
-<p>Anything else is a proposal, with its exact command for you to run: changes to
-the User config or a crontab, deletions and ending a process. An action the
+<p>A tick never publishes text on its own. An issue the session wants filed, at
+<code>needs-triage</code>, or a comment with dated evidence, is a proposal: its line
+shows the exact <code>gh issue create</code> or <code>gh issue comment</code> command for you to
+read and run, on one line, with the body as a Bash <code>$&#39;…&#39;</code> string and marked as
+written by AI.</p>
+<p>Anything else is a proposal too, with its exact command for you to run:
+changes to the User config or a crontab, deletions and ending a process. An action the
 tick doesn&#39;t recognise, or whose fields fail its checks, is not done either,
 and its line says why; the tick&#39;s other actions still run.</p>
 <p>thirdshift checks each action itself, whatever the session says. Its target
 must be a Needs you row or an open <code>agent-failed</code> issue in the tick&#39;s Fleet
-check, and an issue is filed only in a repository of an owner <code>steward.owners</code>
-names that this machine runs or the check names. <code>ready-for-agent</code> goes back
-only where the issue&#39;s last Claim took it off, and only while the issue still
-passes the Trusted account rules. An issue or comment carries nothing from a
-private Security finding or advisory. The same failure is retried at most twice
+check. <code>ready-for-agent</code> goes back only where the issue&#39;s last Claim took it
+off, and only while the issue still passes the Trusted account rules. A
+proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
+repository outside the fleet (one whose owner <code>steward.owners</code> doesn&#39;t name, or
+that this machine doesn&#39;t run and the check doesn&#39;t name) or comment on an
+issue outside the check, and skipped when an open issue has its title or the
+issue is closed. No proposal carries anything from a private Security finding
+or advisory: one that would, including one written as a plain command, shows
+<code>Not done:</code> and why, without its command. The same failure is retried at most twice
 in seven days; after that the tick asks you instead, as a question. The tick
 reads the state again just before each action, and skips one that no longer
 applies. An action that fails stops none of the others. A refused action is a

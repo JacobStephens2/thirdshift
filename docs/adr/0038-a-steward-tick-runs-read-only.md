@@ -14,24 +14,26 @@ Carrying out an action stays thirdshift's, outside the sandbox, on the tick's ow
 - `retry`: start a failed Command's Recovery command again, when it is a Ticket run, Spec run, Review run, Fix run, Security run or Custom process;
 - `rerun`: start a failed Command's issue again on another Harness;
 - `dismiss`: dismiss a Needs you row whose work is resolved;
-- `label`: put `ready-for-agent` back on an issue, or take `agent-failed` off it;
-- `file`: file an issue, labelled `needs-triage`;
-- `comment`: comment on an issue.
+- `label`: put `ready-for-agent` back on an issue, or take `agent-failed` off it.
 
-Every other action is a proposal, with the exact command for the Day shift: a change to the User config or a crontab, a deletion, or ending a process. An action with a `do` that thirdshift doesn't recognise, or whose fields fail its checks, is not done and is shown as such with why; it fails neither the tick nor the tick's other actions. Each allowed action also passes checks that don't depend on the session:
+A tick never publishes free text on its own. The session may still ask, with `file`, for an issue to be filed at `needs-triage`, or, with `comment`, for a comment on an issue, but thirdshift only proposes each: it records the exact `gh issue create` or `gh issue comment` command, the body on the same line as a Bash `$'…'` string marked as written by AI, in the tick's notes and Command log, and the Day shift runs it or not.
 
-- Its target is a Needs you row or an open `agent-failed` issue in this tick's Fleet check. An issue is filed only in a repository whose owner `steward.owners` names and which this machine runs or the check names.
+Every other action is a proposal too, with the exact command for the Day shift: a change to the User config or a crontab, a deletion, or ending a process. An action with a `do` that thirdshift doesn't recognise, or whose fields fail its checks, is not done and is shown as such with why; it fails neither the tick nor the tick's other actions. Each allowed action also passes checks that don't depend on the session:
+
+- Its target is a Needs you row or an open `agent-failed` issue in this tick's Fleet check.
 - `ready-for-agent` goes back only where the issue's last Claim took it off, on an issue that still passes the Trusted account rules and is no Security finding or fix. The steward never adds it to any other issue.
-- An issue or comment carries nothing from a private Security finding or advisory: no text from a private Security review report or a recorded finding, and no advisory link. A Security finding or fix gets no comment.
 - One failure, by its issue or else its Command, is retried at most twice in seven days, counted in the fleet directory's `retries.json`. Past that, the action becomes a Steward question.
 
-thirdshift reads the state again just before each action and skips one that no longer applies. An action that fails stops none of the others. A Command it starts runs detached, in a session of its own, from the repository's Launch directory, so it outlives the tick. The Activity log and the Console log name the steward, with its tick, as the one who asked, and the tick's Command log and notes show what came of each action. An action thirdshift refuses is a proposal, with its exact command where it has one that is safe to run: none where running it would publish private text, nor where thirdshift has no command for it, as for a Command with no Recovery. The private-text check runs first, against every repository's logs on the machine, so no refused command carries the text.
+A proposed issue or comment passes the same kind of checks, so the Day shift sees what is wrong with it before running it. It is flagged with why when its repository's owner isn't one `steward.owners` names, when this machine doesn't run that repository and the check doesn't name it, or when a comment's issue isn't in the check; it is skipped when an open issue already has its title, or the issue to comment on is closed. No proposal carries anything from a private Security finding or advisory: no text from a private Security review report or a recorded finding, and no advisory link. One that would, whether a `file`, a `comment` or a plain command, is shown not done, with why, and without its command. A Security finding or fix gets no proposed comment.
+
+thirdshift reads the state again just before each action and skips one that no longer applies. An action that fails stops none of the others. A Command it starts runs detached, in a session of its own, from the repository's Launch directory, so it outlives the tick. The Activity log and the Console log name the steward, with its tick, as the one who asked, and the tick's Command log and notes show what came of each action. An action thirdshift refuses is a proposal, with its exact command where it has one that is safe to run: none where running it would publish private text, nor where thirdshift has no command for it, as for a Command with no Recovery. The private-text check runs first, against every repository's logs on the machine, so no proposed command carries the text.
 
 ## Considered Options
 
 - **A fully trusted session, as every other Harness runs (ADR 0013).** Rejected for the reasons above: the fleet-wide reach of a tick makes an injected instruction far more costly than in one Run's worktree.
 - **The interactive `fleet-steward` skill from cron with a bare Harness command.** Rejected: nothing would show a tick that hung, was refused or reached a plan limit, and it would run with the operator's ssh keys and GitHub credentials.
 - **Running unconfined with a warning where Bubblewrap can't start, as Triage does.** Rejected: Triage's fallback covers issues trusted by repository membership, but a tick always reads untrusted text, so there is no trusted case to fall back for.
+- **Filing and commenting from the tick, behind the private-text check (#2512, as first built).** Rejected: the check matches a private finding's text, case, spacing and markup folded, but a session steered by what it read can reword or translate it beyond any match, and it would then be published unattended. Masking Security reports from the sandbox wouldn't close that either, since private text also sits in ordinary Command logs and Session traces. A person reading the exact command before it runs does close it, at the cost of one step for the Day shift.
 - **Letting the session name actions as free-form commands that thirdshift parses.** Rejected: a command line to parse is a second format to keep strict, and filing or commenting needs a body no one-line command holds well. An allowed action is a typed object; thirdshift writes the exact command only where it shows one.
 
 ## Consequences

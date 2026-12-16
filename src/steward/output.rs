@@ -134,7 +134,7 @@ impl<'de> Deserialize<'de> for Action {
 }
 
 /// An action on the allowed list, which thirdshift checks and may carry out
-/// itself on this machine. `row` is a Needs you row's selector from this
+/// itself on this machine, or, for `file` and `comment`, proposes. `row` is a Needs you row's selector from this
 /// tick's fleet check; `issue` is `owner/repo#<number>` or an Issue URL.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "do", rename_all = "kebab-case", deny_unknown_fields)]
@@ -158,14 +158,16 @@ pub(crate) enum Allowed {
         remove: Vec<String>,
         reason: String,
     },
-    /// File an issue, which starts at `needs-triage`.
+    /// An issue to file, at `needs-triage`. Never filed by a tick: it
+    /// becomes a proposal with the exact command.
     File {
         repository: String,
         title: String,
         body: String,
         reason: String,
     },
-    /// Comment on an issue.
+    /// A comment to post on an issue. Never posted by a tick: it becomes a
+    /// proposal with the exact command.
     Comment {
         issue: String,
         body: String,
