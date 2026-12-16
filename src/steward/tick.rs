@@ -269,7 +269,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
             backup.display()
         ));
     }
-    let proposals = proposals(&carried);
+    let proposals: Vec<_> = carried.iter().filter_map(Carried::proposal).collect();
     let new = left.replace(&output.questions, &proposals, started)?;
     Ok(Ended::of(
         &carried,
@@ -278,31 +278,6 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         new,
         super::open_threads(&home),
     ))
-}
-
-/// The actions not done that have an exact command for the Day shift to run,
-/// each with why thirdshift refused it, if it did, so the email flags it too.
-fn proposals(carried: &[Carried]) -> Vec<Proposal> {
-    carried
-        .iter()
-        .filter_map(|carried| match &carried.outcome {
-            Outcome::Proposed {
-                command: Some(command),
-                refused,
-            } => Some(Proposal {
-                command: command.clone(),
-                reason: match refused {
-                    Some(why) => format!("{}; not done: {why}", carried.reason),
-                    None => carried.reason.clone(),
-                },
-            }),
-            Outcome::Proposed { command: None, .. }
-            | Outcome::Done(_)
-            | Outcome::Skipped(_)
-            | Outcome::Failed(_)
-            | Outcome::Asked(_) => None,
-        })
-        .collect()
 }
 
 /// What every route's workspace starts with: the fleet check's facts, this

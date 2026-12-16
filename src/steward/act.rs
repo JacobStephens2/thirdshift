@@ -15,13 +15,14 @@
 //! proposal's command carries private Security text: one that would is shown
 //! without it.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
 use super::check::{Check, Section};
-use super::output::{Action, Allowed, Question};
+use super::output::{Action, Allowed, Proposal, Question};
 use crate::config::UserConfig;
 use crate::console::Started;
 use crate::github::GitHub;
@@ -66,12 +67,34 @@ pub(crate) enum Outcome {
 #[derive(Debug)]
 pub(crate) struct Carried {
     /// What the action was, in a few words.
-    pub what: String,
-    pub reason: String,
+    what: String,
+    reason: String,
     pub outcome: Outcome,
 }
 
 impl Carried {
+    fn proposal_reason(&self, refused: Option<&str>) -> Cow<'_, str> {
+        match refused {
+            Some(why) => Cow::Owned(format!("{}; not done: {why}", self.reason)),
+            None => Cow::Borrowed(&self.reason),
+        }
+    }
+
+    /// A proposal the Day shift can run, with the same reason as the notes.
+    pub fn proposal(&self) -> Option<Proposal> {
+        let Outcome::Proposed {
+            command: Some(command),
+            refused,
+        } = &self.outcome
+        else {
+            return None;
+        };
+        Some(Proposal {
+            command: command.clone(),
+            reason: self.proposal_reason(refused.as_deref()).into_owned(),
+        })
+    }
+
     /// The action's line in the tick's Command log and notes.
     pub fn line(&self) -> String {
         let Self {
@@ -85,12 +108,11 @@ impl Carried {
             Outcome::Failed(error) => format!("Failed: {what}: {error} ({reason})"),
             Outcome::Proposed {
                 command: Some(command),
-                refused: None,
-            } => format!("Proposed: {command} ({reason})"),
-            Outcome::Proposed {
-                command: Some(command),
-                refused: Some(why),
-            } => format!("Proposed: {command} ({reason}; not done: {why})"),
+                refused,
+            } => format!(
+                "Proposed: {command} ({})",
+                self.proposal_reason(refused.as_deref())
+            ),
             Outcome::Proposed {
                 command: None,
                 refused,
@@ -179,7 +201,7 @@ impl Reach {
 }
 
 fn same_issue(a: &IssueUrl, b: &IssueUrl) -> bool {
-    a.number == b.number && a.repo_slug().eq_ignore_ascii_case(&b.repo_slug())
+    a.identity() == b.identity()
 }
 
 /// The steward, carrying out one tick's actions.
@@ -214,7 +236,7 @@ impl<'a> Steward<'a> {
     pub fn carry_out(&mut self, actions: &[Action], questions: &mut Vec<Question>) -> Vec<Carried> {
         let mut carried = Vec::new();
         for action in actions {
-            let one = match action {
+            let mut one = match action {
                 Action::Proposal(proposal) => {
                     match private::exposes(&self.config.logs_dir, &proposal.command) {
                         Some(why) => Carried {
@@ -256,6 +278,11 @@ impl<'a> Steward<'a> {
                     }
                 }
             };
+            if matches!(one.outcome, Outcome::Proposed { .. })
+                && let Some(why) = private::exposes(&self.config.logs_dir, &one.reason)
+            {
+                one.reason = format!("Reason withheld because {why}");
+            }
             carried.push(one);
         }
         carried
@@ -300,9 +327,13 @@ impl<'a> Steward<'a> {
     /// Start the failed Command `selector`'s Recovery again, or, with a
     /// `harness`, its issue on that Harness.
     fn start(&mut self, selector: &str, harness: Option<&str>) -> Result<Outcome> {
-        let row = match self.reach.row(selector) {
-            Ok(row) => row.clone(),
-            Err(why) => return Ok(refused(None, why)),
+        if let Err(why) = self.reach.row(selector) {
+            return Ok(refused(None, why));
+        }
+        let now = crate::logs::status::steward_rows(self.config)?;
+        let row = match current_row(selector, &now.needs_you.rows) {
+            Ok(row) => row,
+            Err(skipped) => return Ok(skipped),
         };
         let facts = &row.facts;
         if !facts.own_record {
@@ -311,9 +342,6 @@ impl<'a> Steward<'a> {
         let Some(repository) = facts.repository.as_deref() else {
             return Ok(refused(None, "it belongs to no repository"));
         };
-        if facts.outcome.as_deref() == Some("completed") {
-            return Ok(refused(None, "it completed"));
-        }
         let issue = facts.issue.as_deref().map(IssueUrl::parse).transpose()?;
         let recovery = facts.recovery.as_deref().map(recovery_args);
         let args = match (harness, &recovery, &issue) {
@@ -357,21 +385,19 @@ impl<'a> Steward<'a> {
                 "its Recovery command names another issue",
             ));
         }
-        let failure = issue
-            .as_ref()
-            .map(reference)
-            .unwrap_or_else(|| selector.to_owned());
-        if self.retries.exhausted(&failure, self.now) {
-            return Ok(Outcome::Asked(self.question(&failure, &command)));
-        }
-        // Read the state again: the row may have been taken up or resolved
-        // since the check, or its issue started elsewhere.
-        let now = crate::logs::status::steward_rows(self.config)?;
-        if let Some(gone) = gone(selector, &now.needs_you.rows) {
-            return Ok(gone);
+        if !row.failed {
+            return Ok(refused(Some(command), "it is not a failed Command"));
         }
         if now.running.iter().any(|running| {
-            running.selector == selector || (issue.is_some() && running.facts.issue == facts.issue)
+            running.selector == selector
+                || issue.as_ref().is_some_and(|issue| {
+                    running
+                        .facts
+                        .issue
+                        .as_deref()
+                        .and_then(|url| IssueUrl::parse(url).ok())
+                        .is_some_and(|running| same_issue(issue, &running))
+                })
         }) {
             return Ok(Outcome::Skipped(
                 "a Command is already working on it".into(),
@@ -381,6 +407,13 @@ impl<'a> Steward<'a> {
             && !self.github.issue_is_open(issue)?
         {
             return Ok(Outcome::Skipped(format!("{} is closed", reference(issue))));
+        }
+        let failure = issue
+            .as_ref()
+            .map(|issue| issue.identity().to_string())
+            .unwrap_or_else(|| selector.to_owned());
+        if self.retries.exhausted(&failure, self.now) {
+            return Ok(Outcome::Asked(self.question(&failure, &command)));
         }
         let Some(directory) = launch_directory(repository)? else {
             return Ok(refused(
@@ -429,21 +462,31 @@ impl<'a> Steward<'a> {
     }
 
     fn dismiss(&mut self, selector: &str) -> Result<Outcome> {
+        use crate::logs::dismiss::{self, StewardBlock};
+
         if let Err(why) = self.reach.row(selector) {
             return Ok(refused(Some(dismiss_command(selector)), why));
         }
         let now = crate::logs::status::steward_rows(self.config)?;
-        if let Some(gone) = gone(selector, &now.needs_you.rows) {
-            return Ok(gone);
+        if let Err(skipped) = current_row(selector, &now.needs_you.rows) {
+            return Ok(skipped);
         }
-        crate::logs::dismiss::request(
+        match dismiss::request(
             selector,
-            crate::logs::dismiss::Request {
+            dismiss::Request {
                 actor: self.actor(),
                 undo: false,
             },
-        )?;
-        Ok(Outcome::Done("dismissed".into()))
+        ) {
+            Ok(_) => Ok(Outcome::Done("dismissed".into())),
+            Err(error) => match error.downcast::<StewardBlock>() {
+                Ok(block @ StewardBlock::Unresolved(_)) => {
+                    Ok(refused(Some(dismiss_command(selector)), block.to_string()))
+                }
+                Ok(block) => Ok(Outcome::Skipped(block.to_string())),
+                Err(error) => Err(error),
+            },
+        }
     }
 
     fn label(&mut self, issue: &str, add: &[String], remove: &[String]) -> Result<Outcome> {
@@ -496,7 +539,7 @@ impl<'a> Steward<'a> {
         if puts_on.is_empty() && takes_off.is_empty() {
             return Ok(Outcome::Skipped("its labels are already so".into()));
         }
-        let failure = reference(&issue);
+        let failure = issue.identity().to_string();
         let readies = puts_on.contains(&READY_FOR_AGENT);
         if readies {
             if let Some(why) = self.ready_refusal(&issue, &read.labels)? {
@@ -538,11 +581,7 @@ impl<'a> Steward<'a> {
         if labels.has(crate::claim::IN_PROGRESS) {
             return Ok(Some("a Claim is on it".into()));
         }
-        if !self
-            .github
-            .candidate(issue, READY_FOR_AGENT)?
-            .claim_took_label
-        {
+        if !self.github.claim_took_ready_label(issue)? {
             return Ok(Some("no Claim took ready-for-agent off it".into()));
         }
         let Some(author) = crate::trust::IssueAuthor::authorize(&self.github, issue, &[])? else {
@@ -756,11 +795,11 @@ fn change<'a>(add: impl Iterator<Item = &'a str>, remove: impl Iterator<Item = &
         .join(" ")
 }
 
-/// Skipped, when `selector` is no longer among the Needs you `rows` just
-/// read again.
-fn gone(selector: &str, rows: &[StewardRow]) -> Option<Outcome> {
-    (!rows.iter().any(|row| row.selector == selector))
-        .then(|| Outcome::Skipped(format!("{selector} is no longer in Needs you")))
+/// The row as it appears just before the action, or why the action was skipped.
+fn current_row<'a>(selector: &str, rows: &'a [StewardRow]) -> Result<&'a StewardRow, Outcome> {
+    rows.iter()
+        .find(|row| row.selector == selector)
+        .ok_or_else(|| Outcome::Skipped(format!("{selector} is no longer in Needs you")))
 }
 
 /// This machine's Launch directory for `repository`, an `owner/repo`.

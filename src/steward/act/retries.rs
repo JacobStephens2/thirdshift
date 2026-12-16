@@ -27,8 +27,20 @@ impl Retries {
     pub fn read(fleet: PathBuf) -> Result<Self> {
         let path = fleet.join(FILE);
         let retried = match std::fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .with_context(|| format!("{} is not the steward's retries", path.display()))?,
+            Ok(bytes) => {
+                let stored: BTreeMap<String, Vec<DateTime<Local>>> = serde_json::from_slice(&bytes)
+                    .with_context(|| format!("{} is not the steward's retries", path.display()))?;
+                let mut canonical: BTreeMap<String, Vec<DateTime<Local>>> = BTreeMap::new();
+                for (key, times) in stored {
+                    let failure = crate::steward::output::issue_reference(&key)
+                        .map_or(key, |issue| issue.identity().to_string());
+                    canonical.entry(failure).or_default().extend(times);
+                }
+                for times in canonical.values_mut() {
+                    times.sort_unstable();
+                }
+                canonical
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
             Err(error) => {
                 return Err(error).with_context(|| format!("could not read {}", path.display()));

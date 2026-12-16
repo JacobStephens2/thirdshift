@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::command_record::CommandRecord;
 use super::pass_starts::PassStart;
-use super::reading::{Command, Group, IdlePass, Snapshot};
+use super::reading::{Command, Group, IdlePass, NeedsYouKind, Snapshot};
 use crate::config::UserConfig;
 use crate::issue::IssueUrl;
 
@@ -243,6 +243,9 @@ pub(crate) struct StewardRow {
     /// check's output.
     #[serde(skip)]
     pub facts: RowFacts,
+    /// Whether Needs you is reporting a failed or dead Command.
+    #[serde(skip)]
+    pub failed: bool,
 }
 
 /// A steward row's Command, as its record has it.
@@ -257,7 +260,6 @@ pub(crate) struct RowFacts {
     pub harness: Option<String>,
     /// The command that continues or retries it, as its Recovery gives it.
     pub recovery: Option<String>,
-    pub outcome: Option<String>,
 }
 
 impl RowFacts {
@@ -271,7 +273,6 @@ impl RowFacts {
                     issue: facts.issue.as_ref().map(|issue| issue.url.clone()),
                     harness: Some(facts.harness.clone()),
                     recovery: facts.resume_command.clone(),
-                    outcome: facts.outcome.clone(),
                 }
             }
             rows::Cli::History(summary) => Self {
@@ -280,7 +281,6 @@ impl RowFacts {
                 issue: summary.issue.as_ref().map(|issue| issue.url.clone()),
                 harness: None,
                 recovery: None,
-                outcome: summary.outcome.clone(),
             },
             // None is backed by a Command record a steward could act on.
             rows::Cli::Reservation(_) | rows::Cli::MissedTicks(_) | rows::Cli::Question(_) => {
@@ -365,6 +365,10 @@ pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
             selector: row.command().selector().to_owned(),
             line: row.line(),
             facts: RowFacts::of(row.command().facts),
+            failed: matches!(
+                row.metadata.needs_you_kind,
+                Some(NeedsYouKind::Failed | NeedsYouKind::Died)
+            ),
         };
         if row.metadata.group == Group::NeedsYou {
             rows.needs_you.rows.push(listed());

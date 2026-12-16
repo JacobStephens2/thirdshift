@@ -411,6 +411,38 @@ fn only_an_action_not_done_that_has_a_command_is_emailed_as_a_proposal() {
 }
 
 #[test]
+fn standards_proposal_reasons_keep_private_finding_material_out_of_email() {
+    let scenario = scenario(TO);
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    let marker = "Confidential fixture title for release review";
+    let record = scenario.path(
+        "home/.thirdshift/logs/acme/widgets/commands/secure/20261215T100000-0500.command.json",
+    );
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(
+        record,
+        json!({"security_findings": [{"title": marker, "severity": null}]}).to_string(),
+    )
+    .unwrap();
+    let mut output = quiet();
+    output["actions"] = json!([{
+        "command": "thirdshift https://github.com/acme/widgets/issues/7",
+        "reason": marker
+    }]);
+
+    let result = tick(&scenario, Some(&resend), &output);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        resend
+            .requests()
+            .iter()
+            .all(|request| !text(request).contains(marker)),
+        "{:?}",
+        resend.requests()
+    );
+}
+
+#[test]
 fn a_refused_action_is_emailed_with_why_it_was_not_done() {
     let scenario = scenario(TO);
     let resend = ResendStandIn::replying(200, ACCEPTED);
@@ -425,4 +457,34 @@ fn a_refused_action_is_emailed_with_why_it_was_not_done() {
         "{}",
         text(&requests[0])
     );
+}
+
+#[test]
+fn a_proposal_with_a_private_reason_is_flagged_without_repeating_that_reason() {
+    let scenario = scenario(TO);
+    let fixture = "Synthetic private finding text for this fixture";
+    let record =
+        scenario.path("home/.thirdshift/logs/acme/widgets/commands/secure/fixture.command.json");
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(
+        record,
+        json!({"security_findings": [{"title": fixture}]}).to_string(),
+    )
+    .unwrap();
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    let mut output = quiet();
+    output["actions"] = json!([{"command": "crontab -l", "reason": fixture}]);
+
+    let result = tick(&scenario, Some(&resend), &output);
+    let transcript = format!("{}{}", result.stdout, result.stderr);
+    assert!(!transcript.contains(fixture), "{transcript}");
+    assert!(transcript.contains("Reason withheld"), "{transcript}");
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let mail = text(&requests[0]);
+    assert!(
+        mail.contains("crontab -l") && mail.contains("Reason withheld"),
+        "{mail}"
+    );
+    assert!(!mail.contains(fixture), "{mail}");
 }

@@ -107,6 +107,12 @@ pub(crate) struct IssueIdentity {
     number: u64,
 }
 
+impl std::fmt::Display for IssueIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}/{}#{}", self.owner, self.repo, self.number)
+    }
+}
+
 /// The GitHub repository an `origin` remote names, spelled as its URL spells
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq)]

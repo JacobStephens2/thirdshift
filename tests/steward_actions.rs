@@ -90,11 +90,15 @@ fn known_launch_directory(scenario: &Scenario) {
 /// A label history in which the last Claim took `ready-for-agent` off.
 fn claimed_then_failed(scenario: &Scenario, number: u32) {
     let mut state = scenario.gh_state();
-    state["timeline"][number.to_string()] = json!([
-        {"event": "labeled", "label": "ready-for-agent", "at": "2026-12-14T09:00:00Z"},
-        {"event": "labeled", "label": "in-progress", "at": "2026-12-15T09:00:00Z"},
-        {"event": "unlabeled", "label": "ready-for-agent", "at": "2026-12-15T09:00:00Z"},
-        {"event": "unlabeled", "label": "in-progress", "at": "2026-12-15T09:30:00Z"}
+    state["trust_events"][number.to_string()] = json!([
+        {"event": "labeled", "label": {"name": "ready-for-agent"},
+         "created_at": "2026-12-14T09:00:00Z", "actor": {"login": "acme"}},
+        {"event": "labeled", "label": {"name": "in-progress"},
+         "created_at": "2026-12-15T09:00:00Z", "actor": {"login": "acme"}},
+        {"event": "unlabeled", "label": {"name": "ready-for-agent"},
+         "created_at": "2026-12-15T09:00:00Z", "actor": {"login": "acme"}},
+        {"event": "unlabeled", "label": {"name": "in-progress"},
+         "created_at": "2026-12-15T09:30:00Z", "actor": {"login": "acme"}}
     ]);
     scenario.write_gh_state(&state);
 }
@@ -317,11 +321,13 @@ fn a_failure_past_its_retry_limit_becomes_a_question() {
 #[test]
 fn a_failed_action_stops_none_of_the_others_and_one_that_no_longer_applies_is_skipped() {
     let scenario = scenario();
+    // Issue 9's failure was cleared by hand, but its local row still waits.
+    scenario.issue_is(9, "OPEN");
+    failed_run(&scenario, 9);
+    let row = needs_you_row(&scenario);
     scenario.issue_is(8, "OPEN");
     scenario.issue_labelled(8, &["agent-failed"]);
-    failed_run(&scenario, 8);
     scenario.gh_fails("api --method DELETE");
-    let row = needs_you_row(&scenario);
     session_returns(
         &scenario,
         json!([
@@ -640,14 +646,13 @@ fn ready_for_agent_stays_off_where_a_person_took_it_off_after_the_claim() {
     let scenario = scenario();
     scenario.issue_is(8, "OPEN");
     scenario.issue_labelled(8, &["agent-failed"]);
+    claimed_then_failed(&scenario, 8);
     let mut state = scenario.gh_state();
-    state["timeline"]["8"] = json!([
-        {"event": "labeled", "label": "ready-for-agent", "at": "2026-12-14T09:00:00Z"},
-        {"event": "labeled", "label": "in-progress", "at": "2026-12-15T09:00:00Z"},
-        {"event": "unlabeled", "label": "ready-for-agent", "at": "2026-12-15T09:00:00Z"},
-        {"event": "unlabeled", "label": "in-progress", "at": "2026-12-15T09:30:00Z"},
-        {"event": "labeled", "label": "ready-for-agent", "at": "2026-12-15T10:00:00Z"},
-        {"event": "unlabeled", "label": "ready-for-agent", "at": "2026-12-15T10:05:00Z"}
+    state["trust_events"]["8"].as_array_mut().unwrap().extend([
+        json!({"event": "labeled", "label": {"name": "ready-for-agent"},
+               "created_at": "2026-12-15T10:00:00Z", "actor": {"login": "acme"}}),
+        json!({"event": "unlabeled", "label": {"name": "ready-for-agent"},
+               "created_at": "2026-12-15T10:05:00Z", "actor": {"login": "acme"}}),
     ]);
     scenario.write_gh_state(&state);
     session_returns(
@@ -759,4 +764,204 @@ fn a_refused_file_titled_with_a_recorded_finding_keeps_the_title_out_of_log_and_
     assert_eq!(result.code, Some(0), "{}", all(&result));
     assert!(!all(&result).contains("Login bypass"), "{}", all(&result));
     assert!(!today_notes(&scenario).contains("Login bypass"));
+}
+
+#[test]
+fn standards_retry_cap_uses_issue_identity() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    claimed_then_failed(&scenario, 8);
+    let now = chrono::Local::now();
+    write(
+        &scenario,
+        &format!("{FLEET}/retries.json"),
+        &json!({"acme/widgets#8": [
+            (now - chrono::Duration::hours(2)).to_rfc3339(),
+            (now - chrono::Duration::hours(1)).to_rfc3339()
+        ]})
+        .to_string(),
+    );
+    session_returns(
+        &scenario,
+        json!([{
+            "do": "label", "issue": "Acme/Widgets#8",
+            "add": ["ready-for-agent"], "remove": ["agent-failed"],
+            "reason": "Another 503."
+        }]),
+    );
+
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert_eq!(
+        scenario.issue_labels(8),
+        ["agent-failed"],
+        "{}",
+        all(&result)
+    );
+    assert!(
+        all(&result).contains("0 proposals, 1 question"),
+        "{}",
+        all(&result)
+    );
+}
+
+#[test]
+fn standards_unresolved_work_stays_in_needs_you() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    failed_run(&scenario, 8);
+    let row = needs_you_row(&scenario);
+    session_returns(
+        &scenario,
+        json!([{
+            "do": "dismiss", "row": row, "reason": "It is resolved."
+        }]),
+    );
+
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    let status = scenario.run(&["steward", "--check", "--json"]);
+    let check: Value = serde_json::from_str(&status.stdout).unwrap();
+    let rows = check["needs_you"]["facts"]["rows"].as_array().unwrap();
+    assert!(
+        rows.iter().any(|value| value["selector"] == row),
+        "{}",
+        all(&result)
+    );
+}
+
+#[test]
+fn a_dismissal_checks_each_failure_in_a_collapsed_row() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    failed_run(&scenario, 8);
+    scenario.issue_is(9, "OPEN");
+    failed_run(&scenario, 9);
+    let row = needs_you_row(&scenario);
+    assert!(row.ends_with("9-fixture.command.json"), "{row}");
+    session_returns(
+        &scenario,
+        json!([{
+            "do": "dismiss", "row": row, "reason": "Issue 9 was resolved."
+        }]),
+    );
+
+    let result = scenario.run(&["steward"]);
+
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert!(
+        all(&result).contains("acme/widgets#8 still has agent-failed"),
+        "{}",
+        all(&result)
+    );
+    assert_eq!(needs_you_row(&scenario), row);
+}
+
+#[test]
+fn a_closed_issue_is_skipped_even_when_retry_limit_was_reached() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    failed_run(&scenario, 8);
+    let row = needs_you_row(&scenario);
+    let now = chrono::Local::now();
+    write(
+        &scenario,
+        &format!("{FLEET}/retries.json"),
+        &json!({"acme/widgets#8": [
+            (now - chrono::Duration::hours(2)).to_rfc3339(),
+            (now - chrono::Duration::hours(1)).to_rfc3339()
+        ]})
+        .to_string(),
+    );
+    let mut closed_state = scenario.gh_state();
+    closed_state["issues"]["8"] = json!("CLOSED");
+    write(&scenario, "gh-closed.json", &closed_state.to_string());
+    let closed = scenario.path("gh-closed.json");
+    let state = scenario.path("gh-state.json");
+    let output = json!({"note": "Checked.", "open": "# Open threads\n", "fleet": null,
+        "actions": [{"do": "retry", "row": row, "reason": "A transient failure."}], "questions": []});
+    scenario.agent_does(&format!(
+        "test -f check.json\ncp {closed:?} {state:?}\ncat > steward-tick.json <<'JSON'\n{output}\nJSON\n"
+    ));
+
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert_eq!(scenario.gh_state()["issues"]["8"], "CLOSED");
+    let out = all(&result);
+    assert!(out.contains(&format!("Skipped: retry {row}")), "{out}");
+    assert!(!out.contains("Question retried-acme-widgets-8"), "{out}");
+}
+
+#[test]
+fn a_paused_command_is_not_a_failed_command_to_rerun() {
+    let scenario = scenario();
+    known_launch_directory(&scenario);
+    scenario.issue_is(8, "OPEN");
+    failed_run(&scenario, 8);
+    let record_path = scenario.path(&format!("{RECORDS}/8-fixture.command.json"));
+    let mut record: Value = serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    record["outcome"] = json!("paused");
+    record["cause"] = json!("Plan usage limit");
+    fs::write(record_path, record.to_string()).unwrap();
+    let row = needs_you_row(&scenario);
+    session_returns(
+        &scenario,
+        json!([
+            {"do": "rerun", "row": row, "harness": "claude", "reason": "Try again."}
+        ]),
+    );
+    scenario.agent_does_for(8, "exit 1\n");
+
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    let out = all(&result);
+    let proposal = format!(
+        "Proposed: thirdshift {} harness claude",
+        scenario.issue_url(8)
+    );
+    assert!(out.contains(&proposal), "{out}");
+    assert!(today_notes(&scenario).contains(&proposal));
+    if out.contains(&format!("Done: rerun {row}")) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while command(&scenario, "acme/widgets#8")["state"] == "live" {
+            assert!(Instant::now() < deadline, "the rerun never ended");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+    let activity = fs::read_to_string(scenario.path(ACTIVITY)).unwrap_or_default();
+    assert!(
+        !activity.contains("by the steward in steward-"),
+        "{out}\n{activity}"
+    );
+}
+
+#[test]
+fn a_same_second_ready_removal_by_a_different_actor_is_no_claim_swap() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    claimed_then_failed(&scenario, 8);
+    let mut state = scenario.gh_state();
+    state["trust_events"]["8"][2]["actor"]["login"] = json!("collaborator");
+    scenario.write_gh_state(&state);
+    session_returns(
+        &scenario,
+        json!([
+            {"do": "label", "issue": "acme/widgets#8", "add": ["ready-for-agent"],
+             "remove": ["agent-failed"], "reason": "A transient failure."}
+        ]),
+    );
+
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert_eq!(
+        scenario.issue_labels(8),
+        ["agent-failed"],
+        "{}",
+        all(&result)
+    );
 }

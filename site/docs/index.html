@@ -459,14 +459,16 @@ and its line says why; the tick&#39;s other actions still run.</p>
 must be a Needs you row or an open <code>agent-failed</code> issue in the tick&#39;s Fleet
 check. <code>ready-for-agent</code> goes back only where the issue&#39;s last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
+row whose issue still has <code>agent-failed</code> stays in Needs you. A
 proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
 repository outside the fleet (one whose owner <code>steward.owners</code> doesn&#39;t name, or
 that this machine doesn&#39;t run and the check doesn&#39;t name) or comment on an
 issue outside the check, and skipped when an open issue has its title or the
 issue is closed. No proposal carries anything from a private Security finding
-or advisory: one that would, including one written as a plain command, shows
-<code>Not done:</code> and why, without its command. The same failure is retried at most twice
-in seven days; after that the tick asks you instead, as a question. The tick
+or advisory. A proposal with private material in its command shows <code>Not done:</code>
+and why, with the command withheld. If the proposal&#39;s reason contains private
+material, thirdshift flags and withholds the reason. The same failure is retried
+at most twice in seven days. After that the tick asks you instead, as a question. The tick
 reads the state again just before each action, and skips one that no longer
 applies. An action that fails stops none of the others. A refused action is a
 proposal.</p>

@@ -472,14 +472,16 @@ thirdshift checks each action itself, whatever the session says. Its target
 must be a Needs you row or an open `agent-failed` issue in the tick's Fleet
 check. `ready-for-agent` goes back only where the issue's last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
+row whose issue still has `agent-failed` stays in Needs you. A
 proposed issue or comment is flagged `not done:` with why when it would go to a
 repository outside the fleet (one whose owner `steward.owners` doesn't name, or
 that this machine doesn't run and the check doesn't name) or comment on an
 issue outside the check, and skipped when an open issue has its title or the
 issue is closed. No proposal carries anything from a private Security finding
-or advisory: one that would, including one written as a plain command, shows
-`Not done:` and why, without its command. The same failure is retried at most twice
-in seven days; after that the tick asks you instead, as a question. The tick
+or advisory. A proposal with private material in its command shows `Not done:`
+and why, with the command withheld. If the proposal's reason contains private
+material, thirdshift flags and withholds the reason. The same failure is retried
+at most twice in seven days. After that the tick asks you instead, as a question. The tick
 reads the state again just before each action, and skips one that no longer
 applies. An action that fails stops none of the others. A refused action is a
 proposal.
