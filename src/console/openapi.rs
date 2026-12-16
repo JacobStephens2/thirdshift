@@ -249,6 +249,15 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
             if route.path == "/" {
                 query("all", false, json!({"type": "boolean", "default": false}));
                 query(
+                    "machine_commands",
+                    false,
+                    json!({
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Also list Commands that belong to the machine, whose repository is null. Left out by default: a Fleet machine on an older version cannot read them."
+                    }),
+                );
+                query(
                     "group",
                     false,
                     json!({

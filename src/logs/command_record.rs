@@ -28,6 +28,11 @@ pub(super) struct CommandTree {
     pub dispatched: Vec<CommandRecord>,
 }
 
+/// Unlike a plain `Option`, the field must be present, if only as `null`.
+fn named_or_null<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(reader)
+}
+
 fn read_command<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<CommandRecord, D::Error> {
     // With arbitrary_precision, Serde's flattened buffer represents fractional
     // numbers as maps. Value restores them before typed metrics read their f64s.
@@ -93,7 +98,11 @@ pub(crate) fn experiment_rechecked(log: &Path, id: &str, outcome: &str) -> Resul
 pub(super) struct CommandRecord {
     pub version: u32,
     pub kind: String,
-    pub repository: String,
+    /// None for a Command that belongs to the machine, not a repository.
+    /// It is written as `null`, so no reader invents a repository for it;
+    /// a record without the field is unreadable, as it always was.
+    #[serde(deserialize_with = "named_or_null")]
+    pub repository: Option<String>,
     #[serde(default)]
     pub name: String,
     pub issue: Option<Issue>,
@@ -177,6 +186,16 @@ pub(super) struct CommandRecord {
     /// Process provenance is independent of the run type and Command selector.
     #[serde(flatten)]
     pub process: crate::processes::Identity,
+}
+
+/// What text calls where a Command belongs: its repository, or the machine.
+pub(crate) fn place(repository: Option<&str>) -> &str {
+    repository.unwrap_or("the machine")
+}
+
+/// `owner/repo#n`, or `#n` for a Command that belongs to the machine.
+pub(crate) fn issue_reference(repository: Option<&str>, number: u64) -> String {
+    format!("{}#{number}", repository.unwrap_or_default())
 }
 
 /// How a failure ending stopped, decided from its typed error, never from
@@ -446,9 +465,28 @@ impl CommandRecord {
     pub(super) fn process_heading(&self) -> Option<String> {
         let name = self.process_label()?;
         Some(match self.issue.as_ref() {
-            Some(issue) => format!("Process {name} · {}#{}", self.repository, issue.number),
-            None => format!("Process {name} on {}", self.repository),
+            Some(issue) => format!("Process {name} · {}", self.issue_reference(issue.number)),
+            None => format!("Process {name} on {}", self.place()),
         })
+    }
+
+    /// The repository this Command belongs to, or `the machine` in text.
+    pub(super) fn place(&self) -> &str {
+        place(self.repository.as_deref())
+    }
+
+    /// Both belong to the same repository, ignoring case, or both to the machine.
+    pub(super) fn same_place(&self, other: &Self) -> bool {
+        match (&self.repository, &other.repository) {
+            (Some(mine), Some(theirs)) => mine.eq_ignore_ascii_case(theirs),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// See [`issue_reference`].
+    pub(super) fn issue_reference(&self, number: u64) -> String {
+        issue_reference(self.repository.as_deref(), number)
     }
 
     /// The next transition closes a stage; only a recorded outcome closes the
@@ -633,7 +671,7 @@ impl CommandRecord {
             } else {
                 work.kind().to_string()
             },
-            repository: work.repo().slug(),
+            repository: Some(work.repo().slug()),
             name,
             issue,
             architecture_review_issue: None,
@@ -696,5 +734,38 @@ impl CommandRecord {
             .iter()
             .rev()
             .find(|stage| StageName::known(&stage.name))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(repository: Option<serde_json::Value>) -> serde_json::Value {
+        let mut record = serde_json::json!({
+            "version": 2, "kind": "Process", "name": "process-20261215T100000-0500",
+            "issue": null, "hostname": "fixture", "process_id": 0,
+            "process_start": "gone", "harness": "claude", "model": null,
+            "effort": null, "started_at": "2026-12-15T10:00:00-05:00",
+            "stages": [], "session_log": null, "outcome": null, "cause": null,
+            "issue_branch": null, "pull_request": null
+        });
+        if let Some(repository) = repository {
+            record["repository"] = repository;
+        }
+        record
+    }
+
+    #[test]
+    fn a_record_names_its_repository_or_null_and_writes_null_back() {
+        let named: CommandRecord =
+            serde_json::from_value(record(Some("acme/widgets".into()))).unwrap();
+        assert_eq!(named.repository.as_deref(), Some("acme/widgets"));
+        let machine: CommandRecord =
+            serde_json::from_value(record(Some(serde_json::Value::Null))).unwrap();
+        assert_eq!(machine.repository, None);
+        assert_eq!(machine.place(), "the machine");
+        assert!(serde_json::to_value(&machine).unwrap()["repository"].is_null());
+        assert!(serde_json::from_value::<CommandRecord>(record(None)).is_err());
     }
 }

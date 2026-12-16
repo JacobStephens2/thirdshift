@@ -24,18 +24,18 @@ impl UsualRange {
 }
 
 #[derive(Default)]
-pub(super) struct UsualRanges(BTreeMap<(String, String), UsualRange>);
+pub(super) struct UsualRanges(BTreeMap<(Option<String>, String), UsualRange>);
 
 impl UsualRanges {
     pub(super) fn from_records(records: &BTreeMap<std::path::PathBuf, CommandTree>) -> Self {
-        let mut repositories: BTreeMap<&str, Vec<&CommandTree>> = BTreeMap::new();
+        let mut repositories: BTreeMap<Option<&str>, Vec<&CommandTree>> = BTreeMap::new();
         for tree in records.values() {
             repositories
-                .entry(&tree.command.repository)
+                .entry(tree.command.repository.as_deref())
                 .or_default()
                 .push(tree);
         }
-        let mut samples: BTreeMap<(String, String), Vec<f64>> = BTreeMap::new();
+        let mut samples: BTreeMap<(Option<String>, String), Vec<f64>> = BTreeMap::new();
         for trees in repositories.values_mut() {
             trees.sort_by_key(|tree| {
                 std::cmp::Reverse(DateTime::parse_from_rfc3339(&tree.command.started_at).ok())
@@ -73,12 +73,18 @@ impl UsualRanges {
         )
     }
 
-    pub(super) fn get(&self, repository: &str, stage: &str) -> Option<UsualRange> {
-        self.0.get(&(repository.into(), stage.into())).copied()
+    /// `repository` is None for Commands that belong to the machine.
+    pub(super) fn get(&self, repository: Option<&str>, stage: &str) -> Option<UsualRange> {
+        self.0
+            .get(&(repository.map(str::to_owned), stage.into()))
+            .copied()
     }
 }
 
-fn collect_times(record: &CommandRecord, samples: &mut BTreeMap<(String, String), Vec<f64>>) {
+fn collect_times(
+    record: &CommandRecord,
+    samples: &mut BTreeMap<(Option<String>, String), Vec<f64>>,
+) {
     for timing in record.stage_times(None) {
         let stage = timing.stage;
         if stage.suspended_seconds > 0

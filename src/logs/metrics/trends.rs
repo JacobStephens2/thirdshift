@@ -21,7 +21,8 @@ struct Group {
     day: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     account: Option<String>,
-    repository: String,
+    /// None for a Command that belongs to the machine.
+    repository: Option<String>,
     harness: Option<String>,
     harness_version: Option<String>,
     model: Option<String>,
@@ -225,7 +226,7 @@ impl Row {
     }
 
     pub(crate) fn repository(&self) -> &str {
-        &self.group.repository
+        crate::logs::place(self.group.repository.as_deref())
     }
 
     pub(crate) fn kind(&self) -> &str {

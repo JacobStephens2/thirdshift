@@ -101,6 +101,9 @@ mod scoring;
 #[path = "console/security_fixes.rs"]
 mod security_fixes;
 
+#[path = "console/machine_commands.rs"]
+mod machine_commands;
+
 struct Console {
     child: Child,
     address: String,

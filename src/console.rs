@@ -1702,6 +1702,11 @@ fn query_url(query: &Option<String>) -> reqwest::Url {
     .expect("fixed URL")
 }
 
+/// A repository filter leaves out a Command that belongs to the machine.
+fn same_repository(row: Option<&str>, chosen: &str) -> bool {
+    row.is_some_and(|row| row.eq_ignore_ascii_case(chosen))
+}
+
 fn query_value(query: &Option<String>, key: &str) -> String {
     query_url(query)
         .query_pairs()
@@ -1786,7 +1791,12 @@ async fn render_page(
         let chosen = metrics::chosen(&config, &query)?;
         if format == api::Format::Json {
             let all = archive_page.is_some() || query_value(&query, "all") == "true";
-            return Ok(axum::Json(read.json_with_groups(&config, all, &groups)?).into_response());
+            let mut document = read.json_with_groups(&config, all, &groups)?;
+            // Only the Inbox is what an older Fleet machine reads.
+            if archive_page.is_none() && query_value(&query, "machine_commands") != "true" {
+                status::omit_machine_commands(&mut document);
+            }
+            return Ok(axum::Json(document).into_response());
         }
         let outcome = query_value(&query, "outcome");
         let repository = query_value(&query, "repository");
@@ -1813,7 +1823,7 @@ async fn render_page(
             .sections
             .iter()
             .flat_map(|section| &section.rows)
-            .map(|row| row.repository.clone())
+            .filter_map(|row| row.repository.clone())
             .collect();
         repositories.sort_by_cached_key(|repository| repository.to_ascii_lowercase());
         repositories.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
@@ -1821,10 +1831,10 @@ async fn render_page(
             for section in &mut inbox.sections {
                 section
                     .rows
-                    .retain(|row| row.repository.eq_ignore_ascii_case(&repository));
-                section
-                    .references
-                    .retain(|reference| reference.repository.eq_ignore_ascii_case(&repository));
+                    .retain(|row| same_repository(row.repository.as_deref(), &repository));
+                section.references.retain(|reference| {
+                    same_repository(reference.repository.as_deref(), &repository)
+                });
             }
         }
         let mut sections = inbox.display_sections();

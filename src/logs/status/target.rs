@@ -36,7 +36,9 @@ impl GitHubTarget {
         let selector = observation.github_selector();
         match observation {
             Observation::Record(command) => {
-                let repository = command.record.repository.as_str();
+                // A Command that belongs to the machine names no repository,
+                // so no GitHub link validates against it.
+                let repository = command.record.repository.as_deref().unwrap_or_default();
                 let primary = issue_target(command.record.issue.as_ref(), repository);
                 let mut pull_requests = Vec::new();
                 let mut seen = BTreeSet::new();
@@ -218,7 +220,7 @@ struct CommandPrSource<'a> {
 
 impl<'a> PrSource<'a> for CommandPrSource<'a> {
     fn repository(&self) -> Option<&'a str> {
-        Some(self.command.record.repository.as_str())
+        self.command.record.repository.as_deref()
     }
 
     fn pull_request(&self) -> Option<&'a str> {

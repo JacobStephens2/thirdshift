@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use chrono::{DateTime, FixedOffset, NaiveDateTime, NaiveTime};
 use serde::Serialize;
 
@@ -154,7 +154,9 @@ pub(in crate::logs) fn read(
     covered: &HashSet<PathBuf>,
 ) -> Result<Vec<Command>> {
     let repo = captured.path.as_path();
-    let repository = captured.name();
+    let repository = captured
+        .name()
+        .context("the machine's Commands have no history")?;
     let mut starts: Vec<Started> = Vec::new();
     for line in super::cache::text(&repo.join("activity.log"))?.lines() {
         let Some((time, text)) = line.split_once(' ').and_then(|(date, rest)| {

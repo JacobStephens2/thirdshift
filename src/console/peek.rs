@@ -179,7 +179,7 @@ impl Peek {
         let process =
             (value["kind"] == "Process").then(|| value["process_name"].as_str().unwrap_or(name));
         let (subject, title) = crate::logs::status::subject(
-            value["repository"].as_str().unwrap_or_default(),
+            value["repository"].as_str(),
             name,
             issue.as_ref(),
             process,

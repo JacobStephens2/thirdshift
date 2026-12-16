@@ -294,30 +294,30 @@ fn command_line(
     let mut subject = if let Some(name) = facts.process_label() {
         match &facts.issue {
             Some(issue) => format!(
-                "{name} {}#{} {}",
-                facts.repository,
-                issue.number,
+                "{name} {} {}",
+                facts.issue_reference(issue.number),
                 issue.title.as_deref().unwrap_or("(title unavailable)")
             ),
-            None => format!("{name} on {}", facts.repository),
+            None => format!("{name} on {}", facts.place()),
         }
     } else {
         match &facts.issue {
             Some(issue) => format!(
-                "{}#{} {}",
-                facts.repository,
-                issue.number,
+                "{} {}",
+                facts.issue_reference(issue.number),
                 issue.title.as_deref().unwrap_or("(title unavailable)")
             ),
-            None => format!("{} on {}", facts.name, facts.repository),
+            None => format!("{} on {}", facts.name, facts.place()),
         }
     };
     if let Some(pull_request) = &facts.pull_request {
         subject.push_str(&format!(" · {pull_request}"));
     }
-    if let Some(release) =
-        inbox::command_release_link(&facts.kind, facts.release_url.as_deref(), &facts.repository)
-    {
+    if let Some(release) = inbox::command_release_link(
+        &facts.kind,
+        facts.release_url.as_deref(),
+        facts.repository.as_deref(),
+    ) {
         subject.push_str(&format!(" · {}", release.url));
     }
     if let Some(account) = account {
@@ -477,6 +477,19 @@ fn stale_github_answer(age_seconds: Option<u64>, failed: bool) -> bool {
     age_seconds.map_or(failed, |age| age >= super::github::FRESH_FOR.as_secs())
 }
 
+/// Leave out the rows of Commands that belong to the machine: a Fleet
+/// machine on an older version reads every row's repository as text and
+/// would refuse the whole Inbox. Only the outer rows can be such Commands.
+pub(crate) fn omit_machine_commands(document: &mut serde_json::Value) {
+    if let Some(commands) = document["commands"].as_array_mut() {
+        commands.retain(|command| {
+            command
+                .get("repository")
+                .is_none_or(|repository| !repository.is_null())
+        });
+    }
+}
+
 /// The Inbox's total of outer Command trees with live work, in every group.
 pub(crate) fn active_runs_text(count: usize) -> String {
     format!("{count} active run{}", if count == 1 { "" } else { "s" })
@@ -533,11 +546,14 @@ fn stage_details(
 
 pub(super) fn print_tickets(facts: &CommandRecord, indent: &str) {
     for ticket in &facts.tickets {
-        println!("{indent}{}", ticket_text(ticket, &facts.repository));
+        println!(
+            "{indent}{}",
+            ticket_text(ticket, facts.repository.as_deref())
+        );
     }
 }
 
-fn ticket_text(ticket: &super::command_record::TicketRecord, repository: &str) -> String {
+fn ticket_text(ticket: &super::command_record::TicketRecord, repository: Option<&str>) -> String {
     use super::command_record::TicketState;
     let state = match ticket.state {
         TicketState::Running => "running".into(),
@@ -550,9 +566,11 @@ fn ticket_text(ticket: &super::command_record::TicketRecord, repository: &str) -
                 .blockers
                 .iter()
                 .map(|issue| {
-                    if IssueUrl::parse(&issue.url)
-                        .is_ok_and(|blocker| blocker.repo_slug().eq_ignore_ascii_case(repository))
-                    {
+                    if IssueUrl::parse(&issue.url).is_ok_and(|blocker| {
+                        repository.is_some_and(|repository| {
+                            blocker.repo_slug().eq_ignore_ascii_case(repository)
+                        })
+                    }) {
                         format!("#{}", issue.number)
                     } else {
                         issue.url.clone()

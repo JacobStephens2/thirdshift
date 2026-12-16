@@ -199,12 +199,16 @@ impl Row {
     pub fn ready_member(&self) -> super::ready::Member<'_> {
         let (repository, pull_request, account) = match self.command().facts {
             Cli::Record(record) => (
-                record.facts.repository.as_str(),
+                record.facts.repository.as_deref(),
                 record.facts.pull_request.as_deref().unwrap_or_default(),
                 record.view.account.as_deref(),
             ),
-            Cli::History(history) => (history.repository.as_str(), "", history.account.as_deref()),
-            Cli::Reservation(row) => (row.repository.as_str(), "", None),
+            Cli::History(history) => (
+                history.repository.as_deref(),
+                "",
+                history.account.as_deref(),
+            ),
+            Cli::Reservation(row) => (Some(row.repository.as_str()), "", None),
         };
         super::ready::Member {
             repository,
@@ -513,7 +517,8 @@ pub(super) struct RecordView {
 #[derive(Deserialize)]
 pub(super) struct CommandSummary {
     pub account: Option<String>,
-    pub repository: String,
+    /// None for a Command that belongs to the machine.
+    pub repository: Option<String>,
     pub kind: String,
     pub issue: Option<Issue>,
     pub started_at: String,
