@@ -61,6 +61,10 @@ pub struct UserConfig {
     pub waiting_line_interval: Duration,
     /// `inbox.silent_minutes`: how long both logs may be quiet, default ten minutes.
     pub silent_interval: Duration,
+    /// `inbox.silence_limit_minutes`: the Silence limit, how long a session
+    /// may stay quiet before thirdshift ends it, by default two hours;
+    /// `None` when set to 0, which turns it off.
+    pub silence_limit: Option<Duration>,
     /// `inbox.days`: retention of Resolved and rows GitHub cannot speak for, default seven days.
     pub inbox_days: i64,
     /// `activity.quiet_skips`: a skipped Pass prints
@@ -245,6 +249,18 @@ impl UserConfig {
         }
     }
 
+    /// A session is ended only after it could have been seen as Silent: a
+    /// Silence limit at or below the silent time is twice the silent time.
+    pub fn effective_silence_limit(&self) -> Option<Duration> {
+        self.silence_limit.map(|limit| {
+            if limit <= self.silent_interval {
+                self.silent_interval * 2
+            } else {
+                limit
+            }
+        })
+    }
+
     /// The User config under `$HOME`, or the defaults if there is none.
     pub fn load() -> Result<Self> {
         Self::load_with_theme().map(|(config, _)| config)
@@ -291,6 +307,7 @@ impl UserConfig {
             otlp_endpoint: None,
             waiting_line_interval: Duration::from_secs(5 * 60),
             silent_interval: Duration::from_secs(10 * 60),
+            silence_limit: Some(Duration::from_secs(120 * 60)),
             inbox_days: 7,
             quiet_skips: false,
             email: EmailSettings::default(),
@@ -484,6 +501,13 @@ impl UserConfig {
                     ("inbox", "silent_minutes", value) => {
                         config.silent_interval = minutes(value, "inbox.silent_minutes", &file)?;
                     }
+                    ("inbox", "silence_limit_minutes", value) => {
+                        config.silence_limit = value
+                            .as_integer()
+                            .and_then(|minutes| u64::try_from(minutes).ok()?.checked_mul(60))
+                            .map(|seconds| (seconds > 0).then(|| Duration::from_secs(seconds)))
+                            .with_context(|| format!("inbox.silence_limit_minutes must be a whole number of minutes from 0 up within the supported range in {file}"))?;
+                    }
                     ("inbox", "days", value) => {
                         config.inbox_days = value
                             .as_integer()
@@ -646,6 +670,15 @@ impl UserConfig {
                     _ => bail!("unknown key {section}.{key} in {file}"),
                 }
             }
+        }
+        if let Some(limit) = config.effective_silence_limit()
+            && Some(limit) != config.silence_limit
+        {
+            config.warnings.push(format!(
+                "inbox.silence_limit_minutes must be greater than inbox.silent_minutes; \
+                 using twice the silent time ({} min) as the Silence limit",
+                limit.as_secs() / 60
+            ));
         }
         Ok(config)
     }
@@ -1401,6 +1434,7 @@ endpoint = ""   # optional OTLP/HTTP traces URL, including /v1/traces; default b
 [inbox]
 days = 7             # days to keep Resolved and rows GitHub cannot speak for; default 7
 silent_minutes = 10   # minutes without growth in either log before a Command is Silent; default 10
+silence_limit_minutes = 120   # minutes a session may stay quiet before thirdshift ends it; 0 is off; default 120
 
 [console]
 address = ""        # HTTPS address for console install, e.g. https://console.example.com; default blank
@@ -1807,6 +1841,7 @@ mod tests {
                 "otlp.endpoint",
                 "inbox.days",
                 "inbox.silent_minutes",
+                "inbox.silence_limit_minutes",
                 "console.address",
                 "console.port",
                 "console.allowed_emails",
@@ -2189,6 +2224,64 @@ mod tests {
                 "{error:#}"
             );
         }
+    }
+
+    #[test]
+    fn the_silence_limit_defaults_to_two_hours_and_zero_turns_it_off() {
+        for text in ["", "[inbox]\n"] {
+            let config = parse(text).unwrap();
+            assert_eq!(config.silence_limit, Some(Duration::from_secs(7_200)));
+            assert_eq!(config.effective_silence_limit(), config.silence_limit);
+            assert!(config.warnings.is_empty(), "{text:?}");
+        }
+        let config = parse("[inbox]\nsilence_limit_minutes = 30\n").unwrap();
+        assert_eq!(
+            config.effective_silence_limit(),
+            Some(Duration::from_secs(1_800))
+        );
+        let config = parse("[inbox]\nsilence_limit_minutes = 0\n").unwrap();
+        assert_eq!(config.effective_silence_limit(), None);
+        assert!(config.warnings.is_empty());
+        for value in ["-1", "1.5", "true", "'5'", "9223372036854775807"] {
+            let error = parse(&format!("[inbox]\nsilence_limit_minutes = {value}\n")).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("inbox.silence_limit_minutes must be a whole number"),
+                "{error:#}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_silence_limit_at_or_below_the_silent_time_warns_and_uses_twice_it() {
+        for limit in [5, 10] {
+            let config = parse(&format!(
+                "[inbox]\nsilent_minutes = 10\nsilence_limit_minutes = {limit}\n"
+            ))
+            .unwrap();
+            assert_eq!(
+                config.effective_silence_limit(),
+                Some(Duration::from_secs(1_200))
+            );
+            assert_eq!(
+                config.warnings,
+                [
+                    "inbox.silence_limit_minutes must be greater than inbox.silent_minutes; \
+                  using twice the silent time (20 min) as the Silence limit"
+                ],
+                "{limit}"
+            );
+        }
+        // The default limit is compared with a raised silent time too.
+        let config = parse("[inbox]\nsilent_minutes = 120\n").unwrap();
+        assert_eq!(
+            config.effective_silence_limit(),
+            Some(Duration::from_secs(14_400))
+        );
+        assert_eq!(config.warnings.len(), 1);
+        let config = parse("[inbox]\nsilent_minutes = 11\nsilence_limit_minutes = 12\n").unwrap();
+        assert!(config.warnings.is_empty());
     }
 
     #[test]

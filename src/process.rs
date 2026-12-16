@@ -19,7 +19,7 @@ pub(crate) mod session;
 mod tree;
 mod working_line;
 pub(crate) use tree::{is_alive, signal, stop};
-pub(crate) use working_line::WorkingLogs;
+pub(crate) use working_line::{Silenced, WorkingLogs};
 
 #[cfg(test)]
 mod faults;
@@ -621,8 +621,11 @@ impl<T> Execution<'_, T> {
             }
             if status.is_some() {
                 self.sweep_session();
-            } else if let Some(working_line) = &mut self.working_line {
-                working_line.observe(self.child.id());
+            } else if let Some(working_line) = &mut self.working_line
+                && let Some(silenced) = working_line.observe(self.child.id())
+            {
+                // Failing here stops the whole tree, as any execution error does.
+                return Err(silenced.into());
             }
             let stdin_done = self
                 .stdin

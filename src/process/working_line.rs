@@ -1,11 +1,14 @@
-//! Keep a quiet, CPU-busy Session visible through ordinary Command log growth.
+//! Keep a quiet, CPU-busy Session visible through ordinary Command log growth,
+//! and end a Session whose logs and processes stay quiet for the Silence limit.
 
+use std::fmt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::{logs::owner, poll, progress};
 
 use super::cpu::{Snapshot, Usage};
+use super::tree;
 
 #[derive(Clone, Copy)]
 pub(crate) struct WorkingLogs<'a> {
@@ -24,11 +27,45 @@ impl WorkingLogs<'_> {
     }
 }
 
+/// A session thirdshift ended at the Silence limit: neither log grew and
+/// its processes used no CPU for `quiet`. Session routing treats it as a
+/// Harness error.
+#[derive(Debug)]
+pub(crate) struct Silenced {
+    kind: String,
+    quiet: Duration,
+    /// Each process of the session's tree still alive as it was ended,
+    /// the Harness first, as `name (pid N)`.
+    alive: Vec<String>,
+}
+
+impl fmt::Display for Silenced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: ended the session at the Silence limit after {} quiet; still alive: {}",
+            self.kind,
+            progress::duration(self.quiet),
+            if self.alive.is_empty() {
+                "none".to_string()
+            } else {
+                self.alive.join(", ")
+            }
+        )
+    }
+}
+
+impl std::error::Error for Silenced {}
+
 pub(super) struct WorkingLine<'a> {
     logs: WorkingLogs<'a>,
     interval: Duration,
+    silence_limit: Option<Duration>,
     next_sample: Instant,
     quiet_since: Instant,
+    /// The last growth of either log, a working line included. `Instant`
+    /// leaves out Suspended time, as Silent does.
+    silent_since: Instant,
     lengths: Option<(u64, u64)>,
     cpu: Option<Snapshot>,
     usage: Usage,
@@ -40,8 +77,10 @@ impl<'a> WorkingLine<'a> {
         Self {
             logs,
             interval: poll::waiting_line_interval(),
+            silence_limit: poll::silence_limit(),
             next_sample: now,
             quiet_since: now,
+            silent_since: now,
             lengths: logs.lengths(),
             // A freshly spawned launcher's descendants start with zero CPU.
             cpu: Some(Snapshot::default()),
@@ -49,24 +88,52 @@ impl<'a> WorkingLine<'a> {
         }
     }
 
-    pub(super) fn observe(&mut self, launcher: u32) {
-        self.sample(Instant::now(), || Snapshot::read(launcher));
+    /// Sample the live session whose Harness is `launcher`. Once it has
+    /// been quiet for the Silence limit, say so, naming what is still alive.
+    pub(super) fn observe(&mut self, launcher: u32) -> Option<Silenced> {
+        let quiet = self.sample(Instant::now(), || Snapshot::read(launcher))?;
+        let alive = tree::named(launcher)
+            .into_iter()
+            .map(|(pid, name)| {
+                let name = if self.logs.private || name.is_empty() {
+                    "process"
+                } else {
+                    &name
+                };
+                format!("{name} (pid {pid})")
+            })
+            .collect();
+        Some(Silenced {
+            kind: self.logs.kind.to_string(),
+            quiet,
+            alive,
+        })
     }
 
-    fn sample(&mut self, now: Instant, read_cpu: impl FnOnce() -> Option<Snapshot>) {
+    /// Sample the logs and, between working lines, the session's CPU use;
+    /// return how long the session has been quiet once that reaches the
+    /// Silence limit.
+    fn sample(
+        &mut self,
+        now: Instant,
+        read_cpu: impl FnOnce() -> Option<Snapshot>,
+    ) -> Option<Duration> {
         if now < self.next_sample {
-            return;
+            return None;
         }
         // Sample quiet trees between working lines so an exiting worker's
         // last observed command and CPU time are still available to the line.
         self.next_sample = now + (self.interval / 4).min(Duration::from_secs(1));
         let lengths = self.logs.lengths();
+        if lengths != self.lengths {
+            self.silent_since = now;
+        }
         if lengths.is_none() || lengths != self.lengths {
             self.lengths = lengths;
             self.quiet_since = now;
             self.cpu = None;
             self.usage = Usage::default();
-            return;
+            return self.silenced(now);
         }
 
         let current = read_cpu();
@@ -80,14 +147,25 @@ impl<'a> WorkingLine<'a> {
         if elapsed >= self.interval {
             self.quiet_since = now;
             let usage = std::mem::take(&mut self.usage);
-            self.append(usage, elapsed);
+            if self.append(usage, elapsed) {
+                self.silent_since = now;
+            }
         }
+        self.silenced(now)
     }
 
-    fn append(&mut self, usage: Usage, elapsed: Duration) {
+    fn silenced(&self, now: Instant) -> Option<Duration> {
+        let quiet = now.duration_since(self.silent_since);
+        self.silence_limit.filter(|limit| quiet >= *limit)?;
+        Some(quiet)
+    }
+
+    /// Write a working line if the session's processes used at least a
+    /// CPU second, and say whether it was written.
+    fn append(&mut self, usage: Usage, elapsed: Duration) -> bool {
         let seconds = usage.milliseconds / 1_000;
         if seconds == 0 {
-            return;
+            return false;
         }
         let subject = match usage.busiest() {
             Some((pid, name, others)) => {
@@ -115,7 +193,9 @@ impl<'a> WorkingLine<'a> {
             Ok(true)
         ) {
             self.lengths = self.logs.lengths();
+            return true;
         }
+        false
     }
 }
 
@@ -152,5 +232,38 @@ mod tests {
             fs::read_to_string(command).unwrap(),
             "ordinary growth\n".repeat(2)
         );
+    }
+
+    #[test]
+    fn quiet_idle_logs_reach_the_silence_limit_and_growth_restarts_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let command = directory.path().join("command.log");
+        let session = directory.path().join("session.logs.jsonl");
+        File::create(&command).unwrap();
+        File::create(&session).unwrap();
+        let mut line = WorkingLine::new(WorkingLogs {
+            kind: "implement",
+            command: &command,
+            session: &session,
+            private: false,
+        });
+        line.silence_limit = Some(line.interval * 3);
+        let idle = || Some(Snapshot::default());
+        let mut now = line.silent_since;
+        for _ in 0..2 {
+            now += line.interval;
+            assert_eq!(line.sample(now, idle), None);
+        }
+        let mut log = OpenOptions::new().append(true).open(&session).unwrap();
+        writeln!(log, "ordinary growth").unwrap();
+        for _ in 0..3 {
+            now += line.interval;
+            assert_eq!(line.sample(now, idle), None);
+        }
+        now += line.interval;
+        assert_eq!(line.sample(now, idle), Some(line.interval * 3));
+        line.silence_limit = None;
+        now += line.interval;
+        assert_eq!(line.sample(now, idle), None);
     }
 }
