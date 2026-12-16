@@ -14,11 +14,7 @@ static WAITING_LINE_INTERVAL: OnceLock<Duration> = OnceLock::new();
 /// `THIRDSHIFT_WAITING_MINUTE_MS` shortens a minute for binary tests,
 /// preserving the User config's choice of how many minutes to wait.
 pub fn configure_waiting_lines(interval: Duration) {
-    let interval = millis_from_env("THIRDSHIFT_WAITING_MINUTE_MS")
-        .and_then(|minute| minute.checked_mul(u32::try_from(interval.as_secs()).ok()?))
-        .map(|interval| interval / 60)
-        .unwrap_or(interval);
-    let _ = WAITING_LINE_INTERVAL.set(interval);
+    let _ = WAITING_LINE_INTERVAL.set(shortened("THIRDSHIFT_WAITING_MINUTE_MS", interval));
 }
 
 pub(crate) fn waiting_line_interval() -> Duration {
@@ -26,6 +22,34 @@ pub(crate) fn waiting_line_interval() -> Duration {
         .get()
         .copied()
         .unwrap_or(Duration::from_secs(5 * 60))
+}
+
+static SILENCE_LIMIT: OnceLock<Option<Duration>> = OnceLock::new();
+
+/// Capture the Command's Silence limit, `None` when it is off, before any
+/// session starts. `THIRDSHIFT_SILENCE_MINUTE_MS` shortens its minutes for
+/// binary tests; a shortened waiting minute leaves it alone, so tests that
+/// only hurry waiting lines get no deadline on their sessions.
+pub fn configure_silence_limit(limit: Option<Duration>) {
+    let _ = SILENCE_LIMIT.set(limit.map(|limit| shortened("THIRDSHIFT_SILENCE_MINUTE_MS", limit)));
+}
+
+/// How long a session may stay quiet before thirdshift ends it: the User
+/// config's default when no Command configured it.
+pub(crate) fn silence_limit() -> Option<Duration> {
+    SILENCE_LIMIT
+        .get()
+        .copied()
+        .unwrap_or(Some(crate::config::DEFAULT_SILENCE_LIMIT))
+}
+
+/// `interval`, a whole number of minutes, with each minute `variable`'s
+/// milliseconds when a binary test sets it.
+fn shortened(variable: &str, interval: Duration) -> Duration {
+    millis_from_env(variable)
+        .and_then(|minute| minute.checked_mul(u32::try_from(interval.as_secs()).ok()?))
+        .map(|interval| interval / 60)
+        .unwrap_or(interval)
 }
 
 /// Report a waiting state immediately, whenever it changes, and again

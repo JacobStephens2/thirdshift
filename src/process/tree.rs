@@ -221,6 +221,29 @@ pub(super) fn host_processes() -> (System, Children) {
     (system, children)
 }
 
+/// The live processes of `root`'s tree with their names, `root` first and
+/// the rest by pid.
+pub(super) fn named(root: u32) -> Vec<(libc::pid_t, String)> {
+    let Ok(root) = libc::pid_t::try_from(root) else {
+        return Vec::new();
+    };
+    let (system, children) = host_processes();
+    let mut pids: Vec<_> = descendants_of([root], &children).into_iter().collect();
+    pids.sort_by_key(|&pid| (pid != root, pid));
+    pids.into_iter()
+        .filter_map(|pid| {
+            let process = system.process(sysinfo::Pid::from_u32(pid as u32))?;
+            let name = process
+                .name()
+                .to_string_lossy()
+                .chars()
+                .filter(|character| !character.is_control())
+                .collect();
+            Some((pid, name))
+        })
+        .collect()
+}
+
 pub(super) fn descendants_of(
     roots: impl IntoIterator<Item = libc::pid_t>,
     children: &Children,

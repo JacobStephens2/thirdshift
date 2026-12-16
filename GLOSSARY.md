@@ -96,7 +96,7 @@ The headless agent CLI that runs an agent session, named as its CLI is: Claude C
 _Avoid_: agent, provider, backend
 
 **Harness error**:
-A session that ends with its **Harness**'s own structured execution error. **Plan-usage limits** and safeguard refusals are separate outcomes.
+A session that ends with its **Harness**'s own structured execution error. A session thirdshift ends at the **Silence limit** is treated as one. **Plan-usage limits** and safeguard refusals are separate outcomes.
 _Avoid_: crash, Internal error (Grok's diagnostic)
 
 **Model**:
@@ -419,8 +419,12 @@ been held over a day; these leave when released, replaced or dismissed.
 _Avoid_: alerts, attention, triage queue
 
 **Silent**:
-A live **Command** whose **Session trace** and **Command log** have both stopped growing for the silent time the **User config** sets, 10 minutes unless set, excluding **Suspended time**. CPU activity in a session's child processes counts as working. When both logs are quiet, the Command writes a working line at intervals if those processes used CPU. Stages that wait on something else, such as CI watch, write a line at intervals while they wait. A Ticket run past its **Usual range** that keeps logging is **Slow**.
+A live **Command** whose **Session trace** and **Command log** have both stopped growing for the silent time the **User config** sets, 10 minutes unless set, excluding **Suspended time**. CPU activity in a session's child processes counts as working. When both logs are quiet, the Command writes a working line at intervals if those processes used CPU. Stages that wait on something else, such as CI watch, write a line at intervals while they wait. A Ticket run past its **Usual range** that keeps logging is **Slow**. A session that stays this way for the **Silence limit** is ended.
 _Avoid_: stalled, stuck, hung
+
+**Silence limit**:
+How long an agent session of any **Command** may stay quiet, an Experiment's **Trials** and their Graders aside, which keep their own timeout, counted as **Silent** counts it, before thirdshift ends it with its whole process tree: 120 minutes unless the **User config** sets another, and off at 0. thirdshift treats the ending as a **Harness error**: the session's commits are kept, its uncommitted changes discarded, and its **Step** starts again on the next route; with none left, or a pinned **Harness**, the Command fails with its **Recovery**. The **Command log** and the **Run notification** say how long the session was quiet and which of its processes were still alive. Stages that wait on something else, such as CI watch, are not sessions and are never ended.
+_Avoid_: timeout, watchdog, hang limit
 
 **Slow**:
 A live **Ticket run** whose stage has gone past the top of that stage's **Usual range** while its logs keep growing. It is still working, so it shows on its row in Working or Landing; only once it reaches twice that top, and at least five minutes past it, does it enter **Needs you**.

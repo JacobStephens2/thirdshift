@@ -292,6 +292,15 @@ impl Recording {
             }
         };
 
+        if let Err(error) = &executed.execution
+            && let Some(silenced) = error.downcast_ref::<crate::process::Silenced>()
+        {
+            let account = silenced.account();
+            progress::step(&account);
+            if let Some(command_log) = self.command_log() {
+                logs::silenced_session(command_log, &account);
+            }
+        }
         let mut completion = executed.state.finish(executed.execution);
         if let Err(error) = &mut completion.outcome
             && let Some(failure) = error.downcast_mut::<SessionFailure>()

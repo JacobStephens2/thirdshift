@@ -288,6 +288,9 @@ pub fn show(
             waiting.as_secs()
         );
     }
+    if let Some(warning) = config.silence_limit_warning() {
+        eprintln!("thirdshift: warning: {warning}");
+    }
     let read = Read::capture(&config, true)?;
     for account in &read.snapshot.unavailable_accounts {
         eprintln!("thirdshift: account {account}: logs unavailable or unreadable");

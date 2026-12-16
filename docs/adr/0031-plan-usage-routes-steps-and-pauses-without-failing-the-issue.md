@@ -10,6 +10,8 @@ When every allowed route is unavailable, scheduled **Passes** skip without sleep
 
 A session Step with configured routes also starts again on the next untried available route after a **Harness error**, using the same fresh-session and worktree restart rules. Harness errors create no cooldown. If no route can take over after a Harness error, the Command fails through its usual Recovery path.
 
+A session thirdshift ends at the **Silence limit** (#2502) is routed as a Harness error too, although no Harness reported it: a hung session is a fault of that session on that route, not of the issue, and starting the Step again elsewhere, with its commits kept, is the same remedy. It likewise adds no cooldown, since a hang says nothing about the route's Plan usage.
+
 ## Addendum — On-demand reads
 
 Views and routing can refresh Plan windows with `codex app-server` (`account/rateLimits/read`), `muse serve` (`usage/refresh` and `account/read`), and `claude` and `agy` with `-p "/usage" --output-format json`. `claude auth status --json` still supplies account identity. A Claude family window or Agy model-group window applies only when the resolved Model belongs to that family or group. Unknown groups and Models stay visible in the view without holding a route on scoped windows. Reading uses the same machine-local snapshot and freshness checks for views and routing, with no background timer.
