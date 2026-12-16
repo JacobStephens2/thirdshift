@@ -1,7 +1,7 @@
 //! One native filesystem observer for the Console, shared by all streams.
 //! Watch directories so atomic replacements keep working. The slow fallback
 //! recovers lost notifications.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, SystemTime};
@@ -66,6 +66,155 @@ impl Registration {
     }
 }
 
+/// Errors already written to the system log, so a lasting one is written
+/// once. Rounds end at recovery ticks: an error not met again since the
+/// previous tick has cleared, and is written again if it comes back.
+#[derive(Default)]
+struct Reported {
+    current: BTreeMap<String, String>,
+    met: BTreeSet<String>,
+}
+
+impl Reported {
+    /// Whether the error is new, changed, or back after clearing.
+    fn fresh(&mut self, error: &notify::Error) -> bool {
+        let key = if error.paths.is_empty() {
+            error.to_string()
+        } else {
+            format!("{:?}", error.paths)
+        };
+        let message = error.to_string();
+        self.met.insert(key.clone());
+        if self.current.get(&key) == Some(&message) {
+            return false;
+        }
+        self.current.insert(key, message);
+        true
+    }
+
+    fn round(&mut self) {
+        let met = std::mem::take(&mut self.met);
+        self.current.retain(|key, _| met.contains(key));
+    }
+}
+
+/// One watcher's registrations. A path stays registered when it or a
+/// directory inside it refuses a watch; refusals are retried at recovery
+/// ticks rather than at every wake.
+#[derive(Default)]
+struct Registrations {
+    watched: BTreeMap<PathBuf, Registration>,
+    /// Each refusing path, with the registered path it belongs to and the
+    /// mode to retry it with.
+    refused: BTreeMap<PathBuf, (PathBuf, RecursiveMode)>,
+    reported: Reported,
+}
+
+impl Registrations {
+    fn reconcile(&mut self, watcher: &mut impl Watcher, paths: &Paths) {
+        let desired = paths.watches();
+        for (path, mode) in &desired {
+            let Ok(registration) = Registration::at(path, *mode) else {
+                continue;
+            };
+            if self.watched.get(path) == Some(&registration) {
+                continue;
+            }
+            if self.watched.remove(path).is_some() {
+                let _ = watcher.unwatch(path);
+                self.refused.retain(|_, (root, _)| root != path);
+            }
+            for (refused, error) in register(watcher, path, *mode) {
+                self.report(&refused, &error);
+                let retry = if refused == *path {
+                    *mode
+                } else {
+                    RecursiveMode::Recursive
+                };
+                self.refused.insert(refused, (path.clone(), retry));
+            }
+            self.watched.insert(path.clone(), registration);
+        }
+        self.watched.retain(|path, _| {
+            if desired.contains_key(path) {
+                return true;
+            }
+            let _ = watcher.unwatch(path);
+            false
+        });
+        let watched = &self.watched;
+        self.refused
+            .retain(|_, (root, _)| watched.contains_key(root));
+    }
+
+    /// Retry refused directories; an error not met again has cleared.
+    fn retry(&mut self, watcher: &mut impl Watcher) {
+        for (path, (root, mode)) in std::mem::take(&mut self.refused) {
+            // A removed directory has nothing left to watch. A replaced
+            // root is registered again by `reconcile`.
+            if std::fs::symlink_metadata(&path).is_err() {
+                continue;
+            }
+            for (refused, error) in register(watcher, &path, mode) {
+                self.report(&refused, &error);
+                let retry = if refused == path {
+                    mode
+                } else {
+                    RecursiveMode::Recursive
+                };
+                self.refused.insert(refused, (root.clone(), retry));
+            }
+        }
+        self.reported.round();
+    }
+
+    fn report(&mut self, refused: &std::path::Path, error: &notify::Error) {
+        if self.reported.fresh(error) {
+            eprintln!(
+                "thirdshift Console: can't watch {} (using 60s fallback): {error}",
+                refused.display()
+            );
+        }
+    }
+}
+
+/// Watch `path`, or as much of its tree as allows it. A recursive watch
+/// stops at the first directory that refuses, leaving later siblings
+/// unwatched, so watch each subdirectory of a refusing tree on its own.
+/// Returns each refusing directory with its error.
+fn register(
+    watcher: &mut impl Watcher,
+    path: &std::path::Path,
+    mode: RecursiveMode,
+) -> Vec<(PathBuf, notify::Error)> {
+    let error = match watcher.watch(path, mode) {
+        Ok(()) => return Vec::new(),
+        Err(error) => error,
+    };
+    let refused = error
+        .paths
+        .first()
+        .filter(|refused| refused.starts_with(path))
+        .cloned()
+        .unwrap_or_else(|| path.to_path_buf());
+    if refused == path
+        || mode == RecursiveMode::NonRecursive
+        || matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
+    {
+        return vec![(refused, error)];
+    }
+    let entries = match std::fs::read_dir(path) {
+        Ok(entries) => entries,
+        Err(_) => return vec![(refused, error)],
+    };
+    // Symbolic links are not followed, so a link cycle cannot recurse.
+    entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .flat_map(|entry| register(watcher, &entry.path(), RecursiveMode::Recursive))
+        .collect()
+}
+
 struct Paths {
     root: PathBuf,
     logs: PathBuf,
@@ -73,6 +222,8 @@ struct Paths {
     executable: PathBuf,
     assets: Option<PathBuf>,
     quota_warning: Mutex<Option<String>>,
+    /// Errors from either watcher's events, chiefly recovery-scan errors.
+    errors: Mutex<Reported>,
 }
 
 impl Paths {
@@ -84,6 +235,7 @@ impl Paths {
             executable: observed_path(&executable),
             assets: None,
             quota_warning: Mutex::new(None),
+            errors: Mutex::default(),
         }
     }
 
@@ -91,8 +243,13 @@ impl Paths {
         let event = match result {
             Ok(event) if matches!(event.kind, EventKind::Access(_)) => return,
             Ok(event) if !event.need_rescan() => event,
-            error => {
-                if let Err(error) = error {
+            result => {
+                // Each recovery scan meets a lasting error again. Only a new
+                // one may have hidden a change.
+                if let Err(error) = result {
+                    if !self.errors.lock().unwrap().fresh(&error) {
+                        return;
+                    }
                     eprintln!("thirdshift Console: filesystem observer: {error}");
                 }
                 revision.commands += 1;
@@ -221,6 +378,17 @@ impl Paths {
     }
 }
 
+/// Tests shorten the minute between recovery scans in debug builds.
+fn recovery_interval() -> Duration {
+    std::env::var("THIRDSHIFT_RECOVERY_INTERVAL_MS")
+        .ok()
+        .filter(|_| cfg!(debug_assertions))
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|millis| *millis > 0)
+        .map(Duration::from_millis)
+        .unwrap_or(Duration::from_secs(60))
+}
+
 fn quota_warning() -> Option<String> {
     QuotaWait::warning(&GitHub::new().quota_waits().unwrap_or_default())
 }
@@ -273,15 +441,15 @@ pub(super) fn observe(
     // each minute. Its scan runs on notify's thread and never reads contents.
     let mut recovery =
         notify::PollWatcher::new(enqueue, notify::Config::default().with_manual_polling())?;
-    let mut watched = BTreeMap::new();
-    let mut recovered = BTreeMap::new();
-    reconcile(&mut watcher, &mut watched, &paths.read().unwrap());
-    reconcile(&mut recovery, &mut recovered, &paths.read().unwrap());
+    let mut watched = Registrations::default();
+    let mut recovered = Registrations::default();
+    watched.reconcile(&mut watcher, &paths.read().unwrap());
+    recovered.reconcile(&mut recovery, &paths.read().unwrap());
     let (sender, changes) = watch::channel(Revision::default());
     let source_changes = notifier.clone();
     let observer = tokio::spawn(async move {
         let mut previous = Revision::default();
-        let mut recovery_tick = tokio::time::interval(Duration::from_secs(60));
+        let mut recovery_tick = tokio::time::interval(recovery_interval());
         recovery_tick.tick().await;
         loop {
             let fallback = tokio::select! {
@@ -295,8 +463,14 @@ pub(super) fn observe(
             if !fallback {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            if fallback && let Err(error) = recovery.poll() {
-                eprintln!("thirdshift Console: filesystem recovery: {error}");
+            if fallback {
+                watched.retry(&mut watcher);
+                recovered.retry(&mut recovery);
+                // The previous scan has finished; this one reports anew.
+                paths.read().unwrap().errors.lock().unwrap().round();
+                if let Err(error) = recovery.poll() {
+                    eprintln!("thirdshift Console: filesystem recovery: {error}");
+                }
             }
             let revision = *notifications.borrow_and_update();
             if (fallback || revision.accounts != previous.accounts)
@@ -316,8 +490,8 @@ pub(super) fn observe(
                     source_changes.commands();
                 }
             }
-            reconcile(&mut watcher, &mut watched, &paths.read().unwrap());
-            reconcile(&mut recovery, &mut recovered, &paths.read().unwrap());
+            watched.reconcile(&mut watcher, &paths.read().unwrap());
+            recovered.reconcile(&mut recovery, &paths.read().unwrap());
             if revision.commands != previous.commands {
                 // Clock-driven notices also advance the displayed quota state.
                 *paths.read().unwrap().quota_warning.lock().unwrap() = quota_warning();
@@ -346,40 +520,6 @@ pub(super) fn observe(
         }
     });
     Ok((changes, notifier, observer))
-}
-
-fn reconcile(
-    watcher: &mut impl Watcher,
-    watched: &mut BTreeMap<PathBuf, Registration>,
-    paths: &Paths,
-) {
-    let desired = paths.watches();
-    for (path, mode) in &desired {
-        let Ok(registration) = Registration::at(path, *mode) else {
-            continue;
-        };
-        if watched.get(path) != Some(&registration) {
-            if watched.remove(path).is_some() {
-                let _ = watcher.unwatch(path);
-            }
-            match watcher.watch(path, *mode) {
-                Ok(()) => {
-                    watched.insert(path.clone(), registration);
-                }
-                Err(error) => eprintln!(
-                    "thirdshift Console: can't watch {} (using 60s fallback): {error}",
-                    path.display()
-                ),
-            }
-        }
-    }
-    watched.retain(|path, _| {
-        if desired.contains_key(path) {
-            return true;
-        }
-        let _ = watcher.unwatch(path);
-        false
-    });
 }
 
 #[cfg(test)]
@@ -440,5 +580,84 @@ mod tests {
             );
         }
         assert!(revision == Revision::default());
+    }
+
+    /// Refuses one path, as inotify refuses a mode-000 directory.
+    struct Refusing {
+        refuse: PathBuf,
+        attempts: usize,
+    }
+
+    impl Watcher for Refusing {
+        fn new<F: notify::EventHandler>(_: F, _: notify::Config) -> notify::Result<Self> {
+            unreachable!()
+        }
+
+        fn watch(&mut self, path: &std::path::Path, _: RecursiveMode) -> notify::Result<()> {
+            if path != self.refuse {
+                return Ok(());
+            }
+            self.attempts += 1;
+            let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+            Err(notify::Error::io(denied).add_path(path.to_path_buf()))
+        }
+
+        fn unwatch(&mut self, _: &std::path::Path) -> notify::Result<()> {
+            Ok(())
+        }
+
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    #[test]
+    fn a_refused_root_is_retried_at_recovery_ticks_not_at_every_wake() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join(".thirdshift");
+        std::fs::create_dir_all(root.join("logs")).unwrap();
+        let paths = Paths::new(
+            root.clone(),
+            root.join("logs"),
+            temp.path().join("thirdshift"),
+        );
+        let mut watcher = Refusing {
+            refuse: paths.logs.clone(),
+            attempts: 0,
+        };
+        let mut registrations = Registrations::default();
+        for _ in 0..3 {
+            registrations.reconcile(&mut watcher, &paths);
+        }
+        assert_eq!(watcher.attempts, 1);
+        for _ in 0..2 {
+            registrations.retry(&mut watcher);
+        }
+        assert_eq!(watcher.attempts, 3);
+        assert_eq!(registrations.reported.current.len(), 1);
+        // Repaired: the retry succeeds and the error clears at the next tick.
+        watcher.refuse = PathBuf::new();
+        registrations.retry(&mut watcher);
+        registrations.retry(&mut watcher);
+        assert!(registrations.refused.is_empty());
+        assert!(registrations.reported.current.is_empty());
+    }
+
+    #[test]
+    fn a_lasting_error_is_fresh_once_and_again_after_it_clears() {
+        let error = || {
+            let missing = std::io::Error::from(std::io::ErrorKind::NotFound);
+            notify::Error::io(missing).add_path(PathBuf::from("/logs/SingletonLock"))
+        };
+        let mut reported = Reported::default();
+        assert!(reported.fresh(&error()));
+        reported.round();
+        assert!(!reported.fresh(&error()));
+        reported.round();
+        assert!(!reported.fresh(&error()));
+        // A round without it clears it.
+        reported.round();
+        reported.round();
+        assert!(reported.fresh(&error()));
     }
 }
