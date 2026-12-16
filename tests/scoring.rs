@@ -1694,6 +1694,157 @@ fn resume_does_not_replay_a_completed_page_when_a_partition_grows() {
 }
 
 #[test]
+fn a_calibration_checkpoint_saved_before_the_upgrade_resumes_with_its_selection() {
+    let scenario = scenario();
+    let historical_merge = |number: u64| {
+        (DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::days(14_610 + number as i64))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let window_end = Utc::now() - chrono::TimeDelta::hours(1);
+    let window_start = window_end - chrono::TimeDelta::days(7);
+    let weekly_merge = (window_end - chrono::TimeDelta::days(1))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=60)
+        .chain(900..=902)
+        .map(|number| {
+            let mut candidate = pr(number, "acme/widgets", "claude", "opus", false);
+            candidate["mergedAt"] = if number >= 900 {
+                weekly_merge.as_str().into()
+            } else {
+                historical_merge(number).into()
+            };
+            if number >= 900 {
+                // Saved weekly candidates, kept out of the historical pages
+                // so the draw shows which sample size applies.
+                candidate["body"] = "Closes #7".into();
+            } else if !matches!(number, 1 | 55 | 58) {
+                candidate["body"] = "<!-- thirdshift:built-with -->".into();
+            }
+            candidate
+        })
+        .collect();
+    scenario.write_gh_state(&state);
+    let saved = |number: u64| {
+        serde_json::json!({
+            "key": {"repository": "acme/widgets", "number": number},
+            "merged_at": historical_merge(number),
+        })
+    };
+    let attributed = |number: u64, merged_at: &str| {
+        serde_json::json!({
+            "repository": "acme/widgets",
+            "number": number,
+            "url": format!("https://github.com/acme/widgets/pull/{number}"),
+            "merged_at": merged_at,
+            "harness": "claude",
+            "harness_version": null,
+            "model": "opus",
+            "effort": "high",
+            "for_you": false,
+        })
+    };
+    // A checkpoint saved by an earlier thirdshift version: weekly search
+    // exhausted, historical search at a saved cursor with no result count,
+    // and a sample size that differs from the current User config.
+    let checkpoint = serde_json::json!({
+        "window_start": window_start,
+        "window_end": window_end,
+        "seed": 42,
+        "sample_size": 1,
+        "searches": [
+            {
+                "pending": [],
+                "candidates": (900..=902)
+                    .map(|number| attributed(number, &weekly_merge))
+                    .collect::<Vec<_>>(),
+            },
+            {
+                "pending": [{
+                    "owner": "acme",
+                    "start": "1970-01-01T00:00:00Z",
+                    "end": window_end,
+                    "after": "50",
+                    "screened": (1..=50).map(saved).collect::<Vec<_>>(),
+                    "overlap": [saved(55)],
+                }],
+                "candidates": [
+                    attributed(1, &historical_merge(1)),
+                    attributed(55, &historical_merge(55)),
+                ],
+            },
+        ],
+    });
+    let path = scenario.path(CALIBRATION_CHECKPOINT);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, serde_json::to_vec(&checkpoint).unwrap()).unwrap();
+
+    let result = scenario.run(&["score"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+
+    let searches: Vec<_> = scenario
+        .gh_calls_of("api", "graphql")
+        .into_iter()
+        .filter(|call| {
+            call.iter().any(|arg| {
+                arg.starts_with("query=query ScoringPullRequests(")
+                    || arg.starts_with("query=query ScoringCandidateIdentities(")
+            })
+        })
+        .filter_map(|call| {
+            let range = call.iter().find_map(|arg| {
+                arg.strip_prefix("search=")
+                    .or_else(|| arg.strip_prefix("partition="))
+            })?;
+            assert!(range.contains("merged:1970-01-01T00:00:00Z.."), "{range}");
+            let read = if call.iter().any(|arg| arg.starts_with("partition=")) {
+                "identities"
+            } else {
+                "attribution"
+            };
+            let after = call
+                .iter()
+                .find_map(|arg| arg.strip_prefix("after="))
+                .map(str::to_owned);
+            Some((read, after))
+        })
+        .collect();
+    // The search's own request sequence is covered in
+    // src/scoring/search/tests.rs; here it shows the GitHub adapter sends
+    // each read kind as its query with the saved cursor.
+    let at = |cursor: &str| Some(cursor.to_owned());
+    assert_eq!(
+        searches,
+        [
+            ("identities", at("50")),
+            ("identities", None),
+            ("identities", at("50")),
+            ("attribution", at("50")),
+        ]
+    );
+    let published = saved_weeks(&scenario);
+    assert_eq!(published.len(), 1);
+    assert_eq!(published[0]["seed"], 42);
+    for (key, time) in [("window_start", window_start), ("window_end", window_end)] {
+        let saved = DateTime::parse_from_rfc3339(published[0][key].as_str().unwrap()).unwrap();
+        assert_eq!(saved, time, "{key}");
+    }
+    let mut sampled: Vec<_> = published[0]["sample"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pr| pr["number"].as_u64().unwrap())
+        .collect();
+    sampled.sort_unstable();
+    // One weekly candidate under the saved sample size, not the User
+    // config's three, then the historical draw of every attributed candidate.
+    assert_eq!(sampled.len(), 4, "{sampled:?}");
+    assert_eq!(sampled[..3], [1, 55, 58]);
+    assert!((900..=902).contains(&sampled[3]), "{sampled:?}");
+    assert!(!path.exists());
+}
+
+#[test]
 fn incomplete_issue_labels_fail_without_advancing_the_window() {
     let scenario = scenario();
     let mut state = scenario.gh_state();

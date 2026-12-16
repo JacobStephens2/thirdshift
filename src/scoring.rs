@@ -17,8 +17,10 @@ mod calibration;
 mod grader;
 pub(crate) mod origins;
 mod sample;
+pub(crate) mod search;
 mod store;
 pub(crate) use sample::{PullRequest, PullRequestKey};
+use search::CandidateSearch;
 pub(crate) use store::{ScoreHistory, read_confirmed_origins, read_scores};
 pub(crate) mod packet;
 pub(crate) use grader::{Criterion, Score};
@@ -109,7 +111,11 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         if start > end {
             bail!("the previous Scoring window ends in the future");
         }
-        let candidates = github.scoring_pull_requests(&config.scoring.owners, start, end)?;
+        let [candidates] = CandidateSearch::run(
+            &github,
+            [CandidateSearch::new(&config.scoring.owners, start, end)],
+            |_| Ok(()),
+        )?;
         let seed = OsRng.next_u64();
         let sample = sample::draw(candidates, config.scoring.sample_size.get(), seed, eligible)?;
         Week::new(start, end, seed, sample, false)
