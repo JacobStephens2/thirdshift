@@ -56,7 +56,7 @@ test('Working identifies live Review and Fix targets locally and across the Flee
   const page = await browser.newPage();
   // A Fleet poll between one page's live stream closing and the next one's
   // opening drops the idle answer, and the new page shows only local rows
-  // until its catch-up read (#2522).
+  // until its catch-up read (#2522, #2529).
   await keepInboxSubscribed(page, children[0].origin);
   for (const [width, height, capture] of [[1440, 900, 'DESKTOP'], [390, 844, 'MOBILE']]) {
     await page.setViewportSize({ width, height });
