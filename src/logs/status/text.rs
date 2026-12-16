@@ -30,7 +30,7 @@ fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Op
                 print_command(child, child.facts.state(), &format!("{indent}  "), machine);
             }
         }
-        Cli::History(_) => {}
+        Cli::History(_) | Cli::Steward(_) => {}
     }
 }
 
@@ -44,6 +44,13 @@ fn head_line(command: CliCommand<'_>, state: &str, indent: &str, machine: Option
             format!(
                 "{indent}{tag}{} · {state} · {}",
                 row.repository, row.reference
+            )
+        }
+        Cli::Steward(row) => {
+            format!(
+                "{indent}{tag}{} · {state} · {}",
+                crate::logs::place(None),
+                row.summary()
             )
         }
         Cli::Record(record) => {

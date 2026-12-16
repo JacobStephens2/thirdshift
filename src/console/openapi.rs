@@ -392,12 +392,18 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
         View::ExperimentSession => object(json!({
             "id": text, "trace": {"type": "boolean"}, "contents": text
         })),
-        View::CronJobs => object(json!({
-            "jobs": array(object(json!({
+        View::CronJobs => {
+            let mut job = object(json!({
                 "schedule": text, "command": text, "repository": {"type": ["string", "null"]},
-                "command_kind": {"type": ["string", "null"], "description": "Conservative owning-machine Command recognition; null when unknown"}
-            }))), "pass_starts": array(record)
-        })),
+                "command_kind": {"type": ["string", "null"], "description": "Conservative owning-machine Command recognition; null when unknown"},
+                "schedule_note": {"type": "string", "description": "On a Steward tick entry whose schedule thirdshift can't read: why Needs you can't count its missed ticks; absent otherwise"}
+            }));
+            job["required"]
+                .as_array_mut()
+                .expect("required properties")
+                .retain(|name| name != "schedule_note");
+            object(json!({"jobs": array(job), "pass_starts": array(record)}))
+        }
         View::StewardCheck => {
             let section = |facts: Value| {
                 json!({"oneOf": [

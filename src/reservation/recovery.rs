@@ -261,15 +261,7 @@ impl Processes for Native {
 
     #[cfg(target_os = "linux")]
     fn booted(&self) -> Result<DateTime<Utc>> {
-        let stat = std::fs::read_to_string("/proc/stat")?;
-        let seconds: i64 = stat
-            .lines()
-            .find_map(|line| line.strip_prefix("btime "))
-            .context("no boot time")?
-            .parse()?;
-        DateTime::from_timestamp(seconds, 0)
-            .filter(|_| seconds > 0)
-            .context("invalid boot time")
+        crate::host::booted()
     }
 
     #[cfg(target_os = "macos")]

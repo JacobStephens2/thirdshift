@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use chrono::{DateTime, Local};
 
-use super::super::rows::{ConsoleCommand, ReservationDisplay, Source, identity};
+use super::super::rows::{ConsoleCommand, MissedTicks, ReservationDisplay, Source, identity};
 use super::{Row, TicketProgress, Timing, bind_subject_link, command_release_link, elapsed};
 use crate::logs::command_record::{Issue, TicketRecord, TicketState};
 use crate::logs::dismiss::{Action, DismissalView};
@@ -96,6 +96,7 @@ struct PreparedRow<'a> {
     remote_stop: bool,
     remote_undo: bool,
     reservation: Option<&'a ReservationDisplay>,
+    missed_ticks: Option<&'a MissedTicks>,
     release_command: Option<&'a str>,
     id: String,
     selector: String,
@@ -261,6 +262,7 @@ fn prepare_local<'a>(
             && record.parent_record.is_none(),
         remote_undo: false,
         reservation: None,
+        missed_ticks: None,
         release_command: None,
         // Dispatched Runs share their Pass's path, so include the immutable
         // Command facts that distinguish them.
@@ -363,6 +365,7 @@ fn legacy(
         resume_command: None,
         fix_command: None,
         release_command: None,
+        generated: false,
         left: state.left,
         harness: String::new(),
         pull_request: String::new(),
@@ -463,6 +466,7 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
             && fields.dismissal.is_some()
             && !waiting_for_dismissal,
         reservation: checked.reservation.as_ref(),
+        missed_ticks: checked.missed_ticks.as_ref(),
         release_command: checked.release_command.as_deref(),
         id: checked.id.clone(),
         selector: command.selector().into(),
@@ -580,6 +584,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
             .map(str::to_owned),
         fix_command: None,
         release_command: prepared.release_command.map(str::to_owned),
+        generated: prepared.reservation.is_some() || prepared.missed_ticks.is_some(),
         left: prepared.state.left,
         harness: format!(
             "{} · {} · {}",
@@ -610,6 +615,17 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
             reservation.blocking, reservation.owner_description
         );
         row.timing.age = format!("Held for {}", elapsed(facts.started_at, now));
+        row.harness.clear();
+    }
+    if let Some(missed) = prepared.missed_ticks {
+        row.title.clear();
+        row.subject = crate::logs::place(None).into();
+        row.subject_url = None;
+        row.now_line = missed.summary();
+        row.timing.age = match missed.last_tick {
+            Some(_) => format!("Last tick {} ago", elapsed(facts.started_at, now)),
+            None => format!("Scheduled {} ago", elapsed(facts.started_at, now)),
+        };
         row.harness.clear();
     }
     // Compact Inbox rows hide nested runs. Carry their Slow markers before

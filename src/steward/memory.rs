@@ -74,8 +74,8 @@ impl Memory {
 
     /// Write what a valid tick returned: back up `fleet.md` and replace it
     /// if the tick changed it, rewrite `open.md`, add the tick's note line,
-    /// then move `last-tick` to `started`, the tick's start. Returns the
-    /// backup's path, if it made one.
+    /// then move `last-tick` to `started`, the tick's start, and
+    /// `last-tick-ended` to now. Returns the backup's path, if it made one.
     pub fn write(&self, output: &Output, started: DateTime<Local>) -> Result<Option<PathBuf>> {
         let mut backup = None;
         if let Some(fleet) = &output.fleet {
@@ -102,6 +102,10 @@ impl Memory {
         replace(
             &self.directory.join(LAST_TICK),
             &format!("{}\n", started.format(TIME_FORMAT)),
+        )?;
+        super::missed::write_json(
+            &self.directory.join(super::missed::TICK_ENDED),
+            &super::missed::Mark::now(),
         )?;
         Ok(backup)
     }
@@ -203,6 +207,11 @@ mod tests {
             fs::read_to_string(directory.path().join(LAST_TICK)).unwrap(),
             "2026-12-15 10:00:00\n"
         );
+        let ended: super::super::missed::Mark = serde_json::from_slice(
+            &fs::read(directory.path().join(super::super::missed::TICK_ENDED)).unwrap(),
+        )
+        .unwrap();
+        assert!(ended.at > started, "the tick ended after it started");
     }
 
     #[test]
