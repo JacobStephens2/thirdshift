@@ -407,19 +407,21 @@ fn with_no_fleet_configuration_the_check_says_what_to_configure() {
 }
 
 #[test]
-fn steward_without_check_prints_its_usage() {
+fn steward_with_flags_it_cannot_combine_prints_its_usage() {
+    // A bare `steward` is a steward tick, tested in tests/steward_tick.rs.
     let scenario = configured();
     for args in [
-        &["steward"][..],
-        &["steward", "--json"],
+        &["steward", "--json"][..],
         &["steward", "--check", "--tick"],
+        &["steward", "--check", "harness", "claude"],
     ] {
         let result = scenario.run(args);
         assert_ne!(result.code, Some(0), "{args:?}");
         assert!(
-            result
-                .stderr
-                .contains("usage: thirdshift steward --check [--json]"),
+            result.stderr.contains(
+                "usage: thirdshift steward [harness <name>] [model <model>] \
+                 [effort <level>] | steward --check [--json]"
+            ),
             "{args:?}: {}",
             result.stderr
         );
