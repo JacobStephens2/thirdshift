@@ -89,7 +89,9 @@ pub(super) fn packet(state: &Json, query: &str, variables: &BTreeMap<String, Str
             ),
             (
                 "closingIssuesReferences",
-                pr.at("closingIssuesReferences").clone(),
+                pr.get("packetClosingIssuesReferences")
+                    .unwrap_or_else(|| pr.at("closingIssuesReferences"))
+                    .clone(),
             ),
         ]);
         ("pullRequest", node)

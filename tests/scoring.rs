@@ -6,6 +6,7 @@ use serde_json::Value;
 use support::Scenario;
 
 const LOGS: &str = "home/.thirdshift/logs/JacobStephens2/thirdshift/commands/scoring";
+const CALIBRATION_CHECKPOINT: &str = "home/.thirdshift/evals/scoring/.calibration";
 
 #[path = "scoring/grading.rs"]
 mod grading;
@@ -534,6 +535,14 @@ fn weeks(scenario: &Scenario) -> Vec<Value> {
     serde_json::from_str(&result.stdout).unwrap()
 }
 
+fn candidate_searches(scenario: &Scenario) -> Vec<Vec<String>> {
+    scenario
+        .gh_calls_of("api", "graphql")
+        .into_iter()
+        .filter(|args| args.iter().any(|arg| arg.starts_with("search=is:pr")))
+        .collect()
+}
+
 // Grading assertions inspect the private checkpoint; public views withhold
 // assessments until human Scores exist.
 fn saved_weeks(scenario: &Scenario) -> Vec<Value> {
@@ -911,13 +920,19 @@ fn a_second_window_starts_at_the_previous_end_and_keeps_the_first_sample() {
 fn a_live_scoring_command_is_visible_stoppable_and_excludes_a_second_command() {
     let scenario = scenario();
     let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=51)
+        .map(|number| pr(number, "acme/widgets", "claude", "opus", false))
+        .collect();
     state["on_scoring_search"] = format!(
-        "touch '{}'\nsleep 5",
-        scenario.path("search-started").display()
+        "if [ -e {first:?} ]; then\n  touch {held:?}\n  sleep 30\nelse\n  touch {first:?}\nfi",
+        first = scenario.path("first-page-requested"),
+        held = scenario.path("search-started"),
     )
     .into();
     scenario.write_gh_state(&state);
     let mut held = scenario.run_until(&["score"], &[], "search-started");
+    let checkpoint = scenario.path(CALIBRATION_CHECKPOINT);
+    let saved = std::fs::read(&checkpoint).unwrap();
     let status = scenario.run(&["status", "--json"]);
     let status: Value = serde_json::from_str(&status.stdout).unwrap();
     let command = &status["commands"][0];
@@ -928,6 +943,7 @@ fn a_live_scoring_command_is_visible_stoppable_and_excludes_a_second_command() {
     assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
     assert!(skipped.stderr.contains("another Scoring run"));
     assert_eq!(scenario.gh_calls().len(), before);
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), saved);
     assert_eq!(scenario.log_files(LOGS, "log").len(), 1);
     let stopped = scenario.run(&["stop", command["name"].as_str().unwrap(), "--json"]);
     if stopped.code != Some(0) {
@@ -939,6 +955,7 @@ fn a_live_scoring_command_is_visible_stoppable_and_excludes_a_second_command() {
     let stop: Value = serde_json::from_str(&stopped.stdout).unwrap();
     assert_eq!(stop["outcome"], "interrupted");
     assert!(weeks(&scenario).is_empty());
+    assert_eq!(std::fs::read(&checkpoint).unwrap(), saved);
     assert_eq!(scenario.command_record(LOGS)["outcome"], "interrupted");
     let activity = std::fs::read_to_string(
         scenario.path("home/.thirdshift/logs/JacobStephens2/thirdshift/activity.log"),
@@ -1309,6 +1326,237 @@ fn cheaper_candidate_pages_keep_the_same_seeded_sample() {
             .unwrap()
             + 1,
         "Scoring should read eligibility only as needed and reuse overlapping reads",
+    );
+}
+
+#[test]
+fn initial_scoring_resumes_after_a_failed_candidate_page() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=51)
+        .map(|number| pr(number, "acme/widgets", "claude", "opus", false))
+        .collect();
+    let first_page = scenario.path("first-page-requested");
+    state["on_scoring_search"] = format!(
+        "test ! -e '{path}'\ntouch '{path}'",
+        path = first_page.display()
+    )
+    .into();
+    scenario.write_gh_state(&state);
+
+    let failed = scenario.run(&["score"]);
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    assert!(
+        failed.stderr.contains("scoring search hook failed"),
+        "{}",
+        failed.stderr
+    );
+    assert!(weeks(&scenario).is_empty());
+    let first_attempt = candidate_searches(&scenario);
+    assert_eq!(first_attempt.len(), 2);
+    assert!(first_attempt[1].iter().any(|arg| arg == "after=50"));
+    let checkpoint = scenario.path(CALIBRATION_CHECKPOINT);
+    let acquisition = std::fs::read(&checkpoint);
+
+    state.as_object_mut().unwrap().remove("on_scoring_search");
+    scenario.write_gh_state(&state);
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    let calls = candidate_searches(&scenario);
+    assert_eq!(
+        calls.len() - first_attempt.len(),
+        3,
+        "resume should request only weekly page two and both historical pages"
+    );
+    assert_eq!(calls[2], first_attempt[1]);
+    let published = weeks(&scenario);
+    assert_eq!(published.len(), 1);
+    let acquisition: Value = serde_json::from_slice(&acquisition.unwrap()).unwrap();
+    for key in ["window_start", "window_end", "seed"] {
+        assert_eq!(published[0][key], acquisition[key], "{key}");
+    }
+    assert!(!checkpoint.exists());
+}
+
+#[test]
+fn resume_omits_candidates_whose_issues_gain_security_fix() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=51)
+        .map(|number| pr(number, "acme/widgets", "claude", "opus", false))
+        .collect();
+    let first_page = scenario.path("first-page-requested");
+    state["on_scoring_search"] = format!(
+        "test ! -e '{path}'\ntouch '{path}'",
+        path = first_page.display()
+    )
+    .into();
+    scenario.write_gh_state(&state);
+
+    let failed = scenario.run(&["score"]);
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    assert!(
+        failed.stderr.contains("scoring search hook failed"),
+        "{}",
+        failed.stderr
+    );
+    assert!(weeks(&scenario).is_empty());
+
+    let mut state = scenario.gh_state();
+    for candidate in state["scoring_prs"].as_array_mut().unwrap() {
+        let mut updated_links = candidate["closingIssuesReferences"].clone();
+        updated_links["nodes"][0]["labels"]["nodes"] =
+            serde_json::json!([{"name": "security-fix"}]);
+        if candidate["number"] == 1 {
+            // This candidate gains the label after the resumed draw.
+            candidate["packetClosingIssuesReferences"] = updated_links;
+        } else {
+            candidate["closingIssuesReferences"] = updated_links;
+        }
+    }
+    state.as_object_mut().unwrap().remove("on_scoring_search");
+    scenario.write_gh_state(&state);
+
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    let calls = scenario.gh_calls_of("api", "graphql");
+    assert!(
+        calls
+            .iter()
+            .flatten()
+            .any(|arg| arg.starts_with("query=query ScoringPacket("))
+    );
+    let published = saved_weeks(&scenario);
+    assert_eq!(published.len(), 1);
+    assert_eq!(
+        published[0]["sample"],
+        serde_json::json!([]),
+        "labels applied before the draw or before packet preparation should exclude the candidate"
+    );
+}
+
+#[test]
+fn initial_scoring_resumes_at_the_next_historical_partition() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=1001)
+        .map(|number| {
+            let mut candidate = pr(number, "acme/widgets", "claude", "opus", false);
+            // Fill the search pages without issuing eligibility requests for the filler.
+            if !matches!(number, 1 | 501) {
+                candidate["body"] = "<!-- thirdshift:built-with -->".into();
+            }
+            candidate["mergedAt"] = if number <= 500 {
+                "1990-01-01T00:00:00Z".into()
+            } else {
+                "2010-01-01T00:00:00Z".into()
+            };
+            candidate
+        })
+        .collect();
+    state["on_scoring_search"] = format!(
+        "printf '\\n' >> {path:?}\ntest \"$(wc -l < {path:?})\" -lt 13",
+        path = scenario.path("candidate-searches")
+    )
+    .into();
+    scenario.write_gh_state(&state);
+    let failed = scenario.run(&["score"]);
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    assert!(failed.stderr.contains("scoring search hook failed"));
+    assert!(weeks(&scenario).is_empty());
+    let first_attempt = candidate_searches(&scenario);
+    // The weekly window is empty. The historical search splits, reads ten
+    // pages of the earlier partition, then fails opening the later partition.
+    assert_eq!(first_attempt.len(), 13);
+    assert!(first_attempt[11].iter().any(|arg| arg == "after=450"));
+    assert!(
+        !first_attempt[12]
+            .iter()
+            .any(|arg| arg.starts_with("after="))
+    );
+
+    state.as_object_mut().unwrap().remove("on_scoring_search");
+    scenario.write_gh_state(&state);
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    let calls = candidate_searches(&scenario);
+    assert_eq!(calls.len() - first_attempt.len(), 11);
+    assert_eq!(calls[13], first_attempt[12]);
+    let published = weeks(&scenario);
+    assert_eq!(published.len(), 1);
+    let sample = published[0]["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 2);
+    for number in [1, 501] {
+        assert!(sample.iter().any(|pr| pr["number"] == number));
+    }
+}
+
+#[test]
+fn resume_does_not_replay_a_completed_page_when_a_partition_grows() {
+    let scenario = scenario();
+    scenario.issue_labelled(7, &["security-fix"]);
+    let candidate = |number| {
+        let mut candidate = pr(number, "acme/widgets", "claude", "opus", false);
+        candidate["mergedAt"] = if number <= 50 {
+            "1990-01-01T00:00:00Z".into()
+        } else {
+            "2010-01-01T00:00:00Z".into()
+        };
+        if number == 1 {
+            candidate["headRefName"] = "issue-7".into();
+        } else {
+            candidate["body"] = "<!-- thirdshift:built-with -->".into();
+        }
+        candidate
+    };
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = (1..=1000).map(candidate).collect();
+    state["on_scoring_search"] = format!(
+        "printf '\\n' >> {path:?}\ntest \"$(wc -l < {path:?})\" -lt 3",
+        path = scenario.path("candidate-searches")
+    )
+    .into();
+    scenario.write_gh_state(&state);
+
+    let label_reads = || {
+        scenario
+            .gh_calls_of("api", "graphql")
+            .iter()
+            .filter(|call| {
+                call.iter()
+                    .any(|arg| arg.starts_with("query=query ScoringBranchIssue("))
+            })
+            .count()
+    };
+    let stopped = scenario.run(&["score"]);
+    assert_eq!(stopped.code, Some(1), "{}", stopped.stderr);
+    assert!(stopped.stderr.contains("scoring search hook failed"));
+    assert_eq!(label_reads(), 0, "label reads should wait for the draw");
+
+    let prior_calls = candidate_searches(&scenario).len();
+    state.as_object_mut().unwrap().remove("on_scoring_search");
+    state["scoring_prs"]
+        .as_array_mut()
+        .unwrap()
+        .push(candidate(1001));
+    scenario.write_gh_state(&state);
+
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    assert_eq!(
+        label_reads(),
+        1,
+        "the retained candidate should be checked once"
+    );
+    assert!(
+        !candidate_searches(&scenario)[prior_calls..]
+            .iter()
+            .any(|call| {
+                call.iter().any(|arg| {
+                    arg.starts_with("search=is:pr") && arg.contains("merged:1970-01-01T00:00:00Z..")
+                }) && !call.iter().any(|arg| arg.starts_with("after="))
+            }),
+        "resume fetched a child page containing only already completed results"
     );
 }
 

@@ -1,5 +1,5 @@
 //! The weekly Scoring sample. A single machine-wide lock protects window
-//! advancement; an atomic private sample file is the successful checkpoint.
+//! advancement and candidate acquisition. Only published samples carry Scores.
 use std::collections::HashMap;
 use std::fs::{self, File, TryLockError};
 
@@ -18,7 +18,7 @@ mod grader;
 pub(crate) mod origins;
 mod sample;
 mod store;
-pub(crate) use sample::PullRequest;
+pub(crate) use sample::{PullRequest, PullRequestKey};
 pub(crate) use store::{ScoreHistory, read_confirmed_origins, read_scores};
 pub(crate) mod packet;
 pub(crate) use grader::{Criterion, Score};
@@ -49,6 +49,27 @@ pub(crate) struct Week {
     initial_calibration: bool,
 }
 
+impl Week {
+    fn new(
+        window_start: DateTime<Utc>,
+        window_end: DateTime<Utc>,
+        seed: u64,
+        sample: Vec<PullRequest>,
+        initial_calibration: bool,
+    ) -> Self {
+        Self {
+            week: window_end.format("%G-W%V").to_string(),
+            window_start,
+            window_end,
+            seed,
+            sample,
+            packets: None,
+            bug_origins: None,
+            initial_calibration,
+        }
+    }
+}
+
 pub(crate) fn repository() -> Repo {
     Repo {
         owner: "JacobStephens2".into(),
@@ -65,21 +86,17 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
     }
     let store = store::Store::open()?;
     let mut previous = store.load()?;
+    if !previous.is_empty() {
+        // A Command may stop after publishing the first Week but before cleanup.
+        store.clear_calibration();
+    }
     let mut ordinal = 0;
     for retained in &mut previous {
         grade(config, retained, &mut ordinal)?;
     }
-    let start = previous
-        .last()
-        .map(|sample| sample.week.window_end)
-        .unwrap_or(end - TimeDelta::days(7));
-    if start > end {
-        bail!("the previous Scoring window ends in the future");
-    }
     let github = GitHub::for_scoring();
-    let candidates = github.scoring_pull_requests(&config.scoring.owners, start, end)?;
     let mut eligibility = HashMap::new();
-    let mut eligible = |pr: &PullRequest| {
+    let eligible = |pr: &PullRequest| {
         if let Some(&eligible) = eligibility.get(&pr.url) {
             return Ok(eligible);
         }
@@ -87,27 +104,21 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         eligibility.insert(pr.url.clone(), eligible);
         Ok(eligible)
     };
-    let seed = OsRng.next_u64();
-    let mut sample = sample::draw(
-        candidates,
-        config.scoring.sample_size.get(),
-        seed,
-        &mut eligible,
-    )?;
-    let initial_calibration = previous.is_empty();
-    if initial_calibration {
-        let history =
-            github.scoring_pull_requests(&config.scoring.owners, DateTime::UNIX_EPOCH, end)?;
-        for mut pr in sample::draw(history, 20, seed, eligible)? {
-            if let Some(existing) = sample.iter_mut().find(|existing| existing.url == pr.url) {
-                existing.for_you = true;
-            } else {
-                pr.for_you = true;
-                sample.push(pr);
-            }
+    let mut week = if let Some(last) = previous.last() {
+        let start = last.week.window_end;
+        if start > end {
+            bail!("the previous Scoring window ends in the future");
         }
-    }
+        let candidates = github.scoring_pull_requests(&config.scoring.owners, start, end)?;
+        let seed = OsRng.next_u64();
+        let sample = sample::draw(candidates, config.scoring.sample_size.get(), seed, eligible)?;
+        Week::new(start, end, seed, sample, false)
+    } else {
+        store.calibrate(&github, &config.scoring, end, eligible)?
+    };
+
     let packets = store.stage_packets()?;
+    let sample = std::mem::take(&mut week.sample);
     let mut prepared = Vec::with_capacity(sample.len());
     for pr in sample {
         if packets.prepare_packet(&github, &pr, prepared.len())? {
@@ -115,12 +126,11 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         }
     }
 
-    if !initial_calibration {
-        let week = end.format("%G-W%V").to_string();
+    if !week.initial_calibration {
         let marked = previous
             .iter()
             .map(|sample| &sample.week)
-            .filter(|saved| saved.week == week && !saved.initial_calibration)
+            .filter(|saved| saved.week == week.week && !saved.initial_calibration)
             .flat_map(|saved| &saved.sample)
             .filter(|pr| pr.for_you)
             .count();
@@ -128,16 +138,8 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
             pr.for_you = true;
         }
     }
-    let mut week = Week {
-        week: end.format("%G-W%V").to_string(),
-        window_start: start,
-        window_end: end,
-        seed,
-        sample: prepared,
-        packets: None,
-        bug_origins: None,
-        initial_calibration,
-    };
+    week.sample = prepared;
+    let end = week.window_end;
     let origin_start = previous
         .iter()
         .rev()
@@ -156,6 +158,9 @@ pub fn sample(config: &UserConfig, end: DateTime<Utc>) -> Result<usize> {
         pr.command_record = logs::record_for_pull_request(&config.logs_dir, &pr.url)?;
     }
     let mut retained = packets.publish(week)?;
+    if retained.week.initial_calibration {
+        store.clear_calibration();
+    }
     grade(config, &mut retained, &mut ordinal)?;
     Ok(retained.week.sample.len())
 }

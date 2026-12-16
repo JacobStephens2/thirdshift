@@ -2513,8 +2513,12 @@ fn graphql(state: &Json, args: &[&str]) {
     if review::linked_issues(state, &query, &variables) {
         return;
     }
-    if query.contains("ScoringPullRequests") {
-        scoring_search(state, &variables);
+    if query.contains("ScoringPullRequests") || query.contains("ScoringCandidateIdentities") {
+        scoring_search(
+            state,
+            &variables,
+            query.contains("ScoringCandidateIdentities"),
+        );
         return;
     }
     if query.contains("issues(") && query.contains("labels: [$label]") {
@@ -2593,7 +2597,7 @@ fn graphql(state: &Json, args: &[&str]) {
 
 /// Owner-scoped merged PR search, paginated like GitHub. Tests supply
 /// GraphQL-shaped nodes in `scoring_prs`, independently of live Run PRs.
-fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
+fn scoring_search(state: &Json, variables: &BTreeMap<String, String>, identities_only: bool) {
     if let Some(script) = state.get("on_scoring_search").and_then(Json::as_str) {
         // Like the other hooks, release the fake's state lock while held.
         // Call readers take this lock too, so a test must still be able to
@@ -2608,7 +2612,11 @@ fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
             die("scoring search hook failed", 1);
         }
     }
-    let search = &variables["search"];
+    let search = if identities_only {
+        &variables["partition"]
+    } else {
+        &variables["search"]
+    };
     let owner = search
         .split_whitespace()
         .find_map(|word| word.strip_prefix("user:"))
@@ -2638,6 +2646,20 @@ fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     let end = (offset + 50).min(nodes.len());
+    let page = nodes[offset..end]
+        .iter()
+        .map(|pr| {
+            if identities_only {
+                object([
+                    ("number", pr.at("number").clone()),
+                    ("repository", pr.at("repository").clone()),
+                    ("mergedAt", pr.at("mergedAt").clone()),
+                ])
+            } else {
+                pr.clone()
+            }
+        })
+        .collect();
     println!(
         "{}",
         object([(
@@ -2646,7 +2668,7 @@ fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
                 "search",
                 object([
                     ("issueCount", number(nodes.len())),
-                    ("nodes", Array(nodes[offset..end].to_vec())),
+                    ("nodes", Array(page)),
                     (
                         "pageInfo",
                         object([
