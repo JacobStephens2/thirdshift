@@ -62,6 +62,12 @@ pub(super) fn document() -> Value {
                     .map(|kind| (kind.word().to_owned(), json!(kind.scope().name())))
                     .collect::<Map<String, Value>>()
                     .into();
+                operation["responses"]["422"] = refusal(
+                    "Nothing started: the request was refused, or thirdshift exited before a Command record appeared.",
+                );
+                operation["responses"]["504"] = refusal(
+                    "The process has no Command record yet and may still start; check status before retrying.",
+                );
             }
         }
     }

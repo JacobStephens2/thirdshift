@@ -186,7 +186,7 @@ Ready for review rows show the pull request's latest head CI as **CI green**, **
 
 A conflicting pull request also shows a separate **Merge conflict** pill beside CI, even when CI is green. It stays in Ready for review. The same GitHub read refreshes mergeability and wakes open pages when it changes; `status` prints **Merge conflict** too. `status --json` includes `github_mergeable` (`mergeable`, `conflicting` or `unknown`). Only `conflicting` shows the pill; unknown and older saved answers do not claim a conflict. Failed reads retain the last answer with the same freshness warning.
 
-Ready for review rows with a pull request and either **CI red** or **Merge conflict** offer **Start Fix run** when the owning machine currently permits `run` and knows a Launch directory for that repository. Review the pull request, repository and owning machine, then confirm to start a [Fix run](#fix-runs) there. Cancel or Escape starts nothing. Omitted options use that machine's User config and CLI defaults; the earlier Command's options are not replayed. Other-account Commands stay read-only. Use **Copy fix command** on the row, including contributing Commands within a grouped pull request. If clipboard access is unavailable, the button opens a dialog with the command selected for manual copying. Command details (Peek) shows the full `thirdshift fix <PR URL>` command and its copy button. Run the command from a clone of that repository. A later Command on the same pull request URL takes up the earlier waiting row in Ready for review or Needs you, just as one on the same issue does, including when neither Command has a linked issue. The row says `taken up by a later Command started at <time>`, and retention counts from that later start.
+Ready for review rows with a pull request and either **CI red** or **Merge conflict** offer **Start Fix run** when the owning machine currently permits `run` and knows a Launch directory for that repository. Review the pull request, repository and owning machine, then confirm to start a [Fix run](#fix-runs) there. Cancel or Escape starts nothing. The start result stays in view at the bottom of the window, naming the pull request and machine, even when the row moves. **Open Command** opens the new Fix run's log on its owning machine. The waiting row stays until the Inbox sees the new Command, so its presence does not mean the start failed. Omitted options use that machine's User config and CLI defaults; the earlier Command's options are not replayed. Other-account Commands stay read-only. Use **Copy fix command** on the row, including contributing Commands within a grouped pull request. If clipboard access is unavailable, the button opens a dialog with the command selected for manual copying. Command details (Peek) shows the full `thirdshift fix <PR URL>` command and its copy button. Run the command from a clone of that repository. A later Command on the same pull request URL takes up the earlier waiting row in Ready for review or Needs you, just as one on the same issue does, including when neither Command has a linked issue. The row says `taken up by a later Command started at <time>`, and retention counts from that later start.
 
 Each row with a kept answer also carries `github`: `subjects` maps its own or dispatched issue and pull request URLs to their `facts` and RFC 3339 `answered_at`. An unresolved URL has null facts; an older cache without an observation time has null `answered_at`. Finding rows include `github.findings` with per-URL waiting flags, the first observed `triaged_at`, and `answered_at`, without private write-ups. History freezes these observation times with its facts. The existing `github_state` and `github_at` fields still describe the row's own pull request and its merge or close event.
 
@@ -992,9 +992,16 @@ choose a repository from the known Launch directories and enter an issue number
 or URL. **Shared options** offers merge, email, Harness, Model, Effort, parallel
 Tickets, Base fix, Security review, Security fix and closing Security findings.
 **Review start** shows the request and its Harness; only **Start now** submits
-it. Cancel or Escape starts nothing. The result names the new Command and offers
-**Open Inbox** when you have `read`, or explains a refused start. Check Inbox and
-logs before retrying after a lost response.
+it. Cancel or Escape starts nothing. Each confirmation submits once. The result
+stays in view at the bottom of the window until you close it, wherever the
+start was confirmed and even if a live refresh moves or removes that row. It
+names the Command kind, repository, issue or pull request and machine, and
+reads **Starting…**, then one of: **Started Command** with **Open Command** when
+you have `read`, opening that Command's log on its owning machine even after it
+ends; **Not started.** with the reason, for a refused start or an exit before a
+Command record; or **Start result unknown.** after a lost response or a Command
+record timeout. An unknown result may still start: the Console never retries
+it, so check the Inbox and Command logs before retrying.
 
 On **Cron jobs**, **Run now** offers the same confirmation for each recognizable
 Pass, preserving its CLI arguments. Literal `cd` directories and Pass arguments
@@ -1079,9 +1086,10 @@ or a repeated skip reason. A Custom process's skip retains its Command record
 as in the CLI, so returns its name. Skill runs keep no Command record in the
 CLI; after preflight they return
 `{"version":1,"outcome":"started","process_id":1234}` instead. Their API start
-names the requester in the repository's Activity log. An early failure returns an error naming
-the exit status and log; a timeout names the process and warns that it may still
-start, so check `status` before retrying. Follow the Command with the usual
+names the requester in the repository's Activity log. An early failure returns HTTP 422 with an error naming
+the exit status and log. When no Command record appears within 30 seconds, HTTP
+504 names the process and warns that it may still start, so check `status`
+before retrying; a Fleet forward that loses its answer returns 502. Follow the Command with the usual
 `show`, `status` and log views. It keeps running through a Console restart.
 The generated systemd service uses `KillMode=process` to preserve these
 Commands during a service restart; regenerate an older installed service to
@@ -3830,8 +3838,10 @@ only alter non-UI backend or test files. On Ready for review rows with CI red
 or Merge conflict, the Console offers **Start Fix run** with confirmation of the
 pull request, repository and owning machine. It requires current `run` permission
 and a known Launch directory on that machine, and uses its User config and CLI
-defaults. The Console shows the returned Command or failure; after an uncertain
-response, check Inbox and logs before retrying. Use **Copy fix command** on the
+defaults. The result stays in view, naming the pull request and machine, as
+**Started Command** with **Open Command**, **Not started.** or **Start result
+unknown.**; after an unknown result, check the Inbox and Command logs before
+retrying. Use **Copy fix command** on the
 row or in Command details, which shows the full command. Starting a Fix run takes up earlier waiting Inbox rows on that pull request,
 whether or not they name the same issue. Other later Commands on that pull
 request make the same hand-off.
