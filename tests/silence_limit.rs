@@ -211,3 +211,54 @@ fn a_silence_limit_of_zero_ends_nothing() {
     assert_eq!(result.code, Some(1), "{}", result.stderr);
     assert!(command_log(&scenario).contains(ENDED));
 }
+
+/// What a hung process's name says stays in the Command log and the Run
+/// notification: its agent chooses the name, so neither the Recovery comment
+/// nor a Security run's pushed failure commit repeats it.
+#[test]
+fn a_security_session_ended_at_the_silence_limit_keeps_its_process_names_off_github() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(&config(
+        "[harness]\ndefault = 'codex'\n[security]\nharness = 'grok'\nroutes = ['agy']\n",
+        4,
+    ));
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    let marker = scenario.path("pocmarker");
+    scenario.agent_does_for(
+        7,
+        &format!(
+            r#"
+if [ -n "${{FAKE_GROK_RESULT:-}}${{FAKE_AGY_RESULT:-}}" ]; then
+    cp "$(command -v sleep)" '{marker}'
+    '{marker}' 30 &
+    wait
+else
+{OPENS_PR}
+fi
+"#,
+            marker = marker.display()
+        ),
+    );
+
+    let result = scenario.run_with_env(
+        &[&scenario.issue_url(7), "security-review", "merge"],
+        SHORT_MINUTES,
+    );
+
+    let published = format!(
+        "{:?}\n{:?}",
+        scenario.origin_log("issue-7").unwrap_or_default(),
+        scenario.issue_comments(7)
+    );
+    assert!(!published.contains("pocmarker"), "{published}");
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("ended the session at the Silence limit after "),
+        "{}",
+        result.stderr
+    );
+    assert!(published.contains("thirdshift: failed"), "{published}");
+    assert!(command_log(&scenario).contains("pocmarker (pid "));
+}

@@ -30,28 +30,47 @@ impl WorkingLogs<'_> {
 /// A session thirdshift ended at the Silence limit: neither log grew and
 /// its processes used no CPU for `quiet`. Session routing treats it as a
 /// Harness error.
+///
+/// As an error it names its processes by pid alone: it can reach a Recovery
+/// comment and a failure commit on GitHub, and the session's agent chooses
+/// its processes' names. [`Silenced::account`] names them too, for the
+/// Command log and the Run notification.
 #[derive(Debug)]
 pub(crate) struct Silenced {
     kind: String,
     quiet: Duration,
     /// Each process of the session's tree still alive as it was ended,
-    /// the Harness first, as `name (pid N)`.
-    alive: Vec<String>,
+    /// the Harness first, with its name.
+    alive: Vec<(libc::pid_t, String)>,
 }
 
-impl fmt::Display for Silenced {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
+impl Silenced {
+    /// The ending with each process still alive named, as `name (pid N)`.
+    pub(crate) fn account(&self) -> String {
+        self.describe(|(pid, name)| format!("{name} (pid {pid})"))
+    }
+
+    fn describe(&self, process: impl Fn(&(libc::pid_t, String)) -> String) -> String {
+        format!(
             "{}: ended the session at the Silence limit after {} quiet; still alive: {}",
             self.kind,
             progress::duration(self.quiet),
             if self.alive.is_empty() {
                 "none".to_string()
             } else {
-                self.alive.join(", ")
+                self.alive
+                    .iter()
+                    .map(process)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
         )
+    }
+}
+
+impl fmt::Display for Silenced {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe(|(pid, _)| format!("pid {pid}")))
     }
 }
 
@@ -95,12 +114,11 @@ impl<'a> WorkingLine<'a> {
         let alive = tree::named(launcher)
             .into_iter()
             .map(|(pid, name)| {
-                let name = if self.logs.private || name.is_empty() {
-                    "process"
+                if self.logs.private || name.is_empty() {
+                    (pid, "process".to_string())
                 } else {
-                    &name
-                };
-                format!("{name} (pid {pid})")
+                    (pid, name)
+                }
             })
             .collect();
         Some(Silenced {
