@@ -634,6 +634,7 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
         &log_path,
         started_after,
         notice.path(),
+        RECORD_WAIT,
     );
     // Dropping std::process::Child does not reap it. The Console may outlive it.
     std::thread::spawn(move || {
@@ -642,6 +643,10 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
     result
 }
 
+/// How long a start waits for its Command record before it reports the
+/// outcome as unconfirmed.
+const RECORD_WAIT: Duration = Duration::from_secs(30);
+
 fn wait_for_record(
     child: &mut Child,
     config: &UserConfig,
@@ -649,8 +654,9 @@ fn wait_for_record(
     log: &std::path::Path,
     started_after: chrono::DateTime<chrono::Local>,
     notice: &std::path::Path,
+    wait: Duration,
 ) -> Result<Started> {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + wait;
     loop {
         if let Some(outcome @ EarlyOutcome::Started { .. }) =
             crate::logs::start_notice::read(notice, child.id())?
@@ -685,12 +691,64 @@ fn wait_for_record(
                 log.display()
             );
         }
-        ensure!(
-            Instant::now() < deadline,
-            "process {} has no Command record after 30 seconds; it may still start: check status and {} before retrying",
-            child.id(),
-            log.display()
-        );
+        if Instant::now() >= deadline {
+            return Err(api::Unconfirmed(format!(
+                "process {} has no Command record after {} seconds; it may still start: check status and {} before retrying",
+                child.id(),
+                wait.as_secs(),
+                log.display()
+            ))
+            .into());
+        }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wait(program: &str, args: &[&str], wait: Duration) -> anyhow::Error {
+        let home = tempfile::tempdir().unwrap();
+        let mut config =
+            UserConfig::parse("", &home.path().join("config.toml"), home.path()).unwrap();
+        config.logs_dir = home.path().join("logs");
+        let notice = tempfile::NamedTempFile::new().unwrap();
+        let mut child = Command::new(program).args(args).spawn().unwrap();
+        let result = wait_for_record(
+            &mut child,
+            &config,
+            &Repo::of_origin("https://github.com/acme/widgets").unwrap(),
+            &home.path().join("cron.log"),
+            chrono::Local::now(),
+            notice.path(),
+            wait,
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        match result {
+            Ok(_) => panic!("{program} has no Command record"),
+            Err(error) => error,
+        }
+    }
+
+    #[test]
+    fn a_start_without_a_record_by_the_deadline_is_unconfirmed() {
+        // The child outlives the deadline by far: nothing else must finish under it.
+        let error = wait("sleep", &["60"], Duration::from_secs(1));
+        assert!(error.is::<api::Unconfirmed>(), "{error}");
+        assert!(error.to_string().contains("it may still start"), "{error}");
+    }
+
+    #[test]
+    fn an_early_exit_is_a_refusal_not_an_unconfirmed_start() {
+        let error = wait("false", &[], RECORD_WAIT);
+        assert!(!error.is::<api::Unconfirmed>(), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("before a Command record appeared"),
+            "{error}"
+        );
     }
 }
