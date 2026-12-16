@@ -13,7 +13,7 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 
 *Answer:* agreed
 
-**Q1.2 - Protecting fixtures from a rebuild.** A Console re-executes when its binary changes, and with `port = 0` it comes back on another port. A build during the suite would therefore break every fixture. The options:
+**Q1.2 - Protecting fixtures from a rebuild.** A Console re-executes when its binary changes. With `port = 0`, a build that replaces a fixture's executable can move that fixture to a different port while its tests still use the old address. The options:
 - (a) Each suite run copies the binary once, and every fixture starts from that copy.
 - (b) A setting turns the re-execution off in tests.
 - (c) Fixtures follow the Console to its new port.
@@ -48,6 +48,11 @@ Research: the Triage run's investigation on the issue (2026-12-15), and the 2026
 
 ## Settled by earlier answers (shout if any is wrong)
 
+- Close #2501 with one Ticket that makes the fixtures robust and adds diagnostics. If a fixture disappears again, use the reported cause to open a follow-up issue (Q1.1).
+- Copy the real binary once per suite run and start the fixtures from that copy (Q1.2).
+- Report a lost fixture once, with its exit status or new address and the last lines of stderr. Skip the remaining tests in that file that need the fixture and fail the suite (Q1.3).
+- Keep the worker count until the diagnostics point to load (Q1.4).
+- Use one shared helper to start, watch and stop fixtures across all test files that start a Console. Tests that intentionally restart the Console use their own binary copy (Q1.5).
 - `scripts/affected-tests` runs the Console suite only when `console/` or its sources change (#1522, 2026-12-15 retro grill).
 
 ## Research results (2026-12-15)
