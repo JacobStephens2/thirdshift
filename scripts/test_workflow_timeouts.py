@@ -1,6 +1,7 @@
 """Guard the job-level execution bounds consumed by GitHub Actions."""
 from pathlib import Path
 import re
+import textwrap
 import unittest
 
 
@@ -16,6 +17,16 @@ def job_blocks(workflow):
         end = starts[index + 1].start() if index + 1 < len(starts) else len(jobs)
         blocks[match[1]] = jobs[match.end():end]
     return blocks
+
+
+def step_script(workflow, job, name):
+    # The shell script of a job's named step, as GitHub Actions passes it to bash.
+    block = job_blocks(workflow)[job]
+    step = re.search(rf"^      - name: {re.escape(name)}\n(.*?)(?=^      - |\Z)", block, re.S | re.M)[1]
+    script = step.split("        run: ", 1)[1]
+    if script.startswith("|"):
+        script = textwrap.dedent(script.split("\n", 1)[1])
+    return script
 
 
 class WorkflowTimeouts(unittest.TestCase):

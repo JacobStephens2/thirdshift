@@ -83,10 +83,12 @@ match the corresponding image tag in `.github/workflows/ci.yml` to that version.
 
 The Rust partitions still install their sandbox packages with APT. Two x86
 partitions in [CI 49891567528](https://github.com/JacobStephens2/thirdshift/actions/runs/49891567528/attempts/1)
-received Ubuntu indexes whose sizes disagreed with their Release while the
-archive was syncing (#2560). The step now refreshes up to three times, 20
-seconds apart, within an 8-minute bound; `scripts/test_sandbox_dependencies.py`
-runs the step against a faked APT.
+received Ubuntu indexes whose sizes disagreed with their Release (#2560). One
+archive host's Release was hours older than another's, while partitions 2 and
+4 refreshed cleanly in the same minute. Within an 8-minute bound, the step now
+refreshes up to three times, 60 seconds apart, so a later refresh can reach a
+consistent host. `scripts/test_sandbox_dependencies.py` runs the step against a
+faked APT.
 
 Release samples: PR runs [40614474450](https://github.com/JacobStephens2/thirdshift/actions/runs/40614474450),
 [40613734215](https://github.com/JacobStephens2/thirdshift/actions/runs/40613734215),

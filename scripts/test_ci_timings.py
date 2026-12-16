@@ -14,13 +14,9 @@ SCRIPT = Path(__file__).with_name("ci-timings.py")
 
 class CiTimings(unittest.TestCase):
     def test_diagnostic_probe_can_never_report_green_without_tests(self):
-        from test_workflow_timeouts import ROOT, job_blocks
+        from test_workflow_timeouts import ROOT, step_script
 
-        job = job_blocks(ROOT / ".github/workflows/rust-tests.yml")["run"]
-        probe = re.search(r"      - name: Gate probe\n(.*?)(?=\n      - )", job, re.S)[1]
-        script = probe.split("        run: ", 1)[1]
-        if script.startswith("|"):
-            script = textwrap.dedent(script.split("\n", 1)[1])
+        script = step_script(ROOT / ".github/workflows/rust-tests.yml", "run", "Gate probe")
         for value in ["success", "failure", "skipped", "unexpected"]:
             with self.subTest(probe=value):
                 result = subprocess.run(["bash", "-e", "-c", script],

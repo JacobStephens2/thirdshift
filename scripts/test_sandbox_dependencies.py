@@ -1,19 +1,12 @@
 """Run the Rust CI sandbox dependency step against a faked APT."""
 import os
 from pathlib import Path
-import re
 import subprocess
 import tempfile
 import textwrap
 import unittest
 
-from test_workflow_timeouts import ROOT, job_blocks
-
-
-def step_script():
-    job = job_blocks(ROOT / ".github/workflows/rust-tests.yml")["run"]
-    step = re.search(r"      - name: Install sandbox dependencies\n(.*?)(?=\n      - )", job, re.S)[1]
-    return textwrap.dedent(step.split("        run: |\n", 1)[1])
+from test_workflow_timeouts import ROOT, step_script
 
 
 # Each fake appends its argv to $LOG. `sudo apt-get ... update` fails until
@@ -51,7 +44,8 @@ class SandboxDependencies(unittest.TestCase):
             log = root / "log"
             log.touch()
             result = subprocess.run(
-                ["bash", "-e", "-c", step_script()],
+                ["bash", "-e", "-c", step_script(
+                    ROOT / ".github/workflows/rust-tests.yml", "run", "Install sandbox dependencies")],
                 env=dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", LOG=str(log),
                          STATE=str(root / "state"), UPDATE_FAILURES=str(update_failures)),
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
