@@ -11,22 +11,22 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
 use crate::config::UserConfig;
 use crate::config::steward::Settings;
 use crate::github::GitHub;
 use crate::github::steward::{FailedIssue, Quotas};
-use crate::logs::status::StewardRow;
+use crate::logs::ActivityLine;
+use crate::logs::status::{NeedsYou, StewardRow};
 
-mod activity;
-
-pub(crate) use activity::Line as ActivityLine;
+mod routine;
 
 /// The JSON document's version.
 const VERSION: u32 = 1;
 /// The steward's record of its last completed tick, in its fleet directory.
 const LAST_TICK: &str = "last-tick";
+/// The local time format of `last-tick` and the check's own times.
 const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// One section of the check: its facts, or why they couldn't be read.
@@ -56,10 +56,15 @@ impl<T> Section<T> {
 #[derive(Debug, Serialize)]
 pub(crate) struct Since {
     /// Local time, as `YYYY-mm-dd HH:MM:SS`.
-    pub at: String,
+    #[serde(serialize_with = "local_time")]
+    pub at: NaiveDateTime,
     /// Whether `at` is the last completed tick, not an hour before now
     /// for want of one.
     pub last_tick: bool,
+}
+
+fn local_time<S: Serializer>(time: &NaiveDateTime, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_str(&time.format(TIME_FORMAT))
 }
 
 /// Everything the check read.
@@ -76,7 +81,7 @@ pub(crate) struct Check {
     pub agent_failed: Section<Vec<FailedIssue>>,
     pub activity: Section<Vec<ActivityLine>>,
     pub running: Section<Vec<StewardRow>>,
-    pub needs_you: Section<Vec<StewardRow>>,
+    pub needs_you: Section<NeedsYou>,
     /// Lines that matched `steward.ignore` or were routine idle skips.
     pub left_out: usize,
 }
@@ -87,18 +92,21 @@ impl Check {
         let settings = configured(config)?;
         let now = Local::now();
         let github = GitHub::new();
-        let since = since(&super::fleet_directory()?, now);
+        let since = since(&super::fleet_directory(&crate::config::home()?), now);
         let quota = Section::of(github.steward_quotas());
         let (agent_failed, ignored_issues) = Section::of(agent_failed(&github, settings))
             .retain(|issue| !settings.ignores(&issue_line(issue)));
         let activity = match &since {
-            Ok(since) => Section::of(activity::read(&config.logs_dir, since.naive)),
+            Ok(since) => Section::of(crate::logs::activity_lines_since(
+                &config.logs_dir,
+                since.at,
+            )),
             Err(error) => Section::Unread {
                 reason: format!("{error:#}"),
             },
         };
         let (activity, left_out_activity) = activity.retain(|line| {
-            !activity::is_routine(&line.text) && !settings.ignores(&line.to_string())
+            !routine::is_routine(&line.text) && !settings.ignores(&line.to_string())
         });
         let (running, needs_you) = match crate::logs::status::steward_rows(config) {
             Ok(rows) => (
@@ -124,10 +132,7 @@ impl Check {
             version: VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
             now: now.format(TIME_FORMAT).to_string(),
-            since: since.ok().map(|since| Since {
-                at: since.naive.format(TIME_FORMAT).to_string(),
-                last_tick: since.last_tick,
-            }),
+            since: since.ok(),
             quota,
             agent_failed,
             activity,
@@ -158,11 +163,14 @@ impl Check {
             Some(Since {
                 at,
                 last_tick: true,
-            }) => format!("since the last tick at {at}"),
+            }) => format!("since the last tick at {}", at.format(TIME_FORMAT)),
             Some(Since {
                 at,
                 last_tick: false,
-            }) => format!("since {at}, an hour ago: no tick has completed"),
+            }) => format!(
+                "since {}, an hour ago: no tick has completed",
+                at.format(TIME_FORMAT)
+            ),
             None => "with no readable last tick".to_owned(),
         };
         let _ = writeln!(
@@ -193,13 +201,23 @@ impl Check {
             &self.running,
             |text, rows| lines(text, rows.iter().map(|row| row.line.clone())),
         );
-        section(&mut text, "Needs you", &self.needs_you, |text, rows| {
-            lines(
-                text,
-                rows.iter()
-                    .map(|row| format!("{} [{}]", row.line, row.selector)),
-            )
-        });
+        section(
+            &mut text,
+            "Needs you",
+            &self.needs_you,
+            |text, needs_you| {
+                if let Some(answer) = needs_you.github_answer.line() {
+                    let _ = writeln!(text, "{answer}");
+                }
+                lines(
+                    text,
+                    needs_you
+                        .rows
+                        .iter()
+                        .map(|row| format!("{} [{}]", row.line, row.selector)),
+                )
+            },
+        );
         if self.left_out > 0 {
             let _ = writeln!(
                 text,
@@ -239,7 +257,7 @@ fn configured(config: &UserConfig) -> Result<&Settings> {
          expressions for lines it should leave out:\n\n[steward]\nowners = [\"your-user\", \"your-org\"]\nignore = []",
         path.display()
     );
-    let fleet_conf = super::fleet_directory()?.join("fleet.conf");
+    let fleet_conf = super::fleet_conf(&crate::config::home()?);
     if fleet_conf.exists() {
         let _ = write!(
             message,
@@ -259,30 +277,25 @@ fn agent_failed(github: &GitHub, settings: &Settings) -> Result<Vec<FailedIssue>
     Ok(issues)
 }
 
-struct Start {
-    naive: NaiveDateTime,
-    last_tick: bool,
-}
-
 /// The last completed tick, or an hour before `now` when none has completed.
-fn since(fleet: &Path, now: DateTime<Local>) -> Result<Start> {
+fn since(fleet: &Path, now: DateTime<Local>) -> Result<Since> {
     let path = fleet.join(LAST_TICK);
     match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let naive =
+            let at =
                 NaiveDateTime::parse_from_str(text.trim(), TIME_FORMAT).with_context(|| {
                     format!(
                         "{} does not hold a YYYY-mm-dd HH:MM:SS time",
                         path.display()
                     )
                 })?;
-            Ok(Start {
-                naive,
+            Ok(Since {
+                at,
                 last_tick: true,
             })
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Start {
-            naive: (now - TimeDelta::hours(1)).naive_local(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Since {
+            at: (now - TimeDelta::hours(1)).naive_local(),
             last_tick: false,
         }),
         Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),

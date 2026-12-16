@@ -150,12 +150,17 @@ impl Read {
         all: bool,
         groups: &GroupFilter,
     ) -> Result<serde_json::Value> {
-        let mut document = fleet::local(
-            serde_json::to_value(self.status(config, all)?)?,
-            self.now.into(),
-        )?;
+        let mut document = self.local_document(config, all)?;
         groups.retain_wire_rows(&mut document);
         Ok(serde_json::to_value(document)?)
+    }
+
+    /// This read's `status --json` document for this machine alone.
+    fn local_document(&self, config: &UserConfig, all: bool) -> Result<rows::WireDocument> {
+        fleet::local(
+            serde_json::to_value(self.status(config, all)?)?,
+            self.now.into(),
+        )
     }
 
     pub fn inbox(&self, config: &UserConfig) -> Result<Inbox> {
@@ -199,9 +204,49 @@ pub(crate) struct StewardRow {
     pub line: String,
 }
 
+/// The Inbox's kept GitHub answer that Needs you rows were grouped from,
+/// as `status --json` reports it.
+#[derive(Debug, Serialize)]
+pub(crate) struct KeptAnswer {
+    /// How old the answer is, in seconds. `None` where no answer is kept.
+    pub age_seconds: Option<u64>,
+    pub last_answered_at: Option<String>,
+    /// Why the last GitHub read failed, when it did.
+    pub failure: Option<String>,
+    /// Whether rows that rely on it show stale GitHub facts.
+    pub stale: bool,
+}
+
+impl KeptAnswer {
+    /// How old the answer is and whether it can be trusted, when there is
+    /// anything to say.
+    pub fn line(&self) -> Option<String> {
+        let kept = match self.age_seconds {
+            Some(age) => format!(
+                "From the GitHub answer kept {} ago{}",
+                self::age(age as i64),
+                if self.stale { ", which is stale" } else { "" }
+            ),
+            None if self.failure.is_some() => "No GitHub answer kept".to_owned(),
+            None => return None,
+        };
+        Some(match &self.failure {
+            Some(failure) => format!("{kept}. The last GitHub read failed: {failure}"),
+            None => format!("{kept}."),
+        })
+    }
+}
+
+/// This machine's Needs you rows, with the answer they came from.
+#[derive(Debug, Serialize)]
+pub(crate) struct NeedsYou {
+    pub github_answer: KeptAnswer,
+    pub rows: Vec<StewardRow>,
+}
+
 /// This machine's Needs you rows and running Commands.
 pub(crate) struct StewardRows {
-    pub needs_you: Vec<StewardRow>,
+    pub needs_you: NeedsYou,
     pub running: Vec<StewardRow>,
 }
 
@@ -209,10 +254,18 @@ pub(crate) struct StewardRows {
 /// `status`, the check makes no GitHub call here and writes nothing.
 pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
     let read = Read::capture(config, false)?;
-    let status = read.status(config, false)?;
-    let document = fleet::local(serde_json::to_value(&status)?, read.now.into())?.check_cli()?;
+    let document = read.local_document(config, false)?.check_cli()?;
+    let age_seconds = read.kept.age.map(|age| age.as_secs());
     let mut rows = StewardRows {
-        needs_you: Vec::new(),
+        needs_you: NeedsYou {
+            github_answer: KeptAnswer {
+                age_seconds,
+                last_answered_at: read.kept.last_answered_at(),
+                failure: read.kept.failure.clone(),
+                stale: stale_github_answer(age_seconds, read.kept.failure.is_some()),
+            },
+            rows: Vec::new(),
+        },
         running: Vec::new(),
     };
     for row in &document.commands {
@@ -221,7 +274,7 @@ pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
             line: row.line(),
         };
         if row.metadata.group == Group::NeedsYou {
-            rows.needs_you.push(listed());
+            rows.needs_you.rows.push(listed());
         }
         if row.command().facts.state() == "live" {
             rows.running.push(listed());

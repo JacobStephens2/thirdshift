@@ -375,7 +375,10 @@ It prints five sections:
 - **Running Commands**: this machine's live Commands, as `thirdshift status`
   lists them.
 - **Needs you**: this machine's Needs you rows, each with the selector `show`,
-  `stop` and `dismiss` take.
+  `stop` and `dismiss` take. It first says how old the kept GitHub answer the
+  rows were grouped from is, whether that answer is stale (5 minutes or older,
+  as `status` marks Stale GitHub facts), and why the last GitHub read failed,
+  if it did. Run `thirdshift status` to refresh it.
 
 Routine Activity log lines are left out: idle skips such as `skipped: no Ready`
 or `at the Command limit`, Quota waits, and Triage start and filing chatter.
@@ -388,7 +391,9 @@ A section that can't be read prints `unread:` and why. The other sections
 still print, stderr names the unread ones, and the command exits `1`.
 `--json` gives the same facts: each section is `{"state": "read", "facts":
 ...}` or `{"state": "unread", "reason": ...}`, beside `since`, `now`,
-`hostname` and `left_out`. The Console API answers the same document at
+`hostname` and `left_out`. Needs you's facts are its `rows` and
+`github_answer`, with `age_seconds`, `last_answered_at`, `failure` and
+`stale`. The Console API answers the same document at
 `GET /api/v1/steward/check` with the `read` scope.
 
 Configure it in the User config:
@@ -404,7 +409,9 @@ With no `steward.owners`, the check says what to configure and exits `1`.
 `fleet-steward` skill keeps the same lists in `~/.thirdshift/fleet/fleet.conf`
 as `OWNERS` and `IGNORE`; `thirdshift setup` copies them into an unconfigured
 `[steward]` when both are written as literal words, and says so. That file's
-`HOSTS` has no counterpart here.
+`HOSTS` has no counterpart here, and Setup says it was not copied: the check
+covers this machine, and machines paired with its Console take the place of
+`HOSTS`.
 
 ## Show and read one Command
 

@@ -159,8 +159,14 @@ fn a_check_prints_every_section_and_json_gives_the_same_facts() {
             "Ticket run #3 merged"
         ]
     );
+    let rows = |section: &str| -> &Value {
+        match section {
+            "needs_you" => &check[section]["facts"]["rows"],
+            _ => &check[section]["facts"],
+        }
+    };
     let lines = |section: &str| -> Vec<String> {
-        check[section]["facts"]
+        rows(section)
             .as_array()
             .unwrap()
             .iter()
@@ -172,13 +178,88 @@ fn a_check_prints_every_section_and_json_gives_the_same_facts() {
     assert_eq!(lines("needs_you").len(), 1);
     assert!(lines("needs_you")[0].contains("Widgets fail to render"));
     for row in ["running", "needs_you"] {
-        let selector = check[row]["facts"][0]["selector"].as_str().unwrap();
+        let selector = rows(row)[0]["selector"].as_str().unwrap();
         assert!(out.contains(selector) || row == "running", "{out}");
         assert!(selector.ends_with(".command.json"), "{selector}");
     }
     // The ignored issue, its Activity log line and the two routine lines.
     assert_eq!(check["left_out"], 4);
     assert!(out.contains("Left out 4 lines"), "{out}");
+}
+
+#[test]
+fn needs_you_says_how_old_its_github_answer_is_and_whether_the_last_read_failed() {
+    let scenario = configured();
+    fleet(&scenario);
+    let check = || -> (String, Value) {
+        let text = scenario.run(&["steward", "--check"]);
+        assert_eq!(text.code, Some(0), "{}", text.stderr);
+        let json = scenario.run(&["steward", "--check", "--json"]);
+        let check: Value = serde_json::from_str(&json.stdout).unwrap();
+        let needs_you = text.stdout.split("## Needs you\n").nth(1).unwrap();
+        (
+            needs_you.to_owned(),
+            check["needs_you"]["facts"]["github_answer"].clone(),
+        )
+    };
+
+    let (text, answer) = check();
+    assert!(!text.contains("GitHub answer"), "{text}");
+    assert_eq!(answer["age_seconds"], Value::Null, "{answer}");
+
+    let read = scenario.run(&["status", "--json"]);
+    assert_eq!(read.code, Some(0), "{}", read.stderr);
+    let calls = scenario.gh_calls().len();
+    let (text, answer) = check();
+    assert!(text.starts_with("From the GitHub answer kept "), "{text}");
+    assert!(!text.contains("stale"), "{text}");
+    assert_eq!(answer["stale"], false, "{answer}");
+    assert!(answer["last_answered_at"].is_string(), "{answer}");
+    // The check reads quota and issues, never the Inbox's answer.
+    assert!(
+        scenario.gh_calls()[calls..]
+            .iter()
+            .all(|call| !call.iter().any(|arg| arg == "graphql")),
+        "{:?}",
+        scenario.gh_calls()
+    );
+
+    age_cache_file(&scenario, 2 * 60 * 60);
+    let mut gh = scenario.gh_state();
+    gh["failing"] = json!(["api graphql"]);
+    gh["failing_stderr"] = "HTTP 401: Bad credentials".into();
+    scenario.write_gh_state(&gh);
+    let read = scenario.run(&["status", "--json"]);
+    assert_eq!(read.code, Some(0), "{}", read.stderr);
+    let (text, answer) = check();
+    assert!(
+        text.starts_with("From the GitHub answer kept 2 hr 0 min ago, which is stale."),
+        "{text}"
+    );
+    assert!(
+        text.contains("The last GitHub read failed: ") && text.contains("Bad credentials"),
+        "{text}"
+    );
+    assert_eq!(answer["stale"], true, "{answer}");
+    assert!(answer["age_seconds"].as_u64().unwrap() >= 2 * 60 * 60);
+    assert!(
+        answer["failure"]
+            .as_str()
+            .unwrap()
+            .contains("Bad credentials"),
+        "{answer}"
+    );
+}
+
+/// Make the Inbox's kept GitHub answer `seconds` old.
+fn age_cache_file(scenario: &Scenario, seconds: u64) {
+    let cache = scenario.path("home/.thirdshift/logs/github-inbox.json");
+    let then = std::time::SystemTime::now() - std::time::Duration::from_secs(seconds);
+    for path in [cache.clone(), cache.with_extension("refreshed")] {
+        if let Ok(file) = fs::File::options().write(true).open(path) {
+            file.set_modified(then).unwrap();
+        }
+    }
 }
 
 #[test]

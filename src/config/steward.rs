@@ -68,6 +68,17 @@ pub fn fleet_conf_lists(text: &str) -> Option<(Vec<String>, Vec<String>)> {
     ))
 }
 
+/// Whether a `fleet.conf` lists `HOSTS`, which `[steward]` has no
+/// counterpart for: the steward covers this machine, and paired Fleet
+/// machines take the place of its other hosts.
+pub fn fleet_conf_lists_hosts(text: &str) -> bool {
+    match bash_array(text, "HOSTS") {
+        Some(None) => false,
+        Some(Some(hosts)) => !hosts.is_empty(),
+        None => true,
+    }
+}
+
 /// The words of the last `name=( ... )` assignment in `text`: `Some(None)`
 /// when there is none, `None` when its words are not all literal.
 fn bash_array(text: &str, name: &str) -> Option<Option<Vec<String>>> {
@@ -106,7 +117,15 @@ fn bash_array(text: &str, name: &str) -> Option<Option<Vec<String>>> {
                         word.get_or_insert_default();
                         break;
                     }
-                    '\\' => word.get_or_insert_default().push(chars.next()?),
+                    // Bash keeps a backslash in double quotes unless it
+                    // escapes `$`, `` ` ``, `"`, `\` or a newline.
+                    '\\' => match chars.next()? {
+                        '\n' => {}
+                        escaped @ ('$' | '`' | '"' | '\\') => {
+                            word.get_or_insert_default().push(escaped)
+                        }
+                        other => word.get_or_insert_default().extend(['\\', other]),
+                    },
                     '$' | '`' => return None,
                     other => word.get_or_insert_default().push(other),
                 }
@@ -232,6 +251,19 @@ IGNORE=(
         );
         let settings = Settings::from_lists(&owners, &ignore).unwrap();
         assert!(settings.ignores("acme/sandbox: 10:00:00 Ticket run #1 failed"));
+        assert!(fleet_conf_lists_hosts(text));
+        assert!(!fleet_conf_lists_hosts("OWNERS=(acme)\nHOSTS=()\n"));
+        assert!(!fleet_conf_lists_hosts("OWNERS=(acme)\n"));
+        assert!(fleet_conf_lists_hosts("HOSTS=($BUILD)\n"));
+    }
+
+    #[test]
+    fn a_backslash_in_double_quotes_is_kept_as_bash_keeps_it() {
+        let (_, ignore) = fleet_conf_lists(
+            "OWNERS=(acme)\nIGNORE=(\"Ticket run \\.* failed\" \"a\\\"b\" \"c\\\\d\")\n",
+        )
+        .unwrap();
+        assert_eq!(ignore, ["Ticket run \\.* failed", "a\"b", "c\\d"]);
     }
 
     #[test]

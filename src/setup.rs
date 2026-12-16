@@ -130,15 +130,21 @@ fn run_setup(outside: &mut impl Outside, home: &Path, path: &Path) -> Result<Str
 /// `fleet.conf`, saying so. One Setup can't read leaves it unset, with a
 /// warning when the file is there but its lists are not literal or valid.
 fn adopt_fleet_conf(outside: &mut impl Outside, home: &Path, document: &mut UserConfigDocument) {
-    let path = home.join(".thirdshift/fleet/fleet.conf");
+    let path = crate::steward::fleet_conf(home);
     let Some(text) = outside.read_fleet_conf(&path) else {
         return;
     };
     match document.adopt_fleet_conf(&text) {
         Ok(false) => {}
         Ok(true) => outside.step(format!(
-            "steward.owners and steward.ignore set from OWNERS and IGNORE in {}",
-            path.display()
+            "steward.owners and steward.ignore set from OWNERS and IGNORE in {}{}",
+            path.display(),
+            if crate::config::steward::fleet_conf_lists_hosts(&text) {
+                "; its HOSTS is not copied: the steward covers this machine, \
+                 and machines paired with its Console take the place of HOSTS"
+            } else {
+                ""
+            }
         )),
         Err(error) => outside.step(format!(
             "warning: steward.owners left unset: {}: {error:#}",
@@ -1302,7 +1308,10 @@ mod tests {
     #[test]
     fn setup_fills_an_unconfigured_steward_from_the_fleet_steward_skills_fleet_conf() {
         let mut outside = Scripted {
-            fleet_conf: Some("OWNERS=(acme acme-labs)\nIGNORE=(\n  'Failure limit'\n)\n".into()),
+            fleet_conf: Some(
+                "OWNERS=(acme acme-labs)\nHOSTS=(local user@build)\nIGNORE=(\n  'Failure limit'\n)\n"
+                    .into(),
+            ),
             ..Scripted::unattended()
         };
 
@@ -1321,7 +1330,8 @@ mod tests {
                 .calls
                 .iter()
                 .any(|call| matches!(call, Call::Step(line)
-                if line.contains("steward.owners and steward.ignore set from OWNERS and IGNORE"))),
+                if line.contains("steward.owners and steward.ignore set from OWNERS and IGNORE")
+                    && line.contains("its HOSTS is not copied"))),
             "{:?}",
             outside.calls
         );

@@ -68,7 +68,10 @@ impl GitHub {
     /// Every open `agent-failed` issue in `owner`'s repositories, through
     /// the search API, page by page.
     pub(crate) fn open_agent_failed(&self, owner: &str) -> Result<Vec<FailedIssue>> {
-        let query = format!("q=label:agent-failed state:open is:issue user:{owner}");
+        let query = format!(
+            "q=label:{} state:open is:issue user:{owner}",
+            crate::claim::AGENT_FAILED
+        );
         let per_page = format!("per_page={PAGE}");
         let mut issues = Vec::new();
         for page in 1.. {

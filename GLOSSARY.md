@@ -390,6 +390,10 @@ _Avoid_: remote Command, shared Command
 The machines one **Console** shows: its own, each machine its **User config** lists that has given it access, and any machine permitted to report to it. From the Console, the **Day shift** can see and do on each reachable machine whatever that machine's own Console offers, while a machine that only reports outward is read-only there and one listed without access is only a link to its Console.
 _Avoid_: cluster, network, hosts
 
+**Fleet check**:
+What `thirdshift steward --check` and its **Console** API twin read for a fleet steward about one machine, changing nothing: the GitHub quota, the open `agent-failed` issues of the owners the **User config** names, **Activity log** lines since the steward's last completed tick, live **Commands** and **Needs you**, with how old the kept GitHub answer behind Needs you is. It leaves out routine lines and those the User config says to ignore, and reports a part it can't read as unread, never as quiet. It covers its own machine; the rest of its **Fleet** comes later.
+_Avoid_: fleet status, health check
+
 **Stop**:
 Ending a live **Command** on request, from the CLI or the **Console**. It is an interruption, and the Command cleans up as after any other, but its issue is left for the **Day shift**: labelled `needs-triage`, with `ready-for-agent` not put back, unless the Stop asks for the issue to go back in line. Stop waits for the Command to end, then reports its outcome and any branch or pull request it left. The **Activity log** records who asked for it. A Stop of a **Spec run** stops its **Ticket runs** with it.
 _Avoid_: kill, cancel, abort

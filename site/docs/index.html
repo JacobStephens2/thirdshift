@@ -375,7 +375,10 @@ when no tick has completed.</li>
 <li><strong>Running Commands</strong>: this machine&#39;s live Commands, as <code>thirdshift status</code>
 lists them.</li>
 <li><strong>Needs you</strong>: this machine&#39;s Needs you rows, each with the selector <code>show</code>,
-<code>stop</code> and <code>dismiss</code> take.</li>
+<code>stop</code> and <code>dismiss</code> take. It first says how old the kept GitHub answer the
+rows were grouped from is, whether that answer is stale (5 minutes or older,
+as <code>status</code> marks Stale GitHub facts), and why the last GitHub read failed,
+if it did. Run <code>thirdshift status</code> to refresh it.</li>
 </ul>
 <p>Routine Activity log lines are left out: idle skips such as <code>skipped: no Ready</code>
 or <code>at the Command limit</code>, Quota waits, and Triage start and filing chatter.
@@ -386,7 +389,9 @@ with how many lines it left out.</p>
 <p>A section that can&#39;t be read prints <code>unread:</code> and why. The other sections
 still print, stderr names the unread ones, and the command exits <code>1</code>.
 <code>--json</code> gives the same facts: each section is <code>{&quot;state&quot;: &quot;read&quot;, &quot;facts&quot;: ...}</code> or <code>{&quot;state&quot;: &quot;unread&quot;, &quot;reason&quot;: ...}</code>, beside <code>since</code>, <code>now</code>,
-<code>hostname</code> and <code>left_out</code>. The Console API answers the same document at
+<code>hostname</code> and <code>left_out</code>. Needs you&#39;s facts are its <code>rows</code> and
+<code>github_answer</code>, with <code>age_seconds</code>, <code>last_answered_at</code>, <code>failure</code> and
+<code>stale</code>. The Console API answers the same document at
 <code>GET /api/v1/steward/check</code> with the <code>read</code> scope.</p>
 <p>Configure it in the User config:</p>
 <pre><code class="language-toml">[steward]
@@ -398,7 +403,9 @@ ignore = [&#39;^your-org/sandbox:&#39;, &#39;Pickup run #[0-9]+ started&#39;]
 <code>fleet-steward</code> skill keeps the same lists in <code>~/.thirdshift/fleet/fleet.conf</code>
 as <code>OWNERS</code> and <code>IGNORE</code>; <code>thirdshift setup</code> copies them into an unconfigured
 <code>[steward]</code> when both are written as literal words, and says so. That file&#39;s
-<code>HOSTS</code> has no counterpart here.</p>
+<code>HOSTS</code> has no counterpart here, and Setup says it was not copied: the check
+covers this machine, and machines paired with its Console take the place of
+<code>HOSTS</code>.</p>
 </div></details>
 </div></details>
 <details class="fold"><summary><h2>Show and read one Command</h2></summary>

@@ -411,7 +411,15 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
                 })))),
                 "activity": section(array(object(json!({"repository": text, "at": text, "text": text})))),
                 "running": section(array(row.clone())),
-                "needs_you": section(array(row)),
+                "needs_you": section(object(json!({
+                    "github_answer": object(json!({
+                        "age_seconds": {"type": ["integer", "null"]},
+                        "last_answered_at": {"type": ["string", "null"]},
+                        "failure": {"type": ["string", "null"]},
+                        "stale": {"type": "boolean"}
+                    })),
+                    "rows": array(row)
+                }))),
                 "left_out": integer
             }))
         }
