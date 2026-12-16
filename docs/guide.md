@@ -5065,13 +5065,15 @@ Published GitHub Releases are final: their tags are never moved.
 
 A fresh cut refuses a `v<version>` tag that already exists locally or on
 origin. A bump PR closed without merging whose `release-<version>` branch is
-gone from origin leaves nothing to resume, so that version starts over. A failed
-release workflow exits `1` naming the failed jobs and the run URL, leaving the
-tag in place. Recover with a full rerun (`gh run rerun <id>`).
+gone from origin leaves nothing to resume, so that version starts over. If the
+release workflow fails, the Release run exits `1` and leaves the tag in place.
+The message names the failed jobs and the run URL when GitHub provides them.
+Recover an unpublished release with a full rerun (`gh run rerun <id>`).
 `gh run rerun --failed <id>` is quicker when only a late job failed and the
-failure did not involve artifacts. The message names the release bump PR. The
-Day shift should merge the release bump PR once the workflow succeeds, if the PR
-is still open.
+failure did not involve artifacts. If the GitHub Release is already published,
+use `gh run rerun --failed <id>` to finish the remaining jobs. The message names
+the release bump PR. The Day shift should merge the release bump PR once the
+workflow succeeds, if the PR is still open.
 When the merge after publication fails because the bump PR turned draft, the
 error names `gh pr ready <url>`; the GitHub Release stays published.
 

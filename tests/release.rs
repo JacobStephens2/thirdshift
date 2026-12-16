@@ -1233,6 +1233,26 @@ fn a_failed_release_workflow_run_exits_1_naming_the_failed_jobs_and_leaves_the_t
 }
 
 #[test]
+fn a_late_release_failure_does_not_recommend_recreating_a_published_release() {
+    let release = Release::new();
+    release.ci_reports(GREEN);
+    release.release_workflow(json!({
+        "conclusion": "failure",
+        "published": true,
+        "jobs": [
+            {"name": "host", "conclusion": "success"},
+            {"name": "custom-publish-crates / check", "conclusion": "failure"}
+        ]
+    }));
+    let output = release.run("0.2.0");
+    let err = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("custom-publish-crates / check"), "{err}");
+    assert!(err.contains("gh run rerun --failed"), "{err}");
+    assert!(!err.contains("Recover with a full rerun"), "{err}");
+}
+
+#[test]
 fn ci_on_main_for_the_merge_neither_holds_up_nor_fails_the_release() {
     for (status, conclusion) in [("in_progress", ""), ("completed", "failure")] {
         let release = Release::new();

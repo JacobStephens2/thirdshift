@@ -424,11 +424,25 @@ fn check_bump(
 
 /// Names the failed jobs and the run, or the bare conclusion when the
 /// run's details cannot be read, with the recommended rerun commands.
-fn release_failure(github: &GitHub, run: &crate::github::release::ReleasePushRun) -> String {
+fn release_failure(
+    github: &GitHub,
+    run: &crate::github::release::ReleasePushRun,
+    tag: &str,
+) -> String {
     let id = run.id;
-    let rerun = format!(
-        "Recover with a full rerun (gh run rerun {id}). gh run rerun --failed {id} is quicker when only a late job failed and the failure did not involve artifacts."
-    );
+    let full_rerun = format!("gh run rerun {id}");
+    let failed_rerun = format!("gh run rerun --failed {id}");
+    let rerun = match github.release_published(tag) {
+        Ok(None) => format!(
+            "Recover with a full rerun ({full_rerun}). {failed_rerun} is quicker when only a late job failed and the failure did not involve artifacts."
+        ),
+        Ok(Some(_)) => format!(
+            "The GitHub Release is already published. Rerun the failed jobs ({failed_rerun})."
+        ),
+        Err(error) => format!(
+            "Could not verify GitHub Release publication ({error:#}). If unpublished, use a full rerun ({full_rerun}). If published, rerun the failed jobs ({failed_rerun})."
+        ),
+    };
     match github.release_workflow_jobs(run.id) {
         Ok(detail) => {
             let failed = detail
@@ -452,17 +466,19 @@ fn release_failure(github: &GitHub, run: &crate::github::release::ReleasePushRun
     }
 }
 
-fn wait_for_release(github: &GitHub, head: &str, bump_pr_url: &str) -> Result<()> {
+fn wait_for_release(github: &GitHub, cut: &recovery::Cut) -> Result<()> {
+    let bump_pr = cut.pr.as_ref().context("release has no bump PR")?;
     let mut line = poll::WaitingLine::new();
     let started = Instant::now();
     loop {
-        let run = github.release_push_run("release.yml", "", head)?;
+        let run = github.release_push_run("release.yml", "", &cut.head)?;
         if let Some(run) = &run {
             if run.status == "completed" {
                 if run.conclusion.as_deref() != Some("success") {
                     anyhow::bail!(
-                        "release workflow failed: {} The tag is left in place. The Day shift should merge the release bump PR {bump_pr_url} once the workflow succeeds, if the PR is still open.",
-                        release_failure(github, run)
+                        "release workflow failed: {} The tag is left in place. The Day shift should merge the release bump PR {} once the workflow succeeds, if the PR is still open.",
+                        release_failure(github, run, &cut.tag()),
+                        bump_pr.url
                     );
                 }
                 return Ok(());
