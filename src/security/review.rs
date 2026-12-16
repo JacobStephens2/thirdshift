@@ -477,7 +477,7 @@ pub(crate) fn private_report_material_if_configured(repo: &Repo) -> PrivateRepor
     )
 }
 
-fn private_report_material_under(logs_root: &Path) -> PrivateReportMaterial {
+pub(crate) fn private_report_material_under(logs_root: &Path) -> PrivateReportMaterial {
     let mut fragments = Vec::new();
     let root = logs_root.join("security-reviews");
     if is_real_dir(&root)

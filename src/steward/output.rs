@@ -50,18 +50,81 @@ pub(crate) struct Output {
 pub(crate) enum Action {
     Allowed(Allowed),
     Proposal(Proposal),
+    /// An action with a `do` that thirdshift doesn't recognise, or that
+    /// fails its checks: it is not done, and stays a proposal with no
+    /// command, so it stops none of the tick's other actions.
+    Unrecognised(Unrecognised),
+}
+
+/// What a `do` action thirdshift couldn't read said, as one bounded line
+/// each, and why it couldn't read it.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub(crate) struct Unrecognised {
+    pub what: String,
+    pub reason: String,
+    pub why: String,
+}
+
+/// How long a line of an unrecognised action's text may be in the tick's
+/// log and notes.
+const MAX_UNRECOGNISED: usize = 200;
+
+impl Unrecognised {
+    fn of(value: &serde_json::Value, why: impl std::fmt::Display) -> Self {
+        let text = |field: &str, otherwise: &str| {
+            value[field]
+                .as_str()
+                .map_or_else(|| otherwise.to_owned(), bounded_line)
+        };
+        Self {
+            what: text("do", "an action"),
+            reason: text("reason", "no reason given"),
+            why: bounded_line(&why.to_string()),
+        }
+    }
+}
+
+/// `text` as one line of at most [`MAX_UNRECOGNISED`] characters.
+fn bounded_line(text: &str) -> String {
+    let line: String = text
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let line = line.trim();
+    if line.chars().count() > MAX_UNRECOGNISED {
+        let mut cut: String = line.chars().take(MAX_UNRECOGNISED - 1).collect();
+        cut.push('…');
+        cut
+    } else {
+        line.to_owned()
+    }
 }
 
 impl<'de> Deserialize<'de> for Action {
-    /// An action with `do` is one of the allowed kinds, else a proposal, so
-    /// either kind's error names what is wrong with it.
+    /// An action with `do` is one of the allowed kinds, or unrecognised when
+    /// it isn't or fails its checks; anything else is a proposal, whose
+    /// error names what is wrong with it.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::Error;
         let value = serde_json::Value::deserialize(deserializer)?;
         if value.get("do").is_some() {
-            Allowed::deserialize(value)
-                .map(Self::Allowed)
-                .map_err(D::Error::custom)
+            Ok(
+                match Allowed::deserialize(&value)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|allowed| allowed.check().map(|()| allowed))
+                {
+                    Ok(allowed) => Self::Allowed(allowed),
+                    Err(error) => {
+                        Self::Unrecognised(Unrecognised::of(&value, format!("{error:#}")))
+                    }
+                },
+            )
         } else {
             Proposal::deserialize(value)
                 .map(Self::Proposal)
@@ -278,12 +341,9 @@ impl Output {
             "more than {MAX_ITEMS} actions"
         );
         for action in &self.actions {
-            match action {
-                Action::Allowed(allowed) => allowed.check()?,
-                Action::Proposal(proposal) => {
-                    line("an action's command", &proposal.command)?;
-                    line("an action's reason", &proposal.reason)?;
-                }
+            if let Action::Proposal(proposal) = action {
+                line("an action's command", &proposal.command)?;
+                line("an action's reason", &proposal.reason)?;
             }
         }
         ensure!(
@@ -440,7 +500,7 @@ mod tests {
     }
 
     #[test]
-    fn an_allowed_action_that_is_malformed_is_refused() {
+    fn an_allowed_action_that_is_malformed_is_unrecognised_not_a_failed_tick() {
         for action in [
             json!({"do": "delete", "path": "/tmp/x", "reason": "Disk."}),
             json!({"do": "retry", "row": "x", "reason": "Why.", "command": "rm -rf ~"}),
@@ -457,8 +517,31 @@ mod tests {
         ] {
             let mut output = quiet();
             output["actions"] = json!([action.clone()]);
-            assert!(read(output, false).is_err(), "{action}");
+            let parsed = read(output, false).unwrap();
+            assert!(
+                matches!(&parsed.actions[0], Action::Unrecognised(unrecognised)
+                    if unrecognised.what == action["do"].as_str().unwrap()
+                        && !unrecognised.why.is_empty()),
+                "{action}: {:?}",
+                parsed.actions
+            );
         }
+        let mut output = quiet();
+        output["actions"] = json!([
+            {"do": "x".repeat(500), "reason": "two\nlines", "path": "/tmp"}
+        ]);
+        let parsed = read(output, false).unwrap();
+        let Action::Unrecognised(unrecognised) = &parsed.actions[0] else {
+            panic!("{:?}", parsed.actions);
+        };
+        assert_eq!(unrecognised.what.chars().count(), MAX_UNRECOGNISED);
+        assert_eq!(unrecognised.reason, "two lines");
+        let mut output = quiet();
+        output["actions"] = json!([{"command": "two\nlines", "reason": "R."}]);
+        assert!(
+            read(output, false).is_err(),
+            "a proposal must still be one line"
+        );
     }
 
     #[test]

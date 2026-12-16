@@ -18,7 +18,7 @@ pub(crate) struct Actor {
 impl Actor {
     pub(crate) const START_ENV: &str = "THIRDSHIFT_STARTED_BY";
     /// Who the steward is, wherever it is named as an actor.
-    pub(crate) const STEWARD: &str = "the steward";
+    const STEWARD: &str = "the steward";
 
     pub(super) fn starting() -> Option<Self> {
         std::env::var(Self::START_ENV)
@@ -65,12 +65,20 @@ impl Actor {
     pub fn is_steward(&self) -> bool {
         self.steward_tick.is_some()
     }
+
+    /// The steward with its tick, as `the steward in <tick>`, when the
+    /// steward asked.
+    pub fn steward_name(&self) -> Option<String> {
+        self.steward_tick
+            .as_ref()
+            .map(|tick| format!("{} in {tick}", self.who))
+    }
 }
 
 impl fmt::Display for Actor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(tick) = &self.steward_tick {
-            return write!(f, "by {} in {tick}", self.who);
+        if let Some(steward) = self.steward_name() {
+            return write!(f, "by {steward}");
         }
         match (self.from_console, &self.console_holder) {
             (true, Some(holder)) => write!(f, "by {} from the Console on {holder}", self.who),

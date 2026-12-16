@@ -253,7 +253,7 @@ fn ready_for_agent_goes_back_only_where_a_claim_took_it_off_a_trusted_issue_in_t
         "{out}"
     );
     assert!(
-        out.contains("not done: needs-triage is not a factory label a tick may change"),
+        out.contains("not done: a tick doesn't put on needs-triage"),
         "{out}"
     );
     assert!(
@@ -264,6 +264,9 @@ fn ready_for_agent_goes_back_only_where_a_claim_took_it_off_a_trusted_issue_in_t
         out.contains("Steward tick complete: 1 done, 0 skipped, 0 failed, 5 proposals"),
         "{out}"
     );
+    let labelled = "Done: label acme/widgets#8 +ready-for-agent -agent-failed: labelled +ready-for-agent -agent-failed (A transient failure.)";
+    assert!(out.contains(labelled), "{out}");
+    assert!(today_notes(&scenario).contains(labelled), "{out}");
     let activity = fs::read_to_string(scenario.path(ACTIVITY)).unwrap();
     assert!(
         activity.contains("#8 labels +ready-for-agent -agent-failed by the steward in steward-"),
@@ -422,6 +425,17 @@ fn a_filed_issue_starts_at_needs_triage_once_and_only_in_a_covered_repository_wi
             && body.contains("REST quota at the floor."),
         "{body}"
     );
+    let done = format!(
+        "Done: file acme/widgets: Quota floors every hour: filed {} (A pattern seen twice.)",
+        scenario.issue_url(number.parse().unwrap())
+    );
+    assert!(out.contains(&done), "{out}");
+    let notes = today_notes(&scenario);
+    assert!(notes.contains(&done), "{notes}");
+    assert!(
+        notes.contains("Not done: file acme/widgets: Reset tokens"),
+        "{notes}"
+    );
     assert!(out.contains("is open with this title"), "{out}");
     assert!(
         out.contains("not done: other is not an owner steward.owners names"),
@@ -514,6 +528,13 @@ fn a_rerun_starts_the_issue_on_another_harness_and_a_comment_carries_dated_evide
         scenario.issue_url(8)
     );
     assert!(out.contains(&started), "{out}");
+    let commented = "Done: comment on acme/widgets#8: commented (Evidence.)";
+    assert!(out.contains(commented), "{out}");
+    let notes = today_notes(&scenario);
+    assert!(
+        notes.contains(&started) && notes.contains(commented),
+        "{notes}"
+    );
     let comments = scenario.issue_comments(8);
     assert_eq!(comments.len(), 1, "{comments:?}");
     assert!(
@@ -540,4 +561,129 @@ fn a_rerun_starts_the_issue_on_another_harness_and_a_comment_carries_dated_evide
     }
     let rerun = command(&scenario, "acme/widgets#8");
     assert_eq!(rerun["harness"], "claude", "{rerun:#}");
+}
+
+#[test]
+fn an_unrecognised_do_is_not_done_and_stops_no_other_action() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    session_returns(
+        &scenario,
+        json!([
+            {"do": "delete", "path": "/tmp/x", "reason": "Disk."},
+            {"do": "comment", "issue": "acme/widgets#8", "body": "2026-12-15: seen.", "reason": "Evidence."}
+        ]),
+    );
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert_eq!(scenario.issue_comments(8).len(), 1, "{}", all(&result));
+    let out = all(&result);
+    assert!(
+        out.contains("Not done: delete: unknown variant `delete`"),
+        "{out}"
+    );
+    assert!(
+        today_notes(&scenario).contains("Not done: delete: unknown variant `delete`"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Steward tick complete: 1 done, 0 skipped, 0 failed, 1 proposal"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_finding_recorded_for_another_repository_stays_out_of_a_filed_issue() {
+    let scenario = scenario();
+    known_launch_directory(&scenario);
+    write(
+        &scenario,
+        "home/.thirdshift/logs/acme/gadgets/commands/secure/20261215T100000-0500.command.json",
+        &json!({"security_findings": [{"title": "Login bypass through the reset token",
+            "url": "https://github.com/acme/gadgets/security/advisories/x", "severity": null}]})
+        .to_string(),
+    );
+    session_returns(
+        &scenario,
+        json!([{"do": "file", "repository": "acme/widgets", "title": "Reset flow",
+        "body": "2026-12-15: Login bypass through the reset token.", "reason": "Seen in a log."}]),
+    );
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    let state = scenario.gh_state();
+    let titles = state["titles"].as_object().cloned().unwrap_or_default();
+    assert!(
+        titles.values().all(|title| title != "Reset flow"),
+        "{}",
+        all(&result)
+    );
+}
+
+#[test]
+fn a_refused_file_shows_no_command_carrying_private_text() {
+    let scenario = scenario();
+    session_returns(
+        &scenario,
+        json!([{"do": "file", "repository": "other/gadgets", "title": "Reset tokens",
+        "body": "2026-12-15: see GHSA-abcd-1234-wxyz.", "reason": "Pattern."}]),
+    );
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert!(
+        !all(&result).contains("GHSA-abcd-1234-wxyz"),
+        "{}",
+        all(&result)
+    );
+}
+
+#[test]
+fn ready_for_agent_stays_off_where_a_person_took_it_off_after_the_claim() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    let mut state = scenario.gh_state();
+    state["timeline"]["8"] = json!([
+        {"event": "labeled", "label": "ready-for-agent", "at": "2026-12-14T09:00:00Z"},
+        {"event": "labeled", "label": "in-progress", "at": "2026-12-15T09:00:00Z"},
+        {"event": "unlabeled", "label": "ready-for-agent", "at": "2026-12-15T09:00:00Z"},
+        {"event": "unlabeled", "label": "in-progress", "at": "2026-12-15T09:30:00Z"},
+        {"event": "labeled", "label": "ready-for-agent", "at": "2026-12-15T10:00:00Z"},
+        {"event": "unlabeled", "label": "ready-for-agent", "at": "2026-12-15T10:05:00Z"}
+    ]);
+    scenario.write_gh_state(&state);
+    session_returns(
+        &scenario,
+        json!([{"do": "label", "issue": "acme/widgets#8", "add": ["ready-for-agent"],
+        "remove": ["agent-failed"], "reason": "A transient failure."}]),
+    );
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert_eq!(
+        scenario.issue_labels(8),
+        ["agent-failed"],
+        "{}",
+        all(&result)
+    );
+}
+
+#[test]
+fn a_tick_takes_ready_for_agent_off_no_issue() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed", "ready-for-agent"]);
+    session_returns(
+        &scenario,
+        json!([{"do": "label", "issue": "acme/widgets#8", "remove": ["ready-for-agent"],
+        "add": [], "reason": "Hold it."}]),
+    );
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", all(&result));
+    assert!(
+        scenario
+            .issue_labels(8)
+            .contains(&"ready-for-agent".to_owned()),
+        "{}",
+        all(&result)
+    );
 }

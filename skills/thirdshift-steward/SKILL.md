@@ -97,4 +97,4 @@ Write `steward-tick.json` in the working directory, one JSON object:
   `<selector>` is the row's `selector` in `check.json`.
 - `questions`: empty on a quiet tick.
 
-thirdshift checks this strictly and writes the fleet's files itself. Output it can't check fails the tick and changes nothing, so the next tick starts from the same memory. A quiet tick is a short note, the same `open.md`, and nothing else.
+thirdshift checks this strictly and writes the fleet's files itself. Output it can't check fails the tick and changes nothing, so the next tick starts from the same memory. A `do` action it doesn't recognise, or one whose fields fail its checks, is only not done, so use the kinds above as written. A quiet tick is a short note, the same `open.md`, and nothing else.

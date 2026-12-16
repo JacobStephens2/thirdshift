@@ -703,9 +703,10 @@ impl GitHub {
                 claim_took_label = false;
             }
             // A Claim swaps the label for its own in one edit, so GitHub
-            // records both at the Claim's timestamp.
-            if !applied && name.is_some_and(|name| label.is_named(name)) && last_claim == Some(at) {
-                claim_took_label = true;
+            // records both at the Claim's timestamp. Only the last removal
+            // counts: one at any other time was someone else's.
+            if !applied && name.is_some_and(|name| label.is_named(name)) {
+                claim_took_label = last_claim == Some(at);
             }
             history = history.after(name, applied, label);
             if applied && name.is_some_and(|name| label.is_named(name)) {
@@ -1898,8 +1899,8 @@ pub struct Candidate {
     /// A Claim is active at the history sample, even if a prior issue listing
     /// still showed only `ready-for-agent`.
     pub claimed: bool,
-    /// The last Claim took the label the Pickup run lists issues by off the
-    /// issue, in the edit that made it.
+    /// The label the Pickup run lists issues by was last taken off the issue
+    /// by a Claim, in the edit that made it.
     pub claim_took_label: bool,
 }
 

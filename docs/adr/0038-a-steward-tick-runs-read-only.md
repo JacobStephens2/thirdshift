@@ -18,14 +18,14 @@ Carrying out an action stays thirdshift's, outside the sandbox, on the tick's ow
 - `file`: file an issue, labelled `needs-triage`;
 - `comment`: comment on an issue.
 
-Every other action is a proposal, with the exact command for the Day shift: a change to the User config or a crontab, a deletion, ending a process, and anything thirdshift doesn't recognise. Each allowed action also passes checks that don't depend on the session:
+Every other action is a proposal, with the exact command for the Day shift: a change to the User config or a crontab, a deletion, or ending a process. An action with a `do` that thirdshift doesn't recognise, or whose fields fail its checks, is not done and is shown as such with why; it fails neither the tick nor the tick's other actions. Each allowed action also passes checks that don't depend on the session:
 
 - Its target is a Needs you row or an open `agent-failed` issue in this tick's Fleet check. An issue is filed only in a repository whose owner `steward.owners` names and which this machine runs or the check names.
 - `ready-for-agent` goes back only where the issue's last Claim took it off, on an issue that still passes the Trusted account rules and is no Security finding or fix. The steward never adds it to any other issue.
 - An issue or comment carries nothing from a private Security finding or advisory: no text from a private Security review report or a recorded finding, and no advisory link. A Security finding or fix gets no comment.
 - One failure, by its issue or else its Command, is retried at most twice in seven days, counted in the fleet directory's `retries.json`. Past that, the action becomes a Steward question.
 
-thirdshift reads the state again just before each action and skips one that no longer applies. An action that fails stops none of the others. A Command it starts runs detached, in a session of its own, from the repository's Launch directory, so it outlives the tick. The Activity log and the Console log name the steward, with its tick, as the one who asked, and the tick's Command log and notes show what came of each action. An action thirdshift refuses is a proposal, with its exact command unless running it would publish private text.
+thirdshift reads the state again just before each action and skips one that no longer applies. An action that fails stops none of the others. A Command it starts runs detached, in a session of its own, from the repository's Launch directory, so it outlives the tick. The Activity log and the Console log name the steward, with its tick, as the one who asked, and the tick's Command log and notes show what came of each action. An action thirdshift refuses is a proposal, with its exact command where it has one that is safe to run: none where running it would publish private text, nor where thirdshift has no command for it, as for a Command with no Recovery. The private-text check runs first, against every repository's logs on the machine, so no refused command carries the text.
 
 ## Considered Options
 

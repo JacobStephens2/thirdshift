@@ -17,6 +17,7 @@ pub(crate) use actor::Actor;
 mod activity;
 pub(crate) use activity::{ActivityLine, lines_since as activity_lines_since};
 mod command_record;
+pub(crate) use command_record::steward_tick_name;
 pub mod dismiss;
 mod effects;
 mod live;

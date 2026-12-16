@@ -460,8 +460,9 @@ for them:
   evidence.
 
 Anything else is a proposal, with its exact command for you to run: changes to
-the User config or a crontab, deletions, ending a process, and anything the
-tick doesn't recognise.
+the User config or a crontab, deletions and ending a process. An action the
+tick doesn't recognise, or whose fields fail its checks, is not done either,
+and its line says why; the tick's other actions still run.
 
 thirdshift checks each action itself, whatever the session says. Its target
 must be a Needs you row or an open `agent-failed` issue in the tick's Fleet

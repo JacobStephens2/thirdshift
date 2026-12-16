@@ -212,7 +212,7 @@ pub(crate) struct StewardRow {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RowFacts {
     /// Whether a Command record of this OS account backs the row.
-    pub recorded: bool,
+    pub own_record: bool,
     /// `owner/repo`, or none for a Command that belongs to the machine.
     pub repository: Option<String>,
     /// The Issue URL it worked on, if it had one.
@@ -229,7 +229,7 @@ impl RowFacts {
             rows::Cli::Record(record) => {
                 let facts = &record.facts;
                 Self {
-                    recorded: record.view.account.is_none(),
+                    own_record: record.view.account.is_none(),
                     repository: facts.repository.clone(),
                     issue: facts.issue.as_ref().map(|issue| issue.url.clone()),
                     harness: Some(facts.harness.clone()),
@@ -238,7 +238,7 @@ impl RowFacts {
                 }
             }
             rows::Cli::History(summary) => Self {
-                recorded: false,
+                own_record: false,
                 repository: summary.repository.clone(),
                 issue: summary.issue.as_ref().map(|issue| issue.url.clone()),
                 harness: None,
