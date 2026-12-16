@@ -227,7 +227,7 @@ fn a_second_tick_while_one_runs_is_skipped_with_success() {
     drop(lock);
 }
 
-fn interactive_shell(scenario: &Scenario) -> Command {
+fn interactive_lock_command() -> String {
     let skill = fs::read_to_string(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join(".agents/skills/fleet-steward/SKILL.md"),
@@ -235,13 +235,35 @@ fn interactive_shell(scenario: &Scenario) -> Command {
     .unwrap();
     let (_, lock_command) = skill.split_once("## Hold the tick lock").unwrap();
     let (_, lock_command) = lock_command.split_once("```sh\n").unwrap();
-    let (lock_command, _) = lock_command.split_once("\n```").unwrap();
+    lock_command.split_once("\n```").unwrap().0.to_owned()
+}
+
+fn interactive_shell(scenario: &Scenario) -> Command {
     let mut command = Command::new("bash");
     command
-        .args(["-c", lock_command])
+        .args(["-c", &interactive_lock_command()])
         .env("HOME", scenario.path("home"))
         .env_remove("BASH_ENV");
     command
+}
+
+#[test]
+fn the_interactive_shell_acquires_the_lock_in_a_terminal() {
+    let scenario = scenario(CONFIG);
+    let mut terminal = Command::new("script")
+        .args(["-qec", &interactive_lock_command(), "/dev/null"])
+        .env("HOME", scenario.path("home"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    terminal.stdin.take().unwrap().write_all(b"exit\n").unwrap();
+    let output = terminal.wait_with_output().unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Steward tick lock acquired"), "{stdout}");
+    assert!(scenario.path(&format!("{FLEET}/tick.lock")).is_file());
 }
 
 fn wait_for_shell_state(mut ready: impl FnMut() -> bool) -> bool {

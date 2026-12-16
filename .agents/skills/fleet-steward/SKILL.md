@@ -18,9 +18,10 @@ Run this in a managed terminal that stays open across tool calls, with input
 you can send to the same shell:
 
 ```sh
-exec env BASH_ENV=/dev/fd/3 bash -s 3<<'STEWARD_LOCK'
+steward_rc=$(mktemp "${TMPDIR:-/tmp}/fleet-steward-shell.XXXXXX") || exit
+cat >"$steward_rc" <<'STEWARD_LOCK' || exit
+rm -- "$BASH_ENV"
 unset BASH_ENV
-exec 3<&-
 fleet_dir="$HOME/.thirdshift/fleet"
 mkdir -p "$fleet_dir" || exit
 exec {tick_lock}>>"$fleet_dir/tick.lock" || exit
@@ -31,6 +32,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 printf '%s\n' 'Steward tick lock acquired'
 STEWARD_LOCK
+exec env BASH_ENV="$steward_rc" bash --noprofile --rcfile "$steward_rc" -s
 ```
 
 Wait for `Steward tick lock acquired` before starting. Exit 75 means a tick
