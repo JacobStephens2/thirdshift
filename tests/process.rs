@@ -1538,6 +1538,106 @@ printf 'read' > "$FAKE_CLAUDE_FINAL_MESSAGE"
 }
 
 #[test]
+fn a_step_result_replaces_a_symlink_and_leaves_its_target_unchanged() {
+    let scenario = Scenario::new();
+    write_process(
+        &scenario,
+        "notes",
+        r#"
+version = 1
+description = "Replace a symlinked Step result"
+
+[[steps]]
+name = "gather"
+command = """
+printf 'target-contents\n' > "$THIRDSHIFT_RESULTS_DIR/target"
+ln -s "$THIRDSHIFT_RESULTS_DIR/target" "$THIRDSHIFT_STEP_RESULT"
+printf 'step-output\n'
+"""
+"#,
+    );
+
+    let result = scenario.run(&["process", "notes"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let (log_path, _) = command_log(&scenario);
+    let steps = log_path.with_extension("steps");
+    let result_path = steps.join("gather.txt");
+    let metadata = fs::symlink_metadata(&result_path).unwrap();
+    assert!(
+        metadata.is_file(),
+        "step result stayed a symlink: {}",
+        result_path.display()
+    );
+    assert_eq!(fs::read_to_string(&result_path).unwrap(), "step-output\n");
+    assert_eq!(
+        fs::read_to_string(steps.join("target")).unwrap(),
+        "target-contents\n"
+    );
+}
+
+#[test]
+fn an_optional_failure_does_not_read_a_symlinked_step_result() {
+    let scenario = Scenario::new();
+    write_process(
+        &scenario,
+        "notes",
+        r#"
+version = 1
+description = "Do not read a symlinked Step result"
+
+[[steps]]
+name = "plant"
+command = """
+printf 'outside-secret\n' > "$THIRDSHIFT_RESULTS_DIR/outside-secret"
+ln -s "$THIRDSHIFT_RESULTS_DIR/outside-secret" "$THIRDSHIFT_RESULTS_DIR/gather.txt"
+printf planted
+"""
+
+[[steps]]
+name = "gather"
+skill = "to-spec"
+optional = true
+
+[[steps]]
+name = "judge"
+skill = "code-review"
+"#,
+    );
+    scenario.agent_does_in_session(1, "exit 1");
+    scenario.agent_does_in_session(
+        2,
+        "\
+if printf '%s\\n' \"$FAKE_CLAUDE_PROMPT\" | grep -q 'Earlier Step result gather:'; then
+  exit 1
+fi
+printf '%s\\n' \"$FAKE_CLAUDE_PROMPT\" | grep -q 'Earlier Step result plant:'
+printf 'judged' > \"$FAKE_CLAUDE_FINAL_MESSAGE\"
+",
+    );
+
+    let result = scenario.run(&["process", "notes"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, "judged\n");
+    let (log_path, log) = command_log(&scenario);
+    let steps = log_path.with_extension("steps");
+    assert!(
+        fs::symlink_metadata(steps.join("gather.txt"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the symlinked result was replaced"
+    );
+    assert_eq!(
+        fs::read_to_string(steps.join("outside-secret")).unwrap(),
+        "outside-secret\n"
+    );
+    assert!(step_line(&log, "gather").contains("failed"), "{log}");
+    assert!(step_line(&log, "judge").contains("succeeded"), "{log}");
+}
+
+#[test]
 fn an_optional_step_failure_is_recorded_and_the_process_succeeds() {
     let scenario = Scenario::new();
     write_process(
