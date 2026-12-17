@@ -40,6 +40,7 @@ mod resources;
 mod restart;
 mod scoring;
 mod start;
+pub(crate) use start::{Started, detached as start_detached};
 mod start_controls;
 mod stop;
 mod subscription;
@@ -69,6 +70,20 @@ use crate::github::InboxCi;
 use crate::logs::status::{self, Inbox, Row};
 
 static ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/src/console/assets");
+
+/// Add what the steward did to this machine's Console log, naming `actor`,
+/// the steward in its tick, as the one who asked.
+pub(crate) fn record_steward_action(
+    actor: &crate::logs::Actor,
+    message: &str,
+) -> anyhow::Result<()> {
+    let who = actor
+        .steward_name()
+        .context("only the steward's actions are recorded this way")?;
+    let root = crate::config::home()?.join(".thirdshift");
+    std::fs::create_dir_all(&root)?;
+    accounts::record_steward_action(&root, &who, message)
+}
 
 fn hostname() -> String {
     crate::host::name().unwrap_or_else(|| "unknown".into())
@@ -273,6 +288,8 @@ enum View {
     FleetRun,
     Resources,
     ResourceStatus,
+    StewardCheck,
+    StewardAction,
     Metrics,
     ReportMetrics,
     PlanUsage,
@@ -352,6 +369,8 @@ impl PageRoute {
                 | View::StartOptions
                 | View::Resources
                 | View::ResourceStatus
+                | View::StewardCheck
+                | View::StewardAction
                 | View::Metrics
                 | View::ReportMetrics
                 | View::PlanUsage
@@ -843,6 +862,22 @@ const PAGES: &[PageRoute] = &[
         view: View::ResourceStatus,
     },
     PageRoute {
+        path: "/api/v1/steward/check",
+        api: "/api/v1/steward/check",
+        scope: Some(Scope::Read),
+        cli: &["thirdshift steward --check --json"],
+        method: Method::GET,
+        view: View::StewardCheck,
+    },
+    PageRoute {
+        path: "/api/v1/steward/action",
+        api: "/api/v1/steward/action",
+        scope: Some(Scope::Read),
+        cli: &[],
+        method: Method::POST,
+        view: View::StewardAction,
+    },
+    PageRoute {
         path: "/cronjobs",
         api: "/api/v1/cronjobs",
         scope: Some(Scope::Read),
@@ -1246,6 +1281,8 @@ fn router(no_sign_in: bool, changes: changes::Receiver) -> Router {
             (View::SettleBugOrigin, Method::POST) => post(bug_origins::submit),
             (View::Resources, Method::GET) => get(resources::show),
             (View::ResourceStatus, Method::GET) => get(resources::status),
+            (View::StewardCheck, Method::GET) => get(commands::steward_check),
+            (View::StewardAction, Method::POST) => post(commands::steward_action),
             (View::Metrics, Method::GET) => get(metrics::show),
             // A summary outgrows the Console's 16 KiB form limit.
             (View::ReportMetrics, Method::POST) => {
@@ -1691,6 +1728,11 @@ fn query_url(query: &Option<String>) -> reqwest::Url {
     .expect("fixed URL")
 }
 
+/// A repository filter leaves out a Command that belongs to the machine.
+fn same_repository(row: Option<&str>, chosen: &str) -> bool {
+    row.is_some_and(|row| row.eq_ignore_ascii_case(chosen))
+}
+
 /// A Console interval or deadline, which tests may shorten in debug builds.
 fn timing(variable: &str, seconds: u64) -> std::time::Duration {
     std::env::var(variable)
@@ -1786,7 +1828,12 @@ async fn render_page(
         let chosen = metrics::chosen(&config, &query)?;
         if format == api::Format::Json {
             let all = archive_page.is_some() || query_value(&query, "all") == "true";
-            return Ok(axum::Json(read.json_with_groups(&config, all, &groups)?).into_response());
+            let mut document = read.json_with_groups(&config, all, &groups)?;
+            // Only the Inbox is what an older Fleet machine reads.
+            if archive_page.is_none() && query_value(&query, "machine_commands") != "true" {
+                status::omit_machine_commands(&mut document);
+            }
+            return Ok(axum::Json(document).into_response());
         }
         let outcome = query_value(&query, "outcome");
         let repository = query_value(&query, "repository");
@@ -1813,7 +1860,7 @@ async fn render_page(
             .sections
             .iter()
             .flat_map(|section| &section.rows)
-            .map(|row| row.repository.clone())
+            .filter_map(|row| row.repository.clone())
             .collect();
         repositories.sort_by_cached_key(|repository| repository.to_ascii_lowercase());
         repositories.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
@@ -1821,10 +1868,10 @@ async fn render_page(
             for section in &mut inbox.sections {
                 section
                     .rows
-                    .retain(|row| row.repository.eq_ignore_ascii_case(&repository));
-                section
-                    .references
-                    .retain(|reference| reference.repository.eq_ignore_ascii_case(&repository));
+                    .retain(|row| same_repository(row.repository.as_deref(), &repository));
+                section.references.retain(|reference| {
+                    same_repository(reference.repository.as_deref(), &repository)
+                });
             }
         }
         let mut sections = inbox.display_sections();
@@ -2238,11 +2285,17 @@ mod tests {
             if route.serves_api() {
                 assert_api_metadata(route);
             }
-            assert!(
-                !route.cli.is_empty(),
-                "{} has no paired CLI command",
-                route.path
-            );
+            if matches!(route.view, super::View::StewardAction) {
+                // ADR 0026 treats this peer transport as part of a tick,
+                // whose own CLI entry point stays on the scheduling machine.
+                assert!(route.cli.is_empty());
+            } else {
+                assert!(
+                    !route.cli.is_empty(),
+                    "{} has no paired CLI command",
+                    route.path
+                );
+            }
             for cli in route.cli {
                 assert!(cli.starts_with("thirdshift "), "{cli}");
                 let arguments = cli

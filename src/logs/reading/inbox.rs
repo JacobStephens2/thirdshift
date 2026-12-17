@@ -92,6 +92,9 @@ pub(in crate::logs) enum NeedsYouKind {
     Triage,
     Finding,
     Reservation,
+    Question,
+    /// A steward that has missed three scheduled ticks in a row.
+    Missed,
 }
 
 impl NeedsYouKind {
@@ -105,6 +108,8 @@ impl NeedsYouKind {
             Self::Triage => "Triage",
             Self::Finding => "Finding",
             Self::Reservation => "Reservation",
+            Self::Question => "Question",
+            Self::Missed => "Missed ticks",
         }
     }
 
@@ -117,7 +122,9 @@ impl NeedsYouKind {
             | Self::Paused
             | Self::Triage
             | Self::Finding
-            | Self::Reservation => 2,
+            | Self::Reservation
+            | Self::Question
+            | Self::Missed => 2,
         }
     }
 }
@@ -414,7 +421,10 @@ pub(in crate::logs) type RowOrder = (Group, Option<u8>, Reverse<Option<DateTime<
 struct Row<'a> {
     item: InboxItem<'a>,
     order: RowOrder,
-    failure: Option<(&'a str, bool, Option<&'a str>)>,
+    /// Failures collapse by cause, Dismissal, account and whether the
+    /// Command belongs to the machine: an older Fleet machine is not sent the
+    /// machine's rows, so a repository's failure must never sit under one.
+    failure: Option<(&'a str, bool, Option<&'a str>, bool)>,
 }
 
 /// One operation's retained Inbox decisions. Projections read only this value;
@@ -745,10 +755,11 @@ pub(super) fn evaluate<'a>(
                 && command.record.kind == "Security run"
                 && command.record.security_findings_waiting
                 && (group != Group::History || finding_facts.is_none())
+                && let Some(repository) = &command.record.repository
             {
                 evaluation.refresh.findings.push(FindingSubject {
                     row: row.clone(),
-                    repository: command.record.repository.clone(),
+                    repository: repository.clone(),
                     urls: command
                         .record
                         .security_findings
@@ -787,7 +798,14 @@ pub(super) fn evaluate<'a>(
             failure: facts
                 .cause
                 .filter(|cause| failed && !cause.is_empty())
-                .map(|cause| (cause, dismissal.is_some(), command.account())),
+                .map(|cause| {
+                    (
+                        cause,
+                        dismissal.is_some(),
+                        command.account(),
+                        command.belongs_to_machine(),
+                    )
+                }),
             item: InboxItem {
                 command,
                 group,
@@ -1087,12 +1105,7 @@ fn release_taken_up_at(
             let Observation::Record(other) = other else {
                 return None;
             };
-            if other.record.kind != "Release run"
-                || !command
-                    .record
-                    .repository
-                    .eq_ignore_ascii_case(&other.record.repository)
-            {
+            if other.record.kind != "Release run" || !command.record.same_place(&other.record) {
                 return None;
             }
             let at = time(Some(&other.record.started_at))?;
@@ -1128,10 +1141,7 @@ fn resumed_at(
                 return None;
             };
             let same_work = command.account == other.account
-                && command
-                    .record
-                    .repository
-                    .eq_ignore_ascii_case(&other.record.repository)
+                && command.record.same_place(&other.record)
                 && match (command.record.kind.as_str(), other.record.kind.as_str()) {
                     ("Experiment", "Experiment") => command
                         .record
@@ -1153,10 +1163,16 @@ fn work_starts(entry: Observation<'_>) -> BTreeMap<Work, DateTime<FixedOffset>> 
     fn collect(command: &Command, starts: &mut BTreeMap<Work, DateTime<FixedOffset>>) {
         let record = &command.record;
         if let Some(start) = time(Some(&record.started_at)) {
-            let issue = record
-                .issue
-                .as_ref()
-                .map(|issue| Work::Issue(record.repository.to_ascii_lowercase(), issue.number));
+            let issue = record.issue.as_ref().map(|issue| {
+                Work::Issue(
+                    record
+                        .repository
+                        .as_deref()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase(),
+                    issue.number,
+                )
+            });
             let pull_request = record
                 .pull_request
                 .as_ref()

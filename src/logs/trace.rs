@@ -71,7 +71,7 @@ impl Context {
 
     fn for_record(&self, record: &CommandRecord) -> Self {
         let mut context = self.clone();
-        context.repository = record.repository.clone();
+        context.repository = record.repository.clone().unwrap_or_default();
         context.process = record.process.clone();
         context.run = id(&[
             &context.command.0,

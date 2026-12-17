@@ -53,15 +53,21 @@ impl Interpretation {
         } else {
             None
         };
-        let launch = launch.map(|(directory, selected)| LiteralLaunch {
-            directory: directory.into(),
-            output_log: selected
-                .windows(2)
-                .find(|pair| matches!(pair[0].as_str(), ">>" | ">" | "1>" | "1>>" | "&>" | "&>>"))
-                .map(|pair| pair[1].clone())
-                .filter(|log| !log.contains(['$', '`'])),
-            command: parsed,
-        });
+        // A steward tick belongs to the machine: a directory its entry
+        // changes to is no repository's Launch directory.
+        let launch = launch
+            .filter(|_| !matches!(kind, Some(CommandKind::Steward)))
+            .map(|(directory, selected)| LiteralLaunch {
+                directory: directory.into(),
+                output_log: selected
+                    .windows(2)
+                    .find(|pair| {
+                        matches!(pair[0].as_str(), ">>" | ">" | "1>" | "1>>" | "&>" | "&>>")
+                    })
+                    .map(|pair| pair[1].clone())
+                    .filter(|log| !log.contains(['$', '`'])),
+                command: parsed,
+            });
         Self {
             recognized,
             kind,
@@ -127,6 +133,7 @@ fn command_kind(command: &args::Command) -> Option<CommandKind> {
         Parsed::Review(_) => CommandKind::Review,
         Parsed::Release(_) => CommandKind::Release,
         Parsed::Process(args::ProcessAction::Run(_)) => CommandKind::Process,
+        Parsed::StewardTick { .. } => CommandKind::Steward,
         // An Issue URL can select a Spec run or Ticket run; labels are not read here.
         _ => return None,
     })

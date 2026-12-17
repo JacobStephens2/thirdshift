@@ -28,6 +28,7 @@ pub(crate) struct Run {
     pub stages: Vec<Stage>,
     pub context: String,
     pub group_start: bool,
+    /// Its repository, or `the machine`: the By repository grid it joins.
     repository: String,
     started: Option<DateTime<FixedOffset>>,
     ended: Option<i64>,
@@ -99,11 +100,16 @@ fn timestamp(value: &str) -> Option<i64> {
         .map(|time| time.timestamp())
 }
 
-fn subject(kind: &str, repository: &str, issue: Option<&Issue>) -> String {
+fn subject(kind: &str, repository: Option<&str>, issue: Option<&Issue>) -> String {
     let kind = crate::logs::display_name(kind);
     issue.map_or_else(
-        || format!("{kind} on {repository}"),
-        |issue| format!("{kind} · {repository}#{}", issue.number),
+        || format!("{kind} on {}", crate::logs::place(repository)),
+        |issue| {
+            format!(
+                "{kind} · {}",
+                crate::logs::issue_reference(repository, issue.number)
+            )
+        },
     )
 }
 
@@ -188,7 +194,8 @@ fn run(command: &Command, read: &super::Read, cutoff: i64) -> Run {
     let pull_request = record
         .pull_request
         .as_deref()
-        .and_then(|url| super::target::validated_pr_url(url, &record.repository));
+        .zip(record.repository.as_deref())
+        .and_then(|(url, repository)| super::target::validated_pr_url(url, repository));
     let pull_request_title = pull_request.as_ref().and_then(|pull| {
         read.kept
             .pull_request(&selector, &pull.url)
@@ -204,7 +211,11 @@ fn run(command: &Command, read: &super::Read, cutoff: i64) -> Run {
     Run {
         subject: account_subject(
             record.process_heading().unwrap_or_else(|| {
-                subject(&record.kind, &record.repository, record.issue.as_ref())
+                subject(
+                    &record.kind,
+                    record.repository.as_deref(),
+                    record.issue.as_ref(),
+                )
             }),
             command.account.as_deref(),
         ),
@@ -232,7 +243,7 @@ fn run(command: &Command, read: &super::Read, cutoff: i64) -> Run {
                 .unwrap_or_else(|| format!("PR #{}", pull.issue.number)),
         }),
         selector,
-        repository: record.repository.clone(),
+        repository: record.place().to_owned(),
         context: String::new(),
         group_start: true,
         stages,
@@ -273,7 +284,7 @@ fn collect(
     let parent = account_subject(
         subject(
             &command.record.kind,
-            &command.record.repository,
+            command.record.repository.as_deref(),
             command.record.issue.as_ref(),
         ),
         command.account.as_deref(),
@@ -387,7 +398,11 @@ pub(super) fn from_read(read: &super::Read, hours: f64, by_repository: bool) -> 
                 let (issue_url, issue_label) = issue_link(command.issue.as_ref());
                 runs.push(Run {
                     subject: account_subject(
-                        subject(&command.kind, &command.repository, command.issue.as_ref()),
+                        subject(
+                            &command.kind,
+                            Some(&command.repository),
+                            command.issue.as_ref(),
+                        ),
                         command.account.as_deref(),
                     ),
                     title: String::new(),
@@ -541,7 +556,7 @@ mod tests {
             snapshot: Snapshot::load(root.path(), now).unwrap(),
             kept: crate::logs::github::load(root.path()),
             now,
-            reservations: Vec::new(),
+            generated: Vec::new(),
         };
         let views = read.times(3.5, false).unwrap();
         let expected_labels = [

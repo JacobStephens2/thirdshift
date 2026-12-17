@@ -122,7 +122,7 @@ impl RunMetrics {
                 .stage_times(None)
                 .map(|timing| {
                     let seconds = timing.seconds();
-                    let usual_range = ranges.get(&record.repository, &timing.stage.name);
+                    let usual_range = ranges.get(record.repository.as_deref(), &timing.stage.name);
                     let position = match seconds.zip(usual_range) {
                         Some((seconds, range)) if seconds < range.lower_seconds => Position::Below,
                         Some((seconds, range)) if seconds > range.upper_seconds => Position::Above,

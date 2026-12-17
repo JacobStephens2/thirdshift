@@ -112,6 +112,7 @@ fn execute_session(root: &Path) -> anyhow::Error {
     let logs = Logs {
         name: "7".into(),
         dir: root.join("logs"),
+        route: 0,
         recording: recording::Recording::new(
             Some(root.join("7-20261003T120000-0400~fixture.log")),
             None,
@@ -375,6 +376,7 @@ fn with_review_sessions(
     let logs = Logs {
         name: "7".into(),
         dir: root.join("logs"),
+        route: 0,
         recording: recording::Recording::new(
             Some(root.join("7-20261003T120000-0400~fixture.log")),
             None,

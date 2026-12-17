@@ -251,6 +251,7 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
             "[trust]",
             "[security]",
             "[scoring]",
+            "[steward]",
             "[trial]"
         ],
         "{text}"
@@ -328,6 +329,8 @@ fn with_no_terminal_and_no_user_config_setup_writes_the_defaults() {
         Some("codex")
     );
     assert_eq!(config["scoring"]["fallback_model"].as_str(), Some(""));
+    assert!(config["steward"]["owners"].as_array().unwrap().is_empty());
+    assert!(config["steward"]["ignore"].as_array().unwrap().is_empty());
     assert_eq!(config["trial"]["memory_high"].as_str(), Some("1G"));
     assert_eq!(config["trial"]["memory_max"].as_str(), Some("2G"));
     assert_eq!(config["trial"]["memory_swap_max"].as_str(), Some("1G"));
@@ -483,6 +486,7 @@ effort = 'high' # my Effort
             "[trust]",
             "[security]",
             "[scoring]",
+            "[steward]",
             "[trial]",
         ],
         "{text}"

@@ -35,7 +35,8 @@ pub(crate) struct Log {
     pub account: Option<String>,
     pub id: String,
     pub name: String,
-    pub repository: String,
+    /// None for a log of a Command that belongs to the machine.
+    pub repository: Option<String>,
     pub kind: Kind,
     pub live: bool,
     pub command: String,
@@ -91,21 +92,31 @@ pub(super) fn still_listed(root: &Path, path: &Path, other_account: bool) -> boo
     let Ok(relative) = path.strip_prefix(root) else {
         return false;
     };
-    let [
-        Component::Normal(owner),
-        Component::Normal(repository),
-        Component::Normal(commands),
-        Component::Normal(kind),
-        Component::Normal(_),
-    ] = relative.components().collect::<Vec<_>>()[..]
-    else {
-        return false;
+    let components = relative.components().collect::<Vec<_>>();
+    // The machine's folder stands where an owner and repository would.
+    let (folders, commands, kind) = match components[..] {
+        [
+            Component::Normal(machine),
+            Component::Normal(commands),
+            Component::Normal(kind),
+            Component::Normal(_),
+        ] if machine == crate::logs::MACHINE => (vec![root.join(machine)], commands, kind),
+        [
+            Component::Normal(owner),
+            Component::Normal(repository),
+            Component::Normal(commands),
+            Component::Normal(kind),
+            Component::Normal(_),
+        ] if owner != crate::logs::MACHINE => {
+            let owner = root.join(owner);
+            let repository = owner.join(repository);
+            (vec![owner, repository], commands, kind)
+        }
+        _ => return false,
     };
-    let owner = root.join(owner);
-    let repository = owner.join(repository);
+    let repository = folders.last().expect("a folder holds the Commands");
     commands == "commands"
-        && directory(&owner)
-        && directory(&repository)
+        && folders.iter().all(|folder| directory(folder))
         && directory(&repository.join(commands).join(kind))
         && std::fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file())
         && listed_name(path)
@@ -177,7 +188,7 @@ pub(super) fn list(
             .record
             .issue
             .as_ref()
-            .map(|issue| format!("{}#{}", command.record.repository, issue.number))
+            .map(|issue| command.record.issue_reference(issue.number))
             .unwrap_or_else(|| command.record.name.clone());
         let observation = Observation::Record(command);
         let selector = observation.selector().context("Command has no selector")?;

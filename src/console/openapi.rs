@@ -70,6 +70,20 @@ pub(super) fn document() -> Value {
                 );
             }
         }
+        if matches!(route.view, View::StewardAction) {
+            let operation = &mut paths.get_mut(route.api).unwrap()["post"];
+            operation["security"] = json!([{"ConsoleBearer": []}]);
+            operation["description"] = json!(
+                "Checks and carries out one Fleet steward action on its owning machine. The bearer token needs read and the scope for the requested action."
+            );
+            operation["x-action-scopes"] =
+                json!({"retry": "run", "rerun": "run", "dismiss": "act", "label": "act"});
+            operation["responses"]["200"]["description"] =
+                json!("The owning machine's action outcome.");
+            operation["responses"]["401"] = refusal("A valid Console bearer token is required.");
+            operation["responses"]["422"] =
+                refusal("The owning machine could not validate the action request.");
+        }
     }
     json!({
         "openapi": "3.1.1",
@@ -255,6 +269,15 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
             if route.path == "/" {
                 query("all", false, json!({"type": "boolean", "default": false}));
                 query(
+                    "machine_commands",
+                    false,
+                    json!({
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Also list Commands that belong to the machine, whose repository is null. Left out by default: a Fleet machine on an older version cannot read them."
+                    }),
+                );
+                query(
                     "group",
                     false,
                     json!({
@@ -389,12 +412,74 @@ fn operation(route: &PageRoute) -> (Vec<Value>, Value) {
         View::ExperimentSession => object(json!({
             "id": text, "trace": {"type": "boolean"}, "contents": text
         })),
-        View::CronJobs => object(json!({
-            "jobs": array(object(json!({
+        View::CronJobs => {
+            let mut job = object(json!({
                 "schedule": text, "command": text, "repository": {"type": ["string", "null"]},
-                "command_kind": {"type": ["string", "null"], "description": "Conservative owning-machine Command recognition; null when unknown"}
-            }))), "pass_starts": array(record)
-        })),
+                "command_kind": {"type": ["string", "null"], "description": "Conservative owning-machine Command recognition; null when unknown"},
+                "schedule_note": {"type": "string", "description": "On a Steward tick entry whose schedule thirdshift can't read: why Needs you can't count its missed ticks; absent otherwise"}
+            }));
+            job["required"]
+                .as_array_mut()
+                .expect("required properties")
+                .retain(|name| name != "schedule_note");
+            object(json!({"jobs": array(job), "pass_starts": array(record)}))
+        }
+        View::StewardCheck => {
+            query(
+                "machine",
+                false,
+                json!({"type": "boolean", "description": "Return only the owning machine's Fleet facts."}),
+            );
+            query(
+                "since",
+                false,
+                json!({"type": "string", "description": "With machine=true, the previous through boundary in the owning machine's local time."}),
+            );
+            let section = |facts: Value| {
+                json!({"oneOf": [
+                    object(json!({"state": {"const": "read"}, "facts": facts})),
+                    object(json!({"state": {"const": "unread"}, "reason": {"type": "string"}}))
+                ]})
+            };
+            let quota = object(json!({
+                "remaining": integer, "limit": {"type": ["integer", "null"]},
+                "reset_at": {"type": "string", "format": "date-time"}
+            }));
+            let row = object(json!({"selector": text, "line": text}));
+            let activity = section(array(object(
+                json!({"repository": text, "at": text, "text": text}),
+            )));
+            let running = section(array(row.clone()));
+            let needs_you = section(object(json!({
+                "github_answer": object(json!({
+                    "age_seconds": {"type": ["integer", "null"]},
+                    "last_answered_at": {"type": ["string", "null"]},
+                    "failure": {"type": ["string", "null"]},
+                    "stale": {"type": "boolean"}
+                })),
+                "rows": array(row)
+            })));
+            let resources = section(object(json!({
+                "total_memory_mb": integer, "available_memory_mb": integer,
+                "logical_cpus": integer, "load_one": {"type": "number"}, "available_disk_mb": integer
+            })));
+            json!({"oneOf": [object(json!({
+                "version": version, "hostname": text, "now": text,
+                "since": {"oneOf": [{"type": "null"}, object(json!({"at": text, "last_tick": {"type": "boolean"}}))]},
+                "quota": section(object(json!({"rest": quota.clone(), "graphql": quota}))),
+                "agent_failed": section(array(object(json!({
+                    "repository": text, "number": integer, "title": text,
+                    "labels": array(text.clone()), "url": text
+                })))),
+                "activity": activity, "running": running, "needs_you": needs_you, "resources": resources,
+                "left_out": integer
+            })), object(json!({
+                "version": version, "hostname": text, "since": text, "through": text,
+                "activity": activity, "running": running, "needs_you": needs_you, "resources": resources,
+                "issues": array(text)
+            }))]})
+        }
+        View::StewardAction => object(json!({"outcome": text, "detail": {}})),
         View::LaunchDirectories => object(json!({
             "directories": array(object(json!({"repository": text, "path": text})))
         })),
@@ -530,6 +615,16 @@ fn action_body(view: View) -> Value {
                 "type":"object", "properties":properties,"required":["preference"]
             }}}});
         }
+        View::StewardAction => {
+            return json_request(
+                json!({
+                    "action": {"type": "object", "description": "A checked steward retry, rerun, dismiss or label action"},
+                    "tick": text,
+                    "origin": text
+                }),
+                vec!["action", "tick", "origin"],
+            );
+        }
         View::StartRun => {
             return json!({"required": true, "content": {"application/json": {"schema": start_schema()}}});
         }
@@ -621,6 +716,7 @@ fn action_body(view: View) -> Value {
         | View::FleetRun
         | View::Resources
         | View::ResourceStatus
+        | View::StewardCheck
         | View::Metrics
         | View::PlanUsage
         | View::Inbox

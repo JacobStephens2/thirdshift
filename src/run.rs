@@ -1007,7 +1007,8 @@ mod tests {
                 | Work::ReleaseRun(_)
                 | Work::TriageRun { .. }
                 | Work::Experiment(_)
-                | Work::Process { .. } => {
+                | Work::Process { .. }
+                | Work::StewardTick => {
                     panic!("not a Run's work")
                 }
             };

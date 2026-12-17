@@ -21,6 +21,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("CronJobs", "cronjobs"),
     ("LaunchDirectories", "launch-directories"),
     ("Resources", "resources"),
+    ("StewardCheck", "steward --check"),
+    ("StewardTick", "steward"),
     ("PlanUsage", "plan-usage"),
     ("Console", "console"),
     ("ConsoleInstall", "console install"),
@@ -234,6 +236,10 @@ const EXCLUSIONS: &[(&str, &str)] = &[
     (
         "--trial request.json",
         "The hidden Trial protocol consumes a local request and writes local Trial artifacts.",
+    ),
+    (
+        "steward",
+        "A steward tick is started by its machine's own scheduler and belongs to no repository, while API starts run from a repository's Launch directory; its record, Command log and Session trace read through the API like any Command's.",
     ),
     (
         "--oom-exec true",

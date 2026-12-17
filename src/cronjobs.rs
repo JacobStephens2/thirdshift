@@ -47,6 +47,10 @@ pub struct CronJob {
     /// Owning-machine recognition only; absent on older inventories.
     #[serde(default, deserialize_with = "deserialize_command_kind")]
     pub command_kind: Option<CommandKind>,
+    /// Why Needs you can't count a steward entry's missed ticks: its
+    /// schedule can't be read. Absent on other entries and older inventories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule_note: Option<String>,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -67,6 +71,8 @@ pub enum CommandKind {
     Process,
     #[serde(rename = "Release run")]
     Release,
+    #[serde(rename = "Steward tick")]
+    Steward,
 }
 
 impl std::fmt::Display for CommandKind {
@@ -80,6 +86,7 @@ impl std::fmt::Display for CommandKind {
             Self::Review => "Review run",
             Self::Process => "Custom process",
             Self::Release => "Release run",
+            Self::Steward => "Steward tick",
         };
         f.write_str(name)
     }
@@ -108,12 +115,14 @@ pub(crate) fn report_line(text: &str) -> String {
         .collect()
 }
 
+/// Whether `character` breaks or hides text meant as one printed line: a
+/// control character, or a Unicode line or paragraph separator.
+pub(crate) fn breaks_a_line(character: char) -> bool {
+    character.is_control() || matches!(character, '\u{2028}' | '\u{2029}')
+}
+
 fn repository_label(repository: Option<String>) -> Option<String> {
-    repository.filter(|label| {
-        !label
-            .chars()
-            .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
-    })
+    repository.filter(|label| !label.chars().any(breaks_a_line))
 }
 
 fn deserialize_repository<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -191,12 +200,12 @@ pub fn show(json: bool) -> Result<String> {
     }
     for group in inventory.groups() {
         lines.push(group.heading.into());
-        lines.extend(
-            group
-                .jobs
-                .iter()
-                .map(|job| format!("{}  {}", job.schedule, job.command)),
-        );
+        for job in group.jobs {
+            lines.push(format!("{}  {}", job.schedule, job.command));
+            if let Some(note) = &job.schedule_note {
+                lines.push(format!("  {note}"));
+            }
+        }
     }
     lines.extend(inventory.pass_starts.iter().map(PassStart::line));
     if inventory.pass_starts.is_empty() {
@@ -223,14 +232,19 @@ fn entry(line: &str) -> Option<InterpretedEntry> {
         command = command[end..].trim_start();
     }
     let interpreted = Interpretation::new(command);
-    interpreted.recognized().then(|| InterpretedEntry {
-        job: CronJob {
+    interpreted.recognized().then(|| {
+        let mut job = CronJob {
             schedule: schedule.join(" "),
             command: command.into(),
             repository: None,
             command_kind: interpreted.command_kind(),
-        },
-        interpretation: interpreted,
+            schedule_note: None,
+        };
+        job.schedule_note = crate::steward::missed::schedule_note(&job);
+        InterpretedEntry {
+            job,
+            interpretation: interpreted,
+        }
     })
 }
 

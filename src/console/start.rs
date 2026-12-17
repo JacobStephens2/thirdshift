@@ -23,9 +23,11 @@ use crate::{
 };
 pub(super) use experiment::properties as experiment_properties;
 
+/// What starting a detached Command came to: its Command's name, or what it
+/// said before it had one.
 #[derive(Serialize)]
 #[serde(untagged)]
-enum Started {
+pub(crate) enum Started {
     Command {
         version: u8,
         name: String,
@@ -575,10 +577,31 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
             }
         }
     };
+    detached(
+        &directory,
+        &record_repo,
+        &args,
+        &viewer.activity_actor(),
+        request.report.as_deref(),
+    )
+}
+
+/// Start `thirdshift <args>` in the Launch directory `directory`, detached in
+/// a session of its own so it outlives its caller, with `actor` recorded as
+/// the one who asked, and wait until its Command record in `record_repo`
+/// appears or it says it was skipped. `report`, if any, is its standard input.
+pub(crate) fn detached(
+    directory: &crate::launch_directories::Directory,
+    record_repo: &Repo,
+    args: &[String],
+    actor: &crate::logs::Actor,
+    report: Option<&str>,
+) -> Result<Started> {
     let config = UserConfig::load()?;
     std::fs::create_dir_all(&config.logs_dir)?;
     let log_path = directory
         .output_log
+        .clone()
         .unwrap_or_else(|| config.logs_dir.join("cron.log"));
     let log = OpenOptions::new()
         .create(true)
@@ -587,7 +610,7 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
     let mut command = Command::new(shell);
     let notice = tempfile::NamedTempFile::new()?;
-    let stdin = if let Some(report) = &request.report {
+    let stdin = if let Some(report) = report {
         let mut file = tempfile::tempfile()?;
         file.write_all(report.as_bytes())?;
         file.rewind()?;
@@ -606,10 +629,7 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
         .arg(std::env::current_exe()?)
         .args(args)
         .current_dir(&directory.path)
-        .env(
-            crate::logs::Actor::START_ENV,
-            serde_json::to_string(&viewer.activity_actor())?,
-        )
+        .env(crate::logs::Actor::START_ENV, serde_json::to_string(actor)?)
         .env(crate::logs::start_notice::ENV, notice.path())
         .stdin(stdin)
         .stdout(log.try_clone()?)
@@ -630,7 +650,7 @@ fn start(request: Request, viewer: Viewer) -> Result<Started> {
     let result = wait_for_record(
         &mut child,
         &config,
-        &record_repo,
+        record_repo,
         &log_path,
         started_after,
         notice.path(),

@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use super::command_record::CommandRecord;
 use super::pass_starts::PassStart;
-use super::reading::{Command, Group, IdlePass, Snapshot};
+use super::reading::{Command, Group, IdlePass, NeedsYouKind, Snapshot};
 use crate::config::UserConfig;
 use crate::issue::IssueUrl;
 
@@ -93,11 +93,25 @@ pub(crate) struct Read {
     snapshot: Snapshot,
     kept: super::github::Kept,
     now: chrono::DateTime<Local>,
-    reservations: Vec<serde_json::Value>,
+    /// Needs you rows no Command backs: reservations, a steward's open
+    /// questions and a steward that has missed its ticks.
+    generated: Vec<serde_json::Value>,
 }
 
 impl Read {
+    /// A read that records when it first saw new steward entries in the
+    /// crontab, so they get three ticks of their own.
     pub fn capture(config: &UserConfig, refresh: bool) -> Result<Self> {
+        Self::capture_with(config, refresh, true)
+    }
+
+    /// A read that writes nothing at all, refreshing nothing and recording
+    /// no steward entries: what the Fleet check needs.
+    fn capture_unchanged(config: &UserConfig) -> Result<Self> {
+        Self::capture_with(config, false, false)
+    }
+
+    fn capture_with(config: &UserConfig, refresh: bool, remember: bool) -> Result<Self> {
         if refresh {
             crate::reservation::inbox::refresh(config);
         }
@@ -108,11 +122,16 @@ impl Read {
         } else {
             super::github::load_for_snapshot(&config.logs_dir, &snapshot)
         };
+        let mut generated = crate::reservation::inbox::rows(config);
+        generated.extend(crate::steward::questions::rows(config));
+        generated.extend(
+            crate::steward::missed::read(config, live_steward_tick(&snapshot), remember).row,
+        );
         Ok(Self {
             snapshot,
             kept,
             now,
-            reservations: crate::reservation::inbox::rows(config),
+            generated,
         })
     }
 
@@ -124,7 +143,7 @@ impl Read {
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()?;
-        commands.extend(self.reservations.iter().cloned());
+        commands.extend(self.generated.iter().cloned());
         Ok(Status {
             version: rows::VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
@@ -150,17 +169,22 @@ impl Read {
         all: bool,
         groups: &GroupFilter,
     ) -> Result<serde_json::Value> {
-        let mut document = fleet::local(
-            serde_json::to_value(self.status(config, all)?)?,
-            self.now.into(),
-        )?;
+        let mut document = self.local_document(config, all)?;
         groups.retain_wire_rows(&mut document);
         Ok(serde_json::to_value(document)?)
     }
 
+    /// This read's `status --json` document for this machine alone.
+    fn local_document(&self, config: &UserConfig, all: bool) -> Result<rows::WireDocument> {
+        fleet::local(
+            serde_json::to_value(self.status(config, all)?)?,
+            self.now.into(),
+        )
+    }
+
     pub fn inbox(&self, config: &UserConfig) -> Result<Inbox> {
         let mut inbox = inbox::from_read(config, &self.snapshot, &self.kept, self.now)?;
-        inbox.add_reservations(&self.reservations, self.now)?;
+        inbox.add_generated(&self.generated, self.now)?;
         Ok(inbox)
     }
 
@@ -190,41 +214,207 @@ impl Read {
     }
 }
 
-fn print_command_line(
+/// When the oldest live steward tick of this account started.
+fn live_steward_tick(snapshot: &Snapshot) -> Option<chrono::DateTime<Local>> {
+    snapshot
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let super::reading::Entry::Record(command) = entry else {
+                return None;
+            };
+            (command.account.is_none()
+                && command.state == "live"
+                && command.record.kind == "Steward tick")
+                .then(|| chrono::DateTime::parse_from_rfc3339(&command.record.started_at).ok())?
+        })
+        .min()
+        .map(|started| started.with_timezone(&Local))
+}
+
+/// One Inbox row as `thirdshift steward --check` lists it.
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
+pub(crate) struct StewardRow {
+    /// What `show`, `stop` and `dismiss` take for this row.
+    pub selector: String,
+    /// The row's first `status` line.
+    pub line: String,
+    /// What a steward action reads about the row's Command; not in the
+    /// check's output.
+    #[serde(skip)]
+    pub facts: RowFacts,
+    /// Whether Needs you is reporting a failed or dead Command.
+    #[serde(skip)]
+    pub failed: bool,
+}
+
+/// A steward row's Command, as its record has it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RowFacts {
+    /// Whether a Command record of this OS account backs the row.
+    pub own_record: bool,
+    /// `owner/repo`, or none for a Command that belongs to the machine.
+    pub repository: Option<String>,
+    /// The Issue URL it worked on, if it had one.
+    pub issue: Option<String>,
+    pub harness: Option<String>,
+    /// The command that continues or retries it, as its Recovery gives it.
+    pub recovery: Option<String>,
+}
+
+impl RowFacts {
+    fn of(facts: &rows::Cli) -> Self {
+        match facts {
+            rows::Cli::Record(record) => {
+                let facts = &record.facts;
+                Self {
+                    own_record: record.view.account.is_none(),
+                    repository: facts.repository.clone(),
+                    issue: facts.issue.as_ref().map(|issue| issue.url.clone()),
+                    harness: Some(facts.harness.clone()),
+                    recovery: facts.resume_command.clone(),
+                }
+            }
+            rows::Cli::History(summary) => Self {
+                own_record: false,
+                repository: summary.repository.clone(),
+                issue: summary.issue.as_ref().map(|issue| issue.url.clone()),
+                harness: None,
+                recovery: None,
+            },
+            // None is backed by a Command record a steward could act on.
+            rows::Cli::Reservation(_) | rows::Cli::MissedTicks(_) | rows::Cli::Question(_) => {
+                Self::default()
+            }
+        }
+    }
+}
+
+/// The Inbox's kept GitHub answer that Needs you rows were grouped from,
+/// as `status --json` reports it.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub(crate) struct KeptAnswer {
+    /// How old the answer is, in seconds. `None` where no answer is kept.
+    pub age_seconds: Option<u64>,
+    pub last_answered_at: Option<String>,
+    /// Why the last GitHub read failed, when it did.
+    pub failure: Option<String>,
+    /// Whether rows that rely on it show stale GitHub facts.
+    pub stale: bool,
+}
+
+impl KeptAnswer {
+    /// How old the answer is and whether it can be trusted, when there is
+    /// anything to say.
+    pub fn line(&self) -> Option<String> {
+        let kept = match self.age_seconds {
+            Some(age) => format!(
+                "From the GitHub answer kept {} ago{}",
+                self::age(age as i64),
+                if self.stale { ", which is stale" } else { "" }
+            ),
+            None if self.failure.is_some() => "No GitHub answer kept".to_owned(),
+            None => return None,
+        };
+        Some(match &self.failure {
+            Some(failure) => format!("{kept}. The last GitHub read failed: {failure}"),
+            None => format!("{kept}."),
+        })
+    }
+}
+
+/// This machine's Needs you rows, with the answer they came from.
+#[derive(Debug, Serialize, serde::Deserialize)]
+pub(crate) struct NeedsYou {
+    pub github_answer: KeptAnswer,
+    pub rows: Vec<StewardRow>,
+}
+
+/// This machine's Needs you rows and running Commands.
+pub(crate) struct StewardRows {
+    pub needs_you: NeedsYou,
+    pub running: Vec<StewardRow>,
+}
+
+/// This machine's rows, with the GitHub answer the Inbox last kept: unlike
+/// `status`, the check makes no GitHub call here and writes nothing.
+pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
+    let read = Read::capture_unchanged(config)?;
+    let document = read.local_document(config, false)?.check_cli()?;
+    let age_seconds = read.kept.age.map(|age| age.as_secs());
+    let mut rows = StewardRows {
+        needs_you: NeedsYou {
+            github_answer: KeptAnswer {
+                age_seconds,
+                last_answered_at: read.kept.last_answered_at(),
+                failure: read.kept.failure.clone(),
+                stale: stale_github_answer(age_seconds, read.kept.failure.is_some()),
+            },
+            rows: Vec::new(),
+        },
+        running: Vec::new(),
+    };
+    for row in &document.commands {
+        // Each row is listed by what `show`, `stop` and `dismiss` take. The
+        // steward's own missed ticks are no Command, and the tick that reads
+        // this is the one that would end them.
+        if matches!(row.command().facts, rows::Cli::MissedTicks(_)) {
+            continue;
+        }
+        let listed = || StewardRow {
+            selector: row.command().selector().to_owned(),
+            line: row.line(),
+            facts: RowFacts::of(row.command().facts),
+            failed: matches!(
+                row.metadata.needs_you_kind,
+                Some(NeedsYouKind::Failed | NeedsYouKind::Died)
+            ),
+        };
+        if row.metadata.group == Group::NeedsYou {
+            rows.needs_you.rows.push(listed());
+        }
+        if row.command().facts.state() == "live" {
+            rows.running.push(listed());
+        }
+    }
+    Ok(rows)
+}
+
+fn command_line(
     facts: &CommandRecord,
     stage: &str,
     account: Option<&str>,
     state_word: &str,
     indent: &str,
     machine: Option<&str>,
-) {
+) -> String {
     let mut subject = if let Some(name) = facts.process_label() {
         match &facts.issue {
             Some(issue) => format!(
-                "{name} {}#{} {}",
-                facts.repository,
-                issue.number,
+                "{name} {} {}",
+                facts.issue_reference(issue.number),
                 issue.title.as_deref().unwrap_or("(title unavailable)")
             ),
-            None => format!("{name} on {}", facts.repository),
+            None => format!("{name} on {}", facts.place()),
         }
     } else {
         match &facts.issue {
             Some(issue) => format!(
-                "{}#{} {}",
-                facts.repository,
-                issue.number,
+                "{} {}",
+                facts.issue_reference(issue.number),
                 issue.title.as_deref().unwrap_or("(title unavailable)")
             ),
-            None => format!("{} on {}", facts.name, facts.repository),
+            None => format!("{} on {}", facts.name, facts.place()),
         }
     };
     if let Some(pull_request) = &facts.pull_request {
         subject.push_str(&format!(" · {pull_request}"));
     }
-    if let Some(release) =
-        inbox::command_release_link(&facts.kind, facts.release_url.as_deref(), &facts.repository)
-    {
+    if let Some(release) = inbox::command_release_link(
+        &facts.kind,
+        facts.release_url.as_deref(),
+        facts.repository.as_deref(),
+    ) {
         subject.push_str(&format!(" · {}", release.url));
     }
     if let Some(account) = account {
@@ -233,14 +423,14 @@ fn print_command_line(
     let tag = machine
         .map(|machine| format!("[{machine}] "))
         .unwrap_or_default();
-    println!(
+    format!(
         "{indent}{tag}{} {subject} · {} · {} · {} · {} · {stage}",
         super::display_name(&facts.kind),
         state_word,
         facts.harness,
         facts.model.as_deref().unwrap_or("default Model"),
         facts.effort.as_deref().unwrap_or("default Effort")
-    );
+    )
 }
 
 pub(super) fn print_pause(facts: &super::command_record::CommandRecord, indent: &str) {
@@ -387,6 +577,19 @@ fn stale_github_answer(age_seconds: Option<u64>, failed: bool) -> bool {
     age_seconds.map_or(failed, |age| age >= super::github::FRESH_FOR.as_secs())
 }
 
+/// Leave out the rows of Commands that belong to the machine: a Fleet
+/// machine on an older version reads every row's repository as text and
+/// would refuse the whole Inbox. Only the outer rows can be such Commands.
+pub(crate) fn omit_machine_commands(document: &mut serde_json::Value) {
+    if let Some(commands) = document["commands"].as_array_mut() {
+        commands.retain(|command| {
+            command
+                .get("repository")
+                .is_none_or(|repository| !repository.is_null())
+        });
+    }
+}
+
 /// The Inbox's total of outer Command trees with live work, in every group.
 pub(crate) fn active_runs_text(count: usize) -> String {
     format!("{count} active run{}", if count == 1 { "" } else { "s" })
@@ -443,11 +646,14 @@ fn stage_details(
 
 pub(super) fn print_tickets(facts: &CommandRecord, indent: &str) {
     for ticket in &facts.tickets {
-        println!("{indent}{}", ticket_text(ticket, &facts.repository));
+        println!(
+            "{indent}{}",
+            ticket_text(ticket, facts.repository.as_deref())
+        );
     }
 }
 
-fn ticket_text(ticket: &super::command_record::TicketRecord, repository: &str) -> String {
+fn ticket_text(ticket: &super::command_record::TicketRecord, repository: Option<&str>) -> String {
     use super::command_record::TicketState;
     let state = match ticket.state {
         TicketState::Running => "running".into(),
@@ -460,9 +666,11 @@ fn ticket_text(ticket: &super::command_record::TicketRecord, repository: &str) -
                 .blockers
                 .iter()
                 .map(|issue| {
-                    if IssueUrl::parse(&issue.url)
-                        .is_ok_and(|blocker| blocker.repo_slug().eq_ignore_ascii_case(repository))
-                    {
+                    if IssueUrl::parse(&issue.url).is_ok_and(|blocker| {
+                        repository.is_some_and(|repository| {
+                            blocker.repo_slug().eq_ignore_ascii_case(repository)
+                        })
+                    }) {
                         format!("#{}", issue.number)
                     } else {
                         issue.url.clone()

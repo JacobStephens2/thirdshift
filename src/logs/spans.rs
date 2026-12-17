@@ -401,7 +401,7 @@ fn subject(command: &Command) -> String {
         .record
         .issue
         .as_ref()
-        .map(|issue| format!("{}#{}", command.record.repository, issue.number))
+        .map(|issue| command.record.issue_reference(issue.number))
         .unwrap_or_else(|| command.record.name.clone());
     account_subject(subject, command.account.as_deref())
 }

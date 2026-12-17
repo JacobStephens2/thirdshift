@@ -52,7 +52,7 @@ impl Section {
     fn display(&self) -> DisplaySection<'_> {
         let rows = if self.is_ready_for_review() {
             ready::group(self.rows.iter().collect(), |row| ready::Member {
-                repository: &row.repository,
+                repository: row.repository.as_deref(),
                 pull_request: &row.pull_request,
                 order: row.order,
                 machine: &row.machine,
@@ -133,15 +133,15 @@ impl<'a> DisplayRow<'a> {
 }
 
 pub(crate) struct LandingReference {
-    pub repository: String,
+    pub repository: Option<String>,
     pub text: String,
 }
 
 impl LandingReference {
-    fn new(repository: &str, label: Option<&str>, subject: &str, kind: &str) -> Self {
+    fn new(repository: Option<&str>, label: Option<&str>, subject: &str, kind: &str) -> Self {
         let prefix = label.map_or_else(String::new, |label| format!("[{label}] "));
         Self {
-            repository: repository.into(),
+            repository: repository.map(str::to_owned),
             text: format!("{prefix}{subject} · {kind} · see Needs you"),
         }
     }
@@ -149,7 +149,8 @@ impl LandingReference {
 
 pub(crate) struct Row {
     order: crate::logs::reading::RowOrder,
-    pub repository: String,
+    /// None for a Command that belongs to the machine.
+    pub repository: Option<String>,
     pub machine: String,
     pub console: String,
     pub stale: bool,
@@ -183,6 +184,11 @@ pub(crate) struct Row {
     pub resume_command: Option<String>,
     pub fix_command: Option<String>,
     pub release_command: Option<String>,
+    /// The command a Steward question proposes, to copy.
+    pub proposed_command: Option<String>,
+    /// Whether no Command backs the row, as for a reservation, a Steward
+    /// question or a steward's missed ticks: it has no logs to open.
+    pub generated: bool,
     /// Why and when the row left Needs you or Ready for review, empty
     /// while it still waits or never waited.
     pub left: String,
@@ -248,12 +254,13 @@ impl ReleaseLink {
 pub(super) fn command_release_link(
     kind: &str,
     release_url: Option<&str>,
-    repository: &str,
+    repository: Option<&str>,
 ) -> Option<ReleaseLink> {
     (kind == "Release run")
         .then_some(release_url)
         .flatten()
-        .and_then(|url| ReleaseLink::parse(url, repository))
+        .zip(repository)
+        .and_then(|(url, repository)| ReleaseLink::parse(url, repository))
 }
 
 #[derive(Clone, Copy)]
@@ -316,21 +323,24 @@ impl Row {
             .is_some_and(PullRequestChecks::needs_fix)
     }
 
-    fn present_needs_you_target(&mut self, kind: &str, repository: &str) {
+    fn present_needs_you_target(&mut self, kind: &str, repository: Option<&str>) {
         if !matches!(kind, "Review run" | "Triage run") {
             return;
         }
         self.set_pr_subject(repository);
     }
 
-    fn present_release_target(&mut self, kind: &str, repository: &str) {
+    fn present_release_target(&mut self, kind: &str, repository: Option<&str>) {
         if kind != "Release run" || self.release_link.is_none() {
             return;
         }
         self.set_pr_subject(repository);
     }
 
-    fn set_pr_subject(&mut self, repository: &str) {
+    fn set_pr_subject(&mut self, repository: Option<&str>) {
+        let Some(repository) = repository else {
+            return;
+        };
         let Some(pr) = super::target::validated_pr_url(&self.pull_request, repository) else {
             return;
         };
@@ -356,7 +366,11 @@ impl Row {
         // Command details uses the same accepted URL. A parsed URL that is
         // not this row's repository stays out of the command.
         self.fix_command = if checks.needs_fix() {
-            super::target::validated_pr_url(&self.pull_request, &self.repository)
+            self.repository
+                .as_deref()
+                .and_then(|repository| {
+                    super::target::validated_pr_url(&self.pull_request, repository)
+                })
                 .map(|pr| format!("thirdshift fix {}", pr.url))
         } else {
             None
@@ -384,12 +398,15 @@ impl Row {
         }
     }
     pub fn peek_url(&self) -> String {
-        if self.release_command.is_some() {
+        if self.generated {
             return String::new();
         }
         self.details_url("/peek", None)
     }
     pub fn log_url(&self) -> String {
+        if self.generated {
+            return String::new();
+        }
         self.details_url("/log", None)
     }
     pub fn session_url(&self, session: &std::path::Path) -> String {
@@ -425,7 +442,9 @@ impl Inbox {
         self.sections.iter().map(Section::display).collect()
     }
 
-    pub(super) fn add_reservations(
+    /// Add the rows no Command backs: reservations, open Steward questions
+    /// and a steward that has missed its ticks.
+    pub(super) fn add_generated(
         &mut self,
         values: &[serde_json::Value],
         now: DateTime<Local>,
@@ -446,7 +465,7 @@ impl Inbox {
                 });
             }
         }
-        assembly::append(&mut self.sections, Source::Reservations, rows);
+        assembly::append(&mut self.sections, Source::Generated, rows);
         Ok(())
     }
 
@@ -492,7 +511,12 @@ impl Inbox {
             };
             let row = presentation::checked(checked.command, checked.stale_github, now);
             let reference = checked.landing_kind.map(|kind| {
-                LandingReference::new(&row.repository, Some(&entry.name), &row.subject, kind)
+                LandingReference::new(
+                    row.repository.as_deref(),
+                    Some(&entry.name),
+                    &row.subject,
+                    kind,
+                )
             });
             rows.push(Placement {
                 group,
@@ -615,10 +639,10 @@ pub(super) fn archive_from_read(
             (ArchivePage::Security, Entry::History(command)) => command.kind == "Security run",
         })
         .collect();
-    fn facts(entry: &Entry) -> (&str, &str, &str) {
+    fn facts(entry: &Entry) -> (Option<&str>, &str, &str) {
         match entry {
             Entry::Record(command) => (
-                &command.record.repository,
+                command.record.repository.as_deref(),
                 command.record.outcome.as_deref().unwrap_or(command.state),
                 command
                     .record
@@ -627,7 +651,7 @@ pub(super) fn archive_from_read(
                     .unwrap_or(&command.record.started_at),
             ),
             Entry::History(command) => (
-                &command.repository,
+                Some(&command.repository),
                 command.outcome.as_deref().unwrap_or(command.state),
                 command.ended_at.as_deref().unwrap_or(&command.started_at),
             ),
@@ -637,7 +661,7 @@ pub(super) fn archive_from_read(
         .sort_by_key(|entry| std::cmp::Reverse(DateTime::parse_from_rfc3339(facts(entry).2).ok()));
     let repositories = entries
         .iter()
-        .map(|entry| facts(entry).0.to_owned())
+        .filter_map(|entry| facts(entry).0.map(str::to_owned))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -651,7 +675,7 @@ pub(super) fn archive_from_read(
         .into_iter()
         .filter(|entry| {
             let (repo, result, _) = facts(entry);
-            (repository.is_empty() || repository == repo)
+            (repository.is_empty() || repo == Some(repository))
                 && (outcome.is_empty() || outcome == outcome_kind(result) || outcome == result)
                 && chosen.names(entry)
         })
@@ -723,42 +747,45 @@ fn local_landing_reference(item: &InboxItem<'_>) -> Option<LandingReference> {
     };
     let facts = &command.record;
     let (subject, _) = subject(
-        &facts.repository,
+        facts.repository.as_deref(),
         &facts.name,
         facts.issue.as_ref(),
         facts.process_label(),
     );
     let kind = item.needs_you_kind.expect("Needs you has a kind").title();
     Some(LandingReference::new(
-        &facts.repository,
+        facts.repository.as_deref(),
         command.account.as_deref(),
         &subject,
         kind,
     ))
 }
 
+/// `repository` is None for a Command that belongs to the machine: the
+/// subject then says so rather than naming a repository.
 pub(crate) fn subject(
-    repository: &str,
+    repository: Option<&str>,
     name: &str,
     issue: Option<&Issue>,
     process: Option<&str>,
 ) -> (String, String) {
+    let place = crate::logs::place(repository);
     let (subject, title) = match issue {
         Some(issue) => (
-            format!("{repository}#{}", issue.number),
+            crate::logs::issue_reference(repository, issue.number),
             issue
                 .title
                 .clone()
                 .unwrap_or_else(|| "(title unavailable)".into()),
         ),
         None => (
-            format!("{} on {repository}", crate::logs::display_name(name)),
+            format!("{} on {place}", crate::logs::display_name(name)),
             String::new(),
         ),
     };
     let subject = match (process, issue) {
         (Some(process), Some(_)) => format!("Process {process} · {subject}"),
-        (Some(process), None) => format!("Process {process} on {repository}"),
+        (Some(process), None) => format!("Process {process} on {place}"),
         (None, _) => subject,
     };
     (subject, title)
@@ -822,6 +849,74 @@ mod tests {
     ) -> anyhow::Result<Row> {
         let checked = ConsoleDisplay::check(value.clone())?;
         Ok(presentation::checked(checked.console(), false, now))
+    }
+
+    /// A paired machine's steward that has missed its ticks shows in Needs
+    /// you on that machine's row, with its last tick and schedule, and
+    /// nothing a Command would have: no logs, no Dismiss.
+    #[test]
+    fn a_paired_machines_missed_steward_ticks_show_for_that_machine() {
+        use crate::config::console::fleet::Entry;
+
+        let last_tick = (chrono::Local::now() - chrono::TimeDelta::hours(3)).to_rfc3339();
+        let document = serde_json::from_value::<WireDocument>(serde_json::json!({
+            "version": 2, "hostname": "west-host", "active_runs": 0,
+            "commands": [{
+                "source": "steward", "kind": "Steward tick", "name": "Steward tick",
+                "repository": null, "issue": null, "selector": "steward:missed-ticks",
+                "state": "missed", "started_at": last_tick,
+                "ended_at": null, "outcome": null,
+                "group": "needs you", "needs_you_kind": "missed",
+                "landing": false, "stopping": false, "count": 1,
+                "schedule": "0 * * * *", "last_tick": "2026-12-15 10:00:00"
+            }]
+        }))
+        .unwrap();
+        let cli = document.clone().admit_cli("west").unwrap();
+        assert_eq!(
+            cli.commands[0].line(),
+            "the machine · Missed ticks · No steward tick has completed since \
+             2026-12-15 10:00:00 · schedule 0 * * * *"
+        );
+        let document = document.admit_console("west").unwrap();
+        let mut inbox = super::Inbox {
+            active_runs: 0,
+            sections: super::assembly::empty_sections(),
+            idle_passes: Vec::new(),
+            pass_starts: Vec::new(),
+            github_quota_wait: None,
+            plan_usage_banner: None,
+            warning: None,
+            github_warning: None,
+        };
+        inbox.merge_remote(
+            &document,
+            &Entry::link("west".into(), "https://west.example.test".into()),
+            false,
+            false,
+        );
+
+        let needs_you = &inbox.sections[0];
+        assert_eq!(needs_you.group, "needs you");
+        let [row] = needs_you.rows.as_slice() else {
+            panic!("one row in Needs you: {}", needs_you.rows.len());
+        };
+        assert_eq!(row.machine, "west");
+        assert_eq!(row.state, "Missed ticks");
+        assert_eq!(row.subject, "the machine");
+        assert_eq!(row.command_kind, "Steward tick");
+        assert_eq!(
+            row.now_line,
+            "No steward tick has completed since 2026-12-15 10:00:00 · schedule 0 * * * *"
+        );
+        assert!(
+            row.timing.age.starts_with("Last tick 3 hr "),
+            "{}",
+            row.timing.age
+        );
+        assert!(row.generated, "no Command logs to open");
+        assert!(!row.can_dismiss && !row.remote_stop);
+        assert!(row.harness.is_empty());
     }
 
     #[test]

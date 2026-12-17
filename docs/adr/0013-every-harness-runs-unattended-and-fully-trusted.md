@@ -18,6 +18,8 @@ Exception (#1711, #2385, #2386, #2387): Triage wraps the ordinary Harness invoca
 
 Exception (#653): a Release run's summary and bump-selection Session reads untrusted pull-request text, so it runs tool-less inside the fresh-home Bubblewrap sandbox, with no host filesystem read access: only the Harness binary and credentials and an empty temporary directory are bound, and traffic goes through the provider-allowlisting proxy. Its Session trace is recorded under the Release run. A sandbox startup failure, as on stock Ubuntu, is a warning: the release continues with a `patch` bump when the bump was automatic, and GitHub's generated notes outside the empty summary markers.
 
+Exception (#2511): a steward tick (`thirdshift steward`) reads text other people can write and runs unattended, so its Session runs in Triage's Bubblewrap sandbox with the read-only host mount and its credential masks, configured read token files included, and gets no GitHub token or SSH agent. Its only writable paths are its own workspace and scratch; thirdshift checks what the Session returns and writes the fleet's memory itself. Where Bubblewrap can't start, the tick refuses to run rather than run unconfined. See ADR 0038.
+
 ## Considered Options
 
 - **Each CLI's own sandbox.** Rejected. On stock Ubuntu (`kernel.apparmor_restrict_unprivileged_userns = 1`), bubblewrap can't start, so every sandboxed command fails under Codex and Muse. The sandboxes of agy and Grok make the main checkout's `.git` read-only, which blocks commits. A sandboxed mode for machines where it works would be a separate issue.

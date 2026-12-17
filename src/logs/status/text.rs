@@ -7,16 +7,9 @@ use super::{
 };
 
 fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Option<&str>) {
+    println!("{}", head_line(command, state, indent, machine));
     match command.facts {
         Cli::Reservation(row) => {
-            println!(
-                "{indent}{}{} · {state} · {}",
-                machine
-                    .map(|machine| format!("[{machine}] "))
-                    .unwrap_or_default(),
-                row.repository,
-                row.reference
-            );
             let held = chrono::DateTime::parse_from_rfc3339(&row.started_at)
                 .map(|time| (chrono::Utc::now() - time.with_timezone(&chrono::Utc)).num_seconds())
                 .unwrap_or_default();
@@ -30,6 +23,60 @@ fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Op
                 row.blocking, row.release_command
             );
         }
+        Cli::Question(row) => {
+            // The session wrote this text: show its control characters
+            // rather than let them move the terminal or start a row.
+            for line in row.question.text.lines() {
+                println!("{indent}  {}", crate::cronjobs::report_line(line));
+            }
+            if let Some(command) = &row.question.command {
+                println!(
+                    "{indent}  Proposed: {}",
+                    crate::cronjobs::report_line(command)
+                );
+            }
+            println!(
+                "{indent}  Answer under its heading in {}, or: thirdshift dismiss {}",
+                row.answer_in.as_deref().unwrap_or("open.md"),
+                command.selector()
+            );
+        }
+        Cli::Record(record) => {
+            super::print_tickets(&record.facts, &format!("{indent}  "));
+            super::print_pause(&record.facts, indent);
+            for child in command.children() {
+                print_command(child, child.facts.state(), &format!("{indent}  "), machine);
+            }
+        }
+        Cli::History(_) | Cli::MissedTicks(_) => {}
+    }
+}
+
+/// The first line `status` prints for `command`.
+fn head_line(command: CliCommand<'_>, state: &str, indent: &str, machine: Option<&str>) -> String {
+    let tag = machine
+        .map(|machine| format!("[{machine}] "))
+        .unwrap_or_default();
+    match command.facts {
+        Cli::Reservation(row) => {
+            format!(
+                "{indent}{tag}{} · {state} · {}",
+                row.repository, row.reference
+            )
+        }
+        Cli::Question(row) => {
+            format!(
+                "{indent}{tag}Steward question · {state} · {}",
+                row.question.id
+            )
+        }
+        Cli::MissedTicks(row) => {
+            format!(
+                "{indent}{tag}{} · {state} · {}",
+                crate::logs::place(None),
+                row.summary()
+            )
+        }
         Cli::Record(record) => {
             let stage = super::stage_details(
                 record.facts.outcome.as_deref(),
@@ -38,19 +85,14 @@ fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Op
                 record.view.health.as_ref(),
                 &record.facts.waiting_for,
             );
-            super::print_command_line(
+            super::command_line(
                 &record.facts,
                 &stage,
                 record.view.account.as_deref(),
                 state,
                 indent,
                 machine,
-            );
-            super::print_tickets(&record.facts, &format!("{indent}  "));
-            super::print_pause(&record.facts, indent);
-            for child in command.children() {
-                print_command(child, child.facts.state(), &format!("{indent}  "), machine);
-            }
+            )
         }
         Cli::History(history) => {
             let account = history
@@ -63,17 +105,14 @@ fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Op
                 .as_ref()
                 .map(|issue| format!("#{}", issue.number))
                 .unwrap_or_default();
-            println!(
-                "{indent}{}{account}{}{issue} {} · {} → {} · {}",
-                machine
-                    .map(|machine| format!("[{machine}] "))
-                    .unwrap_or_default(),
-                history.repository,
+            format!(
+                "{indent}{tag}{account}{}{issue} {} · {} → {} · {}",
+                crate::logs::place(history.repository.as_deref()),
                 crate::logs::display_name(&history.kind),
                 history.started_at,
                 history.ended_at.as_deref().unwrap_or("unknown end"),
                 history.outcome.as_deref().unwrap_or("unknown outcome")
-            );
+            )
         }
     }
 }
@@ -83,13 +122,23 @@ impl Row {
         self.print_indented(tags, "");
     }
 
-    fn print_indented(&self, tags: bool, indent: &str) {
+    /// The row's first `status` line, untagged.
+    pub fn line(&self) -> String {
+        head_line(self.command(), self.state_word(), "", None)
+    }
+
+    fn state_word(&self) -> &str {
         let meta = &self.metadata;
-        let state = meta.group.state_word(
+        meta.group.state_word(
             meta.needs_you_kind,
             meta.stopping,
             self.command().facts.state(),
-        );
+        )
+    }
+
+    fn print_indented(&self, tags: bool, indent: &str) {
+        let meta = &self.metadata;
+        let state = self.state_word();
         print_command(
             self.command(),
             state,
@@ -137,7 +186,7 @@ impl Row {
                 .facts
                 .issue
                 .as_ref()
-                .map(|issue| format!("{}#{}", record.facts.repository, issue.number))
+                .map(|issue| record.facts.issue_reference(issue.number))
                 .unwrap_or_else(|| record.facts.name.clone());
             let account = record
                 .view

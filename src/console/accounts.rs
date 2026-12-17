@@ -48,6 +48,7 @@ pub(super) enum EventKind {
     ConfigChanged,
     Updated,
     EvalsImported,
+    StewardAction,
 }
 
 impl std::fmt::Display for EventKind {
@@ -67,6 +68,7 @@ impl std::fmt::Display for EventKind {
             Self::ConfigChanged => "config-changed",
             Self::Updated => "updated",
             Self::EvalsImported => "evals-imported",
+            Self::StewardAction => "steward-action",
         })
     }
 }
@@ -139,6 +141,18 @@ pub(super) fn record_theme_fallback(root: &Path, message: &str) -> Result<bool> 
     event.message = Some(message.into());
     write_event(&mut file, &event)?;
     Ok(true)
+}
+
+/// Record what a Steward tick did on this machine, naming the steward and
+/// its tick as the one who asked. `root` is the machine's `~/.thirdshift`.
+pub(super) fn record_steward_action(root: &Path, actor: &str, message: &str) -> Result<()> {
+    let mut event = Event::new(
+        chrono::Utc::now().timestamp(),
+        actor,
+        EventKind::StewardAction,
+    );
+    event.message = Some(message.into());
+    append_event(root, &event)
 }
 
 fn append_event(root: &Path, event: &Event) -> Result<()> {

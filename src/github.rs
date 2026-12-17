@@ -31,6 +31,7 @@ pub(crate) mod release;
 pub(crate) use base_ci::{BaseCiAction, TipCi};
 pub(crate) mod review;
 mod session_issue;
+pub(crate) mod steward;
 mod trust;
 pub(crate) use advisories::is_finding_label as is_security_finding_label;
 pub use advisories::{

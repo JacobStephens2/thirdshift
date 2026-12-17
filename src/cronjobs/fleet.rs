@@ -203,6 +203,9 @@ fn text(inventory: &Inventory) -> String {
                     super::report_line(&job.schedule),
                     super::report_line(&job.command)
                 ));
+                if let Some(note) = &job.schedule_note {
+                    lines.push(format!("      {}", super::report_line(note)));
+                }
             }
         }
     }
@@ -236,6 +239,7 @@ mod tests {
                         command: command.into(),
                         repository: Some("acme/widgets".into()),
                         command_kind: Some(CommandKind::Pickup),
+                        schedule_note: None,
                     }],
                 }],
             }],

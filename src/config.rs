@@ -23,6 +23,7 @@ pub mod console;
 pub mod review;
 pub mod scoring;
 pub mod settings;
+pub mod steward;
 pub(crate) mod triage;
 mod trust;
 pub use console::{ConsoleAccess, ConsoleSettings};
@@ -126,6 +127,8 @@ pub struct UserConfig {
     trust: trust::Settings,
     /// The `[trial]` memory caps for each Trial and Grader scope.
     pub trial_caps: crate::scope::Caps,
+    /// The `[steward]` section: what `steward --check` reads.
+    pub steward: steward::Settings,
     /// What every Command warns of about the file: a setting it accepts
     /// but ignores, such as the old `pickup.limit`.
     pub warnings: Vec<String>,
@@ -153,6 +156,12 @@ pub struct EmailSettings {
 }
 
 impl EmailSettings {
+    /// Whether every Command is asked for its Run notification, with or
+    /// without `email.unless_merged`'s exception.
+    pub fn every_command_emailed(&self) -> bool {
+        self.always || self.unless_merged
+    }
+
     /// The Run notification recipient configured for this repository, if
     /// any. GitHub repository identity is case-insensitive.
     pub fn to_for_repo(&self, repo: &Repo) -> Option<String> {
@@ -347,6 +356,7 @@ impl UserConfig {
             triage_read_token_files: triage::ReadTokenFiles::default(),
             trust: trust::Settings::default(),
             trial_caps: crate::scope::Caps::default(),
+            steward: steward::Settings::default(),
             warnings: Vec::new(),
         }
     }
@@ -409,6 +419,11 @@ impl UserConfig {
                     .clone()
                     .try_into()
                     .with_context(|| format!("invalid [resources] in {file}"))?;
+                continue;
+            }
+            if section == "steward" {
+                config.steward = steward::Settings::parse(value)
+                    .with_context(|| format!("invalid [steward] in {file}"))?;
                 continue;
             }
             if section == "console" {
@@ -891,6 +906,26 @@ impl UserConfigDocument {
     /// Completed settings, used as Setup's question defaults.
     pub fn settings(&self) -> &UserConfig {
         &self.settings
+    }
+
+    /// Set an unconfigured `[steward]` from the fleet-steward skill's
+    /// `fleet.conf` text, its `OWNERS` and `IGNORE`: whether it set them.
+    /// Configured owners, or a file with none, change nothing.
+    pub fn adopt_fleet_conf(&mut self, text: &str) -> Result<bool> {
+        if self.settings.steward.is_configured() {
+            return Ok(false);
+        }
+        let (owners, ignore) = steward::fleet_conf_lists(text)
+            .context("its OWNERS or IGNORE holds something only a shell can expand")?;
+        if owners.is_empty() {
+            return Ok(false);
+        }
+        self.settings.steward = steward::Settings::from_lists(&owners, &ignore)?;
+        let owners: toml_edit::Array = owners.iter().collect();
+        set(&mut self.document, "steward", "owners", owners);
+        let ignore: toml_edit::Array = ignore.iter().collect();
+        set(&mut self.document, "steward", "ignore", ignore);
+        Ok(true)
     }
 
     /// Return the completed text, applying only the supplied semantic
@@ -1533,6 +1568,10 @@ model = ""   # the Grader's Model; default blank, for the Harness's own
 fallback_harness = "codex"   # the second Grader's Harness when the first matches the Run's Model; default codex
 fallback_model = ""   # the second Grader's Model; default blank, for the second Harness's own
 
+[steward]
+owners = []   # GitHub owners whose open agent-failed issues steward --check lists; default [] (configure before steward --check)
+ignore = []   # regular expressions for Activity log lines, running Commands and agent-failed issues steward --check leaves out; default none
+
 [trial]
 memory_high = "1G"   # throttle each Trial and Grader scope past this; default 1G
 memory_max = "2G"   # kill each Trial and Grader scope past this, voiding the Trial; default 2G
@@ -1914,6 +1953,8 @@ mod tests {
                 "scoring.model",
                 "scoring.fallback_harness",
                 "scoring.fallback_model",
+                "steward.owners",
+                "steward.ignore",
                 "trial.memory_high",
                 "trial.memory_max",
                 "trial.memory_swap_max",

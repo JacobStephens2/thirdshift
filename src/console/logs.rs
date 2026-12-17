@@ -27,8 +27,10 @@ struct LogsPage {
     owner: String,
 }
 
-/// One repository's logs, in catalog order; the page folds each group.
+/// One repository's logs, or the machine's, in catalog order; the page
+/// folds each group.
 struct LogGroup {
+    /// The repository, or `the machine`.
     repository: String,
     logs: Vec<Log>,
 }
@@ -43,13 +45,11 @@ impl LogGroup {
 fn by_repository(logs: Vec<Log>) -> Vec<LogGroup> {
     let mut groups: Vec<LogGroup> = Vec::new();
     for log in logs {
-        match groups
-            .iter_mut()
-            .find(|group| group.repository == log.repository)
-        {
+        let place = crate::logs::place(log.repository.as_deref());
+        match groups.iter_mut().find(|group| group.repository == place) {
             Some(group) => group.logs.push(log),
             None => groups.push(LogGroup {
-                repository: log.repository.clone(),
+                repository: place.to_owned(),
                 logs: vec![log],
             }),
         }

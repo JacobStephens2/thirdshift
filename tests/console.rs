@@ -31,6 +31,9 @@ mod notifications;
 #[path = "console/resources.rs"]
 mod resources;
 
+#[path = "console/steward.rs"]
+mod steward;
+
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -101,6 +104,9 @@ mod scoring;
 #[path = "console/security_fixes.rs"]
 mod security_fixes;
 
+#[path = "console/machine_commands.rs"]
+mod machine_commands;
+
 struct Console {
     child: Child,
     address: String,
@@ -132,6 +138,7 @@ impl Console {
         Self::start_command(Self::command(binary, home, no_sign_in))
     }
 
+    /// The Console command [`Self::start_mode`] starts.
     fn command(binary: &Path, home: &Path, no_sign_in: bool) -> Command {
         // Page controls inspect Cron jobs; keep host crontabs and their tool's
         // startup IO outside these fixtures, including the idle-store checks.

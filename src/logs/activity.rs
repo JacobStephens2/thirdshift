@@ -11,6 +11,9 @@ use anyhow::{Context, Result};
 use super::Pass;
 use super::effects::Tail;
 
+mod since;
+pub(crate) use since::{ActivityLine, lines_since};
+
 pub(super) const FILE: &str = "activity.log";
 pub(super) const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 pub(super) const TAIL: u64 = 64 * 1024;
@@ -28,6 +31,7 @@ pub(super) enum Kind {
     TriageRun,
     Experiment,
     Process,
+    StewardTick,
     Pass(Pass),
     /// A warning about the User config.
     UserConfig,
@@ -46,6 +50,7 @@ impl Display for Kind {
             Kind::TriageRun => f.write_str("Triage run"),
             Kind::Experiment => f.write_str("Experiment"),
             Kind::Process => f.write_str("Process"),
+            Kind::StewardTick => f.write_str("Steward tick"),
             Kind::Pass(pass) => pass.fmt(f),
             Kind::UserConfig => f.write_str("User config"),
         }

@@ -95,7 +95,8 @@ pub(crate) struct FailedCommand {
     pub(crate) started_at: String,
     /// `thirdshift show <selector>`, and the Console's Command details.
     pub(crate) selector: String,
-    pub(crate) repository: String,
+    /// None for a Command that belongs to the machine.
+    pub(crate) repository: Option<String>,
     /// Its pull request's, else its issue's: where to follow up when its
     /// machine reports from afar and its details cannot be opened.
     pub(crate) url: Option<String>,

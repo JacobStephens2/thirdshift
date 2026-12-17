@@ -58,6 +58,38 @@ impl GitHub {
         Ok(Some(MergeLabel { id, actor, at }))
     }
 
+    /// Whether the latest Claim matches the last removal of `ready-for-agent`
+    /// in time and actor. GitHub timestamps alone can match independent edits.
+    pub(crate) fn claim_took_ready_label(&self, issue: &IssueUrl) -> Result<bool> {
+        let events = self.issue_events(issue)?;
+        let label = |event: &Value, label: crate::labels::Label| {
+            event["label"]["name"]
+                .as_str()
+                .is_some_and(|name| label.is_named(name))
+        };
+        let claim = events
+            .iter()
+            .rev()
+            .find(|event| event["event"] == "labeled" && label(event, crate::claim::IN_PROGRESS));
+        let ready = events.iter().rev().find(|event| {
+            matches!(event["event"].as_str(), Some("labeled" | "unlabeled"))
+                && label(event, READY_FOR_AGENT)
+        });
+        let (Some(claim), Some(ready)) = (claim, ready) else {
+            return Ok(false);
+        };
+        if ready["event"] != "unlabeled" {
+            return Ok(false);
+        }
+        let claim = action(claim, "created_at")?;
+        let ready = action(ready, "created_at")?;
+        Ok(claim.at == ready.at
+            && claim
+                .actor
+                .zip(ready.actor)
+                .is_some_and(|(claim, ready)| claim.eq_ignore_ascii_case(&ready)))
+    }
+
     fn issue_events(&self, issue: &IssueUrl) -> Result<Vec<Value>> {
         self.gh_api_items(
             &format!(

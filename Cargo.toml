@@ -35,6 +35,8 @@ rand_core = { version = "0.6.4", features = ["getrandom"] }
 rand = "=0.10.3"
 rand_distr = "=0.6.0"
 rand_pcg = "=0.10.2"
+# `[steward] ignore` patterns, the fleet-steward skill's fleet.conf IGNORE regexes.
+regex = "1.13.2"
 serde = { version = "1.0.229", features = ["derive"] }
 # OTLP must preserve f64 values and parse decimal integers without an f64 hop.
 serde_json = { version = "1.0.151", features = ["float_roundtrip", "arbitrary_precision"] }

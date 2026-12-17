@@ -223,7 +223,10 @@ fn inbox_request(listener: &std::net::TcpListener, all: bool) -> std::net::TcpSt
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
-                assert_eq!(line, format!("GET /api/v1/status?all={all} HTTP/1.1\r\n"));
+                assert_eq!(
+                    line,
+                    format!("GET /api/v1/status?all={all}&machine_commands=true HTTP/1.1\r\n")
+                );
                 loop {
                     line.clear();
                     assert!(reader.read_line(&mut line).unwrap() > 0);

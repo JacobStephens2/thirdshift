@@ -15,7 +15,9 @@ pub(crate) mod accounts;
 mod actor;
 pub(crate) use actor::Actor;
 mod activity;
+pub(crate) use activity::{ActivityLine, lines_since as activity_lines_since};
 mod command_record;
+pub(crate) use command_record::steward_tick_name;
 pub mod dismiss;
 mod effects;
 mod live;
@@ -59,6 +61,7 @@ pub use command_record::StageName as Stage;
 pub(crate) use command_record::{
     FailureCategory, Issue, TicketRecord, TicketState, experiment_rechecked,
 };
+pub(crate) use command_record::{issue_reference, place};
 use effects::OnMachine;
 use recording::Record;
 
@@ -131,6 +134,7 @@ pub enum CommandKind {
     Review,
     Fix,
     Release,
+    Steward,
 }
 
 impl CommandKind {
@@ -147,6 +151,7 @@ impl CommandKind {
             Self::Review => "review",
             Self::Fix => "fix",
             Self::Release => "release",
+            Self::Steward => "steward",
         }
     }
 
@@ -163,6 +168,7 @@ impl CommandKind {
             "review" => Some(Self::Review),
             "fix" => Some(Self::Fix),
             "release" => Some(Self::Release),
+            "steward" => Some(Self::Steward),
             _ => None,
         }
     }
@@ -202,6 +208,8 @@ pub enum Begin<'a> {
         name: &'a str,
         pass: bool,
     },
+    /// `thirdshift steward`, one steward tick.
+    StewardTick,
 }
 
 /// The work a command starts.
@@ -240,6 +248,8 @@ pub enum Work<'a> {
         repo: &'a Repo,
         name: &'a str,
     },
+    /// A steward tick, which belongs to the machine, not a repository.
+    StewardTick,
 }
 
 /// A Pass, a command that may be skipped before it starts work.
@@ -773,6 +783,19 @@ pub fn session_dir(repo: &Repo) -> PathBuf {
         .join(record.command_kind().folder())
 }
 
+/// Where a Command that belongs to the machine keeps its Session traces.
+///
+/// # Panics
+///
+/// Before [`configured`], which is a programming error.
+pub(crate) fn machine_session_dir() -> PathBuf {
+    let record = record();
+    record
+        .machine_root()
+        .join("commands")
+        .join(record.command_kind().folder())
+}
+
 /// The command's start stamp, as in `20261003T120000-0400`, which names its
 /// Command log and its Session traces.
 pub fn stamp() -> String {
@@ -841,6 +864,21 @@ fn root_under(logs_dir: &Path, repo: &Repo) -> PathBuf {
     logs_dir.join(&repo.owner).join(&repo.name)
 }
 
+/// The folder under the log folder where a Command that belongs to the
+/// machine, not to a repository, keeps its Command records, Command logs,
+/// Session traces and Activity log, laid out as a repository's are. GitHub
+/// owner names never begin with an underscore, so it is never taken for one.
+pub(crate) const MACHINE: &str = "_machine";
+
+/// The root of a Command's logs: its repository's, or the machine's when its
+/// record names no repository.
+pub(crate) fn home_under(logs_dir: &Path, repository: Option<&str>) -> PathBuf {
+    match repository {
+        Some(repository) => logs_dir.join(repository),
+        None => logs_dir.join(MACHINE),
+    }
+}
+
 impl<'a> Work<'a> {
     fn process(self) -> crate::processes::Identity {
         use crate::processes::Identity;
@@ -858,6 +896,7 @@ impl<'a> Work<'a> {
             Self::TriageRun { .. } => "triage-run",
             Self::Experiment(_) => "experiment",
             Self::Process { name, .. } => return Identity::custom(name, None),
+            Self::StewardTick => "steward-tick",
         };
         Identity::built_in(file, &self.kind().to_string())
     }
@@ -875,12 +914,15 @@ impl<'a> Work<'a> {
             Work::TriageRun { .. } => Some(Stage::Triage),
             Work::PickupRun(_) | Work::SecurityRun(_) | Work::Process { .. } => None,
             Work::Experiment(_) => Some(Stage::ArmBuilds),
+            Work::StewardTick => Some(Stage::Steward),
         }
     }
 
-    /// The repository whose work it records.
-    fn repo(self) -> Repo {
-        match self {
+    /// The repository whose work it records, or none for work that
+    /// belongs to the machine.
+    fn repo(self) -> Option<Repo> {
+        Some(match self {
+            Work::StewardTick => return None,
             Work::Starting { repo, .. } => repo.clone(),
             Work::Run(issue) | Work::BaseFix(issue) | Work::SpecRun(issue) => issue.repo(),
             Work::PickupRun(listed) => listed.issue.repo(),
@@ -893,7 +935,7 @@ impl<'a> Work<'a> {
             | Work::TriageRun { repo, .. }
             | Work::Experiment(repo)
             | Work::Process { repo, .. } => repo.clone(),
-        }
+        })
     }
 
     /// Its kind, in the Activity log.
@@ -911,6 +953,7 @@ impl<'a> Work<'a> {
                 CommandKind::Triage => Kind::TriageRun,
                 CommandKind::Experiment => Kind::Experiment,
                 CommandKind::Process => Kind::Process,
+                CommandKind::Steward => Kind::StewardTick,
             },
             Work::Run(_) | Work::BaseFix(_) => Kind::Run,
             Work::SpecRun(_) => Kind::SpecRun,
@@ -924,6 +967,7 @@ impl<'a> Work<'a> {
             Work::TriageRun { .. } => Kind::TriageRun,
             Work::Experiment(_) => Kind::Experiment,
             Work::Process { .. } => Kind::Process,
+            Work::StewardTick => Kind::StewardTick,
         }
     }
 
@@ -940,7 +984,8 @@ impl<'a> Work<'a> {
             | Work::FixRun(_)
             | Work::ReleaseRun(_)
             | Work::Experiment(_)
-            | Work::Process { .. } => None,
+            | Work::Process { .. }
+            | Work::StewardTick => None,
         }
     }
 

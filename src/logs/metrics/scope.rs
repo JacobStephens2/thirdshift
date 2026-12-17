@@ -142,7 +142,7 @@ impl Filters {
     /// `account` is the Command's OS account, the serving one included.
     pub(super) fn admit(&self, command: &Command, account: Option<&str>) -> bool {
         let record = &command.record;
-        any(&self.repo, Some(&record.repository))
+        any(&self.repo, record.repository.as_deref())
             && (any(&self.kind, Some(&record.kind))
                 || any(&self.kind, Some(crate::logs::display_name(&record.kind))))
             && any(&self.harness, Some(&record.harness))

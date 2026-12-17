@@ -169,7 +169,7 @@ for example `GET /api/v1/status?group=needs-you&group=landing`.
 
 `thirdshift status` names this host and shows the **Inbox** across every repository in the selected log sources and every live [Fleet](#fleet) entry. It counts active runs across those machines, such as `2 active runs`, with a per-machine breakdown. Each owning machine decides which section holds each Command. The count takes each Command with live work anywhere in it once, whatever its section: a Spec run with two parallel Tickets is one, and a Pass with the Spec run or Ticket run it dispatched, their Tickets and any Base fix, is one. A live child still counts when its outer record has ended or died; ended, died, ready and skipped work counts none. The Inbox sections come in this order:
 
-- **Needs you:** live Silent Commands, then step-2 Slow Ticket runs (at least twice the top of their Usual range and at least five minutes past it), then ended problems newest first: Died, Failed, Paused (a plan-limit stop), Triage (a Stop without requeue), or a Security finding waiting on a decision. An ended problem leaves when a later Command on the same issue starts on this machine, or when GitHub shows its issue closed or its pull request merged. A Triage row also leaves once its issue loses `needs-triage`; Resolved counts from the first read showing the label gone. Architect and Security runs use the issue and pull request of the Spec run or Ticket run they dispatched. A failed Ticket run whose pull request closed unmerged stays while its issue is open. GitHub settlement does not move live Silent or step-2 Slow rows. A row GitHub can speak for no longer ages out; rows with no issue or pull request, no Command record, no read yet or nothing GitHub can find still age out after `inbox.days` (7 by default), straight to History. Reopening an issue brings back a row still in Done or Resolved. Dismissals hold across GitHub changes; Undo uses the latest kept facts. Failures with the same nonempty cause collapse into one item with a count; unknown causes stay separate.
+- **Needs you:** live Silent Commands, then step-2 Slow Ticket runs (at least twice the top of their Usual range and at least five minutes past it), then ended problems newest first: Died, Failed, Paused (a plan-limit stop), Triage (a Stop without requeue), or a Security finding waiting on a decision. A steward that has missed three scheduled ticks shows as **Missed ticks** ([Missed ticks](#missed-ticks)). An ended problem leaves when a later Command on the same issue starts on this machine, or when GitHub shows its issue closed or its pull request merged. A Triage row also leaves once its issue loses `needs-triage`; Resolved counts from the first read showing the label gone. Architect and Security runs use the issue and pull request of the Spec run or Ticket run they dispatched. A failed Ticket run whose pull request closed unmerged stays while its issue is open. GitHub settlement does not move live Silent or step-2 Slow rows. A row GitHub can speak for no longer ages out; rows with no issue or pull request, no Command record, no read yet or nothing GitHub can find still age out after `inbox.days` (7 by default), straight to History. Reopening an issue brings back a row still in Done or Resolved. Dismissals hold across GitHub changes; Undo uses the latest kept facts. Failures with the same nonempty cause collapse into one item with a count; unknown causes stay separate.
 - **Ready for review:** Commands that ended ready, with a pull request. One leaves when a later Command on the same issue starts on this machine, or when GitHub shows its pull request merged or closed; a pull request GitHub still shows as open keeps its row however old it is. A row GitHub can't speak for still leaves after `inbox.days`: one with no pull request, one with no Command record, one not read yet, or one whose pull request GitHub can't resolve. A merged pull request takes its row to Resolved for `inbox.days` from the merge time (a closed one from the close time); a pull request reopened while its row is in Done or Resolved brings the row back. From History on, a row keeps what GitHub last showed and its issue and pull request aren't read again. The Console reads ready rows' pull requests and Needs you rows' issues and pull requests in a batched query in the background once a minute, even with no pages open, and keeps the answer in one file on the machine. Changed answers wake open Inbox pages; unchanged reads leave pages idle. `status` uses the same answer while it is under 5 minutes old, and otherwise reads GitHub itself. Neither timing is a User config setting. The reads never write to GitHub. `status --json` gives each row what GitHub last showed and when, and how old the Inbox's answer is.
 - **Landing:** live Ticket runs at CI watch or Self-merge. A Command already in Needs you has a reference here instead of a second row.
 - **Working:** every other live Command.
@@ -208,9 +208,9 @@ Architect run idle on acme/widgets: Ready issue #7 "Make widgets" goes first: ht
 
 When no Commands are running, each bullet in the Inbox's **Last recorded skipped Passes** and **Last fired Passes** starts with its recorded date and time. A skipped reason uses its Activity log time, which repeated skips do not advance; a last-fired entry uses the saved Pass start and keeps its relative age. An unreadable skip time shows **Time unknown**.
 
-`thirdshift cronjobs` and the Console's Cron jobs page group this account's thirdshift crontab entries alphabetically by full `owner/repo`, preserving crontab order and duplicate jobs within each group. A literal `cd <directory> && ... thirdshift ...` command is associated through that directory's GitHub `origin` remote on the owning machine, using the same quoted and home paths as Launch directory discovery. Unresolved entries stay visible in a trailing **Other** group. Cron command text is never executed. The page gives each group its own terminal-style block, with **Run Passes now** and **Last fired by repository** kept separately below.
+`thirdshift cronjobs` and the Console's Cron jobs page group this account's thirdshift crontab entries alphabetically by full `owner/repo`, preserving crontab order and duplicate jobs within each group. A literal `cd <directory> && ... thirdshift ...` command is associated through that directory's GitHub `origin` remote on the owning machine, using the same quoted and home paths as Launch directory discovery. Unresolved entries stay visible in a trailing **Other** group, as does a `thirdshift steward` entry, which belongs to the machine whatever directory it changes to. Cron command text is never executed. The page gives each group its own terminal-style block, with **Run Passes now** and **Last fired by repository** kept separately below.
 
-`cronjobs --json` and `/api/v1/cronjobs` retain the object with a flat `jobs` array in group order (each entry's `schedule`, `command`, nullable `repository` and nullable `command_kind`) and independent `pass_starts`. Command kinds are recognized conservatively from literal CLI arguments; unknown or shell-dependent invocations remain visible. A selected Fleet machine supplies its own repository associations; older inventories without that metadata display under **Other**. The starts include manually launched Passes and other schedulers; they do not prove a particular cron entry fired. Both this inventory and `status --json` expose `pass_starts` entries with `repository`, `kind`, RFC 3339 `last_fired_at` and nonnegative `age_seconds`.
+`cronjobs --json` and `/api/v1/cronjobs` retain the object with a flat `jobs` array in group order (each entry's `schedule`, `command`, nullable `repository` and nullable `command_kind`, with `Steward tick` for a `thirdshift steward` entry, and, on a steward entry whose schedule thirdshift can't read, `schedule_note` saying why Needs you can't count its [Missed ticks](#missed-ticks); the text and page print that note under the entry) and independent `pass_starts`. Command kinds are recognized conservatively from literal CLI arguments; unknown or shell-dependent invocations remain visible. A selected Fleet machine supplies its own repository associations; older inventories without that metadata display under **Other**. The starts include manually launched Passes and other schedulers; they do not prove a particular cron entry fired. Both this inventory and `status --json` expose `pass_starts` entries with `repository`, `kind`, RFC 3339 `last_fired_at` and nonnegative `age_seconds`.
 
 Choose **Fleet schedules** on Cron jobs (`/cronjobs?fleet=true`), or run `thirdshift cronjobs --fleet [--json]`, to inspect this account's configured schedules on every Fleet machine. The overview groups repositories alphabetically, then machines, with **Other** last; it keeps each machine's entry order and duplicate jobs. Each entry shows its machine, recognized Command kind (or **Unknown Command kind**), original schedule and command. Repository metadata comes from the owning machine; remote checkout paths are never resolved locally. Schedules retain their owning cron time zones without conversion.
 
@@ -218,7 +218,7 @@ On the Fleet schedules page, repository headings and **Other** start folded clos
 
 The Fleet result's `repositories` contain `repository` and `machines` (each with `name` and `jobs`); its separate `machines` inventory lists `name`, Console `address`, `status` and nullable `error`. Successful empty inventories say so. Unavailable, refused, incompatible and link-only machines stay visible alongside healthy results. Link-only entries receive no requests. The overview inspects configured schedules only; use each machine's local view for separate **Run Passes now** controls and **Last fired** observations. Reads use the owning machine's effective `read` authorization and forward the signed-in person; CLI reads use the token holder. `/api/v1/cronjobs` stays local and refuses Fleet or remote-machine selection, so API callers cannot borrow saved Fleet credentials.
 
-`thirdshift status --json` is the versioned API for agents. It runs outside a repository too. Version 2 adds each Command's `machine` (the owning machine's hostname) and `machine_name` (its Fleet entry name, or the local hostname), including nested and collapsed Commands, and a `machines` section. The Command's recorded `hostname` remains unchanged. The Console combines those same Fleet groups in its Inbox. Its `/api/v1/status` is the twin of `status --local --json`, which reads only this machine and never traverses its Fleet. Version 2 has this shape:
+`thirdshift status --json` is the versioned API for agents. It runs outside a repository too. Version 2 adds each Command's `machine` (the owning machine's hostname) and `machine_name` (its Fleet entry name, or the local hostname), including nested and collapsed Commands, and a `machines` section. The Command's recorded `hostname` remains unchanged. The Console combines those same Fleet groups in its Inbox. Its `/api/v1/status` is the twin of `status --local --json`, which reads only this machine and never traverses its Fleet; it lists a Command that belongs to the machine only when asked with `machine_commands=true`. Version 2 has this shape:
 
 ```json
 {
@@ -287,9 +287,9 @@ The Fleet result's `repositories` contain `repository` and `machines` (each with
 
 `idle_passes.recorded_at` is the Activity log's machine-local date and time, without an offset, or null when it cannot be parsed. Unlike the instants below, that older format does not retain a time zone.
 
-Times are RFC 3339; ages are nonnegative seconds. `model` and `effort` are null when left to the Harness. `issue` is null for a Pass with no issue; `session_log`, `issue_branch`, `pull_request`, `outcome`, `cause`, `ended_at`, `parent_record` and `parent_dispatch` are nullable, and retained records also preserve an optional recorded `pull_request_title` for Command log and Session trace headings (refreshed by `github-inbox.json` titles when available). When a Release run published its GitHub Release, the record also includes optional `release_url` (`https://github.com/<owner>/<repo>/releases/tag/v<version>`), omitted when absent and optional nullable in the OpenAPI schema. Command kinds are `Run`, `Spec run`, `Architect run`, `Pickup run`, `Security run`, `Triage run` and `Base fix`. Text output and the Console display the stored `Run` kind as **Ticket run**; Command records, the Activity log and JSON retain `Run`, including when reading older records ([ADR 0022](adr/0022-ticket-runs-and-plain-schedules.md)). `name` identifies an issue or a Pass's kind and stamp. `dispatched` is an array of the Ticket runs or Spec runs a Pass dispatched, with the same fields as its parent (and an empty `dispatched` array); it shares the Pass's process identity and Command log. It retains its own outcome, end time, cause, Issue branch and pull request. The retained Command record has the same fields, including dispatched work, without the computed `state`, `stage`, `source`, `command_log` and `children` or empty leaf `dispatched` arrays. Older records without an end time use their last modification time. `active_runs` is the count above, computed from the same observations as `commands`, whatever `--all` asks; the Console shows the same total. `idle_passes` contains one entry per repository and kind whose latest Activity log line is a skip; it is independent of `commands`, and never creates a Command record or log for a skipped Pass.
+Times are RFC 3339; ages are nonnegative seconds. `repository` is null for a Command that belongs to the machine (see [Logs](#logs)); the Console's `/api/v1/status` lists such Commands only when asked with `machine_commands=true`, as a paired machine does, because a Fleet machine on an older version cannot read them. `model` and `effort` are null when left to the Harness. `issue` is null for a Pass with no issue; `session_log`, `issue_branch`, `pull_request`, `outcome`, `cause`, `ended_at`, `parent_record` and `parent_dispatch` are nullable, and retained records also preserve an optional recorded `pull_request_title` for Command log and Session trace headings (refreshed by `github-inbox.json` titles when available). When a Release run published its GitHub Release, the record also includes optional `release_url` (`https://github.com/<owner>/<repo>/releases/tag/v<version>`), omitted when absent and optional nullable in the OpenAPI schema. Command kinds are `Run`, `Spec run`, `Architect run`, `Pickup run`, `Security run`, `Triage run`, `Base fix` and `Steward tick`, a Command that belongs to the machine. Text output and the Console display the stored `Run` kind as **Ticket run**; Command records, the Activity log and JSON retain `Run`, including when reading older records ([ADR 0022](adr/0022-ticket-runs-and-plain-schedules.md)). `name` identifies an issue or a Pass's kind and stamp. `dispatched` is an array of the Ticket runs or Spec runs a Pass dispatched, with the same fields as its parent (and an empty `dispatched` array); it shares the Pass's process identity and Command log. It retains its own outcome, end time, cause, Issue branch and pull request. The retained Command record has the same fields, including dispatched work, without the computed `state`, `stage`, `source`, `command_log` and `children` or empty leaf `dispatched` arrays. Older records without an end time use their last modification time. `active_runs` is the count above, computed from the same observations as `commands`, whatever `--all` asks; the Console shows the same total. `idle_passes` contains one entry per repository and kind whose latest Activity log line is a skip; it is independent of `commands`, and never creates a Command record or log for a skipped Pass.
 
-Each top-level `commands` entry adds the computed `group` (`needs you`, `ready for review`, `landing`, `working`, `done`, `resolved` or `history`), nullable `needs_you_kind` (`silent`, `slow`, `died`, `failed`, `paused`, `triage`, `finding`), `landing` (also true for a Needs you item referenced from Landing), `stopping` (true while a live Command given a [Stop](#stopping-a-command) is still ending), and `count`. A row a later Command took up also carries `left_from` (the waiting group it left), `left_reason` (`taken up by a later Command`) and `left_at` (that Command's start); rows still waiting, that never waited, or that aged out omit all three. With `group` and `needs_you_kind`, `stopping` gives the row's state word shown in text output and the Console; `state` stays the Command's own. A dismissed row also carries `dismissal` with `who`, `dismissed_at`, `source` (`CLI` or `Console`), the current covered `kind`, and all covered `kinds` in dismissal order. While a live row has no problem, `kind` is the last kind dismissed. Rows waiting on an uncovered kind, and rows never dismissed, omit `dismissal`. A collapsed failure has a `collapsed` array containing the other Commands, each with its own group and kind. These fields are observations, absent from durable records and `show`; child Ticket runs remain within their Command. The durable `security_findings_waiting` flag defaults to false for older records.
+Each top-level `commands` entry adds the computed `group` (`needs you`, `ready for review`, `landing`, `working`, `done`, `resolved` or `history`), nullable `needs_you_kind` (`silent`, `slow`, `died`, `failed`, `paused`, `triage`, `finding`, `reservation`, `question`, `missed`), `landing` (also true for a Needs you item referenced from Landing), `stopping` (true while a live Command given a [Stop](#stopping-a-command) is still ending), and `count`. A row a later Command took up also carries `left_from` (the waiting group it left), `left_reason` (`taken up by a later Command`) and `left_at` (that Command's start); rows still waiting, that never waited, or that aged out omit all three. With `group` and `needs_you_kind`, `stopping` gives the row's state word shown in text output and the Console; `state` stays the Command's own. A dismissed row also carries `dismissal` with `who`, `dismissed_at`, `source` (`CLI`, `Console`, or `steward` for a [Steward tick](#steward-tick)'s, whose `who` is `the steward`), the current covered `kind`, and all covered `kinds` in dismissal order. While a live row has no problem, `kind` is the last kind dismissed. Rows waiting on an uncovered kind, and rows never dismissed, omit `dismissal`. A collapsed failure has a `collapsed` array containing the other Commands, each with its own group and kind. These fields are observations, absent from durable records and `show`; child Ticket runs remain within their Command. A steward's [Missed ticks](#missed-ticks) row has `source` `steward`, `kind` `Steward tick`, a null `repository`, `selector` `steward:missed-ticks`, `needs_you_kind` `missed`, `schedule`, nullable `last_tick` (the owning machine's local time, as `YYYY-mm-dd HH:MM:SS`) and `started_at`, that tick's start or, with none, when the entry was first read. The durable `security_findings_waiting` flag defaults to false for older records.
 
 `state` is `live`, `died`, `ended`, or `unknown` when historical evidence has no ending. `stage` is null before the first known stage. Readers skip unknown stage names. Known stages are `implement`, `Resume`, `Security review`, `pull request`, `CI watch`, `Repair`, `Self-merge`, `cleanup`, `Tickets`, `Spec review`, `Architecture review`, `Triage`, `Security audit`, `Security reproduction`, `Security fix publishing`, `Security close check`, `dispatched Run` and `dispatched Spec run`. A Pass retains its own stages while its dispatched work records its stages separately. A Pickup run or Security run enters `dispatched Run` or `dispatched Spec run` when it dispatches, so its row reads, for example, `dispatched Spec run · 19 hr 46 min`, timed from the dispatch, and `died at dispatched Spec run` if its process goes. A Pickup run's `issue.title` is the one its Ready issue was listed with; older records have null.
 
@@ -354,6 +354,256 @@ For example, this tree excerpt omits the common Ticket run fields shown above:
 }
 ```
 Every entry has `source`: `command_record`, `activity_log` or `session_log`. The latter two carry `repository`, `kind`, nullable `issue` (number, URL, nullable title), `harness`, `model`, `effort`, `started_at`, nullable `ended_at` and `outcome`, nullable `command_log`, `session_logs` (paths), `state`, `stages: []` and `stage: null`. They omit record-only fields such as process identity and branch information. Activity times use the UTC offset in the Command log's stamp; their outcome is the Activity log's full ending text. A Session entry has null Harness, Model, Effort, end time and outcome, and lists its grouped Session traces. Both flags can be combined as `status --all --json`.
+
+### Fleet check
+
+`thirdshift steward --check` prints what a fleet steward tick needs to know
+about this machine, then exits. It starts no session and changes nothing: it
+never moves the steward's last-tick time, records no **Quota wait**, and reads
+the Inbox's kept GitHub answer without refreshing it. The CLI also reads every machine paired
+with this machine's Console through the owning Console API.
+
+It prints this machine's sections:
+
+- **GitHub quota**: the REST and GraphQL requests left for the account `gh`
+  acts as, and when each resets.
+- **Open agent-failed issues**: every open issue labelled `agent-failed` in the
+  repositories of each owner in `steward.owners`.
+- **Activity log**: every repository's Activity log lines since the last
+  successful Activity read in a completed tick. The first read uses the last
+  hour, or `~/.thirdshift/fleet/last-tick` for a tick from an older version.
+- **Running Commands**: this machine's live Commands, as `thirdshift status`
+  lists them.
+- **Needs you**: this machine's Needs you rows, each with the selector `show`,
+  `stop` and `dismiss` take. It first says how old the kept GitHub answer the
+  rows were grouped from is, whether that answer is stale (5 minutes or older,
+  as `status` marks Stale GitHub facts), and why the last GitHub read failed,
+  if it did. Run `thirdshift status` to refresh it.
+- **Load and disk**: one-minute CPU load and available disk space.
+
+Each paired machine has its own Activity log, Running Commands, Needs you,
+and Load and disk. Activity starts at that machine's last successful Activity
+read in a completed tick, or one hour ago on the first read. An unreachable
+Console, a refused token, or an older API appears as unread while the rest of
+the Fleet still appears. The next successful tick on that machine includes
+Activity missed during the outage. The check reports link-only entries as
+unread without contacting their Consoles.
+If a machine's clock moves behind its saved Activity boundary, the read
+restarts one hour back and may show some lines again.
+
+Routine Activity log lines are left out: idle skips such as `skipped: no Ready`
+or `at the Command limit`, Quota waits, and Triage start and filing chatter.
+So is any Activity log line, running Command or `agent-failed` issue that
+matches one of the `steward.ignore` regular expressions, matched against the
+line as the check prints it. Needs you rows are never left out. The check ends
+with how many lines it left out.
+
+A section that can't be read prints `unread:` and why. The other sections
+still print, stderr names the unread ones, and the command exits `1`.
+`--json` gives the same facts: each section is `{"state": "read", "facts":
+...}` or `{"state": "unread", "reason": ...}`, beside `since`, `now`,
+`hostname` and `left_out`. Needs you's facts are its `rows` and
+`github_answer`, with `age_seconds`, `last_answered_at`, `failure` and
+`stale`. The Console API answers the same document at
+`GET /api/v1/steward/check` with the `read` scope for the owning machine.
+The CLI reads paired machines with `machine=true` and, after a successful
+read, the owning machine's Activity boundary in `since`. The result of
+the CLI's peer reads is in `machines`.
+
+Configure it in the User config:
+
+```toml
+[steward]
+owners = ["your-user", "your-org"]
+ignore = ['^your-org/sandbox:', 'Pickup run #[0-9]+ started']
+```
+
+With no `steward.owners`, the check says what to configure and exits `1`.
+`thirdshift config steward.owners '["your-user"]'` sets it. If you used the
+older `fleet-steward` collection scripts, `thirdshift setup` copies literal
+`OWNERS` and `IGNORE` from `~/.thirdshift/fleet/fleet.conf` into an
+unconfigured `[steward]`. Pair machines with this machine's Console to
+replace the old `HOSTS` list.
+
+Use the `fleet-steward` skill in an open session when you are present to
+answer questions and approve proposals. It reads `thirdshift steward --check`
+and shares `open.md` and the tick lock with the scheduled steward. The
+interactive skill holds the lock from the check through its memory update.
+Use [`thirdshift steward`](#steward-tick) for unattended or scheduled ticks.
+
+### Steward tick
+
+`thirdshift steward` tends this machine's fleet once, then exits. Start it from
+cron, as you start a Pass:
+
+```sh
+0 * * * * /usr/local/bin/thirdshift steward >> ~/.thirdshift/cron.log 2>&1
+```
+
+Each tick is a **Command** that belongs to the machine: its Command record,
+Command log and Session trace are under `~/.thirdshift/logs/_machine/`, its
+start and end are in that folder's Activity log, and `status`, `show`, `logs`
+and the Console list it as `steward-<stamp>` on the machine. A tick that fails
+waits in Needs you. A tick started while another runs on this machine prints
+`Steward tick skipped` and exits `0`.
+
+A tick:
+
+1. reads the [Fleet check](#fleet-check), with `[steward]` configured as it
+   needs, and this account's crontab entries;
+2. starts one session with the `thirdshift-steward` Factory skill, on the
+   Harness, Model and Effort the command names, else the first of
+   `harness.routes` Plan usage allows. A session stopped at a Plan usage limit
+   or a Harness error starts again on the next route;
+3. checks what the session returns, carries out the allowed actions that pass
+   its checks, then writes the fleet's memory.
+
+The session is read-only. It runs in the sandbox a `--read-machine` Triage run
+uses: it can read the machine, its logs included, but it has no GitHub
+credentials, no ssh and no writable path outside its own workspace and
+scratch. Where Bubblewrap can't start that sandbox, the tick refuses and says
+why. [ADR 0038](adr/0038-a-steward-tick-runs-read-only.md)
+records why.
+
+A tick carries out these actions on the owning machine, when the session
+asks for them:
+
+- retry a failed Command: start its Recovery command again, for a Ticket run,
+  Spec run, Review run, Fix run, Security run or Custom process;
+- start a failed Command's issue again on another Harness;
+- dismiss a Needs you row whose work is resolved;
+- correct factory labels: put `ready-for-agent` back, or take `agent-failed`
+  off.
+
+Pair each Console with a token issued by that machine. The steward needs:
+
+- `read` to include the machine in the Fleet check;
+- `act` to dismiss a row or correct factory labels;
+- `run` to retry or rerun a Command.
+
+Without an action's scope, the tick records a proposal naming the missing
+scope. thirdshift uses the saved token for the Console API and keeps it out of
+the session's inputs, trace and logs. The session names the owning Fleet entry
+for a peer action. The peer's Console rechecks the action before it runs it.
+
+A tick never publishes text on its own. An issue the session wants filed, at
+`needs-triage`, or a comment with dated evidence, is a proposal: its line
+shows the exact `gh issue create` or `gh issue comment` command for you to
+read and run, on one line, with the body as a Bash `$'…'` string and marked as
+written by AI.
+
+Anything else is a proposal too, with its exact command for you to run:
+changes to the User config or a crontab, deletions and ending a process. An action the
+tick doesn't recognise, or whose fields fail its checks, is not done either,
+and its line says why; the tick's other actions still run.
+
+thirdshift checks each action itself, whatever the session says. Its target
+must be a Needs you row or an open `agent-failed` issue in the tick's Fleet
+check. `ready-for-agent` goes back only where the issue's last Claim took it
+off, and only while the issue still passes the Trusted account rules. A
+row whose issue still has `agent-failed` stays in Needs you, and so
+does a Security finding that is still waiting. A
+proposed issue or comment is flagged `not done:` with why when it would go to a
+repository outside the fleet (one whose owner `steward.owners` doesn't name, or
+that this machine doesn't run and the check doesn't name) or comment on an
+issue outside the check, and skipped when an open issue has its title or the
+issue is closed. No proposal carries anything from a private Security finding
+or advisory. A proposal with private material in its command shows `Not done:`
+and why, with the command withheld. If the proposal's reason contains private
+material, thirdshift flags and withholds the reason. The same failure is retried
+at most twice in seven days. After that the tick asks you instead, as a question. The tick
+reads the state again just before each action, and skips one that no longer
+applies. An action that fails stops none of the others. A refused action is a
+proposal.
+
+A Command the tick starts runs from the repository's Launch directory and
+outlives the tick. The Activity log and the Console log (`thirdshift console
+log`) name `the steward in steward-<stamp>` as the one who asked. For a peer
+action the owning machine also records where the tick came from. The tick's
+Command log and its line in the notes list what came of each action as
+`Done:`, `Skipped:`, `Failed:`, `Proposed:`, `Not done:` or `Asked:`, and each
+question as `Question <id>:`. Its last line counts them.
+
+#### Steward questions
+
+A question is something only you can decide. Each has an `id` that stays the
+same from tick to tick while it is open, and may carry the exact command the
+tick proposes. Each open question waits in **Needs you** as a `Question` row
+in `status`, `status --json` (`source` `steward_question`, `needs_you_kind`
+`question`, with `question.id`, `question.text`, `question.command` and
+`answer_in`) and the Console, showing the question and any proposed command,
+which the Console can copy.
+
+A tick sends one Run notification when it leaves a new question, proposes
+a new command or reports an action failure the last completed tick did not
+report. The email holds each new question and its proposed command, names
+questions still open, and lists proposals and action failures with new ones
+first. A tick that repeats the same questions, proposals and action failures
+sends no email. A quiet tick sends nothing. The email goes to `email.to`, from
+`email.from`, with the Resend key `email-test` uses. With no address
+configured, no email is sent and the rows still appear; where Resend can't be
+used, the tick warns in its Command log and runs on without emailing. A tick that
+fails waits in Needs you like any failed Command, and is emailed only when
+`email.always` or `email.unless_merged` asks for every Command's
+notification; it leaves the open questions as they were.
+
+A question's row leaves Needs you when:
+
+- you answer it in `~/.thirdshift/fleet/open.md`, writing text after the
+  `Answer:` line under the heading that names its `id`. The next tick reads
+  the answer, moves it to `fleet.md` and stops asking;
+- a later tick no longer asks it; or
+- you dismiss it: `thirdshift dismiss steward-question:<id>`, or **Dismiss** in
+  the Console. A dismissed question asked again unchanged stays dismissed; if
+  its text or proposed command changes, its row comes back. `--undo` takes the
+  dismissal back.
+
+Question text and commands are the session's own words: the email indents
+them under their labels and shows control characters, and the Console and
+`status` escape them.
+
+The fleet's memory is in `~/.thirdshift/fleet/`:
+
+- `fleet.md`: standing facts and your decisions that can't be looked up. A
+  tick backs it up to `fleet.md.bak-<stamp>` before changing it.
+- `open.md`: the open threads, rewritten by every tick. Each says what it
+  waits on, what has been tried, and its question. Write your answer under the
+  question: the next tick reads it.
+- `notes/<YYYY-mm-dd>.md`: one line per tick, with what came of each of its
+  actions under it. A tick reads the last seven days.
+- `last-tick`: the plain-text start time of the last completed tick.
+- `last-tick-ended`: the completed tick's start, end, machine suspension time
+  and local Activity checkpoint. An unread Activity log keeps its previous
+  checkpoint for the next check.
+- `machine-activity.json`: the last Activity boundary read successfully
+  from each paired Console in a completed tick.
+- `retries.json`: when the steward retried each failure in the last seven
+  days.
+
+With no `fleet.md`, the first tick writes one from what it finds and asks you
+to confirm it. Output the tick can't check fails the tick and changes none of
+these files, `last-tick` included.
+
+#### Missed ticks
+
+When this account's crontab schedules `thirdshift steward` and three ticks it
+scheduled have passed in a row without one completing, Needs you shows a
+**Missed ticks** row for the machine, with when the last completed tick started
+and the schedule. `status` and the Console work this out each time they read,
+so it doesn't depend on the steward running. A tick due while another was
+running was skipped, not missed; one that failed was missed. Time the machine
+was off before its last start, or suspended, doesn't count. A new or changed
+steward entry waits for three ticks of its own, counted from when `status` or
+the Console first read it (`~/.thirdshift/logs/_machine/steward-entries.json`).
+A tick counts as due a minute after cron's minute for it.
+
+There is no row with no steward entry or a commented-out one. An entry whose
+schedule thirdshift can't read, such as `@reboot`, adds no ticks to count, so
+with only such entries there is no row: Cron jobs (`thirdshift cronjobs` and
+the Console page) says so on that entry. The row leaves when a tick completes
+or the entry is removed. No Command backs it, so it has no logs, Details or
+Dismiss, and the [Fleet check](#fleet-check) leaves it out. A paired Console
+shows it on its machine.
 
 ## Show and read one Command
 
@@ -829,7 +1079,7 @@ curl -H "Authorization: Bearer $THIRDSHIFT_TOKEN" https://console.example.com/ap
 Each response equals its CLI twin's `--json` output. A caller with `read` sees
 Security run rows and stages, with finding records withheld. Security run
 details, the Security page and Security Session traces need `security`.
-For example, `GET /api/v1/status` equals
+For example, `GET /api/v1/status?machine_commands=true` equals
 `thirdshift status --local --json`, and `GET /api/v1/peek?command=widgets%237` equals
 `thirdshift show widgets#7 --json`, subject to those scope checks.
 Query arguments use the CLI flag names without `--`; positional Command
@@ -1324,6 +1574,8 @@ thirdshift process show <name>           # print a Process file exactly (experim
 thirdshift process <name> [issue <issue>]   # run a Custom process, optionally on an issue; email, merge and no-merge match a Ticket run (experimental)
 thirdshift process check <name> [issue <issue>]   # validate one and print its plan (experimental)
 thirdshift score                    # sample merged factory pull requests (see Scoring runs)
+thirdshift steward [harness <name>] [model <model>] [effort <level>]   # one steward tick on this machine (see Steward tick)
+thirdshift steward --check [--json] # print a steward tick's facts, changing nothing (see Fleet check)
 thirdshift scores [<pull request>] [--json] # show Scores and calibration
 thirdshift scores <pull request> --mine [--json] # enter your five Scores
 thirdshift bug-origins [<issue>] [--json]  # list Bug origins or show one
@@ -3227,6 +3479,10 @@ review = false   # Ticket runs review their change for Security findings; defaul
 harness = ""   # the Harness for Security runs, unless the command names one, and for every Security review; default blank; blank or missing leaves Security runs on harness.default, or Claude Code if that is missing, and Security reviews on their Command's Harness
 routes = []   # ordered routes for Security runs and Security reviews after security.harness, as harness.routes takes them; default [], falling back through harness.routes
 
+[steward]
+owners = []   # GitHub owners whose open agent-failed issues steward --check lists; default [] (configure before steward --check)
+ignore = []   # regular expressions for Activity log lines, running Commands and agent-failed issues steward --check leaves out; default none
+
 [trial]
 memory_high = "1G"   # throttle each Trial and Grader scope past this; default 1G
 memory_max = "2G"   # kill each Trial and Grader scope past this, voiding the Trial; default 2G
@@ -3506,8 +3762,10 @@ A dismissed row's Resolved retention runs from its dismissal. A later GitHub set
 `thirdshift dismiss widgets#7` gives a row in Needs you or Ready for review a
 **Dismissal**: the row leaves that group, and nothing else changes. It accepts
 the same Command names as `show`: `owner/repo#number`, an Issue URL, a Pass's
-`kind-stamp` name, or a record's path. Any row in either group can be dismissed,
-live ones included: a dismissed live row moves to Working or Landing with its
+`kind-stamp` name, or a record's path. Any Command's row in either group can be
+dismissed, live ones included. A steward's [Missed ticks](#missed-ticks) row
+leaves when a tick completes or the corresponding cron entries are removed.
+A dismissed live row moves to Working or Landing with its
 health line still showing, and its Ticket runs keep running. An ended one goes to
 Done, Resolved or History by its age, and Resolved holds it for `inbox.days`
 after the dismissal. Dismissing a collapsed failure dismisses every Command it
@@ -3620,6 +3878,16 @@ The folder already names the repository, so no file name repeats it. `audits/` a
 ```
 
 Session traces share the owning command's folder, stamp and owner token: a Pickup run's dispatched Ticket run logs in `commands/pickup/`, an Architect run's in `commands/architect/`, and a Security run's in `commands/secure/`. Tickets and nested Base fixes inherit that same ownership too.
+
+A Command can also belong to the machine rather than to a repository. Its Command record, Command log, Session traces and Activity log lines live in the machine's own folder, laid out as a repository's is; GitHub owner names never begin with an underscore, so the folder is never taken for an owner:
+
+```
+~/.thirdshift/logs/_machine/
+├── activity.log              its Dismissal lines
+└── commands/<kind>/          <kind>-<stamp>~<token>.log, its Command record and Session traces
+```
+
+Its record's `repository` is `null`. `status`, `show`, `logs` and their JSON forms show it, live and ended, with `"repository": null`, and text says `on the machine` where a repository would be named. The Console places it in its Inbox group, opens its Command details, Waterfall and log, and lists its logs under **the machine**. A Repository filter, in the Console or `metrics --repo`, leaves it out. `dismiss` and `stop` take its Command id. Scoring runs keep their records under a repository, and older records read as before.
 
 Each Command record and child run records its Process in `process_name`,
 `process_kind` (`built-in` or `custom`) and `process_hash` (the lowercase SHA-256

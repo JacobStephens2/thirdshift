@@ -97,6 +97,15 @@ pub enum Command {
     Resources {
         json: bool,
     },
+    /// `steward --check`: print a steward tick's facts and exit.
+    StewardCheck {
+        json: bool,
+    },
+    /// `steward`: one steward tick, on the Harness, Model and Effort asked
+    /// for, else the User config's routes.
+    StewardTick {
+        harness: harness::Asked,
+    },
     PlanUsage(crate::plan_usage::Action),
     Console {
         no_sign_in: bool,
@@ -992,6 +1001,26 @@ pub fn parse(args: &[String]) -> Result<Command> {
             });
         }
         Some("plan-usage") => return plan_usage(&args[1..]).map(Command::PlanUsage),
+        Some("steward") => {
+            let usage = "usage: thirdshift steward [harness <name>] [model <model>] [effort <level>] | steward --check [--json]";
+            let (mut check, mut json) = (false, false);
+            let mut harness = harness::Asked::default();
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--check" if !check => check = true,
+                    "--json" if !json => json = true,
+                    _ if take_harness_flag(&mut harness, arg, &mut rest)? => {}
+                    _ => bail!(usage),
+                }
+            }
+            if check {
+                ensure!(harness == harness::Asked::default(), usage);
+                return Ok(Command::StewardCheck { json });
+            }
+            ensure!(!json, usage);
+            return Ok(Command::StewardTick { harness });
+        }
         Some("resources") => {
             return match &args[1..] {
                 [] => Ok(Command::Resources { json: false }),

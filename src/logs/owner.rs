@@ -156,6 +156,7 @@ pub(super) fn allocate<F: Files>(
         Work::TriageRun { .. } => (CommandKind::Triage, String::new()),
         Work::Experiment(_) => (CommandKind::Experiment, String::new()),
         Work::Process { .. } => (CommandKind::Process, String::new()),
+        Work::StewardTick => (CommandKind::Steward, String::new()),
     };
     let folder = root.join("commands").join(kind.folder());
     let allocated = tempfile::Builder::new()

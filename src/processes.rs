@@ -1009,6 +1009,7 @@ fn notify(notification: RunNotification, completed: &CompletedRuns, ending: &Pro
         merge_labels: &completed.merge_labels,
         ticket_lines: failed.map_or(&[], |failed| failed.ticket_lines.as_slice()),
         triage: None,
+        steward: None,
         review,
         failed_reproduction: None,
         review_hold,

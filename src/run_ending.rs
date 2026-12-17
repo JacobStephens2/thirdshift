@@ -51,6 +51,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                 ticket_lines: &[],
                 review: None,
                 triage: None,
+                steward: None,
                 security_findings: None,
                 security_findings_waiting: false,
                 security_fix: None,
@@ -64,59 +65,28 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
             Err(failed) => Account::of_failure(failed, "failed"),
         }),
         Ending::Scoring(result) => Ok(match result {
-            Ok(count) => Account {
-                outcome: "sampled",
-                ended: Ok(format!("sampled {count} pull requests")),
-                interrupted: false,
-                pr_url: None,
-                release_url: None,
-                advice: &[],
-                base_fix: None,
-                log: None,
-                merge_labels: &[],
-                ticket_lines: &[],
-                review: None,
-                triage: None,
-                security_findings: None,
-                security_findings_waiting: false,
-                security_fix: None,
-                security_close: None,
-                failed_reproduction: None,
-                review_hold: None,
-                pre_audit_failure: None,
-                recovery: None,
-                urls: Vec::new(),
+            Ok(count) => Account::completed("sampled", format!("sampled {count} pull requests")),
+            Err(failed) => Account::of_failure(failed, "failed"),
+        }),
+        Ending::Steward(result) => Ok(match result {
+            Ok(ended) => Account {
+                steward: Some(ended),
+                ..Account::completed("completed", ended.summary())
             },
             Err(failed) => Account::of_failure(failed, "failed"),
         }),
         Ending::Run(ended) => Ok(Account::of_run(ended)),
         Ending::Triage(result) => Ok(match result {
             Ok(ended) => Account {
-                outcome: if ended.filed { "filed" } else { "recommended" },
-                ended: Ok(if ended.filed {
-                    "Triage run filing complete".into()
-                } else {
-                    "Triage run recommendation complete".into()
-                }),
-                interrupted: false,
-                pr_url: None,
-                release_url: None,
-                advice: &[],
-                base_fix: None,
-                log: None,
-                merge_labels: &[],
-                ticket_lines: &[],
-                review: None,
                 triage: Some(ended),
-                security_findings: None,
-                security_findings_waiting: false,
-                security_fix: None,
-                security_close: None,
-                failed_reproduction: None,
-                review_hold: None,
-                pre_audit_failure: None,
-                recovery: None,
-                urls: Vec::new(),
+                ..Account::completed(
+                    if ended.filed { "filed" } else { "recommended" },
+                    if ended.filed {
+                        "Triage run filing complete".into()
+                    } else {
+                        "Triage run recommendation complete".into()
+                    },
+                )
             },
             Err(failed) => Account::of_failure(failed, "failed"),
         }),
@@ -192,6 +162,7 @@ pub fn read(ending: &Ending) -> Result<Account<'_>, &Skip> {
                     ticket_lines: &[],
                     review: None,
                     triage: None,
+                    steward: None,
                     security_findings: None,
                     security_findings_waiting: false,
                     security_fix: None,
@@ -282,6 +253,8 @@ pub struct Account<'a> {
     pub review: Option<Review<'a>>,
     /// The recommendation a Triage run prints and retains in its notification.
     pub triage: Option<&'a crate::triage::Ended>,
+    /// What a completed Steward tick asked and proposed.
+    pub steward: Option<&'a crate::steward::tick::Ended>,
     /// The failed reproduction, after a completed Security audit and private recording.
     pub failed_reproduction: Option<usize>,
     /// A fixed operational cause when a Security audit never started.
@@ -505,6 +478,7 @@ impl<'a> Account<'a> {
                     .map_or(&[], std::slice::from_ref),
                 ticket_lines: &reached.ticket_lines,
                 triage: None,
+                steward: None,
                 review: match &reached.resolution {
                     crate::run::Resolution::ArchitectureReview { reason, .. } => {
                         Some(Review::OutcomeLine(reason))
@@ -532,6 +506,35 @@ impl<'a> Account<'a> {
         }
     }
 
+    /// A command that made no pull request or release and ended as
+    /// `outcome`, saying so in `line`.
+    fn completed(outcome: &'static str, line: String) -> Self {
+        Account {
+            outcome,
+            ended: Ok(line),
+            interrupted: false,
+            pr_url: None,
+            release_url: None,
+            advice: &[],
+            base_fix: None,
+            log: None,
+            merge_labels: &[],
+            ticket_lines: &[],
+            review: None,
+            triage: None,
+            steward: None,
+            security_findings: None,
+            security_findings_waiting: false,
+            security_fix: None,
+            security_close: None,
+            failed_reproduction: None,
+            review_hold: None,
+            pre_audit_failure: None,
+            recovery: None,
+            urls: Vec::new(),
+        }
+    }
+
     /// A Failed run, or a failed Architecture review, whose outcome is
     /// `failure` unless it was interrupted.
     fn of_failure(failed: &'a FailedRun, failure: &'static str) -> Self {
@@ -548,6 +551,7 @@ impl<'a> Account<'a> {
             ticket_lines: &failed.ticket_lines,
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -589,6 +593,7 @@ impl<'a> Account<'a> {
                 ticket_lines: &[],
                 review: None,
                 triage: None,
+                steward: None,
                 security_findings: None,
                 security_findings_waiting: false,
                 security_fix: None,
@@ -973,6 +978,7 @@ mod tests {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -1001,6 +1007,7 @@ mod tests {
             ticket_lines: &[],
             review: None,
             triage: None,
+            steward: None,
             security_findings: None,
             security_findings_waiting: false,
             security_fix: None,
@@ -1192,6 +1199,7 @@ mod tests {
                     merge_labels: &[],
                     ticket_lines: &[],
                     triage: None,
+                    steward: None,
                     review: Some(Review::Completed {
                         recommendation,
                         dispatched: false,

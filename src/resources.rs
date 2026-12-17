@@ -30,7 +30,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Measurements {
     pub total_memory_mb: u64,
     pub available_memory_mb: u64,
