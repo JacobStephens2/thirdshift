@@ -471,12 +471,16 @@ fn the_steward_check_api_answers_the_cli_json() {
         .env("PATH", std::env::join_paths(paths).unwrap())
         .output()
         .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("other.example.test unread"), "{stderr}");
     let mut cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The CLI reports the link-only entry. The local API only reads its owner.
+    let machines = cli.as_object_mut().unwrap().remove("machines").unwrap();
+    let machines = machines.as_array().unwrap();
+    assert_eq!(machines.len(), 1, "{machines:?}");
+    assert_eq!(machines[0]["name"], "other.example.test");
+    assert_eq!(machines[0]["state"], "unread");
     let mut observed = api::json(console.get("/api/v1/steward/check"));
     assert_eq!(observed["quota"]["facts"]["rest"]["remaining"], 4321);
     assert_eq!(observed["agent_failed"]["facts"][0]["number"], 7);
