@@ -113,6 +113,9 @@ fn openapi_describes_steward_actions_as_json_requests() {
     let document: Value = serde_json::from_str(&document.stdout).unwrap();
     let body = &document["paths"]["/api/v1/steward/action"]["post"]["requestBody"]["content"];
     assert!(body["application/json"].is_object(), "{body}");
+    let operation = &document["paths"]["/api/v1/steward/action"]["post"];
+    assert_eq!(operation["security"], json!([{"ConsoleBearer": []}]));
+    assert_eq!(operation["x-cli-twins"], json!([]));
 }
 
 #[test]

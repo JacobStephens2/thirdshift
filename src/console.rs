@@ -873,7 +873,7 @@ const PAGES: &[PageRoute] = &[
         path: "/api/v1/steward/action",
         api: "/api/v1/steward/action",
         scope: Some(Scope::Read),
-        cli: &["thirdshift steward"],
+        cli: &[],
         method: Method::POST,
         view: View::StewardAction,
     },

@@ -308,7 +308,7 @@ fn an_unreadable_second_entry_does_not_hide_an_hourly_one_that_missed_its_ticks(
     );
     entries_seen_at(
         &scenario,
-        &[HOURLY, "@reboot thirdshift steward"],
+        &[HOURLY],
         chrono::Local::now() - chrono::TimeDelta::days(1),
     );
     let host = up_two_days();
@@ -319,6 +319,46 @@ fn an_unreadable_second_entry_does_not_hide_an_hourly_one_that_missed_its_ticks(
 
 /// The Fleet check lists Needs you rows by what `show` and `dismiss` take;
 /// the steward's own missed ticks have no such selector, so it leaves them out.
+#[test]
+fn adding_an_unreadable_entry_keeps_prior_missed_ticks() {
+    let scenario = scenario(CONFIG);
+    write_fleet_file(&scenario, "last-tick", &format!("{}\n", ago(5 * 60)));
+    crontab_is(&scenario, &format!("{HOURLY}\n"));
+    entries_seen_at(
+        &scenario,
+        &[HOURLY],
+        chrono::Local::now() - chrono::TimeDelta::days(1),
+    );
+    let host = up_two_days();
+    let host = env(&host);
+    assert!(missed_row(&scenario, &host).is_some());
+
+    crontab_is(
+        &scenario,
+        &format!("{HOURLY}\n@reboot thirdshift steward\n"),
+    );
+
+    assert!(missed_row(&scenario, &host).is_some());
+}
+
+#[test]
+fn a_failed_checkpoint_write_keeps_the_last_completed_tick() {
+    let scenario = scenario(CONFIG);
+    let previous = format!("{}\n", ago(5 * 60));
+    write_fleet_file(&scenario, "last-tick", &previous);
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    fs::create_dir(scenario.path(&format!("{FLEET}/last-tick-ended"))).unwrap();
+    scenario.agent_does(&returns("true", &quiet()));
+
+    let failed = scenario.run(&["steward"]);
+
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    assert_eq!(
+        fleet_file(&scenario, "last-tick").as_deref(),
+        Some(previous.as_str())
+    );
+}
+
 #[test]
 fn the_fleet_check_leaves_out_the_stewards_own_missed_ticks() {
     let scenario = scenario(CONFIG);

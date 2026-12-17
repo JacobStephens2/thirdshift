@@ -332,6 +332,7 @@ pub(crate) enum StewardBlock {
     Closed(String),
     Unresolved(String),
     Finding(String),
+    Generated(String),
 }
 
 impl std::fmt::Display for StewardBlock {
@@ -346,6 +347,9 @@ impl std::fmt::Display for StewardBlock {
                 formatter,
                 "{selector} is a Security finding still waiting for the Day shift"
             ),
+            Self::Generated(selector) => {
+                write!(formatter, "{selector} needs a Day shift Dismissal")
+            }
         }
     }
 }
@@ -426,6 +430,9 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
     let target = if let Some((row, record)) =
         crate::reservation::inbox::dismissal_target(&config, input)
     {
+        if actor.is_steward() {
+            return Err(StewardBlock::Generated(input.to_owned()).into());
+        }
         let group = serde_json::from_value(row["group"].clone())?;
         if !undo && group != Group::NeedsYou {
             bail!("cannot dismiss {input}: reservation is already dismissed");
@@ -444,6 +451,9 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
         }
     } else if let Some((row, record)) = crate::steward::questions::dismissal_target(&config, input)
     {
+        if actor.is_steward() {
+            return Err(StewardBlock::Generated(input.to_owned()).into());
+        }
         let group = serde_json::from_value(row["group"].clone())?;
         if !undo && group != Group::NeedsYou {
             bail!("cannot dismiss {input}: question is already dismissed");

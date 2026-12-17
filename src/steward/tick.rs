@@ -10,13 +10,14 @@
 //! it holds no GitHub credentials, no ssh and no writable path outside its
 //! workspace and scratch. Where that sandbox can't start, the tick refuses.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
-use super::act::{Carried, Outcome, Steward};
+use super::act::{ActionFailure, Carried, Outcome, Steward};
 use super::memory::Memory;
 use super::output::{Output, Proposal, Question};
 use super::questions::New;
@@ -45,6 +46,7 @@ pub(crate) struct Ended {
     pub proposed: usize,
     /// The proposals with an exact command for the Day shift to run.
     pub proposals: Vec<Proposal>,
+    failures: BTreeMap<String, String>,
     pub questions: Vec<Question>,
     /// The questions and proposals the last completed tick didn't leave.
     pub new: New,
@@ -56,6 +58,7 @@ impl Ended {
     fn of(
         carried: &[Carried],
         proposals: Vec<Proposal>,
+        failures: BTreeMap<String, String>,
         questions: Vec<Question>,
         new: New,
         open_md: PathBuf,
@@ -72,6 +75,7 @@ impl Ended {
             failed: count(|outcome| matches!(outcome, Outcome::Failed(_))),
             proposed: count(|outcome| matches!(outcome, Outcome::Proposed { .. })),
             proposals,
+            failures,
             questions,
             new,
             open_md,
@@ -94,7 +98,9 @@ impl Ended {
     /// A proposal is what the tick may not do itself, so each one is a
     /// failure or chore it could not resolve.
     pub fn tells_the_day_shift(&self) -> bool {
-        !self.new.questions.is_empty() || !self.new.proposals.is_empty()
+        !self.new.questions.is_empty()
+            || !self.new.proposals.is_empty()
+            || !self.new.failures.is_empty()
     }
 
     /// The Run notification's subject: what is new.
@@ -102,6 +108,7 @@ impl Ended {
         let new = [
             (self.new.questions.len(), "new question"),
             (self.new.proposals.len(), "new proposal"),
+            (self.new.failures.len(), "new action failure"),
         ]
         .into_iter()
         .filter(|(n, _)| *n > 0)
@@ -166,6 +173,22 @@ impl Ended {
                     shown(&proposal.command),
                     shown(&proposal.reason)
                 );
+            }
+        }
+        for (label, fresh) in [
+            ("New action failures", true),
+            ("Action failures seen again", false),
+        ] {
+            let failures = self
+                .failures
+                .iter()
+                .filter(|(action, _)| self.new.failures.contains(action) == fresh);
+            let mut heading = Some(label);
+            for (action, error) in failures {
+                if let Some(label) = heading.take() {
+                    text += &format!("\n{label}:\n");
+                }
+                text += &format!("  {}\n    {}\n", shown(action), shown(error));
             }
         }
         if !text.is_empty() {
@@ -265,7 +288,8 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
     // the last one left fails with the fleet's memory as it was.
     let left = super::questions::Left::read(&config.logs_dir)?;
     let mut steward = Steward::new(config, &facts, memory.directory().to_owned());
-    let carried = steward.carry_out(&output.actions, &mut output.questions);
+    let carried = steward.carry_out(&output.actions, &mut output.questions, &left);
+    super::questions::add_to_open(&mut output.open, &output.questions);
     report(&output, &carried);
     let lines: Vec<String> = carried.iter().map(Carried::line).collect();
     let backup = memory.write(&output, &lines, started)?;
@@ -277,11 +301,19 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         ));
     }
     let proposals: Vec<_> = carried.iter().filter_map(Carried::proposal).collect();
-    let new = left.replace(&output.questions, &proposals, started)?;
+    let failures: BTreeMap<_, _> = carried
+        .iter()
+        .filter_map(|action| action.failure(&config.logs_dir))
+        .map(|ActionFailure { action, error }| (action, error))
+        .collect();
+    let failure_keys: Vec<_> = failures.keys().cloned().collect();
+    let new = left.replace(&output.questions, &proposals, &failure_keys, started)?;
     super::fleet::remember(memory.directory(), &facts.machines)?;
+    memory.complete(started, facts.activity_after(started))?;
     Ok(Ended::of(
         &carried,
         proposals,
+        failures,
         output.questions,
         new,
         super::open_threads(&home),
@@ -376,14 +408,30 @@ fn on_routes(
 ) -> Result<()> {
     let router = plan_usage::Router::of(config, harness, None, None);
     let candidates = router.candidates(false);
-    if harness.chosen_by != ChosenBy::Routes || candidates.len() < 2 {
+    if harness.chosen_by != ChosenBy::Routes {
+        return attempt(&plan_usage::settled_route(harness), 0);
+    }
+    let check_plan = || -> Result<()> {
+        if let Some(exhaustion) = router.exhaustion(false, harness) {
+            return Err(crate::session::limits::PlanUsagePaused::recorded(
+                exhaustion.limit(),
+                Some(exhaustion.routes()),
+            ));
+        }
+        Ok(())
+    };
+    if candidates.len() < 2 {
+        check_plan()?;
         return attempt(&plan_usage::settled_route(harness), 0);
     }
     let mut tried: Vec<usize> = Vec::new();
     loop {
         let index = match router.pick(false, &tried) {
             Some(picked) => picked.index,
-            None if tried.is_empty() => 0,
+            None if tried.is_empty() => {
+                check_plan()?;
+                0
+            }
             None => bail!("Steward tick: no other route is available"),
         };
         let choice = &candidates[index].choice;

@@ -370,8 +370,8 @@ It prints this machine's sections:
 - **Open agent-failed issues**: every open issue labelled `agent-failed` in the
   repositories of each owner in `steward.owners`.
 - **Activity log**: every repository's Activity log lines since the last
-  completed tick, the time in `~/.thirdshift/fleet/last-tick`, or the last hour
-  when no tick has completed.
+  successful Activity read in a completed tick. The first read uses the last
+  hour, or `~/.thirdshift/fleet/last-tick` for a tick from an older version.
 - **Running Commands**: this machine's live Commands, as `thirdshift status`
   lists them.
 - **Needs you**: this machine's Needs you rows, each with the selector `show`,
@@ -386,8 +386,8 @@ and Load and disk. Activity starts at that machine's last successful Activity
 read in a completed tick, or one hour ago on the first read. An unreachable
 Console, a refused token, or an older API appears as unread while the rest of
 the Fleet still appears. The next successful tick on that machine includes
-Activity missed during the outage. Link-only entries have no token and are
-outside the check.
+Activity missed during the outage. The check reports link-only entries as
+unread without contacting their Consoles.
 If a machine's clock moves behind its saved Activity boundary, the read
 restarts one hour back and may show some lines again.
 
@@ -534,14 +534,12 @@ in `status`, `status --json` (`source` `steward_question`, `needs_you_kind`
 `answer_in`) and the Console, showing the question and any proposed command,
 which the Console can copy.
 
-A tick with a question no earlier tick left open, or a proposal the last
-completed tick didn't make, sends one email, its Run notification. A
-proposal is what the tick may not do itself, so each one is a failure or chore
-it could not resolve. Only a proposal with an exact command counts here. The
-email holds every new question with its proposed command,
-names those still open and lists the tick's proposals, new ones first. A tick
-that asks the same questions and makes the same proposals again sends none,
-and a quiet tick sends nothing. The email goes to `email.to`, from
+A tick sends one Run notification when it leaves a new question, proposes
+a new command or reports an action failure the last completed tick did not
+report. The email holds each new question and its proposed command, names
+questions still open, and lists proposals and action failures with new ones
+first. A tick that repeats the same questions, proposals and action failures
+sends no email. A quiet tick sends nothing. The email goes to `email.to`, from
 `email.from`, with the Resend key `email-test` uses. With no address
 configured, no email is sent and the rows still appear; where Resend can't be
 used, the tick warns in its Command log and runs on without emailing. A tick that
@@ -573,10 +571,10 @@ The fleet's memory is in `~/.thirdshift/fleet/`:
   question: the next tick reads it.
 - `notes/<YYYY-mm-dd>.md`: one line per tick, with what came of each of its
   actions under it. A tick reads the last seven days.
-- `last-tick`: when the last completed tick started. The next Fleet check
-  reads Activity log lines from there.
-- `last-tick-ended`: when that tick ended, with how long the machine had been
-  suspended by then.
+- `last-tick`: the plain-text start time of the last completed tick.
+- `last-tick-ended`: the completed tick's start, end, machine suspension time
+  and local Activity checkpoint. An unread Activity log keeps its previous
+  checkpoint for the next check.
 - `machine-activity.json`: the last Activity boundary read successfully
   from each paired Console in a completed tick.
 - `retries.json`: when the steward retried each failure in the last seven
@@ -3752,8 +3750,9 @@ A dismissed row's Resolved retention runs from its dismissal. A later GitHub set
 **Dismissal**: the row leaves that group, and nothing else changes. It accepts
 the same Command names as `show`: `owner/repo#number`, an Issue URL, a Pass's
 `kind-stamp` name, or a record's path. Any Command's row in either group can be
-dismissed, live ones included (a steward's [Missed ticks](#missed-ticks) row is
-no Command and leaves only when a tick completes): a dismissed live row moves to Working or Landing with its
+dismissed, live ones included. A steward's [Missed ticks](#missed-ticks) row
+leaves when a tick completes or the corresponding cron entries are removed.
+A dismissed live row moves to Working or Landing with its
 health line still showing, and its Ticket runs keep running. An ended one goes to
 Done, Resolved or History by its age, and Resolved holds it for `inbox.days`
 after the dismissal. Dismissing a collapsed failure dismisses every Command it

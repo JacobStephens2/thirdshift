@@ -130,7 +130,12 @@ fn bash_array(text: &str, name: &str) -> Option<Option<Vec<String>>> {
                     other => word.get_or_insert_default().push(other),
                 }
             },
-            '\\' => word.get_or_insert_default().push(chars.next()?),
+            '\\' => {
+                let escaped = chars.next()?;
+                if escaped != '\n' {
+                    word.get_or_insert_default().push(escaped);
+                }
+            }
             '$' | '`' | '(' | '*' | '?' | '[' | '{' | '~' => return None,
             other => word.get_or_insert_default().push(other),
         }
@@ -196,6 +201,14 @@ impl Eq for Pattern {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn literal_fleet_conf_line_continuations_keep_their_bash_values() {
+        let (owners, ignore) =
+            fleet_conf_lists("OWNERS=(ac\\\nme)\nIGNORE=(known\\\nflake)\n").unwrap();
+        assert_eq!(owners, ["acme"]);
+        assert_eq!(ignore, ["knownflake"]);
+    }
 
     fn parse(text: &str) -> Result<Settings> {
         let table: toml::Table = text.parse().unwrap();

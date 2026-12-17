@@ -6,6 +6,7 @@
 //! that failed was missed. Time the machine spent off or suspended counts
 //! for nothing, and a new entry waits for three ticks of its own.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::check::{LAST_TICK, TIME_FORMAT};
-use super::memory::TICK_ENDED;
+use super::memory::Completion;
 use super::schedule::Schedule;
 use crate::config::UserConfig;
 use crate::cronjobs::{CommandKind, CronJob};
@@ -63,13 +64,11 @@ struct Host {
 /// What is known about the steward's ticks when Needs you is read.
 #[derive(Debug)]
 struct Facts<'a> {
-    schedules: &'a [Schedule],
+    schedules: &'a [(Schedule, Option<Mark>)],
     /// When the last completed tick started, from `last-tick`.
     last_tick: Option<NaiveDateTime>,
     /// When the last completed tick ended.
     ended: Option<Mark>,
-    /// When these entries were first read.
-    seen: Option<Mark>,
     /// When the oldest live tick started.
     live: Option<DateTime<Local>>,
     host: Host,
@@ -80,7 +79,6 @@ impl Facts<'_> {
     /// Needs you shows the steward from then. `None` while nothing says
     /// when counting starts, or no third tick comes.
     fn third_missed(&self, now: DateTime<Local>) -> Option<DateTime<Local>> {
-        let start = self.counting_from()?;
         // A tick due once a live one started was skipped, not missed, so
         // only those due before it count while it runs.
         let until = match self.live {
@@ -90,8 +88,10 @@ impl Facts<'_> {
         // The first ticks of all the entries together are among each
         // entry's own first ones.
         let mut due = Vec::new();
-        for schedule in self.schedules {
-            let mut after = start;
+        for (schedule, seen) in self.schedules {
+            let Some(mut after) = self.counting_from(*seen) else {
+                continue;
+            };
             for _ in 0..MISSED_BEFORE_SHOWN {
                 let Some(next) = schedule.next_after(after, until) else {
                     break;
@@ -111,7 +111,7 @@ impl Facts<'_> {
     /// The local time after which a due tick counts as missed: the last
     /// completed tick, or when these entries were first read if later, moved
     /// on past any time the machine was off or suspended since then.
-    fn counting_from(&self) -> Option<NaiveDateTime> {
+    fn counting_from(&self, seen: Option<Mark>) -> Option<NaiveDateTime> {
         let completed = match (self.ended, self.last_tick) {
             (Some(ended), Some(started)) if floor_minute(started) > ended.at.naive_local() => {
                 local_mark(started)
@@ -122,7 +122,7 @@ impl Facts<'_> {
             (None, Some(started)) => local_mark(floor_minute(started)),
             (None, None) => None,
         };
-        let mut from = [completed, self.seen]
+        let mut from = [completed, seen]
             .into_iter()
             .flatten()
             .max_by_key(|mark| mark.at)?;
@@ -209,7 +209,13 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     // only miss a row, never show a false one.
     let (schedules, readable): (Vec<_>, Vec<_>) = jobs
         .iter()
-        .filter_map(|job| Some((Schedule::parse(&job.schedule).ok()?, job.schedule.as_str())))
+        .filter_map(|job| {
+            let schedule = Schedule::parse(&job.schedule).ok()?;
+            Some((
+                (schedule, seen.get(&entry_key(job)).copied()),
+                job.schedule.as_str(),
+            ))
+        })
         .unzip();
     if schedules.is_empty() {
         return Missed::default();
@@ -217,12 +223,15 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     let fleet = crate::config::home()
         .map(|home| super::fleet_directory(&home))
         .unwrap_or_default();
-    let last_tick = read_last_tick(&fleet);
+    let completion = Completion::read(&fleet);
+    let last_tick = completion
+        .as_ref()
+        .and_then(|tick| tick.started)
+        .or_else(|| read_last_tick(&fleet));
     let facts = Facts {
         schedules: &schedules,
         last_tick,
-        ended: read_json(&fleet.join(TICK_ENDED)),
-        seen: Some(seen),
+        ended: completion.map(|tick| tick.ended),
         live,
         host: Host {
             booted: host_booted(),
@@ -241,7 +250,13 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     let schedule = readable.join("; ");
     let since = last_tick
         .and_then(|started| Local.from_local_datetime(&started).earliest())
-        .unwrap_or(seen.at);
+        .or_else(|| {
+            schedules
+                .iter()
+                .filter_map(|(_, seen)| seen.map(|mark| mark.at))
+                .min()
+        })
+        .unwrap_or(now);
     Missed {
         row: Some(json!({
             "source": "steward", "kind": "Steward tick", "name": "Steward tick",
@@ -257,32 +272,44 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     }
 }
 
-/// When `jobs` were first read: as recorded, or now, which `remember`
-/// records when they differ from the record.
-fn seen(path: &Path, jobs: &[CronJob], remember: bool) -> Mark {
-    #[derive(Serialize, Deserialize)]
-    struct Seen {
-        entries: Vec<String>,
-        seen: Mark,
+fn entry_key(job: &CronJob) -> String {
+    format!("{} {}", job.schedule, job.command)
+}
+
+/// Keep each unchanged entry's first read. Older records used one time
+/// for all entries, which is the first read of each entry they contain.
+fn seen(path: &Path, jobs: &[CronJob], remember: bool) -> BTreeMap<String, Mark> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        PerEntry(BTreeMap<String, Mark>),
+        Legacy { entries: Vec<String>, seen: Mark },
     }
-    let entries: Vec<String> = jobs
+    let previous = match read_json(path) {
+        Some(Saved::PerEntry(entries)) => entries,
+        Some(Saved::Legacy { entries, seen }) => {
+            entries.into_iter().map(|entry| (entry, seen)).collect()
+        }
+        None => BTreeMap::new(),
+    };
+    let now = Mark::now();
+    let entries: BTreeMap<_, _> = jobs
         .iter()
-        .map(|job| format!("{} {}", job.schedule, job.command))
+        .map(entry_key)
+        .map(|entry| {
+            let seen = previous.get(&entry).copied().unwrap_or(now);
+            (entry, seen)
+        })
         .collect();
-    if let Some(recorded) = read_json::<Seen>(path)
-        && recorded.entries == entries
-    {
-        return recorded.seen;
-    }
-    let seen = Mark::now();
     if remember
+        && previous != entries
         && let Some(directory) = path.parent()
         && std::fs::create_dir_all(directory).is_ok()
-        && let Ok(text) = serde_json::to_string(&Seen { entries, seen })
+        && let Ok(text) = serde_json::to_string(&entries)
     {
         let _ = super::memory::replace(path, &text);
     }
-    seen
+    entries
 }
 
 /// When the last completed tick started, from `last-tick` in `fleet`.
@@ -330,16 +357,22 @@ mod tests {
         }
     }
 
+    fn entry(text: &str) -> (Schedule, Option<Mark>) {
+        (
+            Schedule::parse(text).unwrap(),
+            Some(mark("2026-12-01 08:00:00", 0)),
+        )
+    }
+
     const HOURLY: &str = "0 * * * *";
 
     /// An hourly steward whose last tick started at ten and ended a minute
     /// later, on a machine up since the day before that never slept.
-    fn hourly(schedules: &[Schedule]) -> Facts<'_> {
+    fn hourly(schedules: &[(Schedule, Option<Mark>)]) -> Facts<'_> {
         Facts {
             schedules,
             last_tick: Some(at("2026-12-15 10:00:04").naive_local()),
             ended: Some(mark("2026-12-15 10:01:10", 0)),
-            seen: Some(mark("2026-12-01 08:00:00", 0)),
             live: None,
             host: Host {
                 booted: Some(at("2026-12-14 09:00:00")),
@@ -356,7 +389,7 @@ mod tests {
 
     #[test]
     fn three_hourly_ticks_without_one_completing_show_the_steward() {
-        let schedules = [Schedule::parse(HOURLY).unwrap()];
+        let schedules = [entry(HOURLY)];
         let facts = hourly(&schedules);
         assert_eq!(
             facts.third_missed(at("2026-12-15 12:30:00")),
@@ -371,7 +404,7 @@ mod tests {
 
     #[test]
     fn a_tick_that_completes_starts_the_count_again() {
-        let schedules = [Schedule::parse(HOURLY).unwrap()];
+        let schedules = [entry(HOURLY)];
         let mut facts = hourly(&schedules);
         facts.last_tick = Some(at("2026-12-15 13:00:02").naive_local());
         facts.ended = Some(mark("2026-12-15 13:02:00", 0));
@@ -381,9 +414,11 @@ mod tests {
 
     #[test]
     fn a_new_entry_waits_for_three_ticks_of_its_own() {
-        let schedules = [Schedule::parse(HOURLY).unwrap()];
+        let schedules = [(
+            Schedule::parse(HOURLY).unwrap(),
+            Some(mark("2026-12-15 12:20:00", 0)),
+        )];
         let mut facts = hourly(&schedules);
-        facts.seen = Some(mark("2026-12-15 12:20:00", 0));
         assert!(!shown(&facts, "2026-12-15 14:30:00"));
         assert!(shown(&facts, "2026-12-15 15:01:00"));
         facts.last_tick = None;
@@ -393,13 +428,14 @@ mod tests {
             "no tick ever completed"
         );
         assert!(shown(&facts, "2026-12-15 15:01:00"));
-        facts.seen = None;
+        let unseen = [(Schedule::parse(HOURLY).unwrap(), None)];
+        facts.schedules = &unseen;
         assert_eq!(facts.third_missed(at("2026-12-16 00:00:00")), None);
     }
 
     #[test]
     fn ticks_skipped_while_one_runs_are_not_missed() {
-        let schedules = [Schedule::parse(HOURLY).unwrap()];
+        let schedules = [entry(HOURLY)];
         let mut facts = hourly(&schedules);
         // The eleven o'clock tick is still running at three.
         facts.live = Some(at("2026-12-15 11:00:03"));
@@ -415,7 +451,7 @@ mod tests {
 
     #[test]
     fn failed_ticks_count_as_missed() {
-        let schedules = [Schedule::parse(HOURLY).unwrap()];
+        let schedules = [entry(HOURLY)];
         let mut facts = hourly(&schedules);
         // Ticks at eleven and twelve failed; the one at one is running.
         facts.live = Some(at("2026-12-15 13:00:01"));
@@ -427,7 +463,7 @@ mod tests {
 
     #[test]
     fn time_the_machine_was_off_or_suspended_does_not_count() {
-        let schedules = [Schedule::parse(HOURLY).unwrap()];
+        let schedules = [entry(HOURLY)];
         let mut facts = hourly(&schedules);
         // Off from some time after ten until half past two.
         facts.host.booted = Some(at("2026-12-15 14:30:00"));
@@ -447,10 +483,7 @@ mod tests {
 
     #[test]
     fn every_steward_entry_schedules_ticks() {
-        let schedules = [
-            Schedule::parse("0 0 * * *").unwrap(),
-            Schedule::parse("30 10-11 * * *").unwrap(),
-        ];
+        let schedules = [entry("0 0 * * *"), entry("30 10-11 * * *")];
         let facts = hourly(&schedules);
         // 10:30 and 11:30, then midnight.
         assert!(!shown(&facts, "2026-12-15 23:59:00"));

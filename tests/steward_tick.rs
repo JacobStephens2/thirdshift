@@ -610,6 +610,69 @@ fn a_tick_stopped_at_a_plan_usage_limit_moves_to_the_next_route() {
 }
 
 #[test]
+fn a_steward_respects_the_ceiling_of_a_lone_configured_route() {
+    let config =
+        format!("{CONFIG}[harness]\nroutes = [{{ harness = 'claude', max_utilization = 80 }}]\n");
+    let scenario = scenario(&config);
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    let now = chrono::Utc::now().to_rfc3339();
+    scenario.plan_usage_is(json!({"claude": {
+        "observed_at": now,
+        "read_at": now,
+        "windows": [{
+            "name": "five_hour",
+            "used_percent": 90.0,
+            "resets_at": "2096-10-02T07:06:40Z"
+        }]
+    }}));
+    scenario.agent_does(&returns("true", &quiet()));
+
+    let result = scenario.run(&["steward"]);
+    assert!(
+        sessions(scenario.claude_calls()).is_empty(),
+        "{}\n{}",
+        result.stdout,
+        result.stderr
+    );
+    assert!(fleet_file(&scenario, "last-tick").is_none());
+}
+
+#[test]
+fn a_tick_keeps_unread_local_activity_for_the_next_read() {
+    let scenario = scenario(CONFIG);
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    write_fleet_file(&scenario, "last-tick", "2000-01-01 00:00:00\n");
+    let logs = scenario.path("home/.thirdshift/logs/acme");
+    let good = logs.join("widgets/activity.log");
+    fs::create_dir_all(good.parent().unwrap()).unwrap();
+    fs::write(
+        good,
+        "2000-01-02 00:00:00 Ticket run #9 failed: unseen local event\n",
+    )
+    .unwrap();
+    let bad = logs.join("broken/activity.log");
+    fs::create_dir_all(&bad).unwrap();
+    scenario.agent_does(&returns("true", &quiet()));
+
+    let result = scenario.run(&["steward"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(result.stderr.contains("Activity log"), "{}", result.stderr);
+    fs::remove_dir(bad).unwrap();
+
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(check["activity"]["state"], "read", "{check:#}");
+    assert!(
+        check["activity"]["facts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|line| line["text"] == "Ticket run #9 failed: unseen local event"),
+        "{check:#}"
+    );
+}
+
+#[test]
 fn an_unconfigured_steward_says_what_to_configure() {
     let scenario = scenario("");
     let result = scenario.run(&["steward"]);

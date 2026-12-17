@@ -64,6 +64,12 @@ pub(crate) enum Outcome {
     Asked(Question),
 }
 
+/// An action failure the Day shift can identify across consecutive ticks.
+pub(super) struct ActionFailure {
+    pub action: String,
+    pub error: String,
+}
+
 /// One action and what came of it.
 #[derive(Debug)]
 pub(crate) struct Carried {
@@ -74,6 +80,20 @@ pub(crate) struct Carried {
 }
 
 impl Carried {
+    pub(super) fn failure(&self, logs_dir: &std::path::Path) -> Option<ActionFailure> {
+        let Outcome::Failed(error) = &self.outcome else {
+            return None;
+        };
+        Some(ActionFailure {
+            action: private::exposes(logs_dir, &self.what)
+                .map_or_else(|| self.what.clone(), |_| "A steward action".into()),
+            error: private::exposes(logs_dir, error).map_or_else(
+                || error.clone(),
+                |why| format!("Details withheld because {why}"),
+            ),
+        })
+    }
+
     fn proposal_reason(&self, refused: Option<&str>) -> Cow<'_, str> {
         match refused {
             Some(why) => Cow::Owned(format!("{}; not done: {why}", self.reason)),
@@ -276,7 +296,12 @@ impl<'a> Steward<'a> {
 
     /// Carry out each action in turn, whatever came of the ones before it.
     /// A failure past its retry limit adds its question to `questions`.
-    pub fn carry_out(&mut self, actions: &[Action], questions: &mut Vec<Question>) -> Vec<Carried> {
+    pub fn carry_out(
+        &mut self,
+        actions: &[Action],
+        questions: &mut Vec<Question>,
+        left: &super::questions::Left,
+    ) -> Vec<Carried> {
         let mut carried = Vec::new();
         for action in actions {
             let mut one = match action {
@@ -325,10 +350,11 @@ impl<'a> Steward<'a> {
                     }
                 }
             };
-            if let Outcome::Asked(question) = &one.outcome
-                && !questions.iter().any(|asked| asked.id == question.id)
-            {
-                questions.push(question.clone());
+            if let Outcome::Asked(question) = &mut one.outcome {
+                left.keep_retry_id(question);
+                if !questions.iter().any(|asked| asked.id == question.id) {
+                    questions.push(question.clone());
+                }
             }
             if matches!(one.outcome, Outcome::Proposed { .. })
                 && let Some(why) = private::exposes(&self.config.logs_dir, &one.reason)
@@ -336,6 +362,18 @@ impl<'a> Steward<'a> {
                 one.reason = format!("Reason withheld because {why}");
             }
             carried.push(one);
+        }
+        for question in questions {
+            if let Some(why) = private::exposes(&self.config.logs_dir, &question.question) {
+                question.question = format!("Question text withheld because {why}");
+            }
+            if question
+                .command
+                .as_deref()
+                .is_some_and(|command| private::exposes(&self.config.logs_dir, command).is_some())
+            {
+                question.command = None;
+            }
         }
         carried
     }
@@ -532,9 +570,11 @@ impl<'a> Steward<'a> {
         ) {
             Ok(_) => Ok(Outcome::Done("dismissed".into())),
             Err(error) => match error.downcast::<StewardBlock>() {
-                Ok(block @ (StewardBlock::Unresolved(_) | StewardBlock::Finding(_))) => {
-                    Ok(refused(Some(dismiss_command(selector)), block.to_string()))
-                }
+                Ok(
+                    block @ (StewardBlock::Unresolved(_)
+                    | StewardBlock::Finding(_)
+                    | StewardBlock::Generated(_)),
+                ) => Ok(refused(Some(dismiss_command(selector)), block.to_string())),
                 Ok(block) => Ok(Outcome::Skipped(block.to_string())),
                 Err(error) => Err(error),
             },

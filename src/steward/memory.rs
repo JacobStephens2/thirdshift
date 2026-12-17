@@ -9,7 +9,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
+use serde::{Deserialize, Serialize};
 
 use super::check::{LAST_TICK, TIME_FORMAT};
 use super::missed::Mark;
@@ -23,6 +24,22 @@ pub(super) const NOTES: &str = "notes";
 pub(super) const TICK_ENDED: &str = "last-tick-ended";
 /// The days of notes a tick reads: today and the six before it.
 const NOTE_DAYS: i64 = 7;
+
+/// The completed tick and its local Activity boundary, published together.
+/// Older files held only the end mark, with the start in `last-tick`.
+#[derive(Deserialize, Serialize)]
+pub(super) struct Completion {
+    #[serde(flatten)]
+    pub ended: Mark,
+    pub started: Option<NaiveDateTime>,
+    pub activity_after: Option<NaiveDateTime>,
+}
+
+impl Completion {
+    pub fn read(fleet: &Path) -> Option<Self> {
+        serde_json::from_slice(&fs::read(fleet.join(TICK_ENDED)).ok()?).ok()
+    }
+}
 
 /// The fleet directory a tick reads and writes.
 pub(crate) struct Memory {
@@ -83,9 +100,8 @@ impl Memory {
 
     /// Write what a valid tick returned: back up `fleet.md` and replace it
     /// if the tick changed it, rewrite `open.md`, add the tick's note line
-    /// with what came of each action under it, then move `last-tick` to
-    /// `started`, the tick's start, and `last-tick-ended` to now. Returns the
-    /// backup's path, if it made one.
+    /// with what came of each action under it. Returns the backup's path,
+    /// if it made one.
     pub fn write(
         &self,
         output: &Output,
@@ -120,15 +136,27 @@ impl Memory {
                 file.write_all(lines.as_bytes())
             })
             .with_context(|| format!("could not add the tick's note to {}", note.display()))?;
-        replace(
-            &self.directory.join(LAST_TICK),
-            &format!("{}\n", started.format(TIME_FORMAT)),
-        )?;
+        Ok(backup)
+    }
+
+    /// Publish only after the memory, questions and Fleet boundaries were saved.
+    pub fn complete(&self, started: DateTime<Local>, activity_after: NaiveDateTime) -> Result<()> {
         replace(
             &self.directory.join(TICK_ENDED),
-            &serde_json::to_string(&Mark::now())?,
+            &serde_json::to_string(&Completion {
+                ended: Mark::now(),
+                started: Some(started.naive_local()),
+                activity_after: Some(activity_after),
+            })?,
         )?;
-        Ok(backup)
+        // Keep the plain-text start for readers from before Completion.
+        if let Err(error) = replace(
+            &self.directory.join(LAST_TICK),
+            &format!("{}\n", started.format(TIME_FORMAT)),
+        ) {
+            crate::progress::step(format_args!("warning: {error:#}"));
+        }
+        Ok(())
     }
 
     /// Save `existing`, `fleet.md` as it was, beside it before a change.
@@ -233,6 +261,7 @@ mod tests {
             fs::read_to_string(directory.path().join("notes/2026-12-15.md")).unwrap(),
             "- 10:00:00 Quiet tick.\n- 10:00:00 Quiet tick.\n  - Done: dismiss x: dismissed (Merged.)\n"
         );
+        memory.complete(started, started.naive_local()).unwrap();
         assert_eq!(
             fs::read_to_string(directory.path().join(LAST_TICK)).unwrap(),
             "2026-12-15 10:00:00\n"

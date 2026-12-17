@@ -119,6 +119,92 @@ fn saved_notifications(scenario: &Scenario) -> Vec<String> {
 }
 
 #[test]
+fn a_failed_label_correction_is_emailed_once() {
+    let scenario = scenario(TO);
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    scenario.gh_fails("api --method DELETE");
+    let mut output = quiet();
+    output["actions"] = json!([{
+        "do": "label", "issue": "acme/widgets#8",
+        "remove": ["agent-failed"], "reason": "Resolved by hand."
+    }]);
+
+    let result = tick(&scenario, Some(&resend), &output);
+    assert!(
+        format!("{}{}", result.stdout, result.stderr)
+            .contains("Failed: label acme/widgets#8 -agent-failed")
+    );
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(text(&requests[0]).contains("acme/widgets#8"));
+
+    tick(&scenario, Some(&resend), &output);
+    assert_eq!(resend.requests().len(), 1);
+}
+
+#[test]
+fn a_question_does_not_email_a_private_proposed_command() {
+    let scenario = scenario(TO);
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    let marker = "Confidential fixture title for release review";
+    let record = scenario.path(
+        "home/.thirdshift/logs/acme/widgets/commands/secure/20261215T100000-0500.command.json",
+    );
+    fs::create_dir_all(record.parent().unwrap()).unwrap();
+    fs::write(
+        record,
+        json!({"security_findings": [{"title": marker, "severity": null}]}).to_string(),
+    )
+    .unwrap();
+    let output = asking(&[json!({
+        "id": "review-release",
+        "question": "Review this release?",
+        "command": format!("printf '%s\\n' '{marker}'")
+    })]);
+
+    tick(&scenario, Some(&resend), &output);
+
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(!text(&requests[0]).contains(marker));
+    assert!(!question_rows(&scenario).iter().any(|row| {
+        row["question"]["command"]
+            .as_str()
+            .is_some_and(|command| command.contains(marker))
+    }));
+}
+
+#[test]
+fn a_steward_tick_cannot_dismiss_an_unanswered_question() {
+    let scenario = scenario("");
+    let question = pause();
+    tick(&scenario, None, &asking(&[question.clone()]));
+    let mut again = asking(&[question]);
+    again["actions"] = json!([{
+        "do": "dismiss",
+        "row": "steward-question:pause-sandbox-crons",
+        "reason": "It is still unanswered."
+    }]);
+
+    tick(&scenario, None, &again);
+
+    assert_eq!(waiting(&scenario), vec!["pause-sandbox-crons"]);
+}
+
+#[test]
+fn a_steward_cannot_dismiss_its_own_open_question() {
+    let scenario = scenario("");
+    let mut output = asking(&[pause()]);
+    tick(&scenario, None, &output);
+    assert_eq!(waiting(&scenario), ["pause-sandbox-crons"]);
+    output["actions"] = json!([{"do":"dismiss", "row":"steward-question:pause-sandbox-crons", "reason":"The thread is resolved."}]);
+    tick(&scenario, None, &output);
+    assert_eq!(waiting(&scenario), ["pause-sandbox-crons"]);
+}
+
+#[test]
 fn two_new_questions_send_one_email_and_the_same_questions_send_none() {
     let scenario = scenario(TO);
     let resend = ResendStandIn::replying(200, ACCEPTED);

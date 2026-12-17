@@ -370,8 +370,8 @@ acts as, and when each resets.</li>
 <li><strong>Open agent-failed issues</strong>: every open issue labelled <code>agent-failed</code> in the
 repositories of each owner in <code>steward.owners</code>.</li>
 <li><strong>Activity log</strong>: every repository&#39;s Activity log lines since the last
-completed tick, the time in <code>~/.thirdshift/fleet/last-tick</code>, or the last hour
-when no tick has completed.</li>
+successful Activity read in a completed tick. The first read uses the last
+hour, or <code>~/.thirdshift/fleet/last-tick</code> for a tick from an older version.</li>
 <li><strong>Running Commands</strong>: this machine&#39;s live Commands, as <code>thirdshift status</code>
 lists them.</li>
 <li><strong>Needs you</strong>: this machine&#39;s Needs you rows, each with the selector <code>show</code>,
@@ -386,8 +386,8 @@ and Load and disk. Activity starts at that machine&#39;s last successful Activit
 read in a completed tick, or one hour ago on the first read. An unreachable
 Console, a refused token, or an older API appears as unread while the rest of
 the Fleet still appears. The next successful tick on that machine includes
-Activity missed during the outage. Link-only entries have no token and are
-outside the check.
+Activity missed during the outage. The check reports link-only entries as
+unread without contacting their Consoles.
 If a machine&#39;s clock moves behind its saved Activity boundary, the read
 restarts one hour back and may show some lines again.</p>
 <p>Routine Activity log lines are left out: idle skips such as <code>skipped: no Ready</code>
@@ -514,14 +514,12 @@ in <code>status</code>, <code>status --json</code> (<code>source</code> <code>st
 <code>question</code>, with <code>question.id</code>, <code>question.text</code>, <code>question.command</code> and
 <code>answer_in</code>) and the Console, showing the question and any proposed command,
 which the Console can copy.</p>
-<p>A tick with a question no earlier tick left open, or a proposal the last
-completed tick didn&#39;t make, sends one email, its Run notification. A
-proposal is what the tick may not do itself, so each one is a failure or chore
-it could not resolve. Only a proposal with an exact command counts here. The
-email holds every new question with its proposed command,
-names those still open and lists the tick&#39;s proposals, new ones first. A tick
-that asks the same questions and makes the same proposals again sends none,
-and a quiet tick sends nothing. The email goes to <code>email.to</code>, from
+<p>A tick sends one Run notification when it leaves a new question, proposes
+a new command or reports an action failure the last completed tick did not
+report. The email holds each new question and its proposed command, names
+questions still open, and lists proposals and action failures with new ones
+first. A tick that repeats the same questions, proposals and action failures
+sends no email. A quiet tick sends nothing. The email goes to <code>email.to</code>, from
 <code>email.from</code>, with the Resend key <code>email-test</code> uses. With no address
 configured, no email is sent and the rows still appear; where Resend can&#39;t be
 used, the tick warns in its Command log and runs on without emailing. A tick that
@@ -551,10 +549,10 @@ waits on, what has been tried, and its question. Write your answer under the
 question: the next tick reads it.</li>
 <li><code>notes/&lt;YYYY-mm-dd&gt;.md</code>: one line per tick, with what came of each of its
 actions under it. A tick reads the last seven days.</li>
-<li><code>last-tick</code>: when the last completed tick started. The next Fleet check
-reads Activity log lines from there.</li>
-<li><code>last-tick-ended</code>: when that tick ended, with how long the machine had been
-suspended by then.</li>
+<li><code>last-tick</code>: the plain-text start time of the last completed tick.</li>
+<li><code>last-tick-ended</code>: the completed tick&#39;s start, end, machine suspension time
+and local Activity checkpoint. An unread Activity log keeps its previous
+checkpoint for the next check.</li>
 <li><code>machine-activity.json</code>: the last Activity boundary read successfully
 from each paired Console in a completed tick.</li>
 <li><code>retries.json</code>: when the steward retried each failure in the last seven
@@ -3600,8 +3598,9 @@ the Command as <code>Stopping</code>.</p>
 <strong>Dismissal</strong>: the row leaves that group, and nothing else changes. It accepts
 the same Command names as <code>show</code>: <code>owner/repo#number</code>, an Issue URL, a Pass&#39;s
 <code>kind-stamp</code> name, or a record&#39;s path. Any Command&#39;s row in either group can be
-dismissed, live ones included (a steward&#39;s <a href="#missed-ticks">Missed ticks</a> row is
-no Command and leaves only when a tick completes): a dismissed live row moves to Working or Landing with its
+dismissed, live ones included. A steward&#39;s <a href="#missed-ticks">Missed ticks</a> row
+leaves when a tick completes or the corresponding cron entries are removed.
+A dismissed live row moves to Working or Landing with its
 health line still showing, and its Ticket runs keep running. An ended one goes to
 Done, Resolved or History by its age, and Resolved holds it for <code>inbox.days</code>
 after the dismissal. Dismissing a collapsed failure dismisses every Command it

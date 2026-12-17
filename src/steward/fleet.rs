@@ -137,12 +137,11 @@ pub(super) fn read(config: &UserConfig) -> Result<Vec<Peer>> {
             .console
             .fleet
             .iter()
-            .filter(|entry| credentials.has_fleet_token(&entry.name))
             .map(|entry| {
-                (
-                    entry,
-                    scope.spawn(move || read_peer(config, entry, previous)),
-                )
+                let read = credentials
+                    .has_fleet_token(&entry.name)
+                    .then(|| scope.spawn(move || read_peer(config, entry, previous)));
+                (entry, read)
             })
             .collect();
         reads
@@ -150,10 +149,13 @@ pub(super) fn read(config: &UserConfig) -> Result<Vec<Peer>> {
             .map(|(entry, read)| Peer {
                 name: entry.name.clone(),
                 address: entry.address.clone(),
-                answer: match read.join() {
-                    Ok(answer) => answer,
-                    Err(_) => Section::Unread {
+                answer: match read.map(|read| read.join()) {
+                    Some(Ok(answer)) => answer,
+                    Some(Err(_)) => Section::Unread {
                         reason: "Console read did not finish".into(),
+                    },
+                    None => Section::Unread {
+                        reason: "Console is link-only because it has no Fleet token".into(),
                     },
                 },
             })

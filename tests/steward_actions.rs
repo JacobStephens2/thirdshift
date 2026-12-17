@@ -316,6 +316,13 @@ fn a_failure_past_its_retry_limit_becomes_a_question() {
         "{out}"
     );
     assert!(out.contains("0 proposals, 1 question"), "{out}");
+    let open = fs::read_to_string(scenario.path(&format!("{FLEET}/open.md"))).unwrap();
+    assert!(
+        open.lines()
+            .any(|line| line.starts_with("## ") && line.contains("retried-acme-widgets-8")),
+        "{open}"
+    );
+    assert!(open.contains("\nAnswer:"), "{open}");
 }
 
 #[test]

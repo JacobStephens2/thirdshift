@@ -376,7 +376,7 @@ fn prompts() -> Vec<Prompt> {
         Prompt {
             id: "prompt-steward-tick",
             title: "Steward tick",
-            when: "Starts the one read-only session of a steward tick, in the sandbox a --read-machine Triage run uses, after thirdshift gathers the fleet check and copies the fleet's memory. thirdshift checks the JSON it returns and writes fleet.md, open.md, the day's note and last-tick itself; every action is a proposal. The first-tick sentence replaces the memory sentence when there is no fleet.md.",
+            when: "Starts the one read-only session of a steward tick, in the sandbox a --read-machine Triage run uses, after thirdshift gathers the fleet check and copies the fleet's memory. thirdshift checks the JSON, performs eligible retries, reruns, dismissals and label corrections, and leaves other requests as proposals. It writes fleet.md, open.md, the day's note and last-tick. The first-tick sentence replaces the memory sentence when there is no fleet.md.",
             sender: StewardTick,
             text: prompt::steward_tick(
                 std::path::Path::new(SKILL_PATH),

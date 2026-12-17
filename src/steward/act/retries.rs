@@ -98,22 +98,25 @@ impl Retries {
 /// The id of the question a failure past its limit asks: lowercase letters,
 /// digits and hyphens, at most 64 long, the same for the same failure.
 pub(crate) fn question_id(failure: &str) -> String {
-    let mut id = String::from("retried-");
-    let mut hyphen = true;
-    for character in failure.chars() {
-        if character.is_ascii_alphanumeric() {
-            id.push(character.to_ascii_lowercase());
-            hyphen = false;
-        } else if !hyphen {
-            id.push('-');
-            hyphen = true;
+    use sha2::{Digest, Sha256};
+
+    // Keep existing IDs where each separator has only one interpretation.
+    let plain =
+        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    if let Some((repository, number)) = failure.split_once('#')
+        && let Some((owner, repo)) = repository.split_once('/')
+        && plain(owner)
+        && plain(repo)
+        && !number.is_empty()
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        let id = format!("retried-{owner}-{repo}-{number}").to_ascii_lowercase();
+        if id.len() <= 64 {
+            return id;
         }
     }
-    let mut id: String = id.trim_end_matches('-').chars().take(64).collect();
-    while id.ends_with('-') {
-        id.pop();
-    }
-    id
+    let digest = format!("{:x}", Sha256::digest(failure.as_bytes()));
+    format!("retried-key-{}", &digest[..48])
 }
 
 #[cfg(test)]
@@ -138,11 +141,21 @@ mod tests {
     }
 
     #[test]
-    fn a_question_id_is_a_valid_steward_question_id() {
-        assert_eq!(
-            question_id("Acme/my_widgets#12"),
-            "retried-acme-my-widgets-12"
+    fn different_failures_have_different_question_ids() {
+        assert_ne!(question_id("acme/foo_bar#1"), question_id("acme/foo-bar#1"));
+    }
+
+    #[test]
+    fn different_issues_keep_distinct_retry_question_ids() {
+        assert_ne!(
+            question_id("acme/widgets-core#7"),
+            question_id("acme/widgets_core#7")
         );
+    }
+
+    #[test]
+    fn a_question_id_is_a_valid_steward_question_id() {
+        assert_eq!(question_id("Acme/widgets#12"), "retried-acme-widgets-12");
         let long = question_id(&format!("{}-/x#1", "a".repeat(55)));
         assert!(long.len() <= 64 && !long.ends_with('-'), "{long}");
     }

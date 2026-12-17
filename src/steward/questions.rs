@@ -50,6 +50,8 @@ struct File {
     questions: Vec<OpenQuestion>,
     #[serde(default)]
     proposals: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    failures: Vec<String>,
 }
 
 fn path(logs_dir: &Path) -> PathBuf {
@@ -72,6 +74,7 @@ fn read(logs_dir: &Path) -> Result<File> {
 pub(crate) struct New {
     pub questions: Vec<Question>,
     pub proposals: Vec<Proposal>,
+    pub failures: Vec<String>,
 }
 
 /// What the last completed tick left, read before a tick changes any file,
@@ -89,6 +92,24 @@ impl Left {
         })
     }
 
+    /// Keep an already-open retry question's ID even if an older version
+    /// normalized its failure name differently. Match the complete generated
+    /// target with its owning machine rather than the old normalized ID.
+    pub fn keep_retry_id(&self, question: &mut Question) {
+        fn target(text: &str) -> Option<&str> {
+            text.split_once(" times since ").map(|(target, _)| target)
+        }
+
+        if let Some(name) = target(&question.question)
+            && let Some(before) = self.file.questions.iter().find(|open| {
+                (open.id.starts_with("retried-") || open.id.starts_with("peer-retry-"))
+                    && target(&open.question) == Some(name)
+            })
+        {
+            question.id.clone_from(&before.id);
+        }
+    }
+
     /// Make this tick's `questions` the open ones and its `proposals` the
     /// ones it left, as of `at`, keeping when each still-open question was first
     /// asked. Returns those the Day shift hasn't heard of.
@@ -96,6 +117,7 @@ impl Left {
         self,
         questions: &[Question],
         proposals: &[Proposal],
+        failures: &[String],
         at: DateTime<Local>,
     ) -> Result<New> {
         let before = self.file;
@@ -123,6 +145,11 @@ impl Left {
             .filter(|proposal| !before.proposals.contains(&proposal.command))
             .cloned()
             .collect();
+        new.failures = failures
+            .iter()
+            .filter(|failure| !before.failures.contains(failure))
+            .cloned()
+            .collect();
         let path = path(&self.logs_dir);
         let folder = path.parent().context("no machine log folder")?;
         std::fs::create_dir_all(folder)?;
@@ -133,6 +160,7 @@ impl Left {
                 .iter()
                 .map(|proposal| proposal.command.clone())
                 .collect(),
+            failures: failures.to_vec(),
         })?)?;
         staged
             .persist(&path)
@@ -223,6 +251,25 @@ fn names(title: &str, id: &str) -> bool {
             !(character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-')
         })
         .any(|word| word == id)
+}
+
+/// Questions generated after the session need their own place for an answer.
+pub(super) fn add_to_open(open: &mut String, questions: &[Question]) {
+    use std::fmt::Write;
+
+    for question in questions {
+        if !open
+            .lines()
+            .filter_map(heading)
+            .any(|title| names(title, &question.id))
+        {
+            let _ = writeln!(
+                open,
+                "\n## {}\n\n{}\n\nAnswer:",
+                question.id, question.question
+            );
+        }
+    }
 }
 
 /// The text after an `Answer:` label, with any list, quote or emphasis
@@ -325,7 +372,7 @@ mod tests {
     ) -> New {
         Left::read(logs)
             .unwrap()
-            .replace(questions, proposals, at)
+            .replace(questions, proposals, &[], at)
             .unwrap()
     }
 

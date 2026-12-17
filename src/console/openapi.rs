@@ -65,8 +65,18 @@ pub(super) fn document() -> Value {
             }
         }
         if matches!(route.view, View::StewardAction) {
-            paths.get_mut(route.api).unwrap()["post"]["x-action-scopes"] =
+            let operation = &mut paths.get_mut(route.api).unwrap()["post"];
+            operation["security"] = json!([{"ConsoleBearer": []}]);
+            operation["description"] = json!(
+                "Checks and carries out one Fleet steward action on its owning machine. The bearer token needs read and the scope for the requested action."
+            );
+            operation["x-action-scopes"] =
                 json!({"retry": "run", "rerun": "run", "dismiss": "act", "label": "act"});
+            operation["responses"]["200"]["description"] =
+                json!("The owning machine's action outcome.");
+            operation["responses"]["401"] = refusal("A valid Console bearer token is required.");
+            operation["responses"]["422"] =
+                refusal("The owning machine could not validate the action request.");
         }
     }
     json!({

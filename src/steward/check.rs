@@ -58,9 +58,10 @@ pub(crate) struct Since {
     /// Local time, as `YYYY-mm-dd HH:MM:SS`.
     #[serde(serialize_with = "local_time")]
     pub at: NaiveDateTime,
-    /// Whether `at` is the last completed tick, not an hour before now
-    /// for want of one.
+    /// Whether `at` came from a completed tick's checkpoint.
     pub last_tick: bool,
+    #[serde(skip)]
+    activity_checkpoint: bool,
 }
 
 fn local_time<S: Serializer>(time: &NaiveDateTime, serializer: S) -> Result<S::Ok, S::Error> {
@@ -127,6 +128,17 @@ impl Check {
         })
     }
 
+    /// Advance the local Activity checkpoint only if its read succeeded.
+    pub(super) fn activity_after(&self, started: DateTime<Local>) -> NaiveDateTime {
+        if self.machine.activity.is_read() {
+            return (started - TimeDelta::seconds(1)).naive_local();
+        }
+        self.since.as_ref().map_or_else(
+            || (started - TimeDelta::hours(1)).naive_local(),
+            |since| since.at,
+        )
+    }
+
     /// Sections or machines that couldn't be read.
     pub fn unread(&self) -> Vec<String> {
         [
@@ -147,11 +159,23 @@ impl Check {
         let since = match &self.since {
             Some(Since {
                 at,
+                activity_checkpoint: true,
+                ..
+            }) => {
+                format!(
+                    "since the Activity checkpoint at {}",
+                    at.format(TIME_FORMAT)
+                )
+            }
+            Some(Since {
+                at,
                 last_tick: true,
+                ..
             }) => format!("since the last tick at {}", at.format(TIME_FORMAT)),
             Some(Since {
                 at,
                 last_tick: false,
+                ..
             }) => format!(
                 "since {}, an hour ago: no tick has completed",
                 at.format(TIME_FORMAT)
@@ -336,6 +360,13 @@ pub(super) fn agent_failed(github: &GitHub, settings: &Settings) -> Result<Vec<F
 
 /// The last completed tick, or an hour before `now` when none has completed.
 fn since(fleet: &Path, now: DateTime<Local>) -> Result<Since> {
+    if let Some(at) = super::memory::Completion::read(fleet).and_then(|tick| tick.activity_after) {
+        return Ok(Since {
+            at,
+            last_tick: true,
+            activity_checkpoint: true,
+        });
+    }
     let path = fleet.join(LAST_TICK);
     match std::fs::read_to_string(&path) {
         Ok(text) => {
@@ -349,11 +380,13 @@ fn since(fleet: &Path, now: DateTime<Local>) -> Result<Since> {
             Ok(Since {
                 at,
                 last_tick: true,
+                activity_checkpoint: false,
             })
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Since {
             at: (now - TimeDelta::hours(1)).naive_local(),
             last_tick: false,
+            activity_checkpoint: false,
         }),
         Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
     }

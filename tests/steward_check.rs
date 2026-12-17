@@ -263,6 +263,26 @@ fn age_cache_file(scenario: &Scenario, seconds: u64) {
 }
 
 #[test]
+fn the_fleet_check_reports_a_configured_machine_without_a_token() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(&format!(
+        "{CONFIG}\n[[console.fleet]]\nname = 'west'\naddress = 'http://127.0.0.1:1'\n"
+    ));
+
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert!(
+        check["machines"].as_array().is_some_and(|machines| {
+            machines
+                .iter()
+                .any(|machine| machine["name"] == "west" && machine["state"] == "unread")
+        }),
+        "{check:#}"
+    );
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+}
+
+#[test]
 fn a_check_never_moves_the_last_tick() {
     let scenario = configured();
     write(&scenario, LAST_TICK, "2026-12-15 09:00:00\n");
