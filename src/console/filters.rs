@@ -5,11 +5,17 @@ use askama::{Result, Values};
 
 /// Escape `text` and link each `https://` URL in it; other schemes stay text.
 /// Instants in it read in this machine's zone, to the minute.
+/// Inbox rows can open GitHub destinations in a new tab.
 #[askama::filter_fn]
-pub fn linkify(text: impl std::fmt::Display, _: &dyn Values) -> Result<Safe<String>> {
-    Ok(Safe(linked(&crate::local_time::readable(
-        &text.to_string(),
-    ))))
+pub fn linkify(
+    text: impl std::fmt::Display,
+    _: &dyn Values,
+    #[optional(&false)] github_links_in_new_tab: &bool,
+) -> Result<Safe<String>> {
+    Ok(Safe(linked_with_targets(
+        &crate::local_time::readable(&text.to_string()),
+        *github_links_in_new_tab,
+    )))
 }
 
 /// Escape saved text and link its HTTPS URLs, preserving every visible character.
@@ -34,6 +40,10 @@ pub fn one_line(text: impl std::fmt::Display, _: &dyn Values) -> Result<String> 
 /// Escaped HTML for `text`, with each `https://` URL a link. Trailing
 /// sentence punctuation, and a `)` the URL did not open, stay outside it.
 pub(super) fn linked(text: &str) -> String {
+    linked_with_targets(text, false)
+}
+
+fn linked_with_targets(text: &str, github_links_in_new_tab: bool) -> String {
     let mut html = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("https://") {
@@ -58,7 +68,13 @@ pub(super) fn linked(text: &str) -> String {
         if url.len() > "https://".len() {
             html.push_str("<a href=\"");
             escape(&mut html, url);
-            html.push_str("\">");
+            html.push('"');
+            if github_links_in_new_tab
+                && reqwest::Url::parse(url).is_ok_and(|url| url.host_str() == Some("github.com"))
+            {
+                html.push_str(r#" target="_blank" rel="noopener""#);
+            }
+            html.push('>');
             escape(&mut html, url);
             html.push_str("</a>");
         } else {

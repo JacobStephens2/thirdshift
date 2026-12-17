@@ -236,6 +236,24 @@ test('Done headers keep Command kinds and outcomes readable on desktop and phone
   }
 });
 
+async function assertGitHubOpensNewTab(page, link, url, useKeyboard = false) {
+  const inboxUrl = page.url();
+  await page.context().route(url, route => route.fulfill({ body: 'GitHub target' }), { times: 1 });
+  const [tab] = await Promise.all([
+    page.waitForEvent('popup'),
+    useKeyboard ? link.press('Enter') : link.click(),
+  ]);
+  try {
+    await tab.waitForURL(url);
+    await tab.getByText('GitHub target', { exact: true }).waitFor();
+    assert.equal(await tab.evaluate(() => window.opener === null), true);
+    assert.equal(page.url(), inboxUrl);
+    assert.equal(await link.isVisible(), true);
+  } finally {
+    await tab.close();
+  }
+}
+
 test('Needs you Review and Triage headers prefer PR links and keep issue and Command fallbacks', async t => {
   const directory = join(home, '.thirdshift/logs/acme/widgets/commands/issue');
   const paths = [1, 2, 3, 4, 5].map(number => join(directory, `${number}-fixture.command.json`));
@@ -258,7 +276,6 @@ test('Needs you Review and Triage headers prefer PR links and keep issue and Com
     }
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
       const page = await pageFor(t, { viewport });
-      await page.route('https://github.com/**', route => route.fulfill({ body: 'GitHub target' }));
       for (const section of ['overview', 'needs-you']) {
         for (const [index, [, issue, pr, suffix]] of cases.entries()) {
           await page.goto(`${origin}/?section=${section}`);
@@ -273,13 +290,50 @@ test('Needs you Review and Triage headers prefer PR links and keep issue and Com
           await link.waitFor({ state: 'visible' });
           assert.equal(await link.textContent(), `acme/widgets#${pr ?? issue}`);
           if (pr && issue) assert.equal(await head.locator(`a[href$="/issues/${issue}"]`).count(), 0);
-          await link.click();
-          await page.waitForURL(url);
+          await assertGitHubOpensNewTab(page, link, url);
         }
       }
     }
   } finally {
     await Promise.all(paths.map((path, index) => replaceRecord(path, originals[index])));
+  }
+});
+
+test('Ready for review GitHub links open in new tabs for single and grouped pull requests', async t => {
+  const directory = join(home, '.thirdshift/logs/acme/widgets/commands/issue');
+  const fixture = JSON.parse(await readFile(join(directory, '1-fixture.command.json'), 'utf8'));
+  const paths = ['single-review', 'grouped-review-first', 'grouped-review-second']
+    .map(name => join(directory, `${name}.command.json`));
+  const singlePr = 'https://github.com/acme/widgets/pull/701';
+  const groupedPr = 'https://github.com/acme/widgets/pull/702';
+  const page = await pageFor(t);
+  try {
+    for (const [index, pullRequest] of [singlePr, groupedPr, groupedPr].entries()) {
+      await replaceRecord(paths[index], JSON.stringify({ ...fixture, kind: 'Run', issue: null,
+        outcome: 'ready for review', cause: null, tickets: [], pull_request: pullRequest,
+      }));
+    }
+    const inboxSections = page.getByRole('navigation', { name: 'Inbox sections' });
+    const ready = page.getByRole('group', { name: 'Ready for review', exact: true });
+    const singleLink = ready.locator(`:scope > .commands > .command .row-head .subject a[href="${singlePr}"]`);
+    const groupedLink = ready.getByRole('heading', { name: 'acme/widgets#702', exact: true }).getByRole('link');
+    await page.goto(origin);
+    await assertGitHubOpensNewTab(page, singleLink, singlePr);
+    await assertGitHubOpensNewTab(page, groupedLink, groupedPr);
+
+    await Promise.all([
+      page.waitForURL(url => url.searchParams.get('section') === 'ready-for-review'),
+      inboxSections.getByRole('link', { name: /Ready for review/ }).click(),
+    ]);
+    await assertGitHubOpensNewTab(page, singleLink, singlePr);
+    await assertGitHubOpensNewTab(page, groupedLink, groupedPr);
+
+    const fallback = await pageFor(t, { javaScriptEnabled: false });
+    await fallback.goto(`${origin}/?section=ready-for-review`);
+    const bodyPr = fallback.locator(`#inbox .pr a[href="${singlePr}"]`);
+    await assertGitHubOpensNewTab(fallback, bodyPr, singlePr);
+  } finally {
+    await Promise.all(paths.map(path => rm(path, { force: true })));
   }
 });
 
@@ -2767,18 +2821,14 @@ test('Ready rows link PR subjects, show titles and CI across widths, and update 
     await replaceRecord(cache, JSON.stringify({ version: 1, subjects }));
     await writeFile(changed, 'Title changed');
     await row.locator('.issue-title').getByText('Renamed PR <title> & ship', { exact: true }).waitFor();
-    // Both pointer and native keyboard activation follow GitHub directly.
-    // Fulfil the destination locally so this checks navigation without network.
+    // Both pointer and native keyboard activation open the GitHub tab.
     const url = 'https://github.com/acme/widgets/pull/229';
-    await page.route(url, route => route.fulfill({ body: 'Pull request destination' }));
     let peeks = 0;
     page.on('request', request => { if (new URL(request.url()).pathname === '/peek') peeks++; });
     for (const activation of ['pointer', 'keyboard']) {
       await page.goto(`${origin}/?section=ready-for-review`);
       const link = rowFor(page, 229).locator('.subject a');
-      if (activation === 'pointer') await link.click();
-      else { await link.focus(); await link.press('Enter'); }
-      await page.waitForURL(url);
+      await assertGitHubOpensNewTab(page, link, url, activation === 'keyboard');
       assert.equal(peeks, 0, `${activation} PR activation must not open Details`);
     }
   } finally {
