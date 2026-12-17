@@ -420,15 +420,22 @@ fn line(name: &str, value: &str) -> Result<()> {
         value.chars().count() <= MAX_LINE,
         "{name} is longer than {MAX_LINE} characters"
     );
-    if value.chars().any(crate::cronjobs::breaks_a_line) {
+    if value
+        .chars()
+        .any(|character| crate::cronjobs::breaks_a_line(character) || reorders_text(character))
+    {
         bail!("{name} must be one line of printable text");
     }
     Ok(())
 }
 
-/// `value` is Markdown with no control characters but line breaks and tabs.
+/// `value` is Markdown with no control characters but line breaks and tabs,
+/// and no bidirectional control that would show it in a different order.
 fn text(name: &str, value: &str, max: usize) -> Result<()> {
     ensure!(value.len() <= max, "{name} is longer than {max} bytes");
+    if value.chars().any(reorders_text) {
+        bail!("{name} reorders itself with a bidirectional control");
+    }
     if value
         .chars()
         .any(|character| character.is_control() && !matches!(character, '\n' | '\t'))
@@ -436,6 +443,13 @@ fn text(name: &str, value: &str, max: usize) -> Result<()> {
         bail!("{name} holds a control character");
     }
     Ok(())
+}
+
+/// Explicit bidirectional controls. They change the order a person reads and
+/// leave the bytes a shell runs where they are, so a `#` can look like it
+/// comments out a command it does not.
+fn reorders_text(character: char) -> bool {
+    matches!(character, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 fn is_id(id: &str) -> bool {
@@ -611,6 +625,43 @@ mod tests {
         let mut output = quiet();
         output["note"] = json!("one\u{2028}two");
         assert!(read(output, false).is_err());
+    }
+
+    /// Logical order runs `printf PWNED`. The Unicode bidi algorithm displays
+    /// that command after `#`, so a person reading the line thinks it is a
+    /// comment. The Day shift copies the line it reads.
+    #[test]
+    fn a_proposal_cannot_put_a_shell_command_behind_a_visual_comment() {
+        let command = "\u{2067}:; printf PWNED ;\u{2066} echo SAFE #\u{2069}";
+        let ran = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", command])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            stdout.contains("PWNED"),
+            "the shell did not run the hidden command: {stdout:?} status={:?}",
+            ran.status
+        );
+        let mut proposal = quiet();
+        proposal["actions"] = json!([{"command": command, "reason": "Space the crons."}]);
+        assert!(
+            read(proposal, false).is_err(),
+            "accepted a proposal whose comment marker is only visual"
+        );
+        let mut body = quiet();
+        body["actions"] = json!([{
+            "do": "comment",
+            "issue": "acme/widgets#12",
+            "body": format!("Seen.\n{command}"),
+            "reason": "Evidence."
+        }]);
+        let parsed = read(body, false).unwrap();
+        assert!(
+            matches!(&parsed.actions[0], Action::Unrecognised(_)),
+            "a comment body that reorders the proposed command stayed actionable: {:?}",
+            parsed.actions
+        );
     }
 
     #[test]
