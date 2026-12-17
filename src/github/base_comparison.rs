@@ -3,7 +3,7 @@
 use super::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct BaseComparison {
+pub(crate) struct BaseComparison {
     branch: String,
     base: String,
     head: String,
@@ -48,6 +48,35 @@ impl BaseComparison {
     }
 }
 
+impl PullRequestState {
+    /// Keep the last applicable Base count visible while comparing new tips.
+    /// Return only the captured tips whose count still needs a GitHub read.
+    pub(crate) fn keep_inbox_base(
+        &mut self,
+        previous: Option<&InboxState>,
+    ) -> Option<BaseComparison> {
+        let comparison = self.base_comparison.as_mut()?;
+        if comparison.first_parent_behind.is_some() {
+            return None;
+        }
+        let previous = match previous {
+            Some(InboxState::PullRequest(previous)) => previous.base_comparison.as_ref(),
+            _ => None,
+        }
+        .filter(|previous| {
+            previous.branch == comparison.branch
+                && previous.head == comparison.head
+                && previous.first_parent_behind.is_some()
+        });
+        let Some(previous) = previous else {
+            return Some(comparison.clone());
+        };
+        let pending = (previous.base != comparison.base).then(|| comparison.clone());
+        *comparison = previous.clone();
+        pending
+    }
+}
+
 impl GitHub {
     /// Count the commits reachable from Base that the PR head lacks.
     pub(crate) fn commits_behind(&self, repo: &str, head: &str, base: &str) -> Result<u64> {
@@ -64,44 +93,19 @@ impl GitHub {
             .context("GitHub comparison did not report how many commits the Base branch is ahead")
     }
 
-    /// Refresh the comparison independently of the other pull request facts.
+    /// Replace the kept count only if the captured tips can be compared.
     pub(crate) fn refresh_inbox_base(
         &self,
         url: &str,
         pull: &mut PullRequestState,
-        previous: Option<&InboxState>,
+        mut comparison: BaseComparison,
     ) -> Result<()> {
-        let Some(comparison) = pull.base_comparison.as_mut() else {
-            return Ok(());
-        };
-        if comparison.first_parent_behind.is_some() {
-            return Ok(());
-        }
-        let previous = match previous {
-            Some(InboxState::PullRequest(previous)) => previous.base_comparison.as_ref(),
-            _ => None,
-        }
-        .filter(|previous| {
-            previous.branch == comparison.branch
-                && previous.head == comparison.head
-                && previous.first_parent_behind.is_some()
-        });
-        if let Some(previous) = previous
-            && previous.base == comparison.base
-        {
-            comparison.first_parent_behind = previous.first_parent_behind;
-            return Ok(());
-        }
         let (owner, repo, _) = split_pull_request_url(url).context("invalid Inbox PR URL")?;
-        let count = self.first_parent_behind(&format!("{owner}/{repo}"), comparison);
-        if let Ok(Some(count)) = count {
+        if let Some(count) = self.first_parent_behind(&format!("{owner}/{repo}"), &comparison)? {
             comparison.first_parent_behind = Some(count);
-        } else if let Some(previous) = previous {
-            // Until GitHub can compare the newer Base tip, keep the warning
-            // for this same head and Base branch at the last observed tip.
-            *comparison = previous.clone();
+            pull.base_comparison = Some(comparison);
         }
-        count.map(drop)
+        Ok(())
     }
 
     fn comparison_page(&self, path: &str) -> Result<Option<Value>> {
