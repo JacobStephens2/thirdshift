@@ -377,12 +377,17 @@ exec "$(dirname "$0")/held/gh" "$@"
 "#,
     );
     let console = start(&scenario);
+    // Local records can display both PRs before the first GitHub answer.
+    wait_until(|| {
+        let page = console.get("/").text().unwrap();
+        let ready = section(&page, "ready for review");
+        ready.contains("acme/widgets#10")
+            && ready.contains("acme/widgets#11")
+            && ready.contains("CI green")
+            && ready.contains("CI pending")
+    });
     let mut stream = events(&console);
-    wait_for(&console, &mut stream, "ready for review");
-    let before = console.get("/").text().unwrap();
-    let ready = section(&before, "ready for review");
-    assert!(ready.contains("acme/widgets#10") && ready.contains("acme/widgets#11"));
-    assert!(ready.contains("CI green") && ready.contains("CI pending"));
+    assert!(sse_event(&mut stream).contains("event: commands"));
 
     let [fork, head, base] = ['a', 'b', 'c'].map(|ch| ch.to_string().repeat(40));
     gh["prs"][0]["state"] = json!("MERGED");
