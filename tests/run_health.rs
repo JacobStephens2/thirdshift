@@ -42,11 +42,26 @@ impl LiveRun {
             .find(|path| path.to_string_lossy().ends_with(".command.json"))
             .unwrap();
         let record = scenario.command_record(LOGS);
-        Self {
+        let run = Self {
             scenario,
             _held: held,
             path,
             record,
+        };
+        // The recorder appends the startup event to the Session trace before
+        // writing this line. Wait for both before callers change log ages.
+        let log = run.command_log();
+        let deadline = Instant::now() + support::WAIT_BOUND;
+        loop {
+            let contents = fs::read_to_string(&log).unwrap();
+            if contents.contains("implement: session started\n") {
+                return run;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "missing Harness startup in {contents}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
