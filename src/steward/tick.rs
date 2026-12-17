@@ -3,7 +3,7 @@
 //! checks what it returns, carries out the actions on the allowed list that
 //! pass its own checks, records the rest as proposals, and writes the
 //! fleet's memory itself. Its questions become Needs you rows, and its Run
-//! notification is emailed only when a question or proposal is new.
+//! notification is emailed when a question, proposal or action failure is new.
 //!
 //! The session runs in the read-only whole-machine sandbox a Triage run uses
 //! (ADR 0038): it reads issue text and logs other people can influence, so
@@ -48,7 +48,7 @@ pub(crate) struct Ended {
     pub proposals: Vec<Proposal>,
     failures: BTreeMap<String, String>,
     pub questions: Vec<Question>,
-    /// The questions and proposals the last completed tick didn't leave.
+    /// The questions, proposals and action failures new since the last tick.
     pub new: New,
     /// The Open threads, where the Day shift answers a question.
     pub open_md: PathBuf,
@@ -94,9 +94,7 @@ impl Ended {
     }
 
     /// Whether the tick has something for the Day shift to hear about by
-    /// email: a question or a proposal the last completed tick didn't leave.
-    /// A proposal is what the tick may not do itself, so each one is a
-    /// failure or chore it could not resolve.
+    /// email: a question, proposal or action failure the last tick didn't leave.
     pub fn tells_the_day_shift(&self) -> bool {
         !self.new.questions.is_empty()
             || !self.new.proposals.is_empty()

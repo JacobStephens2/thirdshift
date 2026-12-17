@@ -2274,11 +2274,17 @@ mod tests {
             if route.serves_api() {
                 assert_api_metadata(route);
             }
-            assert!(
-                !route.cli.is_empty(),
-                "{} has no paired CLI command",
-                route.path
-            );
+            if matches!(route.view, super::View::StewardAction) {
+                // ADR 0026 treats this peer transport as part of a tick,
+                // whose own CLI entry point stays on the scheduling machine.
+                assert!(route.cli.is_empty());
+            } else {
+                assert!(
+                    !route.cli.is_empty(),
+                    "{} has no paired CLI command",
+                    route.path
+                );
+            }
             for cli in route.cli {
                 assert!(cli.starts_with("thirdshift "), "{cli}");
                 let arguments = cli

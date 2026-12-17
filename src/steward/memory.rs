@@ -1,8 +1,8 @@
 //! What a steward remembers between ticks, in its fleet directory:
 //! `fleet.md`, the standing facts; `open.md`, the open threads;
 //! `notes/<date>.md`, one line per tick; `last-tick`, when the last
-//! completed tick started; and `last-tick-ended`, when it ended. A session never writes these: thirdshift does,
-//! once the tick's output is valid.
+//! completed tick started; and `last-tick-ended`, its completion checkpoint.
+//! thirdshift writes these once the tick's output is valid.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;

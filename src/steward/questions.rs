@@ -2,8 +2,7 @@
 //! rows. A completed tick replaces the open set with the questions it
 //! returned, keeping when each one still open was first asked, so a later
 //! tick that asks it again is known to repeat it, and keeps the commands it
-//! proposed, so a later tick that proposes one again is known to repeat it.
-//! A failed tick changes nothing.
+//! proposed and the actions that failed, so the next tick can recognise repeats.
 //!
 //! A question's row leaves Needs you when a later tick withdraws it, when the
 //! Day shift writes an answer under its heading in `open.md`, or on a
