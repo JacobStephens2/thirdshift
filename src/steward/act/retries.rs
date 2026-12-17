@@ -10,12 +10,16 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, TimeDelta};
 
+use crate::steward::output::Question;
+
 /// The file, in the fleet directory.
 pub(crate) const FILE: &str = "retries.json";
 /// How many times the steward retries one failure before it asks.
 pub(crate) const LIMIT: usize = 2;
 /// How far back a retry counts: the days of notes a tick reads.
 const WINDOW_DAYS: i64 = 7;
+// Stored questions use this delimiter to match an open question's target.
+const TIMES_SINCE: &str = " times since ";
 
 /// Each failure's retries, as the times they were started.
 pub(crate) struct Retries {
@@ -76,6 +80,23 @@ impl Retries {
         self.of(failure, now).len() >= LIMIT
     }
 
+    /// The question a failure asks when it has used its retries.
+    pub(super) fn question(&self, failure: &str, command: &str, now: DateTime<Local>) -> Question {
+        let since = self
+            .of(failure, now)
+            .first()
+            .map(|at| at.format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_default();
+        Question {
+            id: question_id(failure),
+            question: format!(
+                "The steward has retried {failure} {LIMIT}{TIMES_SINCE}{since}, and it needs retrying again. \
+                 Run `{command}` again, or what should happen to it?"
+            ),
+            command: Some(command.to_owned()),
+        }
+    }
+
     /// Count a retry of `failure` at `now`, forgetting those past the
     /// window, and keep the file at once.
     pub fn record(&mut self, failure: &str, now: DateTime<Local>) -> Result<()> {
@@ -109,11 +130,7 @@ pub(super) struct OpenRetry<'a> {
 /// When an open retry question names the same failure, its id is kept. The
 /// machine prefix is applied before that match, so a paired-machine question
 /// does not take a local one. The id is not read back out of the sentence.
-pub(super) fn identify(
-    question: &mut crate::steward::output::Question,
-    machine: Option<&str>,
-    open: &[OpenRetry<'_>],
-) {
+pub(super) fn identify(question: &mut Question, machine: Option<&str>, open: &[OpenRetry<'_>]) {
     if let Some(machine) = machine {
         question.id = peer_retry_id(machine, &question.id);
         question.question = format!("The owning machine is {machine}. {}", question.question);
@@ -142,7 +159,7 @@ fn peer_retry_id(machine: &str, local_id: &str) -> String {
 
 /// The failure a retry question names: the text before ` times since `.
 fn failure_target(text: &str) -> Option<&str> {
-    text.split_once(" times since ").map(|(target, _)| target)
+    text.split_once(TIMES_SINCE).map(|(target, _)| target)
 }
 
 /// The id of the question a failure past its limit asks: lowercase letters,

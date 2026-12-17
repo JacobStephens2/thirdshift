@@ -1,7 +1,7 @@
 //! The action result a Steward tick shows the Day shift.
 //!
-//! [`finish`] runs after this machine or the owning machine has decided an
-//! action. It renders the proposal command from the action the tick checked,
+//! [`finish`] takes the decision from this machine or the owning machine.
+//! It renders the proposal command from the action the tick checked,
 //! withholds private Security text from that command and its reason, and
 //! keeps the retry question's id. The note line is this result's own line.
 //! The tick counts and records the result. It does not patch the command
@@ -10,28 +10,42 @@
 use std::path::Path;
 
 use super::retries::OpenRetry;
-use super::{Carried, Outcome};
+use super::{Carried, OWNER_WITHHELD_COMMAND, Outcome};
 use crate::steward::output::{Action, Allowed};
 
-/// Finish `action` from the `outcome` this machine or the owning machine
-/// produced. `open` is the ids and texts of questions already open. `logs_dir`
-/// is every repository's logs on this machine, which private Security text is
-/// checked against.
+/// Finish `action` from the outcome `decide` produces. The original text of
+/// a local File or Comment is checked before its eligibility reads, so a
+/// private proposal never reaches those reads. `open` holds the ids and texts
+/// of the questions already open.
 pub(super) fn finish(
     action: &Action,
-    mut outcome: Outcome,
+    decide: impl FnOnce() -> Outcome,
     logs_dir: &Path,
     open: &[OpenRetry<'_>],
 ) -> Carried {
+    let private_input = private_input(logs_dir, action);
+    let mut outcome = private_input.map_or_else(decide, |why| super::refused(None, why));
     let mut what = describe(action, &outcome);
     render(action, &mut outcome);
     let mut reason = reason_of(action);
-    if withhold_command(logs_dir, &mut outcome)
-        && let Some(subject) = subject_without_private_text(action)
-    {
-        what = subject;
+    if let Outcome::Proposed { command, refused } = &mut outcome {
+        let private_command = command
+            .as_deref()
+            .and_then(|command| super::private::exposes(logs_dir, command));
+        if let Some(why) = private_command {
+            *command = None;
+            *refused = Some(why.to_owned());
+        }
+        if command.is_none()
+            && (private_input.is_some()
+                || private_command.is_some()
+                || refused.as_deref() == Some(OWNER_WITHHELD_COMMAND)
+                || super::private::exposes(logs_dir, &what).is_some())
+        {
+            what = withheld_subject(logs_dir, action);
+        }
     }
-    withhold_reason(logs_dir, action, &mut reason, &mut outcome);
+    withhold_reason(logs_dir, &mut reason, &mut outcome);
     if let Outcome::Asked(question) = &mut outcome {
         let machine = match action {
             Action::Remote { machine, .. } => Some(machine.as_str()),
@@ -69,18 +83,19 @@ fn reason_of(action: &Action) -> String {
     }
 }
 
-/// The subject once a proposal command has been withheld, so the note does
-/// not repeat the private text that was in the command or a file's title.
-fn subject_without_private_text(action: &Action) -> Option<String> {
-    match action {
-        Action::Proposal(_) => Some("a proposed command".into()),
-        Action::Allowed(Allowed::File { repository, .. }) => Some(format!("file {repository}")),
-        Action::Remote {
-            machine,
-            allowed: Allowed::File { repository, .. },
-        } => Some(format!("file {repository} on {machine}")),
-        Action::Allowed(_) | Action::Remote { .. } | Action::Unrecognised(_) => None,
+/// Keep only enough of a withheld proposal's subject to locate the action.
+fn withheld_subject(logs_dir: &Path, action: &Action) -> String {
+    let subject = match action {
+        Action::Proposal(_) => return "a proposed command".into(),
+        Action::Allowed(Allowed::File { repository, .. }) => format!("file {repository}"),
+        Action::Allowed(Allowed::Comment { issue, .. }) => format!("comment on {issue}"),
+        Action::Remote { machine, .. } => format!("a steward action on {machine}"),
+        Action::Allowed(_) | Action::Unrecognised(_) => return "a steward action".into(),
+    };
+    if super::private::exposes(logs_dir, &subject).is_some() {
+        return "a steward action".into();
     }
+    subject
 }
 
 /// Replace a paired machine's returned command with the one this tick would
@@ -123,49 +138,36 @@ fn render(action: &Action, outcome: &mut Outcome) {
     }
 }
 
-/// Whether `outcome`'s proposal command quoted private Security text, in
-/// which case the command is withheld and the result says why.
-fn withhold_command(logs_dir: &Path, outcome: &mut Outcome) -> bool {
-    let Outcome::Proposed { command, refused } = outcome else {
-        return false;
-    };
-    let Some(why) = command
-        .as_deref()
-        .and_then(|command| super::private::exposes(logs_dir, command))
-    else {
-        return false;
-    };
-    *command = None;
-    *refused = Some(why.to_owned());
-    true
+/// Look at the original text because Bash escaping can obscure a match that
+/// spans a line break in the rendered command.
+fn private_input(logs_dir: &Path, action: &Action) -> Option<&'static str> {
+    match action {
+        Action::Allowed(Allowed::File { title, body, .. }) => {
+            super::private::exposes(logs_dir, &format!("{title}\n{body}"))
+        }
+        Action::Allowed(Allowed::Comment { body, .. }) => super::private::exposes(logs_dir, body),
+        Action::Allowed(_)
+        | Action::Remote { .. }
+        | Action::Proposal(_)
+        | Action::Unrecognised(_) => None,
+    }
 }
 
 /// Withhold a proposal's reason when it quotes private Security text. A
 /// paired machine's refused retry or rerun has the returned command in its
 /// refusal reason, so that whole reason is withheld too. The result does not
 /// remove only the command.
-fn withhold_reason(logs_dir: &Path, action: &Action, reason: &mut String, outcome: &mut Outcome) {
+fn withhold_reason(logs_dir: &Path, reason: &mut String, outcome: &mut Outcome) {
     let Outcome::Proposed { refused, .. } = outcome else {
         return;
     };
     if let Some(why) = super::private::exposes(logs_dir, reason) {
         *reason = format!("Reason withheld because {why}");
     }
-    let returned_command = matches!(
-        action,
-        Action::Remote {
-            allowed: Allowed::Retry { .. } | Allowed::Rerun { .. },
-            ..
-        }
-    );
-    if !returned_command {
-        return;
-    }
-    let Some(why) = refused
+    if let Some(why) = refused
         .as_deref()
         .and_then(|text| super::private::exposes(logs_dir, text))
-    else {
-        return;
-    };
-    *refused = Some(format!("Reason withheld because {why}"));
+    {
+        *refused = Some(format!("Reason withheld because {why}"));
+    }
 }
