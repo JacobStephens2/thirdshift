@@ -180,7 +180,7 @@ fn a_question_does_not_email_a_private_proposed_command() {
 fn a_steward_tick_cannot_dismiss_an_unanswered_question() {
     let scenario = scenario("");
     let question = pause();
-    tick(&scenario, None, &asking(&[question.clone()]));
+    tick(&scenario, None, &asking(std::slice::from_ref(&question)));
     let mut again = asking(&[question]);
     again["actions"] = json!([{
         "do": "dismiss",
