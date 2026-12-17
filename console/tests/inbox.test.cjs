@@ -236,10 +236,13 @@ test('Done headers keep Command kinds and outcomes readable on desktop and phone
   }
 });
 
-async function assertGitHubOpensNewTab(page, link, url) {
+async function assertGitHubOpensNewTab(page, link, url, useKeyboard = false) {
   const inboxUrl = page.url();
   await page.context().route(url, route => route.fulfill({ body: 'GitHub target' }), { times: 1 });
-  const [tab] = await Promise.all([page.waitForEvent('popup'), link.click()]);
+  const [tab] = await Promise.all([
+    page.waitForEvent('popup'),
+    useKeyboard ? link.press('Enter') : link.click(),
+  ]);
   try {
     await tab.waitForURL(url);
     await tab.getByText('GitHub target', { exact: true }).waitFor();
@@ -324,6 +327,11 @@ test('Ready for review GitHub links open in new tabs for single and grouped pull
     ]);
     await assertGitHubOpensNewTab(page, singleLink, singlePr);
     await assertGitHubOpensNewTab(page, groupedLink, groupedPr);
+
+    const fallback = await pageFor(t, { javaScriptEnabled: false });
+    await fallback.goto(`${origin}/?section=ready-for-review`);
+    const bodyPr = fallback.locator(`#inbox .pr a[href="${singlePr}"]`);
+    await assertGitHubOpensNewTab(fallback, bodyPr, singlePr);
   } finally {
     await Promise.all(paths.map(path => rm(path, { force: true })));
   }
@@ -2813,18 +2821,14 @@ test('Ready rows link PR subjects, show titles and CI across widths, and update 
     await replaceRecord(cache, JSON.stringify({ version: 1, subjects }));
     await writeFile(changed, 'Title changed');
     await row.locator('.issue-title').getByText('Renamed PR <title> & ship', { exact: true }).waitFor();
-    // Both pointer and native keyboard activation follow GitHub directly.
-    // Fulfil the destination locally so this checks navigation without network.
+    // Both pointer and native keyboard activation open the GitHub tab.
     const url = 'https://github.com/acme/widgets/pull/229';
-    await page.route(url, route => route.fulfill({ body: 'Pull request destination' }));
     let peeks = 0;
     page.on('request', request => { if (new URL(request.url()).pathname === '/peek') peeks++; });
     for (const activation of ['pointer', 'keyboard']) {
       await page.goto(`${origin}/?section=ready-for-review`);
       const link = rowFor(page, 229).locator('.subject a');
-      if (activation === 'pointer') await link.click();
-      else { await link.focus(); await link.press('Enter'); }
-      await page.waitForURL(url);
+      await assertGitHubOpensNewTab(page, link, url, activation === 'keyboard');
       assert.equal(peeks, 0, `${activation} PR activation must not open Details`);
     }
   } finally {

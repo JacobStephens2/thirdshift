@@ -1216,8 +1216,12 @@ fn a_live_review_run_links_its_pull_request_in_working() {
 
     assert!(working.contains("data-live=\"true\""), "{working}");
     assert!(working.contains("class=\"working-target\""), "{working}");
-    assert!(working.contains("PR #1</a>"), "{working}");
-    assert!(working.contains(&format!("href=\"{url}\"")), "{working}");
+    assert!(
+        working.contains(&format!(
+            r#"<a href="{url}" target="_blank" rel="noopener">PR #1</a>"#
+        )),
+        "{working}"
+    );
 }
 
 #[test]
@@ -2470,15 +2474,15 @@ fn release_run_done_and_needs_you_rows_link_bump_pr_and_github_release() {
 
         let published_done = row_for(done, "release-done.command.json");
         assert!(
-            published_done.contains("<a href=\"https://github.com/acme/widgets/pull/18\"><span class=\"subject-repository\">acme/widgets</span><span class=\"subject-issue\">#18</span></a>"),
+            published_done.contains(r#"<a href="https://github.com/acme/widgets/pull/18" target="_blank" rel="noopener"><span class="subject-repository">acme/widgets</span><span class="subject-issue">#18</span></a>"#),
             "{published_done}"
         );
         assert!(
-            published_done.contains("<span class=\"release-target\"><a href=\"https://github.com/acme/widgets/releases/tag/v0.2.0\">Release v0.2.0</a></span>"),
+            published_done.contains(r#"<span class="release-target"><a href="https://github.com/acme/widgets/releases/tag/v0.2.0" target="_blank" rel="noopener">Release v0.2.0</a></span>"#),
             "{published_done}"
         );
         assert!(
-            published_done.contains("<p class=\"release\"><a href=\"https://github.com/acme/widgets/releases/tag/v0.2.0\">Release v0.2.0</a></p>"),
+            published_done.contains(r#"<p class="release"><a href="https://github.com/acme/widgets/releases/tag/v0.2.0" target="_blank" rel="noopener">Release v0.2.0</a></p>"#),
             "{published_done}"
         );
 
@@ -2513,15 +2517,15 @@ fn release_run_done_and_needs_you_rows_link_bump_pr_and_github_release() {
         let needs = section(&needs_page, "needs you");
         let published_needs = row_for(needs, "release-needs-you.command.json");
         assert!(
-            published_needs.contains("<a href=\"https://github.com/acme/widgets/pull/17\"><span class=\"subject-repository\">acme/widgets</span><span class=\"subject-issue\">#17</span></a>"),
+            published_needs.contains(r#"<a href="https://github.com/acme/widgets/pull/17" target="_blank" rel="noopener"><span class="subject-repository">acme/widgets</span><span class="subject-issue">#17</span></a>"#),
             "{published_needs}"
         );
         assert!(
-            published_needs.contains("<span class=\"release-target\"><a href=\"https://github.com/acme/widgets/releases/tag/v0.1.9\">Release v0.1.9</a></span>"),
+            published_needs.contains(r#"<span class="release-target"><a href="https://github.com/acme/widgets/releases/tag/v0.1.9" target="_blank" rel="noopener">Release v0.1.9</a></span>"#),
             "{published_needs}"
         );
         assert!(
-            published_needs.contains("<p class=\"release\"><a href=\"https://github.com/acme/widgets/releases/tag/v0.1.9\">Release v0.1.9</a></p>"),
+            published_needs.contains(r#"<p class="release"><a href="https://github.com/acme/widgets/releases/tag/v0.1.9" target="_blank" rel="noopener">Release v0.1.9</a></p>"#),
             "{published_needs}"
         );
     }
