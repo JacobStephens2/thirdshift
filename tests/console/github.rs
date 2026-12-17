@@ -329,8 +329,9 @@ fn ready_rows_flag_stale_green_ci_with_a_first_parent_count() {
     wait_for(&console, &mut stream, "ready for review");
     let ready = || group(&console.get("/").text().unwrap(), "ready for review");
     let note = "2 merges behind main: CI result predates them";
-    wait_until(|| ready().contains("CI green"));
-    assert!(ready().contains(note), "{}", ready());
+    wait_until(|| ready().contains(note));
+    assert!(ready().contains("CI green"));
+    assert_idle_events(&console, Duration::from_secs(2));
 
     gh["prs"][0]["headRefOid"] = json!(current);
     scenario.write_gh_state(&gh);
@@ -344,26 +345,94 @@ fn github_merge_wakes_open_inbox_and_status_reuses_the_answer() {
     let home = scenario.path("home");
     configure(&home);
     record(&home, 81, Some("ready for review"), 0);
+    let mut other = record(&home, 82, Some("ready for review"), 0);
+    other["pull_request"] = json!("https://github.com/acme/widgets/pull/11");
+    write_record(&home, 82, &other);
     pr_is(&scenario, "OPEN");
-    let console = start(&scenario);
-    let mut stream = events(&console);
-    wait_for(&console, &mut stream, "ready for review");
-    pr_is(&scenario, "MERGED");
-    wait_for(&console, &mut stream, "done");
-    assert!(
-        !group(&console.get("/").text().unwrap(), "ready for review").contains("acme/widgets#10")
+    let mut gh = scenario.gh_state();
+    let checks = |state| json!({"nodes": [{"commit": {"statusCheckRollup": {"state": state}}}]});
+    gh["prs"][0]["commits"] = checks("SUCCESS");
+    gh["prs"].as_array_mut().unwrap().push(json!({
+        "number": 11, "url": "https://github.com/acme/widgets/pull/11",
+        "head": "issue-82", "base": "main", "state": "OPEN", "isDraft": false,
+        "commits": checks("PENDING"),
+    }));
+    scenario.write_gh_state(&gh);
+    fs::create_dir(scenario.path("bin/held")).unwrap();
+    fs::rename(scenario.path("bin/gh"), scenario.path("bin/held/gh")).unwrap();
+    support::write_executable(
+        &scenario.path("bin/gh"),
+        r#"#!/bin/sh
+set -eu
+case "${2:-}" in
+  */compare/*)
+    touch "$FAKE_GH_STATE.compare-started"
+    while [ -f "$FAKE_GH_STATE" ] && [ ! -f "$FAKE_GH_STATE.compare-release" ]; do
+      sleep 0.05
+    done
+    test -f "$FAKE_GH_STATE.compare-release"
+    ;;
+esac
+exec "$(dirname "$0")/held/gh" "$@"
+"#,
     );
+    let console = start(&scenario);
+    // Local records can display both PRs before the first GitHub answer.
+    wait_until(|| {
+        let page = console.get("/").text().unwrap();
+        let ready = section(&page, "ready for review");
+        ready.contains("acme/widgets#10")
+            && ready.contains("acme/widgets#11")
+            && ready.contains("CI green")
+            && ready.contains("CI pending")
+    });
+    let mut stream = events(&console);
+    assert!(sse_event(&mut stream).contains("event: commands"));
+
+    let [fork, head, base] = ['a', 'b', 'c'].map(|ch| ch.to_string().repeat(40));
+    gh["prs"][0]["state"] = json!("MERGED");
+    gh["prs"][0]["mergedAt"] = json!(chrono::Local::now().to_rfc3339());
+    gh["prs"][1]["commits"] = checks("SUCCESS");
+    gh["prs"][1]["headRefOid"] = json!(head);
+    gh["prs"][1]["baseRef"] = json!({"target": {"oid": base}});
+    gh["comparisons"] = json!({
+        (format!("repos/acme/widgets/compare/{head}...{base}?per_page=1")):
+            {"merge_base_commit": {"sha": fork}},
+        (format!("repos/acme/widgets/compare/{fork}...{base}?per_page=100&page=1")):
+            {"total_commits": 1, "commits": [{"sha": base, "parents": [{"sha": fork}]}]},
+    });
+    scenario.write_gh_state(&gh);
+    wait_until(|| scenario.path("gh-state.json.compare-started").exists());
+    let page = loop {
+        let event = next_sse_event(&mut stream)
+            .expect("open Inbox did not show the merge while the Base comparison was held");
+        assert!(event.contains("event: commands"), "{event}");
+        let page = console.get("/").text().unwrap();
+        if section(&page, "done").contains("acme/widgets#81") {
+            break page;
+        }
+    };
+    let ready = section(&page, "ready for review");
+    assert!(!ready.contains("acme/widgets#10"));
+    assert!(ready.contains("acme/widgets#11") && ready.contains("CI green"));
+    fs::write(scenario.path("gh-state.json.compare-release"), "").unwrap();
+    wait_until(|| {
+        section(&console.get("/").text().unwrap(), "ready for review")
+            .contains("1 merge behind main: CI result predates it")
+    });
     // Stop the Console to distinguish status's reads from the background reads.
     drop(stream);
     let before = stop(console, &scenario);
     let output = scenario.run(&["status", "--json"]);
     assert_eq!(output.code, Some(0), "{}", output.stderr);
     let status: Value = serde_json::from_str(&output.stdout).unwrap();
-    assert_eq!(status["commands"][0]["group"], "done", "{status}");
-    assert_eq!(
-        status["commands"][0]["left_reason"], "pull request merged",
-        "{status}"
-    );
+    let merged = status["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["group"] == "done")
+        .expect("status did not show the merged pull request in Done");
+    assert_eq!(merged["left_reason"], "pull request merged", "{status}");
     assert_eq!(
         scenario.gh_calls(),
         before,

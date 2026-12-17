@@ -507,18 +507,15 @@ pub(super) fn refresh(
         match github.inbox_states(&urls) {
             Ok(states) => {
                 let answered_at = Utc::now().to_rfc3339();
+                let mut comparisons = Vec::new();
                 for subject in chunk {
                     let url = &subject.url;
                     let mut state = states.get(url).cloned();
                     if let Some(InboxState::PullRequest(pull)) = &mut state
-                        && let Err(error) = github.refresh_inbox_base(
-                            url,
-                            pull,
-                            kept.states.get(url).and_then(Option::as_ref),
-                        )
+                        && let Some(comparison) =
+                            pull.keep_inbox_base(kept.states.get(url).and_then(Option::as_ref))
                     {
-                        kept.failure = Some(format!("{url}: {error:#}"));
-                        read_failed = true;
+                        comparisons.push((url, comparison));
                     }
                     if let Some(InboxState::Issue(issue)) = &mut state
                         && !issue.needs_triage
@@ -537,6 +534,18 @@ pub(super) fn refresh(
                     }
                     kept.states.insert(url.clone(), state);
                     kept.answered_at.insert(url.clone(), answered_at.clone());
+                }
+                kept.waits = github.quota_waits()?;
+                // Give open Inboxes the batched facts before optional REST
+                // comparisons. Advance overall freshness at the end as usual.
+                save(&config.logs_dir, &kept, false)?;
+                for (url, comparison) in comparisons {
+                    if let Some(Some(InboxState::PullRequest(pull))) = kept.states.get_mut(url)
+                        && let Err(error) = github.refresh_inbox_base(url, pull, comparison)
+                    {
+                        kept.failure = Some(format!("{url}: {error:#}"));
+                        read_failed = true;
+                    }
                 }
                 kept.waits = github.quota_waits()?;
                 answered = true;
