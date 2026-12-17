@@ -876,8 +876,10 @@ exit 1"#,
         ),
     ] {
         let scenario = Scenario::new();
+        // One route only: the review's Harness is also the default, so a
+        // refusal has nowhere to move and still holds Self-merge.
         scenario.user_config_is(&format!(
-            "[security]\nharness = '{harness}'\nroutes = ['grok']\n"
+            "[harness]\ndefault = '{harness}'\n[security]\nharness = '{harness}'\n"
         ));
         scenario.agent_does_in_session(1, OPENS_PR);
         scenario.agent_does_in_session(2, script);

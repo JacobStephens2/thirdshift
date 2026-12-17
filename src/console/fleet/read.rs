@@ -157,7 +157,17 @@ impl Remote {
             )
         })?;
         let status = response.status();
-        let value: Value = response.json().context("incompatible Fleet response")?;
+        // An unreadable answer may follow a completed action: report it as a
+        // gateway failure, never as the destination's refusal.
+        let value: Value = response.json().map_err(|_| {
+            self.refusal(
+                reqwest::StatusCode::BAD_GATEWAY,
+                format!(
+                    "{} sent an incompatible Fleet response (HTTP {status}); check its Inbox before retrying",
+                    self.entry.name
+                ),
+            )
+        })?;
         ensure!(
             status.is_success(),
             self.refusal(

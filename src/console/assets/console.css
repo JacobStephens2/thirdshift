@@ -51,6 +51,12 @@ p[role="alert"] { overflow-wrap: anywhere; }
 .run-passes { padding-left: 20px; }
 .run-passes li { margin: 12px 0; overflow-wrap: anywhere; }
 #start-confirm pre, [data-start-result] { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Start results stay in view wherever the start was confirmed; empty, the live region takes no space. */
+[data-start-result] { position: fixed; left: 12px; bottom: 12px; z-index: 11; box-sizing: border-box; max-width: min(36em, calc(100vw - 24px)); max-height: 40vh; overflow-y: auto; margin: 0; }
+[data-start-result]:not(:empty) { padding: 10px 12px; border: 1px solid var(--rule); border-left: 4px solid var(--working); border-radius: var(--radius); background: var(--panel); color: var(--text); box-shadow: 0 4px 20px #0003; }
+[data-start-result][data-start-outcome="rejected"], [data-start-result][data-start-outcome="invalid"] { border-left-color: var(--urgent); }
+[data-start-result][data-start-outcome="uncertain"] { border-left-color: var(--look); }
+[data-start-result] > strong { font-weight: var(--head-weight); }
 h2 { margin: 0; font-weight: var(--head-weight); }
 .peek-heading { white-space: normal; overflow-wrap: anywhere; }
 .peek-heading > span { display: block; }

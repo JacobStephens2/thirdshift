@@ -25,7 +25,7 @@ Decided in `docs/grill-with-docs/1532-keep-working-the-backlog.md`: Q1.1, Q1.2, 
 
 ## Consequences
 
-- A held **Self-merge** that leaves its pull request ready gets no label: it waits on review, not on a fix. Neither does a **Stop**, whose issue the person who stopped it has already dealt with, nor a bug Ticket run that ended with `needs-info`.
+- A held **Self-merge** that leaves its pull request ready gets no label: it waits on review, not on a fix. Neither does a **Stop**, whose issue the person who stopped it has already dealt with, nor a bug Ticket run that ended with `needs-info`. A safeguard refusal on every route is the later exception: the issue is labelled `agent-failed` and counts, and an unfinished Security review still holds Self-merge ([ADR 0031](0031-plan-usage-routes-steps-and-pauses-without-failing-the-issue.md)).
 - Labelling finishes after Command interruption, as Claim ending does. A failure to label is a warning naming the command to run by hand.
 - A Claim whose release failed, so that thirdshift can't tell whether it stays, gets no label: its warning already asks the Day shift to release it by hand, and a label on a Claim that should have been released would hold Pickup back for nothing.
 - An old `pickup.limit` is accepted and ignored, with a warning naming `pickup.failure_limit`, so cron jobs keep running across `thirdshift update`. Refusing it would fail every scheduled Pass until each User config was edited. The warning goes when the key becomes unknown, a few releases later.

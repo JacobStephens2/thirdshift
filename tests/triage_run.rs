@@ -2263,3 +2263,96 @@ fn notification_fields_cannot_forge_issue_lines() {
     );
     support::resend::assert_saved_notification(&scenario, "triage", &requests[0]);
 }
+
+/// A read-machine Triage session sees host logs read-only, which is enough
+/// to lock its own Command log. That lock must not keep thirdshift from
+/// honouring Stop while the session burns CPU quietly.
+#[test]
+fn a_read_machine_session_holding_its_command_log_lock_cannot_block_stop() {
+    if !bwrap_starts_or_skip("Triage Command log lock") {
+        return;
+    }
+    let scenario = Scenario::new();
+    scenario.use_real_triage_sandbox();
+    scenario.repo_has_labels(&["bug"]);
+    let logs = scenario.path("home/.thirdshift/logs");
+    let release = scenario.path("release-command-log");
+    fs::remove_file(scenario.path("bin/claude")).unwrap();
+    support::write_executable(
+        &scenario.path("bin/claude"),
+        &format!(
+            r#"#!/bin/bash
+set -eu
+if [ "$1" = auth ]; then echo '{{"loggedIn":true}}'; exit; fi
+if [ "$1" = -p ] && [ "${{2:-}}" = /usage ]; then exit 0; fi
+echo '{{"type":"system","subtype":"init","session_id":"triage-lock"}}'
+for log in $(find {logs:?} -path '*/commands/*' -name '*.log'); do
+  exec {{fd}}<"$log"
+  flock -x "$fd"
+done
+for _ in 1 2 3 4; do timeout 60 yes >/dev/null & done
+for _ in $(seq 1200); do test -e {release:?} && exit 1; sleep 0.05; done
+exit 1
+"#,
+        ),
+    );
+    let report = scenario.path("report.txt");
+    fs::write(&report, REPORT).unwrap();
+    let mut held = scenario.start(
+        &[
+            "triage",
+            "--recommend-only",
+            "--read-machine",
+            "--file",
+            report.to_str().unwrap(),
+        ],
+        &[("THIRDSHIFT_WAITING_MINUTE_MS", "600")],
+    );
+    // Wait until the sandboxed session holds the lock on the Command log.
+    let locked = std::time::Instant::now() + Duration::from_secs(30);
+    let command_log = loop {
+        assert!(std::time::Instant::now() < locked, "session never locked");
+        let held_log = walk_logs(&logs)
+            .into_iter()
+            .find(|log| fs::File::open(log).unwrap().try_lock_shared().is_err());
+        if let Some(log) = held_log {
+            break log;
+        }
+        thread::sleep(Duration::from_millis(50));
+    };
+    // Leave time for working-line checks while the session burns CPU quietly.
+    thread::sleep(Duration::from_secs(10));
+    held.signal("TERM");
+    let (sent, ended) = std::sync::mpsc::channel();
+    thread::spawn(move || sent.send(held.finish()));
+    let result = ended.recv_timeout(Duration::from_secs(10));
+    fs::write(&release, "").unwrap();
+    let result = result.unwrap_or_else(|_| {
+        panic!(
+            "Stop was not honoured while the session locked {}",
+            command_log.display()
+        )
+    });
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+}
+
+fn walk_logs(directory: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .flat_map(|entry| {
+            let path = entry.path();
+            if path.is_dir() {
+                walk_logs(&path)
+            } else if path.extension().is_some_and(|extension| extension == "log")
+                && path.components().any(|part| part.as_os_str() == "commands")
+            {
+                vec![path]
+            } else {
+                Vec::new()
+            }
+        })
+        .collect()
+}

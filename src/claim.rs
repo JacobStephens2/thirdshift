@@ -5,8 +5,9 @@
 //! once its Self-merge has left the issue closed, removed without putting
 //! anything back when its pull request is ready for review, and released when
 //! the run failed with nothing on origin to take over. A failed run with work
-//! on origin, and a failed Security fix, swap it for `agent-failed`, which the
-//! Failure limit counts and the next Claim takes off. A Spec run that is only
+//! on origin, a failed Security fix, and a run refused on every route swap it
+//! for `agent-failed`, which the Failure limit counts and the next Claim takes
+//! off. A Spec run that is only
 //! waiting swaps it for `ready-for-agent`, or for `needs-triage` after an
 //! untrusted edit of its Spec. A Stop instead leaves
 //! the issue for triage, or explicitly releases it when asked to requeue. A
@@ -43,9 +44,10 @@ pub const IN_PROGRESS: Label =
     Label::new("in-progress", "A Claim: thirdshift has taken this issue");
 
 /// The label of an issue the factory failed on: a Failed ticket run, Failed
-/// spec run or failed Custom process left work on origin, or a Security fix
-/// failed, and it waits for the Day shift. It takes the place of the Claim's
-/// `in-progress`. The Failure limit counts the open issues that carry it.
+/// spec run or failed Custom process left work on origin, a Security fix
+/// failed, or every route refused a safeguard, and it waits for the Day shift.
+/// It takes the place of the Claim's `in-progress`. The Failure limit counts
+/// the open issues that carry it.
 pub const AGENT_FAILED: Label = Label::new(
     "agent-failed",
     "thirdshift failed on this issue; it waits for the Day shift",
@@ -111,16 +113,23 @@ pub enum Ending {
     /// Plan usage, which says nothing about the issue. The Claim is released
     /// whatever is on origin, without labelling a failure.
     Paused,
+    /// Every route refused a safeguard. The Claim is swapped for
+    /// `agent-failed` even when nothing of the run is on origin, so Pickup
+    /// does not take the issue again.
+    RoutesRefused,
     /// It failed otherwise.
     Failed,
 }
 
 impl Ending {
-    /// How a run that failed with `error` ends its Claim: [`Ending::Paused`]
-    /// when structured Plan-usage facts paused it, [`Ending::OutOfDisk`]
-    /// when the host ran out of disk space, else [`Ending::Failed`].
+    /// How a run that failed with `error` ends its Claim: [`Ending::RoutesRefused`]
+    /// when every route refused a safeguard, [`Ending::Paused`] when structured
+    /// Plan-usage facts paused it, [`Ending::OutOfDisk`] when the host ran out
+    /// of disk space, else [`Ending::Failed`].
     pub fn failed(error: &anyhow::Error) -> Self {
-        if crate::session::limits::plan_usage_paused(error).is_some() {
+        if crate::harness::interpretation::every_route_refused(error) {
+            Self::RoutesRefused
+        } else if crate::session::limits::plan_usage_paused(error).is_some() {
             Self::Paused
         } else if crate::failed_run::out_of_disk(error) {
             Self::OutOfDisk
@@ -506,7 +515,11 @@ impl<'a> Claimed<'a> {
             Ending::Reached(Goal::ReadyForReview) | Ending::Held => self.remove(outside),
             // Pickup never takes a Security fix, so a waiting one stays with
             // the Day shift as a failed one does, its details in its advisory.
-            Ending::Waiting | Ending::Failed | Ending::OutOfDisk | Ending::Paused
+            Ending::Waiting
+            | Ending::Failed
+            | Ending::OutOfDisk
+            | Ending::Paused
+            | Ending::RoutesRefused
                 if self.security_fix =>
             {
                 self.label_failed(outside);
@@ -523,6 +536,10 @@ impl<'a> Claimed<'a> {
             }
             Ending::OutOfDisk => self.release_out_of_disk(outside),
             Ending::Paused => self.release_paused(outside),
+            // A refusal on every route waits for the Day shift even when the
+            // run left nothing on origin. Releasing it would hand the same
+            // refusal back to the next Pickup run.
+            Ending::RoutesRefused => return self.label_failed(outside),
             Ending::Failed => {
                 let not_released = self.release_if_nothing_on_origin(outside);
                 if not_released {
@@ -1670,6 +1687,29 @@ mod tests {
              Plan usage allows"
         );
         assert_eq!(Ending::failed(&prose), Ending::Failed);
+    }
+
+    #[test]
+    fn a_refusal_on_every_route_is_not_an_ordinary_failure() {
+        use crate::harness::interpretation::{SafeguardRefusal, SessionFailure};
+        let mut failure = SessionFailure::exited("codex", 1);
+        failure.every_route_refused = true;
+        failure.refusal = Some(SafeguardRefusal::CodexCyber);
+        let error = anyhow::Error::new(failure).context(SafeguardRefusal::CodexCyber);
+        assert_eq!(Ending::failed(&error), Ending::RoutesRefused);
+    }
+
+    #[test]
+    fn a_refusal_on_every_route_keeps_agent_failed_with_nothing_on_origin() {
+        let url = seven();
+        let mut issue = InMemory::labelled(&["ready-for-agent"]);
+        let claimed = claimed(&mut issue, &url);
+
+        let owed = claimed.end(&mut issue, Ending::RoutesRefused);
+
+        assert!(owed);
+        assert_eq!(labels(&issue), ["agent-failed"]);
+        assert_eq!(issue.calls, labelling_failed(&["agent-failed"]));
     }
 
     #[test]

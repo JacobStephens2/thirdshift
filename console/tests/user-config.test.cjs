@@ -2,9 +2,10 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { hostname } = require('node:os');
 const { startFixture } = require('./start-fixture.cjs');
+const { testFixtures } = require('./console-fixture.cjs');
 
 test('local config save confirms the value and machine at the saved setting', async t => {
-  const fixture = await startFixture();
+  const fixture = await startFixture(testFixtures(t));
   t.after(() => fixture.close());
   const page = await fixture.page({ viewport: { width: 1440, height: 900 } });
   await page.goto(`${fixture.origin}/config`);
@@ -21,9 +22,9 @@ test('local config save confirms the value and machine at the saved setting', as
 });
 
 test('config feedback stays visible and redacted on local and Fleet machines without requiring JavaScript', async t => {
-  const owner = await startFixture();
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture();
+  const caller = await startFixture(testFixtures(t));
   t.after(() => caller.close());
   const token = owner.cli(['console', 'token', 'create', 'config-browser', '--scopes', 'admin']).trim();
   caller.cli(['console', 'fleet', 'add', 'orchestrate', owner.origin], `${token}\n`);

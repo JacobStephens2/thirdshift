@@ -197,6 +197,7 @@ fn bug_origins_survive_a_grader_limit_stop_and_scores_resume_without_repeating_a
     assert!(stopped.stderr.contains("plan-limit warning"));
     assert_eq!(scenario.command_record(LOGS)["outcome"], "paused");
     let pending = saved_weeks(&scenario).remove(0);
+    assert!(!scenario.path(CALIBRATION_CHECKPOINT).exists());
     assert_eq!(pending["bug_origins"][0]["state"], "proposed");
     assert!(pending["sample"][0]["assessment"].is_null());
     assert_eq!(scenario.claude_calls().len(), 2);
@@ -204,6 +205,7 @@ fn bug_origins_survive_a_grader_limit_stop_and_scores_resume_without_repeating_a
     let resumed = scenario.run(&["score"]);
     assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
     let saved = saved_weeks(&scenario);
+    assert_eq!(saved[0]["seed"], pending["seed"]);
     assert_eq!(saved[0]["bug_origins"], pending["bug_origins"]);
     assert_eq!(
         saved[0]["sample"][0]["assessment"]["scores"]
@@ -213,6 +215,32 @@ fn bug_origins_survive_a_grader_limit_stop_and_scores_resume_without_repeating_a
         5
     );
     assert_eq!(scenario.claude_calls().len(), 3);
+}
+
+#[test]
+fn grading_resumes_even_if_obsolete_acquisition_cleanup_fails() {
+    let scenario = scenario();
+    let mut state = scenario.gh_state();
+    state["scoring_prs"] = serde_json::json!([pr(1, "acme/widgets", "codex", "gpt", false)]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does("exit 1\n");
+
+    let stopped = scenario.run(&["score"]);
+    assert_eq!(stopped.code, Some(1), "{}", stopped.stderr);
+    let saved = saved_weeks(&scenario);
+    assert_eq!(saved.len(), 1);
+    assert!(saved[0]["sample"][0]["assessment"].is_null());
+
+    std::fs::create_dir(scenario.path(CALIBRATION_CHECKPOINT)).unwrap();
+    grader(&scenario);
+    let resumed = scenario.run(&["score"]);
+    assert_eq!(resumed.code, Some(0), "{}", resumed.stderr);
+    assert!(
+        resumed
+            .stderr
+            .contains("could not remove Scoring calibration checkpoint")
+    );
+    assert!(saved_weeks(&scenario)[0]["sample"][0]["assessment"].is_object());
 }
 
 #[test]

@@ -610,6 +610,43 @@ fn a_tick_stopped_at_a_plan_usage_limit_moves_to_the_next_route() {
 }
 
 #[test]
+fn a_tick_ended_at_the_silence_limit_moves_to_the_next_route() {
+    let config = format!(
+        "{CONFIG}[harness]\nroutes = ['claude', 'codex']\n\
+         [logs]\nwaiting_line_minutes = 2\n\
+         [inbox]\nsilent_minutes = 3\nsilence_limit_minutes = 4\n"
+    );
+    let scenario = scenario(&config);
+    real_fake(&scenario, "codex");
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    let marker = scenario.path("first-route");
+    scenario.agent_does(&returns(
+        &format!("if [ ! -e {marker:?} ]; then touch {marker:?}; exec sleep 300; fi"),
+        &quiet(),
+    ));
+
+    let result = scenario.run_with_env(
+        &["steward"],
+        &[
+            ("THIRDSHIFT_WAITING_MINUTE_MS", "1000"),
+            ("THIRDSHIFT_SILENCE_MINUTE_MS", "2000"),
+        ],
+    );
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("ended the session at the Silence limit"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(sessions(scenario.claude_calls()).len(), 1);
+    assert_eq!(sessions(scenario.codex_calls()).len(), 1);
+    assert!(fleet_file(&scenario, "last-tick").is_some());
+}
+
+#[test]
 fn a_steward_respects_the_ceiling_of_a_lone_configured_route() {
     let config =
         format!("{CONFIG}[harness]\nroutes = [{{ harness = 'claude', max_utilization = 80 }}]\n");

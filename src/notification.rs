@@ -324,6 +324,7 @@ impl RunNotification {
         for line in logs::named_issue_author_lines() {
             text += &format!("\n{line}\n");
         }
+        text += &silenced_sessions(command_log.as_deref());
         if account.pre_audit_failure.is_some() {
             text += &format!(
                 "Started (UTC): {}\nDiagnostics:  Check this command's stderr on {} at that time (or the scheduler's captured stderr, if scheduled).\n",
@@ -379,6 +380,20 @@ impl RunNotification {
             None => !self.every_command_emailed,
         }
     }
+}
+
+/// The sessions this Command's Command log says thirdshift ended at the
+/// Silence limit, each with how long it was quiet and what was still alive.
+fn silenced_sessions(command_log: Option<&Path>) -> String {
+    let lines = command_log.map(logs::silenced_sessions).unwrap_or_default();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut text = "\nSessions ended at the Silence limit:\n".to_string();
+    for line in lines {
+        text += &format!("- {}\n", notification_field(&line));
+    }
+    text
 }
 
 /// The subject of a notification about `subject` for a command whose

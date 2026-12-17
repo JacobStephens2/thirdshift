@@ -13,10 +13,13 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::interrupt;
 
+mod cpu;
 mod pipe;
 pub(crate) mod session;
 mod tree;
+mod working_line;
 pub(crate) use tree::{is_alive, signal, stop};
+pub(crate) use working_line::{Silenced, WorkingLogs};
 
 #[cfg(test)]
 mod faults;
@@ -290,6 +293,12 @@ pub(crate) struct Streamed<T> {
     pub state: T,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct StreamOptions<'a> {
+    pub deadline: Option<Instant>,
+    pub working_logs: Option<WorkingLogs<'a>>,
+}
+
 /// Consume stdout concurrently with prompt I/O and an optional deadline. Preserve
 /// state after any normal consumer return, even when execution fails. Return
 /// only after completion or whole-tree cleanup and every worker is joined.
@@ -299,7 +308,7 @@ pub(crate) fn streaming<T: Send + 'static>(
     command: &mut dyn Invocation,
     input: Option<&[u8]>,
     control: Control<'_>,
-    deadline: Option<Instant>,
+    options: StreamOptions<'_>,
     mut state: T,
     consume: impl FnOnce(ChildStdout, &mut T) -> Result<()> + Send + 'static,
 ) -> Result<Streamed<T>> {
@@ -309,7 +318,7 @@ pub(crate) fn streaming<T: Send + 'static>(
     let (execution, started) = execute(
         command,
         input,
-        Operation::Stream(control, deadline),
+        Operation::Stream(control, options),
         &|| Ok(()),
         move |pipe| {
             let result = consume(pipe, &mut state);
@@ -337,7 +346,7 @@ fn read(mut pipe: impl Read) -> std::io::Result<Vec<u8>> {
 #[derive(Clone, Copy)]
 enum Operation<'a> {
     Capture(Control<'a>, Option<Instant>),
-    Stream(Control<'a>, Option<Instant>),
+    Stream(Control<'a>, StreamOptions<'a>),
     Bounded {
         name: &'a str,
         mode: BoundedMode,
@@ -373,12 +382,18 @@ fn execute<'a, T: Send + 'static>(
     consume: impl FnOnce(ChildStdout) -> Result<T> + Send + 'static,
 ) -> (Result<ExecutionOutput<T>>, bool) {
     let (command, observer) = invocation.parts();
-    let (name, interruption, deadline) = match operation {
-        Operation::Capture(control, deadline) | Operation::Stream(control, deadline) => {
-            (control.name, control.interruption, deadline)
+    let (name, interruption, deadline, working_logs) = match operation {
+        Operation::Capture(control, deadline) => {
+            (control.name, control.interruption, deadline, None)
         }
+        Operation::Stream(control, options) => (
+            control.name,
+            control.interruption,
+            options.deadline,
+            options.working_logs,
+        ),
         Operation::Bounded { name, limit, .. } => {
-            (name, Interruption::Ordinary, Some(limit.deadline))
+            (name, Interruption::Ordinary, Some(limit.deadline), None)
         }
     };
     let capture_stdout = !matches!(
@@ -454,6 +469,7 @@ fn execute<'a, T: Send + 'static>(
         // covered, including pipe extraction and starting workers.
         let mut owned = Execution {
             session,
+            working_line: working_logs.map(working_line::WorkingLine::new),
             observer,
             check,
             deadline,
@@ -571,6 +587,7 @@ fn execute<'a, T: Send + 'static>(
 
 struct Execution<'a, T> {
     session: Option<session::Session>,
+    working_line: Option<working_line::WorkingLine<'a>>,
     observer: Option<&'a crate::scope::Scope>,
     check: &'a dyn Fn() -> Result<()>,
     deadline: Option<Instant>,
@@ -604,6 +621,11 @@ impl<T> Execution<'_, T> {
             }
             if status.is_some() {
                 self.sweep_session();
+            } else if let Some(working_line) = &mut self.working_line
+                && let Some(silenced) = working_line.observe(self.child.id())
+            {
+                // Failing here stops the whole tree, as any execution error does.
+                return Err(silenced.into());
             }
             let stdin_done = self
                 .stdin

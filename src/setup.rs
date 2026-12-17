@@ -267,6 +267,9 @@ fn ask_if(
             waiting.as_secs()
         ));
     }
+    if let Some(warning) = settings.silence_limit_warning() {
+        outside.say(format!("warning: {warning}"));
+    }
     let answers = if asking {
         let found = outside.find_key()?;
         Some(questions::ask(outside, document.settings(), found)?)
@@ -1101,6 +1104,33 @@ mod tests {
     // What Setup writes.
 
     #[test]
+    fn setup_warns_when_the_silence_limit_could_end_a_session_before_it_is_silent() {
+        for (limit, warns) in [(3, false), (2, true), (1, true)] {
+            let mut outside = Scripted {
+                terminal: false,
+                user_config: Some(format!(
+                    "[inbox]\nsilent_minutes = 2\nsilence_limit_minutes = {limit}\n"
+                )),
+                ..Scripted::answering(&[])
+            };
+            setup(&mut outside).unwrap();
+            let warning = outside.said().join("\n");
+            assert_eq!(
+                warning.contains(
+                    "inbox.silence_limit_minutes must be greater than inbox.silent_minutes; \
+                     using twice the silent time (4 min) as the Silence limit"
+                ),
+                warns,
+                "{warning}"
+            );
+            assert_eq!(
+                table(&outside)["inbox"]["silence_limit_minutes"].as_integer(),
+                Some(limit)
+            );
+        }
+    }
+
+    #[test]
     fn setup_warns_when_waiting_lines_could_read_as_silent() {
         for terminal in [false, true] {
             for (waiting, warns) in [(1, false), (2, true), (3, true)] {
@@ -1596,6 +1626,7 @@ endpoint = \"http://localhost:4318/v1/traces\"
 [inbox]
 days = 7
 silent_minutes = 10
+silence_limit_minutes = 120
 
 [console]
 address = \"\"
@@ -2310,7 +2341,13 @@ always = false # quiet, please
 
     #[test]
     fn with_no_public_github_email_or_none_readable_the_git_email_is_suggested() {
-        for github in [Ok(None), Ok(Some("")), Err("gh: HTTP 401")] {
+        for github in [
+            Ok(None),
+            Ok(Some("")),
+            Err("gh: HTTP 401"),
+            // A GitHub App's installation token cannot read `/user` (#2553).
+            Err("gh: Resource not accessible by integration (HTTP 403)"),
+        ] {
             let to = suggested(github, Ok("me@example.org"));
 
             assert_eq!(to.as_deref(), Some("me@example.org"), "{github:?}");

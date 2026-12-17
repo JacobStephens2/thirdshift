@@ -102,21 +102,21 @@ pub(crate) fn operational_cause(error: &anyhow::Error) -> Option<&'static str> {
 #[derive(Clone)]
 pub struct GitHub {
     interruption: Interruption,
-    wait_for_quota: bool,
+    quota_policy: quota::Policy,
 }
 
 impl GitHub {
     pub fn new() -> Self {
         Self {
             interruption: Interruption::Ordinary,
-            wait_for_quota: true,
+            quota_policy: quota::Policy::WaitOnLimit,
         }
     }
 
     pub fn completion(&self) -> Self {
         Self {
             interruption: Interruption::Completion,
-            wait_for_quota: self.wait_for_quota,
+            ..self.clone()
         }
     }
 
@@ -1578,23 +1578,40 @@ impl GitHub {
             if !before_attempt()? {
                 return Ok(None);
             }
+            if self.quota_policy == quota::Policy::Scoring && args.starts_with(&["api", "graphql"])
+            {
+                self.wait_for_graphql_reserve(args)?;
+            }
             let output = self.raw_output_with_input(args, input)?;
             if output.status.success() {
                 return Ok(Some(output));
             }
             match quota::Limit::of(args, &output.stderr) {
                 Some(quota::Limit::Primary(resource)) => {
-                    match self.record_quota_failure(args, resource) {
-                        Some(reset) => {
-                            if !self.wait_for_quota
-                                || !quota::command::wait(reset, resource, self.interruption)?
-                            {
-                                return Ok(Some(output));
+                    let scoring_graphql = self.quota_policy == quota::Policy::Scoring
+                        && resource == quota::Resource::Graphql;
+                    match self.record_quota_failure(
+                        args,
+                        resource,
+                        scoring_graphql && reset_retried,
+                    ) {
+                        Some(reset) if self.quota_policy.can_wait() => {
+                            match quota::command::wait(reset, resource, self.interruption) {
+                                Ok(true) => {}
+                                Ok(false) => return Ok(Some(output)),
+                                Err(error)
+                                    if !scoring_graphql
+                                        && error.is::<quota::wait::WaitCapExceeded>() =>
+                                {
+                                    return Ok(Some(output));
+                                }
+                                Err(error) => return Err(error),
                             }
                         }
-                        // The window reset after the request failed: retry
-                        // once now rather than wait a whole window.
-                        None if self.wait_for_quota
+                        Some(_) => return Ok(Some(output)),
+                        // The window may have reset after the request failed.
+                        // Try once immediately before treating the probe as stale.
+                        None if self.quota_policy.can_wait()
                             && quota::command::active()
                             && !reset_retried =>
                         {
@@ -1604,7 +1621,9 @@ impl GitHub {
                     }
                 }
                 Some(quota::Limit::Secondary)
-                    if self.wait_for_quota && quota::command::active() && secondary_retries < 5 =>
+                    if self.quota_policy.can_wait()
+                        && quota::command::active()
+                        && secondary_retries < 5 =>
                 {
                     secondary_retries += 1;
                     crate::progress::step(format!(

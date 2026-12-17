@@ -456,7 +456,7 @@ fn on_routes(
 }
 
 /// Whether a session's failure moves the tick to another route: a Plan
-/// usage limit or a Harness error a wire frame reported, never a
+/// usage limit or a Harness error (including the Silence limit), never a
 /// cybersecurity safeguard refusal, or a Harness that can't run here.
 fn routable(error: &anyhow::Error) -> bool {
     use crate::harness::interpretation::{SafeguardRefusal, SessionFailure};
@@ -468,7 +468,7 @@ fn routable(error: &anyhow::Error) -> bool {
             !failure.safeguard_refused
                 && (failure.plan_usage_exhausted || failure.is_harness_error())
         }
-        None => error.is::<HarnessCannotRun>(),
+        None => error.is::<HarnessCannotRun>() || error.is::<crate::process::Silenced>(),
     }
 }
 

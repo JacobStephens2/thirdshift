@@ -46,23 +46,13 @@ pub(super) struct Machine {
     pub error: String,
 }
 
-fn timing(variable: &str, seconds: u64) -> Duration {
-    std::env::var(variable)
-        .ok()
-        .filter(|_| cfg!(debug_assertions))
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|millis| *millis > 0)
-        .map(Duration::from_millis)
-        .unwrap_or(Duration::from_secs(seconds))
-}
-
 pub(super) fn poll_interval() -> Duration {
-    timing("THIRDSHIFT_FLEET_INTERVAL_MS", 15)
+    super::timing("THIRDSHIFT_FLEET_INTERVAL_MS", 15)
 }
 
 fn read(entry: &Entry, token: &str, person: Option<&str>) -> ReadResult {
     let client = reqwest::blocking::Client::builder()
-        .timeout(timing("THIRDSHIFT_FLEET_READ_TIMEOUT_MS", 3))
+        .timeout(super::timing("THIRDSHIFT_FLEET_READ_TIMEOUT_MS", 3))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| {
@@ -250,7 +240,7 @@ impl Fleet {
                 .good
                 .as_ref()
                 .map(|good| (Utc::now() - good.fetched_at).to_std().unwrap_or_default());
-            let stale = age.is_none_or(|age| age >= timing("THIRDSHIFT_FLEET_STALE_MS", 60));
+            let stale = age.is_none_or(|age| age >= super::timing("THIRDSHIFT_FLEET_STALE_MS", 60));
             let reachability = match answer.error.as_ref().map(|(state, _)| state) {
                 Some(Reachability::Refused) => "refused",
                 Some(Reachability::NeedsUpdate) => "needs update",

@@ -1,21 +1,19 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn, execFileSync } = require('node:child_process');
-const { once } = require('node:events');
+const { execFileSync } = require('node:child_process');
 const { mkdtemp, mkdir, writeFile, readFile, readdir, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
+const { testFixtures } = require('./console-fixture.cjs');
+const { consoleBinary } = require('./console-binary.cjs');
 const { chromium } = require('./playwright.cjs');
 const { record: traceRecord } = require('./session-trace.cjs');
 const { startFixture } = require('./start-fixture.cjs');
 
-const binary = process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift');
-
 test('Fleet Command details show the full Fix command for an eligible row', async t => {
-  const owner = await startFixture();
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture({ THIRDSHIFT_FLEET_INTERVAL_MS: '100' });
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_INTERVAL_MS: '100' });
   t.after(() => caller.close());
   await owner.readyPullRequest();
   const token = owner.cli([
@@ -45,10 +43,7 @@ test('remote Details, Waterfall and Session traces stay in the caller at desktop
   let browser;
   t.after(async () => {
     await browser?.close();
-    for (const { child, exited } of children) {
-      if (child.exitCode === null) child.kill();
-      await exited;
-    }
+    await Promise.all(children.map(child => child.close()));
     await rm(root, { recursive: true, force: true });
   });
   const homes = ['caller', 'owner'].map(name => join(root, name));
@@ -68,15 +63,13 @@ test('remote Details, Waterfall and Session traces stay in the caller at desktop
       outcome: 'failed', cause: index ? 'Remote fixture needs attention' : 'Local fixture needs attention',
     }));
   }
-  const cli = (home, args, input) => execFileSync(binary, args, { env: { ...process.env, HOME: home }, input, encoding: 'utf8' });
+  const cli = (home, args, input) => execFileSync(consoleBinary(), args, { env: { ...process.env, HOME: home }, input, encoding: 'utf8' });
   async function start(home) {
-    const child = spawn(binary, ['console', '--no-sign-in'], {
-      env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100' }, stdio: ['ignore', 'pipe', 'inherit'],
+    const child = await testFixtures(t).startConsole({
+      env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: '100' },
     });
-    children.push({ child, exited: once(child, 'exit') });
-    const lines = createInterface({ input: child.stdout });
-    try { return (await once(lines, 'line', { signal: AbortSignal.timeout(15000) }))[0]; }
-    finally { lines.close(); }
+    children.push(child);
+    return child.origin;
   }
   const owner = await start(homes[1]);
   const token = cli(homes[1], ['console', 'token', 'create', 'caller', '--scopes', 'read,security']).trim();

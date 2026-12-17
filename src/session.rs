@@ -62,12 +62,44 @@ impl std::fmt::Display for HarnessRoutesFailed {
     }
 }
 
+/// The typed refusal's description, from its context or the session failure.
+fn refusal_name(error: &anyhow::Error) -> Option<&'static str> {
+    error
+        .downcast_ref::<SafeguardRefusal>()
+        .copied()
+        .or_else(|| {
+            error
+                .downcast_ref::<SessionFailure>()
+                .and_then(|failure| failure.refusal)
+        })
+        .map(SafeguardRefusal::description)
+}
+
+/// Every route refused. The cause stays the refusal, and the session failure
+/// records that nothing is left to try so the Claim is not released.
+fn refused_on_every_route(mut error: anyhow::Error) -> anyhow::Error {
+    let named = error
+        .downcast_ref::<SessionFailure>()
+        .and_then(|failure| failure.refusal)
+        .filter(|_| !error.is::<SafeguardRefusal>());
+    if let Some(failure) = error.downcast_mut::<SessionFailure>() {
+        failure.every_route_refused = true;
+    }
+    match named {
+        Some(refusal) => error.context(refusal),
+        None => error,
+    }
+}
+
+/// A structured Harness error, or a session thirdshift ended at the Silence
+/// limit, which is treated as one.
 fn is_routable_harness_error(error: &anyhow::Error, configured_routes: bool) -> bool {
     configured_routes
         && !error.is::<SafeguardRefusal>()
-        && error
-            .downcast_ref::<SessionFailure>()
-            .is_some_and(SessionFailure::is_harness_error)
+        && (error.is::<crate::process::Silenced>()
+            || error
+                .downcast_ref::<SessionFailure>()
+                .is_some_and(SessionFailure::is_harness_error))
 }
 
 #[cfg(test)]
@@ -488,11 +520,13 @@ impl<'a> Sessions<'a> {
     /// One session Step: its session, and its Resume if it gets one. On a
     /// Command routed by the User config's routes, the Step starts on its
     /// first route that could take it now, and when a session stops on
-    /// a Plan-usage limit or a Harness error, starts again, as a fresh
-    /// session, on the next route it has not tried. A session that stopped after work
-    /// began has its uncommitted changes discarded first, its commits kept;
-    /// an implement session starts again on what `continuation` gives. A
-    /// cybersecurity safeguard refusal never routes.
+    /// a Plan-usage limit, a Harness error or a safeguard refusal, starts
+    /// again, as a fresh session, on the next route it has not tried. A
+    /// session that stopped after work began has its uncommitted changes
+    /// discarded first, its commits kept; an implement session starts again
+    /// on what `continuation` gives. A safeguard refusal creates no cooldown.
+    /// A Harness, Model or Effort chosen by the command or a Step is not
+    /// rerouted.
     fn run_step(
         &self,
         purpose: Purpose,
@@ -526,6 +560,24 @@ impl<'a> Sessions<'a> {
         if routes.len() < 2 {
             self.pause_if_exhausted(purpose, &label)?;
             let ended = self.unrouted(purpose, kind, prompt, reports.as_ref(), configured_routes);
+            // One configured route is the whole list. A refusal on it is
+            // every route refusing. A pin has no candidates and fails as before.
+            if configured_routes && let Err(error) = ended {
+                let refused = error.is::<SafeguardRefusal>()
+                    || error
+                        .downcast_ref::<SessionFailure>()
+                        .is_some_and(|failure| failure.safeguard_refused);
+                if refused {
+                    if let (Some(choice), Some(named)) = (routes.first(), refusal_name(&error)) {
+                        self.step(format!(
+                            "{label}: {} stopped at {named}; no other route is available",
+                            choice.harness.name()
+                        ));
+                    }
+                    return Err(refused_on_every_route(error));
+                }
+                return self.paused_at_a_limit(&label, Err(error));
+            }
             return self.paused_at_a_limit(&label, ended);
         }
         let at_start = self.outside.borrow_mut().worktree_at_start()?;
@@ -540,54 +592,62 @@ impl<'a> Sessions<'a> {
                 Ok(ended) => return Ok(ended),
                 Err(error) => error,
             };
-            let Some(failure) = error.downcast_ref::<SessionFailure>() else {
+            // A session ended at the Silence limit has no Harness result:
+            // it may have started work, and is routed as a Harness error.
+            let failure = error.downcast_ref::<SessionFailure>();
+            if failure.is_none() && !error.is::<crate::process::Silenced>() {
                 return Err(error);
-            };
-            let plan_usage = failure.plan_usage_exhausted;
+            }
+            let plan_usage = failure.is_some_and(|failure| failure.plan_usage_exhausted);
             let harness_error = is_routable_harness_error(&error, configured_routes);
             // Steps using the Security route chain can fall back if its
             // primary could not start.
-            let started = !failure.before_first_turn;
+            let started = failure.is_none_or(|failure| !failure.before_first_turn);
             let unstarted_security = routes[current].chosen_by == ChosenBy::SecurityConfig
                 && current == 0
                 && !started
                 && failure
-                    .diagnostic
-                    .as_deref()
+                    .and_then(|failure| failure.diagnostic.as_deref())
                     .is_some_and(|text| !text.trim().is_empty());
-            if failure.safeguard_refused
-                || error.is::<SafeguardRefusal>()
-                || !(plan_usage || harness_error || unstarted_security)
-            {
+            let refused = failure.is_some_and(|failure| failure.safeguard_refused)
+                || error.is::<SafeguardRefusal>();
+            if !refused && !(plan_usage || harness_error || unstarted_security) {
                 return Err(error);
             }
+            let refusal = refusal_name(&error);
             let from = &routes[current];
-            let stopped = format!(
-                "{label}: {} {}",
-                from.harness.name(),
-                if plan_usage {
-                    "stopped at its Plan usage limit"
-                } else if harness_error {
-                    "stopped at a Harness error"
-                } else {
-                    "could not start"
-                }
-            );
+            let because = if plan_usage && !refused {
+                "stopped at its Plan usage limit".to_string()
+            } else if let Some(named) = refusal {
+                format!("stopped at {named}")
+            } else if harness_error {
+                "stopped at a Harness error".to_string()
+            } else {
+                "could not start".to_string()
+            };
+            let stopped = format!("{label}: {} {because}", from.harness.name());
             let reason = failure
-                .diagnostic
-                .as_deref()
+                .and_then(|failure| failure.diagnostic.as_deref())
                 .unwrap_or_default()
                 .to_string();
             tried.push(current);
             let Some(next) = self.take_route(purpose, &label, &routes, &mut tried, true)? else {
                 self.step(format!("{stopped}; no other route is available"));
+                if refused {
+                    return Err(refused_on_every_route(error));
+                }
                 if harness_error {
                     return Err(HarnessRoutesFailed::after(purpose, error));
                 }
                 return self.paused_at_a_limit(&label, Err(error));
             };
             let to = &routes[next];
-            if harness_error {
+            if let Some(named) = refusal {
+                self.step(format!(
+                    "{label}: on {to}, routed after {named} on {}",
+                    from.harness.name()
+                ));
+            } else if harness_error {
                 self.step(format!(
                     "{label}: on {to}, routed after a Harness error on {}",
                     from.harness.name()
@@ -601,7 +661,7 @@ impl<'a> Sessions<'a> {
             } else {
                 crate::harness::warn_review_reroute(from.harness, to.harness, &reason);
             }
-            if (started || harness_error)
+            if (started || harness_error || refused)
                 && let Some(at_start) = &at_start
             {
                 let committed = self.outside.borrow_mut().reset(at_start)?;
@@ -1690,12 +1750,9 @@ mod tests {
         assert!(calls.iter().any(|call| matches!(call,
             Call::Step(line) if line.ends_with("no other route is available"))));
 
-        let refused = anyhow::Error::new(SessionFailure::plan_usage_limit("claude", true))
-            .context(SafeguardRefusal::ClaudeCyber);
         for failure in [
             anyhow::Error::new(SessionFailure::exited("claude", 1)),
             anyhow!("claude exited 429: rate limited"),
-            refused,
         ] {
             let (taken, calls, moves) =
                 route(claude_then_codex(), vec![], false, vec![Err(failure)]);
@@ -1703,6 +1760,30 @@ mod tests {
             assert_eq!(sessions_run(&calls).len(), 1);
             assert_eq!(moves, ["on claude"]);
         }
+
+        // A safeguard refusal is not one of those failures: it starts the
+        // Step again on the next route, the same way a Harness error does.
+        let refused = anyhow::Error::new(SessionFailure::plan_usage_limit("claude", true))
+            .context(SafeguardRefusal::ClaudeCyber);
+        let (taken, calls, moves) = route(
+            claude_then_codex(),
+            vec![],
+            false,
+            vec![Err(refused), ended(None, &[], "done")],
+        );
+        assert_eq!(taken.unwrap().as_deref(), Some("done"));
+        assert_eq!(moves, ["on claude", "on codex", "reset"]);
+        assert_eq!(
+            sessions_run(&calls),
+            [
+                &session("implement", None, "do it"),
+                &session("implement-route-2", None, "do it"),
+            ]
+        );
+        assert!(calls.iter().any(|call| matches!(call,
+        Call::Step(line) if line.contains(
+            "routed after Claude Code's [cyber] safeguard refusal on claude"
+        ))));
     }
 
     #[test]

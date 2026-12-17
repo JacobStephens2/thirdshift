@@ -1,17 +1,26 @@
-const { test, before, after } = require('node:test');
+const { after, test: independentTest } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdir, readFile, writeFile, rm } = require('node:fs/promises');
 const { join } = require('node:path');
 const { startFixture } = require('./start-fixture.cjs');
+const { consoleTests, testFixtures } = require('./console-fixture.cjs');
 const { replaceRecord } = require('./records.cjs');
 const { hostname } = require('node:os');
 
+// Start feedback must be readable where the person is, however far they scrolled.
+const inView = locator => locator.evaluate(node => {
+  const box = node.getBoundingClientRect();
+  return box.width > 0 && box.height > 0 && box.bottom > 0 && box.right > 0 && box.top < innerHeight && box.left < innerWidth;
+});
+
 let fixture;
-before(async () => { fixture = await startFixture(); });
+const consoles = consoleTests();
+const { test, before } = consoles;
+before(async () => { fixture = await startFixture(consoles); });
 after(async () => { await fixture?.close(); });
 
-test('Run now confirms and submits the exact Fix Pass threshold', async t => {
-  const cron = await startFixture();
+independentTest('Run now confirms and submits the exact Fix Pass threshold', async t => {
+  const cron = await startFixture(testFixtures(t));
   t.after(() => cron.close());
   const threshold = '18446744073709551615';
   await writeFile(join(cron.home, 'crontab'),
@@ -31,8 +40,8 @@ test('Run now confirms and submits the exact Fix Pass threshold', async t => {
   await page.locator('[data-start-result]').filter({ hasText: 'Pass skipped: no eligible pull request' }).waitFor();
 });
 
-test('Release start requires admin, confirms an explicit version and preserves release options', async t => {
-  const release = await startFixture({}, 'JacobStephens2/thirdshift');
+independentTest('Release start requires admin, confirms an explicit version and preserves release options', async t => {
+  const release = await startFixture(testFixtures(t), {}, 'JacobStephens2/thirdshift');
   t.after(() => release.close());
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     const page = await release.page({ viewport });
@@ -88,8 +97,8 @@ test('Release start requires admin, confirms an explicit version and preserves r
   }
 });
 
-test('Release start confirms automatic and pinned Passes and rejects version plus bump', async t => {
-  const release = await startFixture({}, 'JacobStephens2/thirdshift');
+independentTest('Release start confirms automatic and pinned Passes and rejects version plus bump', async t => {
+  const release = await startFixture(testFixtures(t), {}, 'JacobStephens2/thirdshift');
   t.after(() => release.close());
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     const page = await release.page({ viewport });
@@ -282,10 +291,10 @@ test('Start Fix run works after live row and permission changes and preserves un
     assert.equal(requests, 1);
   } finally { release(); }
   const result = page.locator('[data-start-result]');
-  await result.filter({ hasText: 'Check Inbox and logs before retrying.' }).waitFor();
+  await result.filter({ hasText: 'Start result unknown.' }).waitFor();
   await fixture.readyPullRequest(42, { cause: 'Updated after uncertain response' });
   await page.getByText('Updated after uncertain response', { exact: true }).waitFor({ state: 'attached' });
-  assert.match(await result.textContent(), /Check Inbox and logs before retrying/);
+  assert.match(await result.textContent(), /check the Inbox and Command logs before retrying/);
   assert.equal(requests, 1);
   const inserted = await fixture.readyPullRequest(43);
   t.after(() => rm(inserted, { force: true }));
@@ -300,10 +309,10 @@ test('Start Fix run works after live row and permission changes and preserves un
   await startLink.waitFor({ state: 'detached' });
 });
 
-test('Start Fix run forwards only to the owning machine with its current run permission', async t => {
-  const owner = await startFixture();
+independentTest('Start Fix run forwards only to the owning machine with its current run permission', async t => {
+  const owner = await startFixture(testFixtures(t));
   t.after(() => owner.close());
-  const caller = await startFixture({ THIRDSHIFT_FLEET_POLL_MS: '100' });
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_POLL_MS: '100' });
   t.after(() => caller.close());
   await owner.readyPullRequest();
   const token = owner.cli(['console', 'token', 'create', 'fix-caller', '--scopes', 'read,run']).trim();
@@ -331,7 +340,11 @@ test('Start Fix run forwards only to the owning machine with its current run per
     const response = await forwarding;
     const failure = (await response.json()).error;
     assert.equal(response.status(), 422, failure);
-    await page.locator('[data-start-result]').filter({ hasText: failure }).waitFor();
+    const result = page.locator('[data-start-result]');
+    await result.filter({ hasText: failure }).waitFor();
+    assert.equal(await result.getAttribute('data-start-outcome'), 'rejected');
+    assert.match(await result.textContent(), /^Not started\. Fix on acme\/widgets pull request https:\/\/github.com\/acme\/widgets\/pull\/42 on machine owner\./);
+    assert.equal(await inView(result), true);
     assert.deepEqual(requests, [{ path: '/fleet/runs?machine=owner', body: {
       command: 'fix', repository: 'acme/widgets', pull_request: 'https://github.com/acme/widgets/pull/42'
     } }]);
@@ -348,7 +361,106 @@ test('Start Fix run forwards only to the owning machine with its current run per
   await row.getByRole('button', { name: 'Copy fix command', exact: true }).waitFor();
 });
 
-test('Start requires confirmation, names its Harness and shows the Command in Inbox', async t => {
+independentTest('Start Fix run keeps pending and final feedback in view from a scrolled Ready for review row', async t => {
+  const scrolled = await startFixture(testFixtures(t));
+  t.after(() => scrolled.close());
+  for (let number = 30; number <= 44; number++) await scrolled.readyPullRequest(number);
+  const outcomes = [
+    ['started', route => route.fulfill({ json: { version: 1, name: 'fix-20261216T120000-0500' } }), 'Started Command fix-20261216T120000-0500.'],
+    ['rejected', route => route.fulfill({ status: 422, json: { error: 'thirdshift exited with exit status: 1 before a Command record appeared; see cron.log' } }), 'Not started.'],
+    ['uncertain', route => route.fulfill({ status: 504, json: { error: 'process 7 has no Command record after 30 seconds; it may still start' } }), 'Start result unknown.'],
+    ['uncertain', route => route.abort('failed'), 'Start result unknown.'],
+  ];
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    const page = await scrolled.page({ viewport });
+    t.after(() => page.context().close());
+    await page.goto(`${scrolled.origin}/?section=ready-for-review`);
+    const result = page.locator('[data-start-result]');
+    for (const [outcome, answer, headline] of outcomes) {
+      const label = `${viewport.width}px ${outcome}: ${headline}`;
+      const start = page.locator('[aria-label="Ready for review"]').getByRole('button', { name: 'Start Fix run', exact: true }).last();
+      const number = Number((await start.evaluate(button => button.closest('.command').dataset.command)).match(/(\d+)-fixture\.command\.json$/)[1]);
+      const pullRequest = `https://github.com/acme/widgets/pull/${number}`;
+      await start.scrollIntoViewIfNeeded();
+      assert.ok(await page.evaluate(() => scrollY > 300), label);
+      let requests = 0, respond, received;
+      const receiving = new Promise(resolve => { received = resolve; });
+      await page.route('**/api/v1/runs', async route => {
+        requests++;
+        received();
+        await new Promise(resolve => { respond = resolve; });
+        await answer(route);
+      });
+      await start.click();
+      const confirm = page.getByRole('dialog', { name: 'Confirm start', exact: true });
+      await confirm.getByRole('button', { name: 'Start now', exact: true }).click();
+      await receiving;
+      try {
+        await result.filter({ hasText: 'Starting…' }).waitFor();
+        assert.equal(await result.getAttribute('data-start-outcome'), 'pending', label);
+        assert.ok((await result.textContent()).includes(`pull request ${pullRequest} on machine ${hostname()}.`), label);
+        assert.equal(await inView(result), true, label);
+        if (outcome === 'started') {
+          // A live refresh moves the row that started the run out of this section.
+          await scrolled.readyPullRequest(number, { outcome: 'failed' });
+          await page.locator(`[aria-label="Ready for review"] .command[data-command$="/${number}-fixture.command.json"]`).waitFor({ state: 'detached' });
+          assert.equal(await inView(result.filter({ hasText: 'Starting…' })), true, label);
+        }
+      } finally { respond?.(); }
+      await result.filter({ hasText: headline }).waitFor();
+      assert.equal(await result.getAttribute('data-start-outcome'), outcome, label);
+      assert.ok((await result.textContent()).includes(`pull request ${pullRequest} on machine ${hostname()}.`), label);
+      assert.equal(await inView(result), true, label);
+      const open = result.getByRole('link', { name: 'Open Command', exact: true });
+      assert.equal(await open.count(), Number(outcome === 'started'), label);
+      if (outcome === 'started') assert.equal(await open.getAttribute('href'), '/log?command=fix-20261216T120000-0500');
+      if (outcome === 'uncertain') assert.match(await result.textContent(), /It may still start: check the Inbox and Command logs before retrying\./);
+      // No automatic retry follows any result.
+      await page.waitForTimeout(500);
+      assert.equal(requests, 1, label);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, label);
+      await page.unroute('**/api/v1/runs');
+      if (outcome === 'started') await scrolled.readyPullRequest(number);
+      // The result can cover the rows beneath it until it is closed.
+      await result.getByRole('button', { name: 'Close start result', exact: true }).click();
+      assert.equal(await result.textContent(), '', label);
+    }
+    await page.context().close();
+  }
+});
+
+independentTest('A Fleet Start Fix run links its Command on the owning machine, even ended outside the section', async t => {
+  const owner = await startFixture(testFixtures(t));
+  t.after(() => owner.close());
+  const caller = await startFixture(testFixtures(t), { THIRDSHIFT_FLEET_POLL_MS: '100' });
+  t.after(() => caller.close());
+  await owner.readyPullRequest();
+  // The returned Command has ended and sits in Done, not Ready for review.
+  const name = 'review-20261216T120000-0500';
+  const record = await owner.readyPullRequest(41, { name, outcome: 'merged' });
+  await writeFile(record.replace(/\.command\.json$/, '.log'), 'Review run output\n');
+  const token = owner.cli(['console', 'token', 'create', 'fix-caller', '--scopes', 'read,run']).trim();
+  caller.cli(['console', 'fleet', 'add', 'owner', owner.origin], `${token}\n`);
+  const page = await caller.page({ viewport: { width: 390, height: 844 } });
+  t.after(() => page.context().close());
+  await page.goto(`${caller.origin}/?section=ready-for-review`);
+  // Owner admission refuses this PR in the fixture; the answer stands in for a recorded start.
+  await page.route('**/fleet/runs?machine=owner', route => route.fulfill({ json: { version: 1, name } }));
+  await page.locator('.command[data-machine="owner"]').getByRole('button', { name: 'Start Fix run', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Confirm start', exact: true }).getByRole('button', { name: 'Start now', exact: true }).click();
+  const result = page.locator('[data-start-result]');
+  await result.filter({ hasText: `Started Command ${name}.` }).waitFor();
+  assert.match(await result.textContent(), /pull request https:\/\/github.com\/acme\/widgets\/pull\/42 on machine owner\./);
+  assert.equal(await inView(result), true);
+  const open = result.getByRole('link', { name: 'Open Command', exact: true });
+  assert.equal(await open.getAttribute('href'), `/log?command=${name}&machine=owner`);
+  await open.click();
+  await page.waitForURL(`${caller.origin}/log?command=${name}&machine=owner`);
+  await page.locator('.log-name').filter({ hasText: name }).waitFor();
+  await page.getByRole('link', { name: 'Open the owning Console', exact: true }).waitFor();
+});
+
+test('Start requires confirmation, names its Harness and opens the started Command', async t => {
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
     await t.test(`${viewport.width}px`, async t => {
       const page = await fixture.page({ viewport });
@@ -373,11 +485,11 @@ test('Start requires confirmation, names its Harness and shows the Command in In
       assert.equal(requests.length, 1);
       assert.equal(requests[0].repository, 'acme/widgets');
       assert.equal(requests[0].issue, String(viewport.width));
-      const inbox = page.getByRole('link', { name: 'Open Inbox', exact: true });
-      assert.equal(await inbox.getAttribute('href'), `/?command=acme%2Fwidgets%23${viewport.width}`);
-      await inbox.click();
-      await page.locator('#inbox .command').filter({ hasText: `#${viewport.width}` }).waitFor();
-      assert.equal(await page.locator('#peek').isVisible(), false);
+      const command = page.getByRole('link', { name: 'Open Command', exact: true });
+      assert.equal(await command.getAttribute('href'), `/log?command=acme%2Fwidgets%23${viewport.width}`);
+      await command.click();
+      await page.getByRole('heading', { name: 'Command log', exact: true }).waitFor();
+      await page.locator(`.log-target a[href="https://github.com/acme/widgets/issues/${viewport.width}"]`).waitFor();
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     });
   }
@@ -438,7 +550,7 @@ test('a run-only session can start work and sees the Command result without read
   await page.getByRole('button', { name: 'Review start', exact: true }).click();
   await page.getByRole('button', { name: 'Start now', exact: true }).click();
   await page.getByRole('status').filter({ hasText: 'Started Command acme/widgets#2389.' }).waitFor();
-  for (const name of ['Run a Pass now', 'Open Inbox']) {
+  for (const name of ['Run a Pass now', 'Open Command']) {
     assert.equal(await page.getByRole('link', { name, exact: true }).count(), 0, name);
   }
 });

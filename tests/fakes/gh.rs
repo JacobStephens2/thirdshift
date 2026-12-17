@@ -158,8 +158,12 @@
 //! batched GraphQL response's quota, e.g. when that query spends the reserve.
 //! `next_rate_limits` replaces `rate_limits` after each quota answer, modelling
 //! requests spending the REST reserve during private-storage discovery.
+//! A resource's `reset_in_seconds` sets its reset relative to the quota probe.
+//! GraphQL quota fixtures can delay the probe reply with `response_delay_ms`.
 //! `failing` with `failing_stderr` models unreachable, signed-out and
 //! rate-limited reads with gh's actual diagnostics and a nonzero exit.
+//! `fail_next` can match an exact `with_arg` and install new `rate_limits` and
+//! `next_rate_limits` when it injects a failure.
 //! Issues answer `state`, `closedAt` from `issue_closed_at` and label nodes
 //! from `labels`, with the same null/scoped error for an unknown issue.
 //!
@@ -1578,19 +1582,31 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
         return;
     }
     if path == "rate_limit" {
-        let reset = std::time::SystemTime::now()
+        let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_secs() as i64
-            + 3600;
-        let defaults = object([("remaining", number(4999)), ("reset", number(reset))]);
+            .as_secs() as i64;
+        let defaults = object([("remaining", number(4999)), ("reset", number(now + 3600))]);
         let resource = |name| {
-            state
+            let mut quota = state
                 .get("rate_limits")
                 .and_then(|limits| limits.get(name))
                 .cloned()
-                .unwrap_or_else(|| defaults.clone())
+                .unwrap_or_else(|| defaults.clone());
+            if let Some(seconds) = quota.get("reset_in_seconds").and_then(Json::as_i64) {
+                quota.set("reset", number(now + seconds));
+            }
+            quota
         };
+        if let Some(delay) = state
+            .get("rate_limits")
+            .and_then(|limits| limits.get("graphql"))
+            .and_then(|quota| quota.get("response_delay_ms"))
+            .and_then(Json::as_i64)
+            .and_then(|millis| u64::try_from(millis).ok())
+        {
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+        }
         println!(
             "{}",
             object([(
@@ -2565,8 +2581,12 @@ fn graphql(state: &Json, args: &[&str]) {
     if review::linked_issues(state, &query, &variables) {
         return;
     }
-    if query.contains("ScoringPullRequests") {
-        scoring_search(state, &variables);
+    if query.contains("ScoringPullRequests") || query.contains("ScoringCandidateIdentities") {
+        scoring_search(
+            state,
+            &variables,
+            query.contains("ScoringCandidateIdentities"),
+        );
         return;
     }
     if query.contains("issues(") && query.contains("labels: [$label]") {
@@ -2645,7 +2665,7 @@ fn graphql(state: &Json, args: &[&str]) {
 
 /// Owner-scoped merged PR search, paginated like GitHub. Tests supply
 /// GraphQL-shaped nodes in `scoring_prs`, independently of live Run PRs.
-fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
+fn scoring_search(state: &Json, variables: &BTreeMap<String, String>, identities_only: bool) {
     if let Some(script) = state.get("on_scoring_search").and_then(Json::as_str) {
         // Like the other hooks, release the fake's state lock while held.
         // Call readers take this lock too, so a test must still be able to
@@ -2660,7 +2680,11 @@ fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
             die("scoring search hook failed", 1);
         }
     }
-    let search = &variables["search"];
+    let search = if identities_only {
+        &variables["partition"]
+    } else {
+        &variables["search"]
+    };
     let owner = search
         .split_whitespace()
         .find_map(|word| word.strip_prefix("user:"))
@@ -2690,6 +2714,20 @@ fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
     let end = (offset + 50).min(nodes.len());
+    let page = nodes[offset..end]
+        .iter()
+        .map(|pr| {
+            if identities_only {
+                object([
+                    ("number", pr.at("number").clone()),
+                    ("repository", pr.at("repository").clone()),
+                    ("mergedAt", pr.at("mergedAt").clone()),
+                ])
+            } else {
+                pr.clone()
+            }
+        })
+        .collect();
     println!(
         "{}",
         object([(
@@ -2698,7 +2736,7 @@ fn scoring_search(state: &Json, variables: &BTreeMap<String, String>) {
                 "search",
                 object([
                     ("issueCount", number(nodes.len())),
-                    ("nodes", Array(nodes[offset..end].to_vec())),
+                    ("nodes", Array(page)),
                     (
                         "pageInfo",
                         object([
@@ -3350,10 +3388,20 @@ pub fn main(args: Vec<String>) {
     };
     if let Some(failure) = state.get("fail_next")
         && starts_with(failure.at("call").str())
+        && failure
+            .get("with_arg")
+            .and_then(Json::as_str)
+            .is_none_or(|expected| args.iter().any(|arg| arg == expected))
         && failure.at("times").as_i64().unwrap() > 0
     {
         let left = failure.at("times").as_i64().unwrap() - 1;
         let error = failure.at("error").str().to_owned();
+        if let Some(quota) = failure.get("rate_limits").cloned() {
+            state.set("rate_limits", quota);
+        }
+        if let Some(quota) = state.at("fail_next").get("next_rate_limits").cloned() {
+            state.set("next_rate_limits", quota);
+        }
         state.at_mut("fail_next").set("times", number(left));
         save(&state);
         die(&error, 1);

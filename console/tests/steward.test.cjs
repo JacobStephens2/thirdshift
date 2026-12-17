@@ -1,14 +1,13 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
 const { chmod, mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
+const { consoleTests } = require('./console-fixture.cjs');
 const { chromium } = require('./playwright.cjs');
 
-let home, server, exited, browser, origin, lastTick;
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin, lastTick;
 const entry = '0 * * * * thirdshift steward';
 
 // The local time `minutes` ago, as `last-tick` holds it.
@@ -35,27 +34,19 @@ before(async () => {
   await writeFile(join(home, 'crontab'), `${entry}\n`);
   await writeFile(join(home, 'bin/crontab'), '#!/bin/sh\n[ "$1" = -l ] || exit 99\ncat "$HOME/crontab"\n');
   await chmod(join(home, 'bin/crontab'), 0o755);
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'),
-    ['console', '--no-sign-in'], {
-      env: {
-        ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}`,
-        // A machine up for two days that never slept.
-        THIRDSHIFT_TEST_BOOTED_AT: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
-        THIRDSHIFT_TEST_SUSPENDED_SECONDS: '0',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(15000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({
+    env: {
+      ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${process.env.PATH}`,
+      // A machine up for two days that never slept.
+      THIRDSHIFT_TEST_BOOTED_AT: new Date(Date.now() - 2 * 24 * 3600 * 1000).toISOString(),
+      THIRDSHIFT_TEST_SUSPENDED_SECONDS: '0',
+    },
+  }));
   browser = await chromium.launch({ headless: true });
 });
 
 after(async () => {
   await browser?.close();
-  if (server?.exitCode === null) server.kill();
-  if (exited) await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 

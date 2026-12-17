@@ -1,16 +1,15 @@
-const { test, before, after } = require("node:test");
+const { after } = require("node:test");
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
-const { once } = require("node:events");
+const { consoleTests } = require("./console-fixture.cjs");
 const { mkdtemp, mkdir, readFile, writeFile, appendFile, utimes, rm } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
-const { delimiter, join, resolve } = require("node:path");
-const { createInterface } = require("node:readline");
+const { delimiter, join } = require("node:path");
 const { chromium } = require("./playwright.cjs");
 const { record: traceRecord } = require("./session-trace.cjs");
 const { replaceRecord } = require("./records.cjs");
 
-let home, server, exited, browser, origin;
+const { test, before, startConsole } = consoleTests();
+let home, server, browser, origin;
 before(async () => {
   home = await mkdtemp(join(tmpdir(), "thirdshift-console-"));
   const configDir = join(home, ".thirdshift");
@@ -46,23 +45,13 @@ before(async () => {
     stages: [], session_log: session, outcome: 'findings recorded',
     security_findings: [{ title: 'Bound <input> before storage', severity: 'high', url: 'https://github.com/acme/widgets/security/advisories/GHSA-test' }]
   }));
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, "../../target/debug/thirdshift"), ["console", "--no-sign-in"], {
-    env: { ...process.env, HOME: home, PATH: [bin, process.env.PATH].join(delimiter),
-      THIRDSHIFT_GITHUB_INTERVAL_MS: "3600000" },
-    stdio: ["ignore", "pipe", "inherit"]
-  });
-  exited = once(server, "exit");
-  const lines = createInterface({ input: server.stdout });
-  try {
-    [origin] = await once(lines, "line", { signal: AbortSignal.timeout(10000) });
-    assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-  } finally { lines.close(); }
+  server = await startConsole({ env: { ...process.env, HOME: home, PATH: [bin, process.env.PATH].join(delimiter),
+      THIRDSHIFT_GITHUB_INTERVAL_MS: "3600000" } });
+  origin = server.origin;
   browser = await chromium.launch({ headless: true });
 });
 after(async () => {
   await browser?.close();
-  if (server && server.exitCode === null) server.kill();
-  await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 

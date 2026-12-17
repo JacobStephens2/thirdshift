@@ -931,6 +931,71 @@ fn author_pass_skips_reviewed_and_pushed_heads_but_takes_new_commits() {
     );
 }
 
+/// #2553: a GitHub App's installation token cannot read `/user`. The Pass
+/// still finds the markers its App posted and reviews only the new head, though
+/// GraphQL spells the App `<app>` and REST its comments' author `<app>[bot]`.
+#[test]
+fn author_pass_under_a_github_app_login_finds_its_own_markers() {
+    let scenario = Scenario::new();
+    scenario.agent_does(NO_FINDINGS);
+    for (branch, head) in [("reviewed", None), ("new", Some("old-head"))] {
+        scenario.origin_has_branch(branch, "main", &["Feature"]);
+        scenario.github_has_pr(branch, "main", "OPEN");
+        let current =
+            scenario.launch_git(&["ls-remote", "origin", &format!("refs/heads/{branch}")]);
+        let head = head.unwrap_or_else(|| current.split_whitespace().next().unwrap());
+        let mut state = scenario.gh_state();
+        state["prs"].as_array_mut().unwrap().last_mut().unwrap()["comments"] = json!([{
+            "body": format!("<!-- thirdshift-review {} -->", json!({"reviewed_head": head})),
+            "author_association": "NONE", "user": {"login": "example-app[bot]"}
+        }]);
+        scenario.write_gh_state(&state);
+    }
+    let gh = scenario.path("bin/gh");
+    let delegate = scenario.path("delegate/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&gh, &delegate).unwrap();
+    support::write_executable(
+        &gh,
+        r#"#!/bin/sh
+case "$1 $2" in
+    'api user')
+        printf '%s\n' 'gh: Resource not accessible by integration (HTTP 403)' >&2
+        exit 1
+        ;;
+esac
+for arg do
+    if [ "$arg" = 'query={viewer{login}}' ]; then
+        printf '%s\n' '{"data":{"viewer":{"login":"example-app"}}}'
+        exit 0
+    fi
+done
+exec "$APP_GH_DELEGATE" "$@"
+"#,
+    );
+
+    let result = scenario.run_with_env(
+        &["review", "--author", "colleague", "--recommend-only"],
+        &[("APP_GH_DELEGATE", delegate.to_str().unwrap())],
+    );
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(!result.stderr.contains("gh api user"), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert!(
+        state["prs"][0]["postedComments"].is_null(),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(
+        state["prs"][1]["postedComments"].as_array().unwrap().len(),
+        1,
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.claude_calls().len(), 1);
+}
+
 #[test]
 fn author_pass_waits_for_the_current_head_of_an_open_base_to_be_reviewed() {
     for reviewed in [false, true] {

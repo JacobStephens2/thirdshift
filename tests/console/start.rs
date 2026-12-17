@@ -68,6 +68,20 @@ fn cron_run_now_preserves_a_fix_pass_behind_override() {
     let token = tokens::create(&scenario.path("home"), "runner", &["--scopes", "run"]);
     let console = server(&scenario);
     let document = api::json(console.get("/api/v1/openapi.json"));
+    // Clients tell a refused start from one that may still begin.
+    let responses = &document["paths"]["/api/v1/runs"]["post"]["responses"];
+    assert!(
+        responses["422"]["description"]
+            .as_str()
+            .unwrap()
+            .starts_with("Nothing started")
+    );
+    assert!(
+        responses["504"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("may still start")
+    );
     let schema = &document["paths"]["/api/v1/runs"]["post"]["requestBody"]["content"]["application/json"]
         ["schema"]["oneOf"];
     let fix = schema

@@ -710,7 +710,7 @@ pub(super) fn start_process(
     process: &str,
     named_author: Option<&str>,
 ) -> Result<Handle> {
-    let given = Given {
+    let mut given = Given {
         named_author: named_author.map(str::to_owned),
         process: (process != "ticket-run").then(|| process.to_string()),
         kind,
@@ -720,7 +720,41 @@ pub(super) fn start_process(
         base_fix,
         asks: asks.clone(),
     };
+    if matches!(given.kind, Kind::Ticket { .. })
+        && let Some(harness) = security_ticket_harness(issue, &given.asks.harness)?
+    {
+        given.asks.harness = harness;
+    }
     start_from(own_executable(), issue, &given)
+}
+
+/// A child Ticket labelled `security-finding` or `security-fix` starts on
+/// the Security routes when the command left the Harness, Model and Effort
+/// unpinned. No security routing in the User config skips the label read.
+fn security_ticket_harness(issue: &IssueUrl, current: &Choice) -> Result<Option<Choice>> {
+    if !matches!(
+        current.chosen_by,
+        ChosenBy::Routes | ChosenBy::UserConfig | ChosenBy::Default
+    ) {
+        return Ok(None);
+    }
+    let config = crate::config::UserConfig::load()?;
+    if config.security_harness.is_none() && config.routing.security_routes.is_empty() {
+        return Ok(None);
+    }
+    let labels = crate::github::GitHub::new().issue_labels(issue)?;
+    if !crate::asks::issue_uses_security_routes(&labels) {
+        return Ok(None);
+    }
+    let flags = crate::asks::Flags::default();
+    let mut choice = flags.security_fix_harness(&config, flags.security_harness(&config));
+    if choice == *current {
+        return Ok(None);
+    }
+    if !choice.runs_as(current) {
+        choice.check()?;
+    }
+    Ok(Some(choice))
 }
 
 /// The executable this process is running, as a child `thirdshift` is

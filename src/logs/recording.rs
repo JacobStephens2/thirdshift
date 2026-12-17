@@ -1138,7 +1138,7 @@ impl<O: Outside> Record<O> {
                 Log::Held { lines, .. } => lines.push((stream, line)),
                 Log::Kept { path, writer } => {
                     let written = match activity {
-                        LogActivity::Work => writeln!(writer, "{line}"),
+                        LogActivity::Work => owner::write_line(writer, &line),
                         LogActivity::Suspension => self.outside.suspension_line(writer, &line),
                     };
                     if let Err(error) = written {

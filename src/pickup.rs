@@ -290,6 +290,7 @@ fn run_through<R>(
         base,
         claim_generation,
         first_pr_bodies: &first_pr_bodies,
+        labels: &listed.labels,
     });
     Ok(Outcome::Took(Took {
         issue: listed.issue,

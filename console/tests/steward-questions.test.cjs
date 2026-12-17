@@ -1,15 +1,14 @@
-const { test, before, after } = require('node:test');
+const { after } = require('node:test');
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
-const { once } = require('node:events');
 const { mkdtemp, mkdir, writeFile, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
-const { join, resolve } = require('node:path');
-const { createInterface } = require('node:readline');
+const { join } = require('node:path');
+const { consoleTests } = require('./console-fixture.cjs');
 const { chromium } = require('./playwright.cjs');
 const { replaceRecord } = require('./records.cjs');
 
-let home, server, exited, browser, origin;
+const { test, before, startConsole } = consoleTests();
+let home, browser, origin;
 const id = 'pause-sandbox-crons';
 const question = 'Pause the <b>sandbox</b> crons?\nThey failed on the last three ticks.';
 const command = "crontab -l | grep -v '<sandbox>' | crontab -";
@@ -28,19 +27,12 @@ before(async () => {
     ],
     proposals: [],
   }));
-  server = spawn(process.env.THIRDSHIFT_BINARY ?? resolve(__dirname, '../../target/debug/thirdshift'),
-    ['console', '--no-sign-in'], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'pipe', 'pipe'] });
-  exited = once(server, 'exit');
-  const lines = createInterface({ input: server.stdout });
-  try { [origin] = await once(lines, 'line', { signal: AbortSignal.timeout(15000) }); }
-  finally { lines.close(); }
+  ({ origin } = await startConsole({ env: { ...process.env, HOME: home } }));
   browser = await chromium.launch({ headless: true });
 });
 
 after(async () => {
   await browser?.close();
-  if (server?.exitCode === null) server.kill();
-  if (exited) await exited;
   if (home) await rm(home, { recursive: true, force: true });
 });
 
