@@ -91,22 +91,13 @@ impl Left {
         })
     }
 
-    /// Keep an already-open retry question's ID even if an older version
-    /// normalized its failure name differently. Match the complete generated
-    /// target with its owning machine rather than the old normalized ID.
-    pub fn keep_retry_id(&self, question: &mut Question) {
-        fn target(text: &str) -> Option<&str> {
-            text.split_once(" times since ").map(|(target, _)| target)
-        }
-
-        if let Some(name) = target(&question.question)
-            && let Some(before) = self.file.questions.iter().find(|open| {
-                (open.id.starts_with("retried-") || open.id.starts_with("peer-retry-"))
-                    && target(&open.question) == Some(name)
-            })
-        {
-            question.id.clone_from(&before.id);
-        }
+    /// The ids and texts of the questions still open, in the order they were
+    /// asked. The set does not interpret them.
+    pub fn open_questions(&self) -> impl Iterator<Item = (&str, &str)> + '_ {
+        self.file
+            .questions
+            .iter()
+            .map(|question| (question.id.as_str(), question.question.as_str()))
     }
 
     /// Make this tick's `questions` the open ones and its `proposals` the

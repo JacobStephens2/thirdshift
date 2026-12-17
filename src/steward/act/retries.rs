@@ -1,12 +1,17 @@
 //! How often the steward has retried each failure: `retries.json` in the
 //! fleet directory. A failure is named by its issue, else its Command, so a
-//! retry that fails again counts against the same failure.
+//! retry that fails again counts against the same failure. The question a
+//! failure past the limit asks takes its id here, on this machine and on a
+//! paired one, and keeps an id that is already open.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local, TimeDelta};
+use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
+
+use crate::issue::IssueIdentity;
+use crate::steward::output::{Question, issue_reference};
 
 /// The file, in the fleet directory.
 pub(crate) const FILE: &str = "retries.json";
@@ -14,6 +19,11 @@ pub(crate) const FILE: &str = "retries.json";
 pub(crate) const LIMIT: usize = 2;
 /// How far back a retry counts: the days of notes a tick reads.
 const WINDOW_DAYS: i64 = 7;
+// Stored questions use this delimiter to match an open question's target.
+const TIMES_SINCE: &str = " times since ";
+const RETRY_QUESTION_START: &str = "The steward has retried ";
+const RETRY_TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
+const RETRY_QUESTION_CONTINUATION: &str = ", and it needs retrying again.";
 
 /// Each failure's retries, as the times they were started.
 pub(crate) struct Retries {
@@ -74,6 +84,23 @@ impl Retries {
         self.of(failure, now).len() >= LIMIT
     }
 
+    /// The question a failure asks when it has used its retries.
+    pub(super) fn question(&self, failure: &str, command: &str, now: DateTime<Local>) -> Question {
+        let since = self
+            .of(failure, now)
+            .first()
+            .map(|at| at.format(RETRY_TIME_FORMAT).to_string())
+            .unwrap_or_default();
+        Question {
+            id: question_id(failure),
+            question: format!(
+                "{RETRY_QUESTION_START}{failure} {LIMIT}{TIMES_SINCE}{since}{RETRY_QUESTION_CONTINUATION} \
+                 Run `{command}` again, or what should happen to it?"
+            ),
+            command: Some(command.to_owned()),
+        }
+    }
+
     /// Count a retry of `failure` at `now`, forgetting those past the
     /// window, and keep the file at once.
     pub fn record(&mut self, failure: &str, now: DateTime<Local>) -> Result<()> {
@@ -93,6 +120,73 @@ impl Retries {
         std::fs::create_dir_all(directory)?;
         super::super::memory::replace(&self.path, &serde_json::to_string_pretty(&self.retried)?)
     }
+}
+
+/// An open question's id and text, as the open-question set stores them.
+pub(super) struct OpenRetry<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
+}
+
+/// Give `question` its id. On a paired machine the id is `peer-retry-` plus
+/// the first 32 hex digits of the SHA-256 of the machine name, a NUL byte,
+/// and the local id, the command is omitted, and the text names that machine.
+/// When an open retry question names the same failure, its id is kept. The
+/// match checks the exact owning-machine prefix before reading the failure
+/// target. The id is not read back out of the sentence.
+pub(super) fn identify(question: &mut Question, machine: Option<&str>, open: &[OpenRetry<'_>]) {
+    let owner = if let Some(machine) = machine {
+        question.id = peer_retry_id(machine, &question.id);
+        let prefix = format!("The owning machine is {machine}. ");
+        question.question = format!("{prefix}{}", question.question);
+        question.command = None;
+        prefix
+    } else {
+        String::new()
+    };
+    let Some(target) = failure_target(&question.question, &owner) else {
+        return;
+    };
+    let issue = issue_target(target);
+    let Some(before) = open.iter().find(|open| {
+        (open.id.starts_with("retried-") || open.id.starts_with("peer-retry-"))
+            && failure_target(open.text, &owner).is_some_and(|before| {
+                before == target || issue.is_some() && issue_target(before) == issue
+            })
+    }) else {
+        return;
+    };
+    question.id = before.id.to_owned();
+}
+
+/// The id of a failure's question on `machine`: `peer-retry-` and the first
+/// 32 hex digits of the SHA-256 of the machine name, a NUL, and `local_id`.
+fn peer_retry_id(machine: &str, local_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = format!("{:x}", Sha256::digest(format!("{machine}\0{local_id}")));
+    format!("peer-retry-{}", &digest[..32])
+}
+
+/// A retry sentence's target and count, after its exact machine prefix.
+fn failure_target<'a>(text: &'a str, owner: &str) -> Option<&'a str> {
+    let retry = text
+        .strip_prefix(owner)?
+        .strip_prefix(RETRY_QUESTION_START)?;
+    let (target, rest) = retry.split_once(TIMES_SINCE)?;
+    let (since, _) = rest.split_once(RETRY_QUESTION_CONTINUATION)?;
+    // A longer machine alias can start with the expected prefix and the
+    // beginning of a retry question. Check for a generated retry time.
+    if !since.is_empty() {
+        NaiveDateTime::parse_from_str(since, RETRY_TIME_FORMAT).ok()?;
+    }
+    Some(target)
+}
+
+/// Older questions preserved the way the repository name was spelled.
+fn issue_target(target: &str) -> Option<(IssueIdentity, &str)> {
+    let (failure, count) = target.rsplit_once(' ')?;
+    Some((issue_reference(failure).ok()?.identity(), count))
 }
 
 /// The id of the question a failure past its limit asks: lowercase letters,
@@ -123,6 +217,39 @@ pub(crate) fn question_id(failure: &str) -> String {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn distinct_fleet_aliases_do_not_share_retry_questions() {
+        let fleet = tempfile::tempdir().unwrap();
+        let mut retries = Retries::locked(fleet.path()).unwrap();
+        let now = Local.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap();
+        for failure in ["acme/widgets#7", "acme/widgets#8"] {
+            retries.record(failure, now - TimeDelta::hours(2)).unwrap();
+            retries.record(failure, now - TimeDelta::hours(1)).unwrap();
+        }
+        for (open_machine, machine) in [
+            ("east times since backup", "east times since lab"),
+            (
+                "east. The steward has retried acme/widgets#8 2 times since migration",
+                "east",
+            ),
+        ] {
+            let mut backup = retries.question("acme/widgets#7", "thirdshift retry-7", now);
+            identify(&mut backup, Some(open_machine), &[]);
+
+            let mut lab = retries.question("acme/widgets#8", "thirdshift retry-8", now);
+            let expected = peer_retry_id(machine, &lab.id);
+            identify(
+                &mut lab,
+                Some(machine),
+                &[OpenRetry {
+                    id: &backup.id,
+                    text: &backup.question,
+                }],
+            );
+            assert_eq!(lab.id, expected, "{open_machine} and {machine}");
+        }
+    }
 
     #[test]
     fn a_failure_is_retried_up_to_the_limit_within_the_window() {

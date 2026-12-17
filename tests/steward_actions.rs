@@ -1096,3 +1096,79 @@ fn a_same_second_ready_removal_by_a_different_actor_is_no_claim_swap() {
         all(&result)
     );
 }
+
+#[test]
+fn a_private_label_never_appears_in_a_local_action_result() {
+    let scenario = scenario();
+    let private = "GHSA-abcd-1234-wxyz";
+    session_returns(
+        &scenario,
+        json!([{
+            "do": "label", "issue": "acme/widgets#12", "add": [private],
+            "reason": "Apply the requested label."
+        }]),
+    );
+    let result = scenario.run(&["steward"]);
+    let transcript = all(&result);
+    assert_eq!(result.code, Some(0), "{transcript}");
+    let notes = today_notes(&scenario);
+    for text in [&transcript, &notes] {
+        assert!(
+            text.contains("it names a private Security advisory"),
+            "{text}"
+        );
+        assert!(!text.contains(private), "{text}");
+    }
+}
+
+#[test]
+fn private_file_is_refused_before_reading_open_issue_titles() {
+    let scenario = scenario();
+    known_launch_directory(&scenario);
+    session_returns(
+        &scenario,
+        json!([{
+            "do": "file", "repository": "acme/widgets", "title": "GHSA-abcd-1234-wxyz",
+            "body": "Evidence from the tick.", "reason": "Check recurring failures."
+        }]),
+    );
+
+    let result = scenario.run(&["steward"]);
+    let transcript = all(&result);
+    assert_eq!(result.code, Some(0), "{transcript}");
+    assert!(
+        transcript.contains("it names a private Security advisory"),
+        "{transcript}"
+    );
+    let calls = scenario.gh_calls_of("issue", "list");
+    assert!(
+        !calls.iter().any(|call| call
+            .windows(2)
+            .any(|args| args[0] == "--json" && args[1] == "title,url")),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_private_file_title_stays_out_of_the_console_log_when_lookup_fails() {
+    let scenario = scenario();
+    known_launch_directory(&scenario);
+    scenario.gh_fails("issue list");
+    let private = "GHSA-abcd-1234-wxyz";
+    session_returns(
+        &scenario,
+        json!([{
+            "do": "file", "repository": "acme/widgets", "title": private,
+            "body": "This is a proposed issue.", "reason": "A pattern."
+        }]),
+    );
+    let result = scenario.run(&["steward"]);
+    let transcript = all(&result);
+    assert_eq!(result.code, Some(0), "{transcript}");
+    assert!(
+        transcript.contains("it names a private Security advisory"),
+        "{transcript}"
+    );
+    let log = fs::read_to_string(scenario.path("home/.thirdshift/console.log")).unwrap_or_default();
+    assert!(!log.contains(private), "{log}");
+}
