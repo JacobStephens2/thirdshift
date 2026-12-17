@@ -1610,7 +1610,7 @@ fn idle_inbox_surfaces_recorded_skip_reasons_and_waiting_work() {
         "{notice}"
     );
     assert!(
-        notice.contains("href=\"https://github.com/acme/widgets/issues/7\""),
+        notice.contains(r#"<a href="https://github.com/acme/widgets/issues/7">"#),
         "{notice}"
     );
     assert!(!notice.contains("<script>unsafe</script>"));
