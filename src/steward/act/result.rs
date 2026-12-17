@@ -7,11 +7,101 @@
 //! The tick counts and records the result. It does not patch the command
 //! afterwards, and it does not read a question id back out of the sentence.
 
+use std::borrow::Cow;
 use std::path::Path;
 
-use super::retries::OpenRetry;
-use super::{Carried, OWNER_WITHHELD_COMMAND, Outcome};
-use crate::steward::output::{Action, Allowed};
+use super::retries::{self, OpenRetry};
+use super::{OWNER_WITHHELD_COMMAND, Outcome, private};
+use crate::steward::output::{Action, Allowed, Proposal};
+
+#[cfg(test)]
+mod tests;
+
+/// An action failure the Day shift can identify across consecutive ticks.
+pub(in crate::steward) struct ActionFailure {
+    pub action: String,
+    pub error: String,
+}
+
+/// One action and what came of it.
+#[derive(Debug)]
+pub(crate) struct Carried {
+    /// What the action was, in a few words.
+    pub(super) what: String,
+    reason: String,
+    pub outcome: Outcome,
+}
+
+impl Carried {
+    pub(in crate::steward) fn failure(&self, logs_dir: &Path) -> Option<ActionFailure> {
+        let Outcome::Failed(error) = &self.outcome else {
+            return None;
+        };
+        Some(ActionFailure {
+            action: private::exposes(logs_dir, &self.what)
+                .map_or_else(|| self.what.clone(), |_| "A steward action".into()),
+            error: private::exposes(logs_dir, error).map_or_else(
+                || error.clone(),
+                |why| format!("Details withheld because {why}"),
+            ),
+        })
+    }
+
+    fn proposal_reason(&self, refused: Option<&str>) -> Cow<'_, str> {
+        match refused {
+            Some(why) => Cow::Owned(format!("{}; not done: {why}", self.reason)),
+            None => Cow::Borrowed(&self.reason),
+        }
+    }
+
+    /// A proposal the Day shift can run, with the same reason as the notes.
+    pub fn proposal(&self) -> Option<Proposal> {
+        let Outcome::Proposed {
+            command: Some(command),
+            refused,
+        } = &self.outcome
+        else {
+            return None;
+        };
+        Some(Proposal {
+            command: command.clone(),
+            reason: self.proposal_reason(refused.as_deref()).into_owned(),
+        })
+    }
+
+    /// The action's line in the tick's Command log and notes.
+    pub fn line(&self) -> String {
+        let Self {
+            what,
+            reason,
+            outcome,
+        } = self;
+        match outcome {
+            Outcome::Done(done) => format!("Done: {what}: {done} ({reason})"),
+            Outcome::Skipped(why) => format!("Skipped: {what}: {why} ({reason})"),
+            Outcome::Failed(error) => format!("Failed: {what}: {error} ({reason})"),
+            Outcome::Proposed {
+                command: Some(command),
+                refused,
+            } => format!(
+                "Proposed: {command} ({})",
+                self.proposal_reason(refused.as_deref())
+            ),
+            Outcome::Proposed {
+                command: None,
+                refused,
+            } => format!(
+                "Not done: {what}: {} ({reason})",
+                refused.as_deref().unwrap_or("it has no command")
+            ),
+            Outcome::Asked(question) => format!(
+                "Asked: {what}: retried {} times already, so question {} asks the Day shift ({reason})",
+                retries::LIMIT,
+                question.id
+            ),
+        }
+    }
+}
 
 /// Finish `action` from the outcome `decide` produces. The original text of
 /// a local File or Comment is checked before its eligibility reads, so a
@@ -31,7 +121,7 @@ pub(super) fn finish(
     if let Outcome::Proposed { command, refused } = &mut outcome {
         let private_command = command
             .as_deref()
-            .and_then(|command| super::private::exposes(logs_dir, command));
+            .and_then(|command| private::exposes(logs_dir, command));
         if let Some(why) = private_command {
             *command = None;
             *refused = Some(why.to_owned());
@@ -40,7 +130,7 @@ pub(super) fn finish(
             && (private_input.is_some()
                 || private_command.is_some()
                 || refused.as_deref() == Some(OWNER_WITHHELD_COMMAND)
-                || super::private::exposes(logs_dir, &what).is_some())
+                || private::exposes(logs_dir, &what).is_some())
         {
             what = withheld_subject(logs_dir, action);
         }
@@ -51,7 +141,7 @@ pub(super) fn finish(
             Action::Remote { machine, .. } => Some(machine.as_str()),
             Action::Allowed(_) | Action::Proposal(_) | Action::Unrecognised(_) => None,
         };
-        super::retries::identify(question, machine, open);
+        retries::identify(question, machine, open);
     }
     Carried {
         what,
@@ -92,7 +182,7 @@ fn withheld_subject(logs_dir: &Path, action: &Action) -> String {
         Action::Remote { machine, .. } => format!("a steward action on {machine}"),
         Action::Allowed(_) | Action::Unrecognised(_) => return "a steward action".into(),
     };
-    if super::private::exposes(logs_dir, &subject).is_some() {
+    if private::exposes(logs_dir, &subject).is_some() {
         return "a steward action".into();
     }
     subject
@@ -143,9 +233,9 @@ fn render(action: &Action, outcome: &mut Outcome) {
 fn private_input(logs_dir: &Path, action: &Action) -> Option<&'static str> {
     match action {
         Action::Allowed(Allowed::File { title, body, .. }) => {
-            super::private::exposes(logs_dir, &format!("{title}\n{body}"))
+            private::exposes(logs_dir, &format!("{title}\n{body}"))
         }
-        Action::Allowed(Allowed::Comment { body, .. }) => super::private::exposes(logs_dir, body),
+        Action::Allowed(Allowed::Comment { body, .. }) => private::exposes(logs_dir, body),
         Action::Allowed(_)
         | Action::Remote { .. }
         | Action::Proposal(_)
@@ -161,12 +251,12 @@ fn withhold_reason(logs_dir: &Path, reason: &mut String, outcome: &mut Outcome) 
     let Outcome::Proposed { refused, .. } = outcome else {
         return;
     };
-    if let Some(why) = super::private::exposes(logs_dir, reason) {
+    if let Some(why) = private::exposes(logs_dir, reason) {
         *reason = format!("Reason withheld because {why}");
     }
     if let Some(why) = refused
         .as_deref()
-        .and_then(|text| super::private::exposes(logs_dir, text))
+        .and_then(|text| private::exposes(logs_dir, text))
     {
         *refused = Some(format!("Reason withheld because {why}"));
     }
