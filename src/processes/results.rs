@@ -1,6 +1,8 @@
 //! Retained files and accepted results for one Process execution.
 
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::Duration;
@@ -33,6 +35,57 @@ pub(super) struct StepResultPaths<'a> {
 #[derive(Debug)]
 struct StepResultWriteError(PathBuf);
 
+/// The directory entry at this path is not a regular file. A symlink is
+/// included: it was not followed.
+#[derive(Debug)]
+struct NotRegularFile(PathBuf);
+
+impl std::fmt::Display for NotRegularFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} is not a regular file", self.0.display())
+    }
+}
+
+impl std::error::Error for NotRegularFile {}
+
+/// Read a Step result only when its directory entry is a regular file.
+/// `O_NOFOLLOW` refuses a symlink. Anything else opened, such as a directory
+/// or a fifo, is refused after `fstat` and is not read.
+pub(super) fn read_result(path: &Path) -> Result<String> {
+    let mut file = match OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => {
+            return Err(NotRegularFile(path.to_path_buf()).into());
+        }
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", path.display()));
+        }
+    };
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("could not read {}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(NotRegularFile(path.to_path_buf()).into());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    Ok(text)
+}
+
+fn missing_or_not_regular(error: &anyhow::Error) -> bool {
+    error.is::<NotRegularFile>()
+        || error.chain().any(|cause| {
+            cause
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        })
+}
+
 impl std::fmt::Display for StepResultWriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "could not write {}", self.0.display())
@@ -54,7 +107,25 @@ impl StepResultPaths<'_> {
     }
 
     fn write(&self, text: &str) -> Result<()> {
-        fs::write(&self.file, text).with_context(|| StepResultWriteError(self.file.clone()))
+        // Unlink removes the directory entry and does not follow a symlink.
+        // The new file is created with `O_EXCL` and `O_NOFOLLOW`, so a symlink
+        // that reappears is refused rather than written through.
+        match fs::remove_file(&self.file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| StepResultWriteError(self.file.clone()));
+            }
+        }
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&self.file)
+            .with_context(|| StepResultWriteError(self.file.clone()))?;
+        file.write_all(text.as_bytes())
+            .with_context(|| StepResultWriteError(self.file.clone()))?;
+        Ok(())
     }
 }
 
@@ -153,12 +224,11 @@ impl StepResults {
                 {
                     return Err(failure(error));
                 }
-                if !paths.file.is_file() {
-                    return Ok(());
+                match read_result(&paths.file) {
+                    Ok(message) => message,
+                    Err(error) if missing_or_not_regular(&error) => return Ok(()),
+                    Err(error) => return Err(failure(error)),
                 }
-                fs::read_to_string(&paths.file)
-                    .with_context(|| format!("could not read {}", paths.file.display()))
-                    .map_err(failure)?
             }
         };
         self.accepted.push(AcceptedStep {

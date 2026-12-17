@@ -1643,8 +1643,7 @@ fn run_published(run: &StepRun<'_>, prior: &StepResults, process: &str) -> Resul
 }
 
 fn published_issue(path: &Path) -> Result<IssueUrl> {
-    let message =
-        fs::read_to_string(path).with_context(|| format!("could not read {}", path.display()))?;
+    let message = results::read_result(path)?;
     let Some(line) = message
         .lines()
         .map(str::trim)
@@ -2843,4 +2842,40 @@ fn key_line(text: &str, key: Option<&Key>) -> usize {
 
 fn rule(path: &Path, line: usize, rule: &str, detail: impl std::fmt::Display) -> anyhow::Error {
     anyhow!("{path}:{line}: {rule}: {detail}", path = path.display())
+}
+
+#[cfg(test)]
+mod published_issue_tests {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    use super::published_issue;
+
+    #[test]
+    fn a_regular_file_yields_the_issue_on_its_last_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("publish.txt");
+        fs::write(&path, "notes\nhttps://github.com/acme/widgets/issues/8\n").unwrap();
+        let issue = published_issue(&path).unwrap();
+        assert_eq!(issue.number, 8);
+        assert_eq!(issue.url, "https://github.com/acme/widgets/issues/8");
+    }
+
+    #[test]
+    fn a_symlink_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("outside");
+        fs::write(&target, "https://github.com/acme/widgets/issues/9\n").unwrap();
+        let path = dir.path().join("publish.txt");
+        symlink(&target, &path).unwrap();
+        let error = published_issue(&path).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("not a regular file"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "https://github.com/acme/widgets/issues/9\n"
+        );
+    }
 }
