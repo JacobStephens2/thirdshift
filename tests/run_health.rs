@@ -13,8 +13,9 @@ const SHORT_WAITING_LINES: &[(&str, &str)] = &[("THIRDSHIFT_WAITING_MINUTE_MS", 
 const WORKING_LINE: &str = "implement: still working: ";
 
 struct LiveRun {
+    // The Scenario stops the held Command before its output pipes are dropped.
     scenario: Scenario,
-    held: Option<HeldRun>,
+    _held: HeldRun,
     path: PathBuf,
     record: Value,
 }
@@ -29,10 +30,10 @@ impl LiveRun {
     }
 
     fn start(scenario: Scenario, child: &str, env: &[(&str, &str)]) -> Self {
+        // Polling for release would create CPU activity in the Harness tree.
         scenario.agent_does(&format!(
-            "{child}\ntouch '{}'\nwhile ! test -f '{}'; do sleep 0.02; done\nexit 1\n",
-            scenario.path("started").display(),
-            scenario.path("release").display()
+            "{child}\ntouch '{}'\nexec sleep 3600\n",
+            scenario.path("started").display()
         ));
         let held = scenario.run_until(&[&scenario.issue_url(7)], env, "started");
         let path = fs::read_dir(scenario.path(LOGS))
@@ -41,11 +42,26 @@ impl LiveRun {
             .find(|path| path.to_string_lossy().ends_with(".command.json"))
             .unwrap();
         let record = scenario.command_record(LOGS);
-        Self {
+        let run = Self {
             scenario,
-            held: Some(held),
+            _held: held,
             path,
             record,
+        };
+        // The recorder appends the startup event to the Session trace before
+        // writing this line. Wait for both before callers change log ages.
+        let log = run.command_log();
+        let deadline = Instant::now() + support::WAIT_BOUND;
+        loop {
+            let contents = fs::read_to_string(&log).unwrap();
+            if contents.contains("implement: session started\n") {
+                return run;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "missing Harness startup in {contents}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -152,13 +168,6 @@ impl LiveRun {
     }
 }
 
-impl Drop for LiveRun {
-    fn drop(&mut self) {
-        fs::write(self.scenario.path("release"), "").unwrap();
-        self.held.take().unwrap().finish();
-    }
-}
-
 #[test]
 fn a_quiet_cpu_busy_harness_child_keeps_a_ticket_run_out_of_silent() {
     let mut run = LiveRun::with_child("yes >/dev/null &", SHORT_WAITING_LINES);
@@ -193,21 +202,23 @@ fn a_quiet_cpu_busy_harness_child_keeps_a_ticket_run_out_of_silent() {
 
 #[test]
 fn a_quiet_sleeping_harness_child_stays_silent() {
-    let mut run = LiveRun::with_child("sleep 60 &", SHORT_WAITING_LINES);
+    let mut run = LiveRun::with_child("", SHORT_WAITING_LINES);
     run.stage_age(12);
-    // Leave time for multiple producer checks, then observe the reader's
-    // transition using the real Silent threshold.
+    assert_eq!(run.status()["health"]["state"], "ok");
+    // Age the logs after the first status read. Leave nine seconds for
+    // multiple producer checks before the logs reach the real Silent threshold.
     let age = Duration::from_secs(591);
     run.age_logs(age, age);
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + support::WAIT_BOUND;
     let mut status = run.status();
-    assert_eq!(status["health"]["state"], "ok");
-    while status["health"]["state"] == "ok" && Instant::now() < deadline {
+    while status["health"]["state"] == "ok" && run.working_lines() == 0 && Instant::now() < deadline
+    {
         std::thread::sleep(Duration::from_millis(100));
         status = run.status();
     }
-    assert_eq!(run.working_lines(), 0);
-    assert_eq!(status["health"]["state"], "silent");
+    let log = fs::read_to_string(run.command_log()).unwrap();
+    assert!(!log.contains(WORKING_LINE), "{log}");
+    assert_eq!(status["health"]["state"], "silent", "{}", status["health"]);
 }
 
 #[cfg(target_os = "linux")]
