@@ -1,6 +1,8 @@
 //! How often the steward has retried each failure: `retries.json` in the
 //! fleet directory. A failure is named by its issue, else its Command, so a
-//! retry that fails again counts against the same failure.
+//! retry that fails again counts against the same failure. The question a
+//! failure past the limit asks takes its id here, on this machine and on a
+//! paired one, and keeps an id that is already open.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -93,6 +95,54 @@ impl Retries {
         std::fs::create_dir_all(directory)?;
         super::super::memory::replace(&self.path, &serde_json::to_string_pretty(&self.retried)?)
     }
+}
+
+/// An open question's id and text, as the open-question set stores them.
+pub(super) struct OpenRetry<'a> {
+    pub id: &'a str,
+    pub text: &'a str,
+}
+
+/// Give `question` its id. On a paired machine the id is `peer-retry-` plus
+/// the first 32 hex digits of the SHA-256 of the machine name, a NUL byte,
+/// and the local id, the command is omitted, and the text names that machine.
+/// When an open retry question names the same failure, its id is kept. The
+/// machine prefix is applied before that match, so a paired-machine question
+/// does not take a local one. The id is not read back out of the sentence.
+pub(super) fn identify(
+    question: &mut crate::steward::output::Question,
+    machine: Option<&str>,
+    open: &[OpenRetry<'_>],
+) {
+    if let Some(machine) = machine {
+        question.id = peer_retry_id(machine, &question.id);
+        question.question = format!("The owning machine is {machine}. {}", question.question);
+        question.command = None;
+    }
+    let Some(name) = failure_target(&question.question) else {
+        return;
+    };
+    let Some(before) = open.iter().find(|open| {
+        (open.id.starts_with("retried-") || open.id.starts_with("peer-retry-"))
+            && failure_target(open.text) == Some(name)
+    }) else {
+        return;
+    };
+    question.id = before.id.to_owned();
+}
+
+/// The id of a failure's question on `machine`: `peer-retry-` and the first
+/// 32 hex digits of the SHA-256 of the machine name, a NUL, and `local_id`.
+fn peer_retry_id(machine: &str, local_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let digest = format!("{:x}", Sha256::digest(format!("{machine}\0{local_id}")));
+    format!("peer-retry-{}", &digest[..32])
+}
+
+/// The failure a retry question names: the text before ` times since `.
+fn failure_target(text: &str) -> Option<&str> {
+    text.split_once(" times since ").map(|(target, _)| target)
 }
 
 /// The id of the question a failure past its limit asks: lowercase letters,
