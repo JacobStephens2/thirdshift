@@ -286,10 +286,32 @@ fn a_check_never_moves_the_last_tick() {
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let check: Value = serde_json::from_str(&result.stdout).unwrap();
     assert_eq!(check["since"]["last_tick"], false, "{check}");
+    assert_eq!(check["activity"], json!({"state": "read", "facts": []}));
+    assert_eq!(check["running"], json!({"state": "read", "facts": []}));
     assert!(
         !fresh.path(LAST_TICK).exists(),
         "a check wrote the last tick"
     );
+}
+
+#[test]
+fn a_check_keeps_a_failure_followed_by_many_activity_lines() {
+    let scenario = configured();
+    write(&scenario, LAST_TICK, "2026-12-15 09:00:00\n");
+    let mut activity = String::from("2026-12-15 09:00:01 Ticket run #1 failed: first event\n");
+    for number in 2..42 {
+        activity.push_str(&format!(
+            "2026-12-15 09:00:{number:02} Ticket run #{number} merged\n"
+        ));
+    }
+    write(&scenario, ACTIVITY, &activity);
+
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    let lines = check["activity"]["facts"].as_array().unwrap();
+    assert_eq!(lines.len(), 41);
+    assert_eq!(lines[0]["text"], "Ticket run #1 failed: first event");
 }
 
 #[test]
@@ -336,26 +358,36 @@ fn an_unread_section_is_reported_while_the_others_print_and_the_check_fails() {
 
 #[test]
 fn an_unreadable_activity_log_directory_leaves_the_activity_section_unread() {
+    use std::os::unix::fs::PermissionsExt as _;
     let scenario = configured();
     fleet(&scenario);
-    let repository = scenario.path(ACTIVITY).parent().unwrap().to_owned();
-    let mode = |mode| {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&repository, fs::Permissions::from_mode(mode)).unwrap();
-    };
-    mode(0o000);
-    if fs::read_dir(&repository).is_ok() {
-        mode(0o755);
-        eprintln!("directory permissions are not enforced for this account");
-        return;
+    let logs = scenario.path("home/.thirdshift/logs");
+    for directory in [logs.clone(), logs.join("acme"), logs.join("acme/widgets")] {
+        let saved = fs::metadata(&directory).unwrap().permissions();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = fs::read_dir(&directory).is_ok();
+        let result = (!readable).then(|| scenario.run(&["steward", "--check", "--json"]));
+        fs::set_permissions(&directory, saved).unwrap();
+        let Some(result) = result else {
+            eprintln!("directory permissions are not enforced for this account");
+            return;
+        };
+        assert_eq!(result.code, Some(1), "{directory:?}: {}", result.stderr);
+        let check: Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(
+            check["activity"]["state"], "unread",
+            "{directory:?}: {check}"
+        );
+        assert_eq!(
+            check["agent_failed"]["state"], "read",
+            "{directory:?}: {check}"
+        );
+        assert!(result.stderr.contains("Activity log"), "{}", result.stderr);
     }
-    let result = scenario.run(&["steward", "--check", "--json"]);
-    mode(0o755);
-    assert_eq!(result.code, Some(1), "{}", result.stderr);
-    let check: Value = serde_json::from_str(&result.stdout).unwrap();
-    assert_eq!(check["activity"]["state"], "unread", "{check}");
-    assert_eq!(check["agent_failed"]["state"], "read", "{check}");
-    assert!(result.stderr.contains("Activity log"), "{}", result.stderr);
+    assert_eq!(
+        fs::read_to_string(scenario.path(LAST_TICK)).unwrap(),
+        "2026-12-15 09:00:00\n"
+    );
 }
 
 #[test]

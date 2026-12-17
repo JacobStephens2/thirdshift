@@ -317,7 +317,8 @@ fn configured(config: &UserConfig) -> Result<&Settings> {
     if fleet_conf.exists() {
         let _ = write!(
             message,
-            "\n\nThe fleet-steward skill's {} lists them as OWNERS and IGNORE.",
+            "\n\nA legacy fleet config at {} lists them as OWNERS and IGNORE. \
+             Run thirdshift setup to copy the lists into an unconfigured [steward].",
             fleet_conf.display()
         );
     }
