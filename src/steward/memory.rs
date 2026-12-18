@@ -39,8 +39,24 @@ pub(super) struct Completion {
 }
 
 impl Completion {
-    pub fn read(fleet: &Path) -> Option<Self> {
-        serde_json::from_slice(&fs::read(fleet.join(TICK_ENDED)).ok()?).ok()
+    pub fn read(fleet: &Path) -> Result<Option<Self>> {
+        let path = fleet.join(TICK_ENDED);
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .with_context(|| format!("invalid completion in {}", path.display())),
+            // A directory contains no completion and atomic replacement will
+            // fail there. An unreadable file may hold checkpoints we must keep.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
+        }
     }
 }
 

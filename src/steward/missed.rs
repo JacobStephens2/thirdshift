@@ -223,7 +223,7 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     let fleet = crate::config::home()
         .map(|home| super::fleet_directory(&home))
         .unwrap_or_default();
-    let completion = Completion::read(&fleet);
+    let completion = Completion::read(&fleet).ok().flatten();
     let last_tick = completion
         .as_ref()
         .and_then(|tick| tick.started)

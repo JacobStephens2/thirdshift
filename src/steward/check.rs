@@ -87,7 +87,7 @@ impl Check {
     fn read_local(config: &UserConfig, directory: &Path) -> Result<Self> {
         let settings = configured(config)?;
         let now = Local::now().naive_local();
-        let mut checkpoints = Completion::read(directory)
+        let mut checkpoints = Completion::read(directory)?
             .map(|completion| completion.checkpoints)
             .unwrap_or_default();
         let activity = LocalRead::at(config, directory, checkpoints.activity_after, now);

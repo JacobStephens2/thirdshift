@@ -88,6 +88,7 @@ pub(super) struct Read {
     pub through: NaiveDateTime,
     pub section: Section<Vec<ActivityLine>>,
     pub left_out: usize,
+    used_saved_cutoff: bool,
 }
 
 impl Read {
@@ -98,11 +99,8 @@ impl Read {
         sampled: NaiveDateTime,
     ) -> Self {
         let through = sampled.with_nanosecond(0).expect("whole second") - TimeDelta::seconds(1);
-        let since = saved
-            .ok()
-            .flatten()
-            .filter(|saved| *saved <= through)
-            .unwrap_or(through - TimeDelta::hours(1));
+        let saved_in_window = saved.ok().flatten().filter(|saved| *saved <= through);
+        let since = saved_in_window.unwrap_or(through - TimeDelta::hours(1));
         let (section, left_out) = match saved {
             Ok(_) => Section::of(crate::logs::activity_lines_between(
                 &config.logs_dir,
@@ -124,6 +122,7 @@ impl Read {
             through,
             section,
             left_out,
+            used_saved_cutoff: saved_in_window.is_some(),
         }
     }
 
@@ -165,7 +164,7 @@ impl LocalRead {
             .or(requested.ok().flatten())
             .unwrap_or(read.since);
         let since = saved.ok().map(|saved| match saved {
-            Some(saved) if saved.at <= read.through => saved,
+            Some(saved) if read.used_saved_cutoff => saved,
             saved => Since {
                 at: read.since,
                 last_tick: false,
