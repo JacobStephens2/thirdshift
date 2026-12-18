@@ -236,7 +236,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
              A tick reads text other people can write, so it never runs unconfined."
         ),
     };
-    let facts = super::check::Check::read(config)?;
+    let facts = super::check::Check::for_tick(config, memory.directory())?;
     let unread = facts.unread();
     if !unread.is_empty() {
         progress::step(format_args!(

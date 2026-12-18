@@ -55,8 +55,8 @@ pub(crate) struct Check {
     pub hostname: String,
     /// Local time, as `YYYY-mm-dd HH:MM:SS`.
     pub now: String,
-    /// `None` when `last-tick` couldn't be read; the Activity log section
-    /// says why.
+    /// `None` when the saved cutoff couldn't be read. The Activity log
+    /// section says why.
     pub since: Option<Since>,
     pub quota: Section<Quotas>,
     pub agent_failed: Section<Vec<FailedIssue>>,
@@ -74,23 +74,46 @@ impl Check {
     /// Read every section for `config`, whose `steward.owners` must name someone.
     pub fn read(config: &UserConfig) -> Result<Self> {
         let directory = super::fleet_directory(&crate::config::home()?);
-        let mut check = Self::read_local(config, &directory)?;
-        check.machines = super::fleet::read(config, &directory, &mut check.checkpoints)?;
+        Self::read_fleet(config, &directory, Completion::read(&directory))
+    }
+
+    /// A tick needs to load its completion record before it can replace it.
+    pub(super) fn for_tick(config: &UserConfig, directory: &Path) -> Result<Self> {
+        let completion = Completion::read(directory)?;
+        Self::read_fleet(config, directory, Ok(completion))
+    }
+
+    fn read_fleet(
+        config: &UserConfig,
+        directory: &Path,
+        completion: Result<Option<Completion>>,
+    ) -> Result<Self> {
+        let mut check = Self::read_local(config, directory, completion)?;
+        check.machines = super::fleet::read(config, directory, &mut check.checkpoints)?;
         Ok(check)
     }
 
     pub fn local(config: &UserConfig) -> Result<Self> {
         let directory = super::fleet_directory(&crate::config::home()?);
-        Self::read_local(config, &directory)
+        Self::read_local(config, &directory, Completion::read(&directory))
     }
 
-    fn read_local(config: &UserConfig, directory: &Path) -> Result<Self> {
+    fn read_local(
+        config: &UserConfig,
+        directory: &Path,
+        completion: Result<Option<Completion>>,
+    ) -> Result<Self> {
         let settings = configured(config)?;
         let now = Local::now().naive_local();
-        let mut checkpoints = Completion::read(directory)?
-            .map(|completion| completion.checkpoints)
-            .unwrap_or_default();
-        let activity = LocalRead::at(config, directory, checkpoints.activity_after, now);
+        let (mut checkpoints, saved) = match completion {
+            Ok(completion) => {
+                let checkpoints = completion.map(|tick| tick.checkpoints).unwrap_or_default();
+                let saved = Ok(checkpoints.activity_after);
+                (checkpoints, saved)
+            }
+            Err(error) => (Checkpoints::default(), Err(error)),
+        };
+        let activity = LocalRead::at(config, directory, saved, now);
         checkpoints.activity_after = Some(activity.checkpoint);
         let github = GitHub::new();
         let quota = Section::of(github.steward_quotas());

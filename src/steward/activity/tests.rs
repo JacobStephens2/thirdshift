@@ -112,7 +112,7 @@ fn an_unread_local_window_keeps_its_saved_cutoff_or_the_recovery_hour() {
     let sampled = time("2026-12-15T10:00:08.900");
     let saved = time("2026-12-15T11:00:00");
     for (checkpoint, expected) in [(Some(saved), saved), (None, time("2026-12-15T09:00:07"))] {
-        let read = LocalRead::at(&config, home.path(), checkpoint, sampled);
+        let read = LocalRead::at(&config, home.path(), Ok(checkpoint), sampled);
         assert!(matches!(read.section, Section::Unread { .. }));
         assert_eq!(read.since.unwrap().at, time("2026-12-15T09:00:07"));
         assert_eq!(read.checkpoint, expected);

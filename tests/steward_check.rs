@@ -422,6 +422,49 @@ fn an_unreadable_last_tick_leaves_the_activity_section_unread() {
 }
 
 #[test]
+fn a_check_keeps_other_sections_when_completion_cannot_be_read() {
+    let scenario = configured();
+    write(
+        &scenario,
+        "home/.thirdshift/fleet/last-tick-ended",
+        "not JSON\n",
+    );
+
+    let result = scenario.run(&["steward", "--check", "--json"]);
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(check["version"], 1);
+    assert_eq!(check["activity"]["state"], "unread");
+    assert_eq!(check["quota"]["state"], "read");
+    assert_eq!(check["running"]["state"], "read");
+}
+
+#[test]
+fn a_standalone_check_uses_the_mirror_when_the_completion_cannot_be_decoded() {
+    let scenario = configured();
+    write(&scenario, "home/.thirdshift/fleet/last-tick-ended", "{\n");
+    write(&scenario, LAST_TICK, "2000-01-02 00:00:00\n");
+    write(
+        &scenario,
+        ACTIVITY,
+        "2000-01-02 00:00:01 Ticket run #41 merged\n",
+    );
+
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(
+        check["since"],
+        json!({"at": "2000-01-02 00:00:00", "last_tick": true})
+    );
+    assert_eq!(
+        check["activity"]["facts"][0]["text"],
+        "Ticket run #41 merged"
+    );
+}
+
+#[test]
 fn with_no_fleet_configuration_the_check_says_what_to_configure() {
     let scenario = Scenario::new();
     let result = scenario.run(&["steward", "--check"]);

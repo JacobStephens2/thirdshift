@@ -151,7 +151,7 @@ impl LocalRead {
     pub fn at(
         config: &UserConfig,
         directory: &Path,
-        saved: Option<NaiveDateTime>,
+        saved: Result<Option<NaiveDateTime>>,
         sampled: NaiveDateTime,
     ) -> Self {
         let saved = saved_since(directory, saved);
@@ -220,14 +220,21 @@ fn local_time<S: Serializer>(time: &NaiveDateTime, serializer: S) -> Result<S::O
     serializer.collect_str(&time.format(TIME_FORMAT))
 }
 
-fn saved_since(directory: &Path, checkpoint: Option<NaiveDateTime>) -> Result<Option<Since>> {
-    if let Some(at) = checkpoint {
-        return Ok(Some(Since {
-            at,
-            last_tick: true,
-            source: Source::Checkpoint,
-        }));
-    }
+fn saved_since(
+    directory: &Path,
+    checkpoint: Result<Option<NaiveDateTime>>,
+) -> Result<Option<Since>> {
+    let completion_error = match checkpoint {
+        Ok(Some(at)) => {
+            return Ok(Some(Since {
+                at,
+                last_tick: true,
+                source: Source::Checkpoint,
+            }));
+        }
+        Ok(None) => None,
+        Err(error) => Some(error),
+    };
     let path = directory.join(LAST_TICK);
     match fs::read_to_string(&path) {
         Ok(text) => {
@@ -244,7 +251,9 @@ fn saved_since(directory: &Path, checkpoint: Option<NaiveDateTime>) -> Result<Op
                 source: Source::LastTick,
             }))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            completion_error.map_or(Ok(None), Err)
+        }
         Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
     }
 }
