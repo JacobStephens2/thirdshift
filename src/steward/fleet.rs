@@ -1,21 +1,20 @@
 //! Request-owned Console reads and actions for paired Fleet machines.
 
-use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
-use chrono::{Local, NaiveDateTime, TimeDelta, Timelike};
+use chrono::{Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 use super::act::{Outcome, Reach, refused};
-use super::check::{self, MachineSections, Section, TIME_FORMAT};
+use super::activity::{self, Checkpoints, TIME_FORMAT};
+use super::check::{MachineSections, Section};
 use super::output::{Allowed, issue_reference};
 use crate::config::{UserConfig, console::fleet::Entry};
 use crate::console::fleet::read::{Failure, Refusal, Remote};
 
 const VERSION: u32 = 1;
-const CURSORS: &str = "machine-activity.json";
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Peer {
@@ -41,25 +40,8 @@ impl Facts {
     /// Read only this Console's machine. Use its wall clock because this
     /// machine also stamps the Activity log.
     pub fn local(config: &UserConfig, since: Option<NaiveDateTime>) -> Self {
-        let now = Local::now().naive_local();
-        // Exclude the still-open second so lines appended after the read
-        // with that timestamp remain visible to the next tick.
-        let through = (now - TimeDelta::seconds(1))
-            .with_nanosecond(0)
-            .expect("whole second");
-        // A saved boundary ahead of this machine's clock would skip the
-        // Activity already written in the repeated interval.
-        let since = since
-            .filter(|since| *since <= through)
-            .unwrap_or(through - TimeDelta::hours(1));
-        let end = through.format(TIME_FORMAT).to_string();
-        let activity = Section::of(
-            crate::logs::activity_lines_since(&config.logs_dir, since).map(|mut lines| {
-                lines.retain(|line| line.at <= end && check::keeps_activity(&config.steward, line));
-                lines
-            }),
-        );
-        let (machine, _) = MachineSections::read(config, activity);
+        let activity = activity::Read::at(config, Ok(since), Local::now().naive_local());
+        let (machine, _) = MachineSections::read(config, activity.section);
         let issues = match &machine.needs_you {
             Section::Read { facts } => facts
                 .rows
@@ -71,8 +53,8 @@ impl Facts {
         Self {
             version: VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
-            since,
-            through,
+            since: activity.since,
+            through: activity.through,
             issues,
             machine,
         }
@@ -110,46 +92,33 @@ impl Peer {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-struct Cursor {
-    address: String,
-    through: NaiveDateTime,
-}
-
-fn cursors(fleet: &Path) -> Result<BTreeMap<String, Cursor>> {
-    match std::fs::read(fleet.join(CURSORS)) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("invalid Fleet Activity cursors"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
-        Err(error) => Err(error).context("could not read Fleet Activity cursors"),
-    }
-}
-
-pub(super) fn read(config: &UserConfig) -> Result<Vec<Peer>> {
+pub(super) fn read(
+    config: &UserConfig,
+    directory: &Path,
+    checkpoints: &mut Checkpoints,
+) -> Result<Vec<Peer>> {
     if config.console.fleet.is_empty() {
         return Ok(Vec::new());
     }
     let credentials = crate::resend_key::Credentials::read()?;
-    let fleet = super::fleet_directory(&crate::config::home()?);
-    let previous = cursors(&fleet)?;
+    checkpoints.import_peers(directory)?;
     Ok(std::thread::scope(|scope| {
-        let previous = &previous;
         let reads: Vec<_> = config
             .console
             .fleet
             .iter()
             .map(|entry| {
+                let since = checkpoints.peer_since(&entry.name, &entry.address);
                 let read = credentials
                     .has_fleet_token(&entry.name)
-                    .then(|| scope.spawn(move || read_peer(config, entry, previous)));
+                    .then(|| scope.spawn(move || read_peer(config, entry, since)));
                 (entry, read)
             })
             .collect();
         reads
             .into_iter()
-            .map(|(entry, read)| Peer {
-                name: entry.name.clone(),
-                address: entry.address.clone(),
-                answer: match read.map(|read| read.join()) {
+            .map(|(entry, read)| {
+                let answer = match read.map(|read| read.join()) {
                     Some(Ok(answer)) => answer,
                     Some(Err(_)) => Section::Unread {
                         reason: "Console read did not finish".into(),
@@ -157,27 +126,29 @@ pub(super) fn read(config: &UserConfig) -> Result<Vec<Peer>> {
                     None => Section::Unread {
                         reason: "Console is link-only because it has no Fleet token".into(),
                     },
-                },
+                };
+                if let Section::Read { facts } = &answer {
+                    checkpoints.acknowledge_peer(
+                        &entry.name,
+                        &entry.address,
+                        facts.through,
+                        &facts.machine.activity,
+                    );
+                }
+                Peer {
+                    name: entry.name.clone(),
+                    address: entry.address.clone(),
+                    answer,
+                }
             })
             .collect()
     }))
 }
 
-fn read_peer(
-    config: &UserConfig,
-    entry: &Entry,
-    previous: &BTreeMap<String, Cursor>,
-) -> Section<Facts> {
+fn read_peer(config: &UserConfig, entry: &Entry, since: Option<NaiveDateTime>) -> Section<Facts> {
     let mut route = "/steward/check?machine=true".to_owned();
-    if let Some(cursor) = previous
-        .get(&entry.name)
-        .filter(|cursor| cursor.address == entry.address)
-    {
-        let _ = write!(
-            route,
-            "&since={}",
-            cursor.through.format("%Y-%m-%dT%H:%M:%S")
-        );
+    if let Some(since) = since {
+        let _ = write!(route, "&since={}", since.format("%Y-%m-%dT%H:%M:%S"));
     }
     let result = (|| -> Result<Facts> {
         let remote = Remote::select(config, &entry.name, None)?.context("missing Fleet pairing")?;
@@ -311,26 +282,4 @@ pub(super) fn act(
             }
         }
     }
-}
-
-/// Advance a peer only once its Activity was included in a completed tick.
-pub(super) fn remember(fleet: &Path, peers: &[Peer]) -> Result<()> {
-    if peers.is_empty() {
-        return Ok(());
-    }
-    let mut saved = cursors(fleet)?;
-    for peer in peers {
-        if let Section::Read { facts } = &peer.answer
-            && facts.machine.activity.is_read()
-        {
-            saved.insert(
-                peer.name.clone(),
-                Cursor {
-                    address: peer.address.clone(),
-                    through: facts.through,
-                },
-            );
-        }
-    }
-    super::memory::replace(&fleet.join(CURSORS), &serde_json::to_string_pretty(&saved)?)
 }

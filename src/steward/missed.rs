@@ -14,8 +14,8 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::check::{LAST_TICK, TIME_FORMAT};
-use super::memory::Completion;
+use super::activity::TIME_FORMAT;
+use super::memory::{Completion, LAST_TICK};
 use super::schedule::Schedule;
 use crate::config::UserConfig;
 use crate::cronjobs::{CommandKind, CronJob};
@@ -223,7 +223,7 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     let fleet = crate::config::home()
         .map(|home| super::fleet_directory(&home))
         .unwrap_or_default();
-    let completion = Completion::read(&fleet);
+    let completion = Completion::read(&fleet).ok().flatten();
     let last_tick = completion
         .as_ref()
         .and_then(|tick| tick.started)

@@ -369,9 +369,10 @@ It prints this machine's sections:
   acts as, and when each resets.
 - **Open agent-failed issues**: every open issue labelled `agent-failed` in the
   repositories of each owner in `steward.owners`.
-- **Activity log**: every repository's Activity log lines since the last
-  successful Activity read in a completed tick. The first read uses the last
-  hour, or `~/.thirdshift/fleet/last-tick` for a tick from an older version.
+- **Activity log**: every repository's Activity log lines after the last
+  checkpoint and through the last closed second on this machine. The first
+  read uses the hour ending at that second, or `~/.thirdshift/fleet/last-tick`
+  as the starting point for a tick from an older version.
 - **Running Commands**: this machine's live Commands, as `thirdshift status`
   lists them.
 - **Needs you**: this machine's Needs you rows, each with the selector `show`,
@@ -382,14 +383,17 @@ It prints this machine's sections:
 - **Load and disk**: one-minute CPU load and available disk space.
 
 Each paired machine has its own Activity log, Running Commands, Needs you,
-and Load and disk. Activity starts at that machine's last successful Activity
-read in a completed tick, or one hour ago on the first read. An unreachable
+and Load and disk. Its owning Console reads Activity after that pairing's
+checkpoint, through the last closed second on its own clock. With no
+checkpoint it reads the hour ending at that second. An unreachable
 Console, a refused token, or an older API appears as unread while the rest of
 the Fleet still appears. The next successful tick on that machine includes
 Activity missed during the outage. The check reports link-only entries as
 unread without contacting their Consoles.
-If a machine's clock moves behind its saved Activity boundary, the read
-restarts one hour back and may show some lines again.
+Activity stamped in the still-open second can appear on the next check. If a
+machine's saved checkpoint is ahead of its last closed second, the read uses
+the hour ending at that second and may show some lines again. A standalone
+check leaves every checkpoint in place.
 
 Routine Activity log lines are left out: idle skips such as `skipped: no Ready`
 or `at the Command limit`, Quota waits, and Triage start and filing chatter.
@@ -571,12 +575,17 @@ The fleet's memory is in `~/.thirdshift/fleet/`:
   question: the next tick reads it.
 - `notes/<YYYY-mm-dd>.md`: one line per tick, with what came of each of its
   actions under it. A tick reads the last seven days.
-- `last-tick`: the plain-text start time of the last completed tick.
+- `last-tick`: a plain-text copy of the completed tick's start time for older
+  readers.
 - `last-tick-ended`: the completed tick's start, end, machine suspension time
-  and local Activity checkpoint. An unread Activity log keeps its previous
-  checkpoint for the next check.
-- `machine-activity.json`: the last Activity boundary read successfully
-  from each paired Console in a completed tick.
+  and all Activity checkpoints. One atomic write records the local and paired
+  checkpoints when the tick completes. A successful Activity read advances to
+  the last closed second it read through, even if it found no lines. An unread
+  Activity log keeps its previous checkpoint. If completion fails, every
+  checkpoint stays in effect for the next tick.
+- `machine-activity.json`: the legacy source of paired checkpoints. A tick
+  with configured Fleet entries imports these names and addresses if the
+  completion record has no paired checkpoints map. The file stays in place.
 - `retries.json`: when the steward retried each failure in the last seven
   days.
 

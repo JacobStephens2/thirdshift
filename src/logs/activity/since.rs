@@ -1,4 +1,4 @@
-//! Every repository's Activity log lines since a time, for a reader that
+//! Every repository's Activity log lines in a window, for a reader that
 //! changes nothing, such as `thirdshift steward --check`.
 
 use std::fmt::{self, Display};
@@ -28,11 +28,15 @@ impl Display for ActivityLine {
     }
 }
 
-/// Every line written after `since` to an Activity log under `logs`, in
-/// time order. A log directory that can't be read fails the whole read, so
+/// Every line stamped after `since` and through `through` in the Activity
+/// logs under `logs`, in time order. An unreadable log fails the whole read, so
 /// a caller never takes a partial read for a quiet hour. A missing `logs`
 /// is a machine with no Activity yet.
-pub(crate) fn lines_since(logs: &Path, since: NaiveDateTime) -> Result<Vec<ActivityLine>> {
+pub(crate) fn lines_between(
+    logs: &Path,
+    since: NaiveDateTime,
+    through: NaiveDateTime,
+) -> Result<Vec<ActivityLine>> {
     let mut lines = Vec::new();
     let owners = match fs::read_dir(logs) {
         Ok(owners) => owners,
@@ -70,7 +74,7 @@ pub(crate) fn lines_since(logs: &Path, since: NaiveDateTime) -> Result<Vec<Activ
             );
             for line in BufReader::new(file).lines() {
                 let line = line.with_context(|| format!("can't read {}", log.display()))?;
-                if let Some(line) = line_after(&name, &line, since) {
+                if let Some(line) = line_in_window(&name, &line, since, through) {
                     lines.push(line);
                 }
             }
@@ -80,11 +84,15 @@ pub(crate) fn lines_since(logs: &Path, since: NaiveDateTime) -> Result<Vec<Activ
     Ok(lines)
 }
 
-/// `line` of `repository`'s Activity log, when it is stamped after `since`.
-fn line_after(repository: &str, line: &str, since: NaiveDateTime) -> Option<ActivityLine> {
+fn line_in_window(
+    repository: &str,
+    line: &str,
+    since: NaiveDateTime,
+    through: NaiveDateTime,
+) -> Option<ActivityLine> {
     let at = line.get(..TIME_FORMAT_LENGTH)?;
     let time = NaiveDateTime::parse_from_str(at, TIME_FORMAT).ok()?;
-    (time > since).then(|| ActivityLine {
+    (time > since && time <= through).then(|| ActivityLine {
         repository: repository.to_owned(),
         at: at.to_owned(),
         text: line[TIME_FORMAT_LENGTH..].trim_start().to_owned(),
@@ -116,7 +124,12 @@ mod tests {
             "2026-12-15 09:10:00 Pickup run #3 started\nnot a line\n",
         );
         fs::write(logs.path().join("acme/stray.txt"), "").unwrap();
-        let lines = lines_since(logs.path(), time("2026-12-15 09:00:00")).unwrap();
+        let lines = lines_between(
+            logs.path(),
+            time("2026-12-15 09:00:00"),
+            time("2026-12-15 10:00:00"),
+        )
+        .unwrap();
         let printed: Vec<_> = lines.iter().map(ToString::to_string).collect();
         assert_eq!(
             printed,
@@ -130,7 +143,12 @@ mod tests {
     #[test]
     fn a_missing_log_directory_is_a_quiet_machine() {
         let logs = tempfile::tempdir().unwrap();
-        let lines = lines_since(&logs.path().join("absent"), time("2026-12-15 09:00:00")).unwrap();
+        let lines = lines_between(
+            &logs.path().join("absent"),
+            time("2026-12-15 09:00:00"),
+            time("2026-12-15 10:00:00"),
+        )
+        .unwrap();
         assert!(lines.is_empty());
     }
 }

@@ -12,32 +12,51 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 use serde::{Deserialize, Serialize};
 
-use super::check::{LAST_TICK, TIME_FORMAT};
+use super::activity::{Checkpoints, TIME_FORMAT};
 use super::missed::Mark;
 use super::output::Output;
 
 pub(super) const FLEET: &str = "fleet.md";
 pub(super) const OPEN: &str = "open.md";
 pub(super) const NOTES: &str = "notes";
+/// The last completed tick's start, mirrored in plain text for older readers.
+pub(super) const LAST_TICK: &str = "last-tick";
 /// When the last completed tick ended, with how long the machine had been
 /// suspended by then, beside `last-tick`.
 pub(super) const TICK_ENDED: &str = "last-tick-ended";
 /// The days of notes a tick reads: today and the six before it.
 const NOTE_DAYS: i64 = 7;
 
-/// The completed tick and its local Activity boundary, published together.
+/// The completed tick and its Activity checkpoints, published together.
 /// Older files held only the end mark, with the start in `last-tick`.
 #[derive(Deserialize, Serialize)]
 pub(super) struct Completion {
     #[serde(flatten)]
     pub ended: Mark,
     pub started: Option<NaiveDateTime>,
-    pub activity_after: Option<NaiveDateTime>,
+    #[serde(flatten)]
+    pub checkpoints: Checkpoints,
 }
 
 impl Completion {
-    pub fn read(fleet: &Path) -> Option<Self> {
-        serde_json::from_slice(&fs::read(fleet.join(TICK_ENDED)).ok()?).ok()
+    pub fn read(fleet: &Path) -> Result<Option<Self>> {
+        let path = fleet.join(TICK_ENDED);
+        match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .with_context(|| format!("invalid completion in {}", path.display())),
+            // A directory contains no completion and atomic replacement will
+            // fail there. An unreadable file may hold checkpoints we must keep.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
+        }
     }
 }
 
@@ -139,14 +158,18 @@ impl Memory {
         Ok(backup)
     }
 
-    /// Publish only after the memory, questions and Fleet boundaries were saved.
-    pub fn complete(&self, started: DateTime<Local>, activity_after: NaiveDateTime) -> Result<()> {
+    /// Publish both checkpoints and completion after saving memory and questions.
+    pub(super) fn complete(
+        &self,
+        started: DateTime<Local>,
+        checkpoints: Checkpoints,
+    ) -> Result<()> {
         replace(
             &self.directory.join(TICK_ENDED),
             &serde_json::to_string(&Completion {
                 ended: Mark::now(),
                 started: Some(started.naive_local()),
-                activity_after: Some(activity_after),
+                checkpoints,
             })?,
         )?;
         // Keep the plain-text start for readers from before Completion.
@@ -261,7 +284,7 @@ mod tests {
             fs::read_to_string(directory.path().join("notes/2026-12-15.md")).unwrap(),
             "- 10:00:00 Quiet tick.\n- 10:00:00 Quiet tick.\n  - Done: dismiss x: dismissed (Merged.)\n"
         );
-        memory.complete(started, started.naive_local()).unwrap();
+        memory.complete(started, Checkpoints::default()).unwrap();
         assert_eq!(
             fs::read_to_string(directory.path().join(LAST_TICK)).unwrap(),
             "2026-12-15 10:00:00\n"

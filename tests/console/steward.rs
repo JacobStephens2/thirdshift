@@ -280,7 +280,7 @@ fn a_peer_check_reads_recent_activity_after_its_clock_moves_back() {
 }
 
 #[test]
-fn a_steward_tick_keeps_an_unread_peers_activity_for_its_next_read() {
+fn a_steward_tick_keeps_a_peers_activity_until_a_read_completes() {
     use std::time::{Duration, Instant};
 
     let caller = support::Scenario::new();
@@ -290,9 +290,14 @@ fn a_steward_tick_keeps_an_unread_peers_activity_for_its_next_read() {
     fs::create_dir_all(home.join(".thirdshift/fleet")).unwrap();
     fs::write(home.join(".thirdshift/fleet/fleet.md"), "# Fleet\n").unwrap();
     caller.agent_does(
-        r##"cat check.json
-cat > steward-tick.json <<'JSON'
-{"note":"Checked the Fleet.","open":"# Open","fleet":null,"actions":[],"questions":[]}
+        r##"note='Checked the Fleet.'
+for machine in local peer; do
+    if grep -q "$machine Activity before completion" check.json; then
+        note="$note Saw $machine Activity before completion."
+    fi
+done
+cat > steward-tick.json <<JSON
+{"note":"$note","open":"# Open","fleet":null,"actions":[],"questions":[]}
 JSON
 "##,
     );
@@ -310,15 +315,81 @@ JSON
     };
     pair();
 
+    let fleet = home.join(".thirdshift/fleet");
+    let completion = fleet.join("last-tick-ended");
+    let legacy = json!({"west": {
+        "address": console.address,
+        "through": "2000-01-02T00:00:00"
+    }, "absent": {
+        "address": "http://absent.example.test",
+        "through": "2000-01-01T00:00:00"
+    }});
+    let legacy_file = fleet.join("machine-activity.json");
+    fs::write(&legacy_file, legacy.to_string()).unwrap();
+    fs::write(fleet.join("last-tick"), "2000-01-02 00:00:00\n").unwrap();
+    let local_log = home.join(".thirdshift/logs/acme/widgets/activity.log");
+    let log = peer_home.join(".thirdshift/logs/acme/widgets/activity.log");
+    for (log, event) in [(&local_log, "local"), (&log, "peer")] {
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(
+            log,
+            format!(
+                "2000-01-02 00:00:01 Ticket run #41 merged: {event} Activity before completion\n"
+            ),
+        )
+        .unwrap();
+    }
+    fs::create_dir(&completion).unwrap();
+    let failed = caller.run(&["steward"]);
+    assert_ne!(failed.code, Some(0), "{}", failed.stderr);
+    assert!(
+        failed.stderr.contains("last-tick-ended"),
+        "{}",
+        failed.stderr
+    );
+    for event in ["local", "peer"] {
+        assert!(
+            failed
+                .stdout
+                .contains(&format!("{event} Activity before completion")),
+            "{}",
+            failed.stdout
+        );
+    }
+    fs::remove_dir(&completion).unwrap();
+
     let first = caller.run(&["steward"]);
     assert_eq!(first.code, Some(0), "{}", first.stderr);
+    for event in ["local", "peer"] {
+        assert!(
+            first
+                .stdout
+                .contains(&format!("{event} Activity before completion")),
+            "the retry did not reread {event} Activity: {}",
+            first.stdout
+        );
+    }
+    let next = caller.run(&["steward", "--check", "--json"]);
+    assert_eq!(next.code, Some(0), "{}", next.stderr);
+    let facts: Value = serde_json::from_str(&next.stdout).unwrap();
+    assert_eq!(facts["activity"]["facts"], json!([]));
+    assert_eq!(
+        facts["machines"][0]["facts"]["activity"]["facts"],
+        json!([])
+    );
+    assert_eq!(fs::read_to_string(legacy_file).unwrap(), legacy.to_string());
+    let saved: Value = serde_json::from_slice(&fs::read(completion).unwrap()).unwrap();
+    assert_eq!(
+        saved["machine_activity"]["west"]["address"],
+        legacy["west"]["address"]
+    );
+    assert_eq!(saved["machine_activity"]["absent"], legacy["absent"]);
+
     let activity_at = chrono::Local::now().naive_local();
     assert_eq!(
         peer.run(&["console", "token", "revoke", "origin"]).code,
         Some(0)
     );
-    let log = peer_home.join(".thirdshift/logs/acme/widgets/activity.log");
-    fs::create_dir_all(log.parent().unwrap()).unwrap();
     fs::write(
         &log,
         format!(
@@ -415,6 +486,17 @@ address = "http://{}"
         std::thread::sleep(Duration::from_millis(20));
     }
     pair();
+    let unread_activity = peer_home.join(".thirdshift/logs/acme/broken/activity.log");
+    fs::create_dir_all(&unread_activity).unwrap();
+    let incomplete = caller.run(&["steward"]);
+    assert_eq!(incomplete.code, Some(0), "{}", incomplete.stderr);
+    assert!(
+        incomplete.stderr.contains("west Activity log"),
+        "{}",
+        incomplete.stderr
+    );
+    fs::remove_dir(unread_activity).unwrap();
+
     let recovered = caller.run(&["steward", "--check", "--json"]);
     assert_eq!(recovered.code, Some(0), "{}", recovered.stderr);
     let facts: Value = serde_json::from_str(&recovered.stdout).unwrap();
@@ -457,7 +539,12 @@ fn the_steward_check_api_answers_the_cli_json() {
     fs::create_dir_all(home.path().join(".thirdshift/fleet")).unwrap();
     fs::write(
         home.path().join(".thirdshift/fleet/last-tick"),
-        "2026-12-15 09:00:00\n",
+        "2000-01-01 09:00:03\n",
+    )
+    .unwrap();
+    fs::write(
+        home.path().join(".thirdshift/fleet/last-tick-ended"),
+        r#"{"at":"2000-01-01T09:00:05Z","suspended_seconds":0,"started":"2000-01-01T09:00:03","activity_after":"2000-01-01T09:00:01"}"#,
     )
     .unwrap();
     let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
@@ -482,6 +569,11 @@ fn the_steward_check_api_answers_the_cli_json() {
     assert_eq!(machines[0]["name"], "other.example.test");
     assert_eq!(machines[0]["state"], "unread");
     let mut observed = api::json(console.get("/api/v1/steward/check"));
+    assert_eq!(observed["version"], 1);
+    assert_eq!(
+        observed["since"],
+        json!({"at": "2000-01-01 09:00:01", "last_tick": true})
+    );
     assert_eq!(observed["quota"]["facts"]["rest"]["remaining"], 4321);
     assert_eq!(observed["agent_failed"]["facts"][0]["number"], 7);
     for document in [&mut cli, &mut observed] {
