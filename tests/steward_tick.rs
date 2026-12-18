@@ -710,6 +710,37 @@ fn a_tick_keeps_unread_local_activity_for_the_next_read() {
 }
 
 #[test]
+fn an_empty_completion_peer_map_overrides_legacy_and_survives_a_tick_without_peers() {
+    let paired_config = format!(
+        "{CONFIG}\n[[console.fleet]]\nname = 'west'\naddress = 'http://west.example.test'\n"
+    );
+    let scenario = scenario(&paired_config);
+    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
+    write_fleet_file(
+        &scenario,
+        "last-tick-ended",
+        r#"{"at":"2000-01-03T00:00:00Z","suspended_seconds":0,"started":"2000-01-02T23:59:59","activity_after":"2000-01-02T23:59:57","machine_activity":{}}"#,
+    );
+    let legacy =
+        r#"{"west":{"address":"http://west.example.test","through":"2000-01-01T00:00:00"}}"#;
+    write_fleet_file(&scenario, "machine-activity.json", legacy);
+    scenario.agent_does(&returns("true", &quiet()));
+
+    for config in [&paired_config, CONFIG] {
+        scenario.user_config_is(config);
+        let tick = scenario.run(&["steward"]);
+        assert_eq!(tick.code, Some(0), "{}", tick.stderr);
+        let completion: Value =
+            serde_json::from_str(&fleet_file(&scenario, "last-tick-ended").unwrap()).unwrap();
+        assert_eq!(completion["machine_activity"], json!({}), "{completion}");
+        assert_eq!(
+            fleet_file(&scenario, "machine-activity.json").as_deref(),
+            Some(legacy)
+        );
+    }
+}
+
+#[test]
 fn an_unconfigured_steward_says_what_to_configure() {
     let scenario = scenario("");
     let result = scenario.run(&["steward"]);

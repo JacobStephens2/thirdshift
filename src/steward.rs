@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) mod act;
+mod activity;
 pub(crate) mod check;
 pub(crate) mod fleet;
 pub(crate) mod memory;

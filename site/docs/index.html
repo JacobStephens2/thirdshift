@@ -369,9 +369,10 @@ with this machine&#39;s Console through the owning Console API.</p>
 acts as, and when each resets.</li>
 <li><strong>Open agent-failed issues</strong>: every open issue labelled <code>agent-failed</code> in the
 repositories of each owner in <code>steward.owners</code>.</li>
-<li><strong>Activity log</strong>: every repository&#39;s Activity log lines since the last
-successful Activity read in a completed tick. The first read uses the last
-hour, or <code>~/.thirdshift/fleet/last-tick</code> for a tick from an older version.</li>
+<li><strong>Activity log</strong>: every repository&#39;s Activity log lines after the last
+checkpoint and through the last closed second on this machine. The first
+read uses the hour ending at that second, or <code>~/.thirdshift/fleet/last-tick</code>
+as the starting point for a tick from an older version.</li>
 <li><strong>Running Commands</strong>: this machine&#39;s live Commands, as <code>thirdshift status</code>
 lists them.</li>
 <li><strong>Needs you</strong>: this machine&#39;s Needs you rows, each with the selector <code>show</code>,
@@ -382,14 +383,17 @@ if it did. Run <code>thirdshift status</code> to refresh it.</li>
 <li><strong>Load and disk</strong>: one-minute CPU load and available disk space.</li>
 </ul>
 <p>Each paired machine has its own Activity log, Running Commands, Needs you,
-and Load and disk. Activity starts at that machine&#39;s last successful Activity
-read in a completed tick, or one hour ago on the first read. An unreachable
+and Load and disk. Its owning Console reads Activity after that pairing&#39;s
+checkpoint, through the last closed second on its own clock. With no
+checkpoint it reads the hour ending at that second. An unreachable
 Console, a refused token, or an older API appears as unread while the rest of
 the Fleet still appears. The next successful tick on that machine includes
 Activity missed during the outage. The check reports link-only entries as
 unread without contacting their Consoles.
-If a machine&#39;s clock moves behind its saved Activity boundary, the read
-restarts one hour back and may show some lines again.</p>
+Activity stamped in the still-open second can appear on the next check. If a
+machine&#39;s saved checkpoint is ahead of its last closed second, the read uses
+the hour ending at that second and may show some lines again. A standalone
+check leaves every checkpoint in place.</p>
 <p>Routine Activity log lines are left out: idle skips such as <code>skipped: no Ready</code>
 or <code>at the Command limit</code>, Quota waits, and Triage start and filing chatter.
 So is any Activity log line, running Command or <code>agent-failed</code> issue that
@@ -549,12 +553,17 @@ waits on, what has been tried, and its question. Write your answer under the
 question: the next tick reads it.</li>
 <li><code>notes/&lt;YYYY-mm-dd&gt;.md</code>: one line per tick, with what came of each of its
 actions under it. A tick reads the last seven days.</li>
-<li><code>last-tick</code>: the plain-text start time of the last completed tick.</li>
+<li><code>last-tick</code>: a plain-text copy of the completed tick&#39;s start time for older
+readers.</li>
 <li><code>last-tick-ended</code>: the completed tick&#39;s start, end, machine suspension time
-and local Activity checkpoint. An unread Activity log keeps its previous
-checkpoint for the next check.</li>
-<li><code>machine-activity.json</code>: the last Activity boundary read successfully
-from each paired Console in a completed tick.</li>
+and all Activity checkpoints. One atomic write records the local and paired
+checkpoints when the tick completes. A successful Activity read advances to
+the last closed second it read through, even if it found no lines. An unread
+Activity log keeps its previous checkpoint. If completion fails, every
+checkpoint stays in effect for the next tick.</li>
+<li><code>machine-activity.json</code>: the legacy source of paired checkpoints. A tick
+with configured Fleet entries imports these names and addresses if the
+completion record has no paired checkpoints map. The file stays in place.</li>
 <li><code>retries.json</code>: when the steward retried each failure in the last seven
 days.</li>
 </ul>

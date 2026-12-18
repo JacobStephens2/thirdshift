@@ -306,8 +306,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         .collect();
     let failure_keys: Vec<_> = failures.keys().cloned().collect();
     let new = left.replace(&output.questions, &proposals, &failure_keys, started)?;
-    super::fleet::remember(memory.directory(), &facts.machines)?;
-    memory.complete(started, facts.activity_after(started))?;
+    memory.complete(started, facts.checkpoints)?;
     Ok(Ended::of(
         &carried,
         proposals,

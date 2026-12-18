@@ -12,7 +12,7 @@ use super::Pass;
 use super::effects::Tail;
 
 mod since;
-pub(crate) use since::{ActivityLine, lines_since};
+pub(crate) use since::{ActivityLine, lines_between};
 
 pub(super) const FILE: &str = "activity.log";
 pub(super) const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";

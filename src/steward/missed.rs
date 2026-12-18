@@ -14,8 +14,8 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::check::{LAST_TICK, TIME_FORMAT};
-use super::memory::Completion;
+use super::activity::TIME_FORMAT;
+use super::memory::{Completion, LAST_TICK};
 use super::schedule::Schedule;
 use crate::config::UserConfig;
 use crate::cronjobs::{CommandKind, CronJob};

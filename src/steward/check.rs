@@ -9,10 +9,12 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
-use serde::{Deserialize, Serialize, Serializer};
+use anyhow::{Result, bail};
+use chrono::Local;
+use serde::{Deserialize, Serialize};
 
+use super::activity::{Checkpoints, LocalRead, Since, TIME_FORMAT};
+use super::memory::Completion;
 use crate::config::UserConfig;
 use crate::config::steward::Settings;
 use crate::github::GitHub;
@@ -20,14 +22,8 @@ use crate::github::steward::{FailedIssue, Quotas};
 use crate::logs::ActivityLine;
 use crate::logs::status::{NeedsYou, StewardRow};
 
-mod routine;
-
 /// The JSON document's version.
 const VERSION: u32 = 1;
-/// The steward's record of its last completed tick, in its fleet directory.
-pub(super) const LAST_TICK: &str = "last-tick";
-/// The local time format of `last-tick` and the check's own times.
-pub(super) const TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// One section of the check: its facts, or why they couldn't be read.
 #[derive(Debug, Deserialize, Serialize)]
@@ -52,22 +48,6 @@ impl<T> Section<T> {
     }
 }
 
-/// Where the Activity log section starts.
-#[derive(Debug, Serialize)]
-pub(crate) struct Since {
-    /// Local time, as `YYYY-mm-dd HH:MM:SS`.
-    #[serde(serialize_with = "local_time")]
-    pub at: NaiveDateTime,
-    /// Whether `at` came from a completed tick's checkpoint.
-    pub last_tick: bool,
-    #[serde(skip)]
-    activity_checkpoint: bool,
-}
-
-fn local_time<S: Serializer>(time: &NaiveDateTime, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.collect_str(&time.format(TIME_FORMAT))
-}
-
 /// Everything the check read.
 #[derive(Debug, Serialize)]
 pub(crate) struct Check {
@@ -86,57 +66,49 @@ pub(crate) struct Check {
     pub machines: Vec<super::fleet::Peer>,
     /// Lines that matched `steward.ignore` or were routine idle skips.
     pub left_out: usize,
+    #[serde(skip)]
+    pub(super) checkpoints: Checkpoints,
 }
 
 impl Check {
     /// Read every section for `config`, whose `steward.owners` must name someone.
     pub fn read(config: &UserConfig) -> Result<Self> {
-        let mut check = Self::local(config)?;
-        check.machines = super::fleet::read(config)?;
+        let directory = super::fleet_directory(&crate::config::home()?);
+        let mut check = Self::read_local(config, &directory)?;
+        check.machines = super::fleet::read(config, &directory, &mut check.checkpoints)?;
         Ok(check)
     }
 
     pub fn local(config: &UserConfig) -> Result<Self> {
+        let directory = super::fleet_directory(&crate::config::home()?);
+        Self::read_local(config, &directory)
+    }
+
+    fn read_local(config: &UserConfig, directory: &Path) -> Result<Self> {
         let settings = configured(config)?;
-        let now = Local::now();
+        let now = Local::now().naive_local();
+        let mut checkpoints = Completion::read(directory)
+            .map(|completion| completion.checkpoints)
+            .unwrap_or_default();
+        let activity = LocalRead::at(config, directory, checkpoints.activity_after, now);
+        checkpoints.activity_after = Some(activity.checkpoint);
         let github = GitHub::new();
-        let since = since(&super::fleet_directory(&crate::config::home()?), now);
         let quota = Section::of(github.steward_quotas());
         let (agent_failed, ignored_issues) = Section::of(agent_failed(&github, settings))
             .retain(|issue| !settings.ignores(&issue_line(issue)));
-        let activity = match &since {
-            Ok(since) => Section::of(crate::logs::activity_lines_since(
-                &config.logs_dir,
-                since.at,
-            )),
-            Err(error) => Section::Unread {
-                reason: format!("{error:#}"),
-            },
-        };
-        let (activity, left_out_activity) = activity.retain(|line| keeps_activity(settings, line));
-        let (machine, ignored_running) = MachineSections::read(config, activity);
+        let (machine, ignored_running) = MachineSections::read(config, activity.section);
         Ok(Self {
             version: VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
             now: now.format(TIME_FORMAT).to_string(),
-            since: since.ok(),
+            since: activity.since,
             quota,
             agent_failed,
             machine,
             machines: Vec::new(),
-            left_out: ignored_issues + left_out_activity + ignored_running,
+            left_out: ignored_issues + activity.left_out + ignored_running,
+            checkpoints,
         })
-    }
-
-    /// Advance the local Activity checkpoint only if its read succeeded.
-    pub(super) fn activity_after(&self, started: DateTime<Local>) -> NaiveDateTime {
-        if self.machine.activity.is_read() {
-            return (started - TimeDelta::seconds(1)).naive_local();
-        }
-        self.since.as_ref().map_or_else(
-            || (started - TimeDelta::hours(1)).naive_local(),
-            |since| since.at,
-        )
     }
 
     /// Sections or machines that couldn't be read.
@@ -156,32 +128,10 @@ impl Check {
 
     pub fn text(&self) -> String {
         let mut text = String::new();
-        let since = match &self.since {
-            Some(Since {
-                at,
-                activity_checkpoint: true,
-                ..
-            }) => {
-                format!(
-                    "since the Activity checkpoint at {}",
-                    at.format(TIME_FORMAT)
-                )
-            }
-            Some(Since {
-                at,
-                last_tick: true,
-                ..
-            }) => format!("since the last tick at {}", at.format(TIME_FORMAT)),
-            Some(Since {
-                at,
-                last_tick: false,
-                ..
-            }) => format!(
-                "since {}, an hour ago: no tick has completed",
-                at.format(TIME_FORMAT)
-            ),
-            None => "with no readable last tick".to_owned(),
-        };
+        let since = self
+            .since
+            .as_ref()
+            .map_or_else(|| "with no readable last tick".to_owned(), Since::text);
         let _ = writeln!(
             text,
             "Fleet check on {} at {}, {since}",
@@ -215,10 +165,6 @@ impl Check {
         }
         text
     }
-}
-
-pub(super) fn keeps_activity(settings: &Settings, line: &ActivityLine) -> bool {
-    !routine::is_routine(&line.text) && !settings.ignores(&line.to_string())
 }
 
 pub(super) fn inbox(config: &UserConfig) -> (Section<Vec<StewardRow>>, Section<NeedsYou>, usize) {
@@ -312,7 +258,7 @@ impl MachineSections {
 
 impl<T> Section<Vec<T>> {
     /// Keep the facts `keep` accepts, and say how many it left out.
-    fn retain(self, mut keep: impl FnMut(&T) -> bool) -> (Self, usize) {
+    pub(super) fn retain(self, mut keep: impl FnMut(&T) -> bool) -> (Self, usize) {
         match self {
             Self::Read { mut facts } => {
                 let before = facts.len();
@@ -356,40 +302,6 @@ pub(super) fn agent_failed(github: &GitHub, settings: &Settings) -> Result<Vec<F
     }
     issues.sort_by(|a, b| (&a.repository, a.number).cmp(&(&b.repository, b.number)));
     Ok(issues)
-}
-
-/// The last completed tick, or an hour before `now` when none has completed.
-fn since(fleet: &Path, now: DateTime<Local>) -> Result<Since> {
-    if let Some(at) = super::memory::Completion::read(fleet).and_then(|tick| tick.activity_after) {
-        return Ok(Since {
-            at,
-            last_tick: true,
-            activity_checkpoint: true,
-        });
-    }
-    let path = fleet.join(LAST_TICK);
-    match std::fs::read_to_string(&path) {
-        Ok(text) => {
-            let at =
-                NaiveDateTime::parse_from_str(text.trim(), TIME_FORMAT).with_context(|| {
-                    format!(
-                        "{} does not hold a YYYY-mm-dd HH:MM:SS time",
-                        path.display()
-                    )
-                })?;
-            Ok(Since {
-                at,
-                last_tick: true,
-                activity_checkpoint: false,
-            })
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Since {
-            at: (now - TimeDelta::hours(1)).naive_local(),
-            last_tick: false,
-            activity_checkpoint: false,
-        }),
-        Err(error) => Err(error).with_context(|| format!("can't read {}", path.display())),
-    }
 }
 
 fn issue_line(issue: &FailedIssue) -> String {
