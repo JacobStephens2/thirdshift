@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use chrono::{DateTime, Local};
 
-use super::super::rows::{ConsoleCommand, Generated, Source, identity};
+use super::super::generated::{self, Payload};
+use super::super::rows::{ConsoleCommand, Generated, Source, identity, row_id};
 use super::{Row, TicketProgress, Timing, bind_subject_link, command_release_link, elapsed};
 use crate::logs::command_record::{Issue, TicketRecord, TicketState};
 use crate::logs::dismiss::{Action, DismissalView};
@@ -95,7 +96,7 @@ struct PreparedRow<'a> {
     stale_github: bool,
     remote_stop: bool,
     remote_undo: bool,
-    generated: Option<&'a Generated>,
+    generated: Option<GeneratedDisplay<'a>>,
     release_command: Option<&'a str>,
     id: String,
     selector: String,
@@ -105,6 +106,45 @@ struct PreparedRow<'a> {
     sessions: Vec<PathBuf>,
     dispatched: Vec<PreparedRow<'a>>,
     children: Vec<PreparedRow<'a>>,
+}
+
+/// What a row no Command backs shows instead of a Command's facts, from
+/// either the owning machine's typed row or a checked Fleet row.
+#[derive(Clone, Copy)]
+enum GeneratedDisplay<'a> {
+    Reservation {
+        reference: &'a str,
+        blocking: &'a str,
+        owner_description: &'a str,
+    },
+    Question(&'a generated::Question),
+    MissedTicks(&'a generated::MissedTicks),
+}
+
+impl<'a> GeneratedDisplay<'a> {
+    fn checked(generated: &'a Generated) -> Self {
+        match generated {
+            Generated::Reservation(reservation) => Self::Reservation {
+                reference: &reservation.reference,
+                blocking: &reservation.blocking,
+                owner_description: &reservation.owner_description,
+            },
+            Generated::Question(question) => Self::Question(question),
+            Generated::MissedTicks(missed) => Self::MissedTicks(missed),
+        }
+    }
+
+    fn local(payload: &'a Payload) -> Self {
+        match payload {
+            Payload::Reservation(reservation, _) => Self::Reservation {
+                reference: &reservation.observation.reference,
+                blocking: &reservation.blocking,
+                owner_description: &reservation.owner_description,
+            },
+            Payload::Question(question, _) => Self::Question(question),
+            Payload::MissedTicks(missed) => Self::MissedTicks(missed),
+        }
+    }
 }
 
 impl<'a> PreparedRow<'a> {
@@ -467,7 +507,7 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
         remote_undo: summary.account.is_none()
             && fields.dismissal.is_some()
             && !waiting_for_dismissal,
-        generated: checked.generated.as_ref(),
+        generated: checked.generated.as_ref().map(GeneratedDisplay::checked),
         release_command: checked.release_command.as_deref(),
         id: checked.id.clone(),
         selector: command.selector().into(),
@@ -483,6 +523,76 @@ fn prepare_checked(command: ConsoleCommand<'_>, stale_github: bool) -> PreparedR
             .children()
             .map(|child| prepare_checked(child, false))
             .collect(),
+    }
+}
+
+/// Present the owning machine's row no Command backs, from its typed facts.
+pub(super) fn generated(row: &generated::Row, now: DateTime<Local>) -> Row {
+    present(prepare_generated(row), now)
+}
+
+fn prepare_generated(row: &generated::Row) -> PreparedRow<'_> {
+    let group = row.group();
+    let needs_you_kind = row.needs_you_kind();
+    let waiting = group == Group::NeedsYou;
+    let (kind, state, started_at) = (row.kind(), row.state(), row.started_at());
+    let release_command = match row.payload() {
+        Payload::Reservation(reservation, _) => Some(reservation.release_command.as_str()),
+        Payload::Question(..) | Payload::MissedTicks(_) => None,
+    };
+    PreparedRow {
+        command: CommandFacts {
+            repository: row.repository(),
+            account: None,
+            kind,
+            name: kind,
+            issue: None,
+            architecture_review_issue: None,
+            started_at,
+            ended_at: None,
+            recorded_finish: None,
+            state,
+            outcome: None,
+            pull_request: None,
+            release_url: None,
+            base_branch: None,
+            harness: None,
+            model: None,
+            effort: None,
+            stage: None,
+            health: None,
+            waiting_for: &[],
+            resume_command: None,
+            process: None,
+            tickets: &[],
+            findings: &[],
+        },
+        state: State {
+            word: group.state_word(needs_you_kind, false, state),
+            order: group.row_order(needs_you_kind, Some(started_at)),
+            count: 1,
+            cause: None,
+            left: departure_line(row.dismissal(), None),
+            can_dismiss: waiting && row.dismissible().is_some(),
+        },
+        subject: if waiting {
+            Subject::NeedsYou
+        } else {
+            Subject::Recorded
+        },
+        stale_github: false,
+        remote_stop: false,
+        remote_undo: !waiting && row.dismissal().is_some(),
+        generated: Some(GeneratedDisplay::local(row.payload())),
+        release_command,
+        id: row_id(row.selector(), kind, started_at),
+        selector: row.selector().into(),
+        selector_label: row.selector().into(),
+        log_growth: String::new(),
+        logs_url: String::new(),
+        sessions: Vec::new(),
+        dispatched: Vec::new(),
+        children: Vec::new(),
     }
 }
 
@@ -608,19 +718,20 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
         sessions: prepared.sessions,
     };
     match prepared.generated {
-        Some(Generated::Reservation(reservation)) => {
+        Some(GeneratedDisplay::Reservation {
+            reference,
+            blocking,
+            owner_description,
+        }) => {
             row.state = "Reservation".into();
-            row.title = reservation.reference.clone();
+            row.title = reference.into();
             row.subject = facts.repository.unwrap_or_default().into();
             row.subject_url = None;
-            row.now_line = format!(
-                "{} · {}",
-                reservation.blocking, reservation.owner_description
-            );
+            row.now_line = format!("{blocking} · {owner_description}");
             row.timing.age = format!("Held for {}", elapsed(facts.started_at, now));
             row.harness.clear();
         }
-        Some(Generated::Question(question)) => {
+        Some(GeneratedDisplay::Question(question)) => {
             row.state = "Question".into();
             row.title = question.id.clone();
             row.subject = "Steward question".into();
@@ -634,7 +745,7 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
             row.timing.age = format!("Open for {}", elapsed(facts.started_at, now));
             row.harness.clear();
         }
-        Some(Generated::MissedTicks(missed)) => {
+        Some(GeneratedDisplay::MissedTicks(missed)) => {
             row.title.clear();
             row.subject = crate::logs::place(None).into();
             row.subject_url = None;

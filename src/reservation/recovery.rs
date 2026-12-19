@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::{git::Git, issue::Repo, progress};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-pub(super) struct Owner {
+pub(crate) struct Owner {
     pub host: Option<String>,
     pub launch: Option<String>,
     pub process: Option<u32>,
@@ -75,7 +75,7 @@ impl Owner {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub(super) struct Observation {
+pub(crate) struct Observation {
     pub reference: String,
     pub sha: String,
     pub owner: Owner,

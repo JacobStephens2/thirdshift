@@ -313,6 +313,10 @@ fn a_machine_with_no_address_still_gets_the_rows() {
         "crontab -l | grep -v sandbox | crontab -"
     );
     assert!(row["repository"].is_null(), "{row}");
+    // The version 2 shape: no issue, and a Dismissal that is null until one is made.
+    assert!(row.get("issue").is_none(), "{row}");
+    assert!(row["dismissal"].is_null(), "{row}");
+    assert!(row["answer_in"].is_string(), "{row}");
 
     let status = scenario.run(&["status", "--local"]);
     assert_eq!(status.code, Some(0), "{}", status.stderr);

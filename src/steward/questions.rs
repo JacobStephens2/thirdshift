@@ -16,19 +16,17 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::output::{Proposal, Question};
 use crate::config::UserConfig;
+use crate::logs::status::generated::{self, Row};
 
 /// The open questions, in the machine's log folder beside the steward's
 /// Command records, so the Console sees them change.
 const FILE: &str = "steward-questions.json";
 /// Where each question's Dismissal is kept, named by its facts.
 const DISMISSALS: &str = "steward-questions";
-/// The Dismissal kind a question's row is dismissed as.
-pub(crate) const KIND: &str = "Question";
 /// What a question's selector starts with, before its `id`.
 pub(crate) const SELECTOR: &str = "steward-question:";
 
@@ -276,9 +274,10 @@ fn answer(line: &str) -> Option<&str> {
     Some(rest.trim_start_matches(['*', '_']).trim())
 }
 
-/// Each open question as `status --json` lists it, with the file its
-/// Dismissal is kept beside. One answered in `open.md` is left out.
-fn values(config: &UserConfig) -> Vec<(Value, PathBuf)> {
+/// Each open question's Needs you row, with the file its Dismissal is kept
+/// beside, for `status` and the Console. One answered in `open.md` is left
+/// out.
+pub(crate) fn rows(config: &UserConfig) -> Vec<Row> {
     let file = match read(&config.logs_dir) {
         Ok(file) => file,
         Err(error) => {
@@ -297,42 +296,28 @@ fn values(config: &UserConfig) -> Vec<(Value, PathBuf)> {
         .iter()
         .filter(|open| !answered(&threads, &open.id))
         .map(|open| {
-            let selector = format!("{SELECTOR}{}", open.id);
-            let record = record_path(&config.logs_dir, open);
-            let dismissal = crate::logs::dismiss::covering(&record, &selector)
-                .filter(|row| row.covers(KIND))
-                .map(|row| row.view(None));
-            let value = json!({
-                "source": "steward_question", "kind": "Steward question",
-                "name": "Steward question", "repository": null, "selector": selector,
-                "state": "open", "started_at": open.asked_at,
-                "ended_at": null, "outcome": null,
-                "group": if dismissal.is_some() { "resolved" } else { "needs you" },
-                "needs_you_kind": if dismissal.is_some() { Value::Null } else { json!("question") },
-                "landing": false, "stopping": false, "count": 1,
-                "question": {"id": open.id, "text": open.question, "command": open.command},
-                "answer_in": open_md.as_ref().map(|path| path.display().to_string()),
-                "dismissal": dismissal,
-            });
-            (value, record)
+            Row::question(
+                format!("{SELECTOR}{}", open.id),
+                open.asked_at.clone(),
+                generated::Question {
+                    id: open.id.clone(),
+                    text: open.question.clone(),
+                    command: open.command.clone(),
+                    answer_in: open_md.as_ref().map(|path| path.display().to_string()),
+                },
+                record_path(&config.logs_dir, open),
+            )
         })
         .collect()
 }
 
-/// The open questions' rows, for `status` and the Console.
-pub(crate) fn rows(config: &UserConfig) -> Vec<Value> {
-    values(config).into_iter().map(|(value, _)| value).collect()
-}
-
-/// The row a Dismissal of `input`, a question's selector, is about, with the
-/// file it is kept beside.
-pub(crate) fn dismissal_target(config: &UserConfig, input: &str) -> Option<(Value, PathBuf)> {
+/// The row a Dismissal of `input`, a question's selector, is about, read
+/// afresh.
+pub(crate) fn dismissal_target(config: &UserConfig, input: &str) -> Option<Row> {
     if !input.starts_with(SELECTOR) {
         return None;
     }
-    values(config)
-        .into_iter()
-        .find(|(value, _)| value["selector"] == input)
+    rows(config).into_iter().find(|row| row.selector() == input)
 }
 
 #[cfg(test)]

@@ -1,11 +1,11 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
 use serde_json::{Value, json};
 
-use super::super::{Read, rows::WireDocument};
+use super::super::{Read, generated, rows::WireDocument};
 use super::{DisplayRow, DisplaySection, Inbox};
 use crate::config::{UserConfig, console::fleet::Entry};
 use crate::logs::{github, reading::Snapshot};
@@ -115,18 +115,7 @@ fn fixture() -> Fixture {
         snapshot: Snapshot::load(&config.logs_dir, now).unwrap(),
         kept,
         now,
-        generated: ["first", "second"]
-            .into_iter()
-            .map(|reference| json!({
-                "source": "reservation", "group": "needs you", "needs_you_kind": "reservation",
-                "landing": false, "stopping": false, "count": 1,
-                "selector": format!("reservation:{reference}"), "repository": "acme/widgets",
-                "kind": "Reservation", "state": "held", "started_at": "2026-10-17T11:00:00-04:00",
-                "ended_at": FINISH,
-                "reservation": {"reference": reference}, "blocking": "Pickup run",
-                "owner_description": "Held", "release_command": "git push origin :reservation"
-            }))
-            .collect(),
+        generated: generated_rows(&config.logs_dir),
     };
     Fixture {
         _home: home,
@@ -134,6 +123,67 @@ fn fixture() -> Fixture {
         read,
         session,
     }
+}
+
+/// The rows no Command backs, as their producers hand them over: two held
+/// reservations, an open Steward question, one already dismissed and a
+/// steward that has missed its ticks.
+fn generated_rows(logs: &Path) -> Vec<generated::Row> {
+    let folder = logs.join("_machine");
+    fs::create_dir_all(&folder).unwrap();
+    let mut rows: Vec<_> = ["first", "second"]
+        .into_iter()
+        .map(|reference| {
+            generated::Row::reservation(
+                format!("reservation:{reference}"),
+                "2026-10-17T11:00:00-04:00".into(),
+                generated::Reservation {
+                    repository: "acme/widgets".into(),
+                    observation: serde_json::from_value(json!({
+                        "reference": reference, "sha": "0123456789abcdef0123456789abcdef01234567",
+                        "owner": {"host": "west", "started": "2026-10-17T11:00:00-04:00"}
+                    }))
+                    .unwrap(),
+                    release_command: "git push origin :reservation".into(),
+                    blocking: "Pickup run".into(),
+                    owner_description: "Held".into(),
+                },
+                folder.join(format!("reservation-{reference}.json")),
+            )
+        })
+        .collect();
+    let question = |id: &str, asked: &str| {
+        generated::Row::question(
+            format!("steward-question:{id}"),
+            asked.into(),
+            generated::Question {
+                id: id.into(),
+                text: format!("{id}?"),
+                command: Some(format!("thirdshift dismiss {id}")),
+                answer_in: Some("/home/day/open.md".into()),
+            },
+            folder.join(format!("{id}.json")),
+        )
+    };
+    rows.push(question("pause-crons", "2026-10-19T09:00:00-04:00"));
+    fs::write(
+        folder.join("retire-droplet.dismiss.json"),
+        json!({"rows": [{"selector": "steward-question:retire-droplet", "kind": "Question",
+                         "kinds": ["Question"], "who": "day",
+                         "at": "2026-10-19T09:30:00-04:00", "from_console": true}]})
+        .to_string(),
+    )
+    .unwrap();
+    rows.push(question("retire-droplet", "2026-10-19T08:30:00-04:00"));
+    rows.push(generated::Row::missed_ticks(
+        "steward:missed-ticks".into(),
+        "2026-10-19T08:00:00-04:00".into(),
+        generated::MissedTicks {
+            schedule: "0 * * * *".into(),
+            last_tick: Some("2026-10-19 08:00:00".into()),
+        },
+    ));
+    rows
 }
 
 fn merge(inbox: &mut Inbox, wire: Value, machine: &str, failed: bool) {
@@ -282,9 +332,13 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
             ("", "acme/widgets#12", "Silent"),
             ("owner", "acme/widgets#12", "Silent"),
             ("", "acme/widgets#11", "Failed"),
-            ("", "acme/widgets", "Reservation"),
-            ("", "acme/widgets", "Reservation"),
             ("owner", "acme/widgets#11", "Failed"),
+            ("", "Steward question", "Question"),
+            ("owner", "Steward question", "Question"),
+            ("", "the machine", "Missed ticks"),
+            ("owner", "the machine", "Missed ticks"),
+            ("", "acme/widgets", "Reservation"),
+            ("", "acme/widgets", "Reservation"),
             ("owner", "acme/widgets", "Reservation"),
             ("owner", "acme/widgets", "Reservation"),
         ]
@@ -296,6 +350,115 @@ fn local_and_fleet_present_the_owners_evaluated_inbox() {
             .collect::<Vec<_>>(),
         ["first", "second", "first", "second"]
             .map(|reference| (reference, Some("git push origin :reservation")))
+    );
+    let resolved = section(&inbox, "resolved");
+    let resolved = resolved
+        .rows
+        .iter()
+        .map(DisplayRow::heading)
+        .collect::<Vec<_>>();
+    // Each row no Command backs reads the same from its typed facts here as
+    // from the owner's emitted Document.
+    let generated = rows
+        .iter()
+        .chain(&resolved)
+        .filter(|row| row.generated)
+        .collect::<Vec<_>>();
+    assert_eq!(generated.len(), 10);
+    for local in generated.iter().filter(|row| row.machine.is_empty()) {
+        let [peer] = generated
+            .iter()
+            .filter(|row| row.machine == "owner" && row.selector == local.selector)
+            .collect::<Vec<_>>()[..]
+        else {
+            panic!("the owner should list {} once", local.selector);
+        };
+        let shown = |row: &super::Row| {
+            (
+                [
+                    &row.selector,
+                    &row.selector_label,
+                    &row.state,
+                    &row.subject,
+                    &row.title,
+                    &row.command_kind,
+                    &row.now_line,
+                    &row.cause,
+                    &row.left,
+                    &row.harness,
+                ]
+                .map(String::clone),
+                // Fleet merges measure elapsed time from the real clock.
+                row.timing
+                    .age
+                    .split(|character: char| character.is_ascii_digit())
+                    .next()
+                    .map(str::to_owned),
+                [&row.release_command, &row.proposed_command].map(Option::clone),
+                (row.can_dismiss, row.remote_undo, row.remote_stop),
+                (row.started_ms, row.occurred_ms, row.order == local.order),
+            )
+        };
+        assert_eq!(shown(local), shown(peer));
+        assert_eq!(
+            super::super::rows::identity(&format!("owner\0{}", local.id)),
+            peer.id,
+            "{}",
+            local.selector
+        );
+        for row in [local, peer] {
+            assert!(row.peek_url().is_empty() && row.log_url().is_empty());
+            assert!(!row.live && !row.remote_stop && row.children.is_empty());
+        }
+    }
+    let shown = |state: &str| {
+        generated
+            .iter()
+            .find(|row| row.state == state)
+            .copied()
+            .unwrap()
+    };
+    let question = shown("Question");
+    assert_eq!(question.selector, "steward-question:pause-crons");
+    assert_eq!(question.title, "pause-crons");
+    assert_eq!(question.now_line, "pause-crons?");
+    assert_eq!(
+        question.proposed_command.as_deref(),
+        Some("thirdshift dismiss pause-crons")
+    );
+    assert_eq!(
+        question.cause,
+        "Answer it under its heading in /home/day/open.md, or dismiss it."
+    );
+    assert!(question.can_dismiss && !question.remote_undo);
+    let missed = shown("Missed ticks");
+    assert_eq!(missed.selector, "steward:missed-ticks");
+    assert_eq!(
+        missed.now_line,
+        "No steward tick has completed since 2026-10-19 08:00:00 · schedule 0 * * * *"
+    );
+    assert!(missed.timing.age.starts_with("Last tick "));
+    assert!(!missed.can_dismiss && !missed.remote_undo, "no Dismissal");
+    let reservation = shown("Reservation");
+    assert_eq!(reservation.selector, "reservation:first");
+    assert_eq!(reservation.now_line, "Pickup run · Held");
+    assert!(reservation.timing.age.starts_with("Held for "));
+    assert!(reservation.can_dismiss);
+    let [local, peer] = resolved.as_slice() else {
+        panic!("the dismissed question should be Resolved on both sides");
+    };
+    for row in [local, peer] {
+        assert_eq!(row.selector, "steward-question:retire-droplet");
+        assert_eq!(row.state, "Question");
+        assert!(!row.can_dismiss && row.remote_undo, "Undo, not Dismiss");
+        assert_eq!(
+            row.left,
+            "dismissed by day from the Console at 2026-10-19T09:30:00-04:00"
+        );
+    }
+    assert_eq!(
+        inbox.active_runs, 2,
+        "only the live Landing runs are active"
     );
 
     let ready = section(&inbox, "ready for review");

@@ -82,6 +82,15 @@ fn an_hourly_steward_three_ticks_behind_needs_you_until_a_tick_completes() {
     assert_eq!(row["repository"], Value::Null, "{row:#}");
     assert_eq!(row["schedule"], "0 * * * *", "{row:#}");
     assert_eq!(row["last_tick"], last_tick.as_str(), "{row:#}");
+    // The version 2 shape: a null issue, and no Dismissal to take.
+    assert!(row.get("issue").is_some_and(Value::is_null), "{row:#}");
+    assert!(row.get("dismissal").is_none(), "{row:#}");
+    let refused = scenario.run_with_env(&["dismiss", "steward:missed-ticks"], &host);
+    assert_ne!(refused.code, Some(0), "{}", refused.stdout);
+    assert!(
+        missed_row(&scenario, &host).is_some_and(|row| row["group"] == "needs you"),
+        "a refused Dismissal leaves the steward in Needs you"
+    );
     let text = scenario.run_with_env(&["status", "--local"], &host);
     assert!(
         text.stdout.contains(&format!(

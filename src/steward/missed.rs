@@ -12,13 +12,13 @@ use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 
 use super::activity::TIME_FORMAT;
 use super::memory::{Completion, LAST_TICK};
 use super::schedule::Schedule;
 use crate::config::UserConfig;
 use crate::cronjobs::{CommandKind, CronJob};
+use crate::logs::status::generated::{MissedTicks, Row};
 
 /// Ticks in a row that must pass without one completing before Needs you
 /// shows the steward.
@@ -162,9 +162,9 @@ fn local_mark(time: NaiveDateTime) -> Option<Mark> {
 /// The steward's Needs you row and Cron jobs note, as read now.
 #[derive(Default)]
 pub(crate) struct Missed {
-    /// The Needs you row, in `status --json`'s shape, when three ticks in a
-    /// row have passed without one completing.
-    pub row: Option<Value>,
+    /// The Needs you row, when three ticks in a row have passed without one
+    /// completing.
+    pub row: Option<Row>,
     /// When the row will appear if nothing else changes.
     pub next_change: Option<DateTime<Local>>,
 }
@@ -258,16 +258,14 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
         })
         .unwrap_or(now);
     Missed {
-        row: Some(json!({
-            "source": "steward", "kind": "Steward tick", "name": "Steward tick",
-            "repository": null, "issue": null, "selector": "steward:missed-ticks",
-            "state": "missed", "started_at": since.to_rfc3339(),
-            "ended_at": null, "outcome": null,
-            "group": "needs you", "needs_you_kind": "missed",
-            "landing": false, "stopping": false, "count": 1,
-            "schedule": schedule,
-            "last_tick": last_tick.map(|started| started.format(TIME_FORMAT).to_string()),
-        })),
+        row: Some(Row::missed_ticks(
+            "steward:missed-ticks".into(),
+            since.to_rfc3339(),
+            MissedTicks {
+                schedule,
+                last_tick: last_tick.map(|started| started.format(TIME_FORMAT).to_string()),
+            },
+        )),
         next_change: None,
     }
 }
