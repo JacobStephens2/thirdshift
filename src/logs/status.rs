@@ -1,6 +1,7 @@
 //! Format machine-wide Command observations.
 
 pub(crate) mod fleet;
+pub(crate) mod generated;
 mod inbox;
 pub mod inspect;
 mod ready;
@@ -95,7 +96,7 @@ pub(crate) struct Read {
     now: chrono::DateTime<Local>,
     /// Needs you rows no Command backs: reservations, a steward's open
     /// questions and a steward that has missed its ticks.
-    generated: Vec<serde_json::Value>,
+    generated: Vec<generated::Row>,
 }
 
 impl Read {
@@ -143,7 +144,7 @@ impl Read {
             .iter()
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()?;
-        commands.extend(self.generated.iter().cloned());
+        commands.extend(self.generated.iter().map(generated::Row::to_value));
         Ok(Status {
             version: rows::VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
@@ -184,7 +185,7 @@ impl Read {
 
     pub fn inbox(&self, config: &UserConfig) -> Result<Inbox> {
         let mut inbox = inbox::from_read(config, &self.snapshot, &self.kept, self.now)?;
-        inbox.add_generated(&self.generated, self.now)?;
+        inbox.add_generated(&self.generated, self.now);
         Ok(inbox)
     }
 

@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::recovery::{Observation, inventory};
+use crate::logs::status::generated::{Reservation, Row};
 use crate::{config::UserConfig, git::Git, issue::Repo};
 
 #[derive(Default, Deserialize, Serialize)]
@@ -154,7 +154,9 @@ fn identity(repo: &str, observation: &Observation) -> String {
     )
 }
 
-fn values(config: &UserConfig) -> Vec<(Value, PathBuf)> {
+/// The Needs you rows of reservations that have blocked work for over a
+/// day, each with the file its Dismissal is kept beside.
+pub(crate) fn rows(config: &UserConfig) -> Vec<Row> {
     let now = Utc::now();
     let host = crate::host::name();
     let mut rows = Vec::new();
@@ -172,11 +174,6 @@ fn values(config: &UserConfig) -> Vec<(Value, PathBuf)> {
                 continue;
             }
             let id = identity(&file.repository, observation);
-            let selector = format!("reservation:{id}");
-            let record = path.with_file_name(format!("reservation-{id}.json"));
-            let dismissal = crate::logs::dismiss::covering(&record, &selector)
-                .filter(|row| row.covers("Reservation"))
-                .map(|row| row.view(None));
             let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
             let release = format!(
                 "git -C {} push --no-verify --force-with-lease={}:{} origin :{}",
@@ -186,26 +183,29 @@ fn values(config: &UserConfig) -> Vec<(Value, PathBuf)> {
                 observation.reference
             );
             let owner = &observation.owner;
-            rows.push((json!({
-                "source": "reservation", "kind": "Reservation", "name": "Reservation",
-                "repository": file.repository, "selector": selector,
-                "state": "held", "started_at": started.to_rfc3339(),
-                "ended_at": null, "outcome": null,
-                "group": if dismissal.is_some() { "resolved" } else { "needs you" },
-                "needs_you_kind": if dismissal.is_some() { Value::Null } else { json!("reservation") },
-                "landing": false, "stopping": false, "count": 1,
-                "reservation": observation, "release_command": release,
-                "blocking": observation.blocking(&file.repository),
-                "owner_description": format!("Host: {}; Launch: {}; Process: {}; Started: {}", owner.host.as_deref().unwrap_or("unknown"), owner.launch.as_deref().unwrap_or("unknown"), owner.process.map_or_else(|| "unknown".into(), |pid| pid.to_string()), owner.started.as_deref().unwrap_or("unknown")),
-                "dismissal": dismissal,
-            }), record));
+            rows.push(Row::reservation(
+                format!("reservation:{id}"),
+                started.to_rfc3339(),
+                Reservation {
+                    repository: file.repository.clone(),
+                    observation: observation.clone(),
+                    release_command: release,
+                    blocking: observation.blocking(&file.repository),
+                    owner_description: format!(
+                        "Host: {}; Launch: {}; Process: {}; Started: {}",
+                        owner.host.as_deref().unwrap_or("unknown"),
+                        owner.launch.as_deref().unwrap_or("unknown"),
+                        owner
+                            .process
+                            .map_or_else(|| "unknown".into(), |pid| pid.to_string()),
+                        owner.started.as_deref().unwrap_or("unknown")
+                    ),
+                },
+                path.with_file_name(format!("reservation-{id}.json")),
+            ));
         }
     }
     rows
-}
-
-pub(crate) fn rows(config: &UserConfig) -> Vec<Value> {
-    values(config).into_iter().map(|(value, _)| value).collect()
 }
 
 /// An unchanged origin still needs a Console update when a previously blocked
@@ -225,8 +225,8 @@ pub(crate) fn next_change(config: &UserConfig) -> Option<chrono::DateTime<chrono
         .map(|at| at.with_timezone(&chrono::Local))
 }
 
-pub(crate) fn dismissal_target(config: &UserConfig, input: &str) -> Option<(Value, PathBuf)> {
-    values(config)
-        .into_iter()
-        .find(|(value, _)| value["selector"] == input)
+/// The row a Dismissal of `input`, a reservation's selector, is about, read
+/// afresh.
+pub(crate) fn dismissal_target(config: &UserConfig, input: &str) -> Option<Row> {
+    rows(config).into_iter().find(|row| row.selector() == input)
 }

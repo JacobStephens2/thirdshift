@@ -9,7 +9,7 @@ use std::borrow::Cow;
 use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local};
 
-use super::rows::{ConsoleDisplay, ConsoleDocument, identity};
+use super::rows::{ConsoleDocument, identity};
 use super::{age, ready};
 use crate::config::UserConfig;
 use crate::github::InboxCi;
@@ -444,29 +444,17 @@ impl Inbox {
 
     /// Add the rows no Command backs: reservations, open Steward questions
     /// and a steward that has missed its ticks.
-    pub(super) fn add_generated(
-        &mut self,
-        values: &[serde_json::Value],
-        now: DateTime<Local>,
-    ) -> Result<()> {
-        let mut rows = Vec::new();
-        for value in values {
-            let checked = ConsoleDisplay::check(value.clone())?;
-            let command = checked.console();
-            if let Some(group) = command
-                .facts
-                .named_group
-                .filter(|&group| assembly::has_section(group))
-            {
-                rows.push(Placement {
-                    group,
-                    row: presentation::checked(command, false, now),
-                    reference: None,
-                });
-            }
-        }
+    pub(super) fn add_generated(&mut self, rows: &[super::generated::Row], now: DateTime<Local>) {
+        let rows = rows
+            .iter()
+            .filter(|row| assembly::has_section(row.group()))
+            .map(|row| Placement {
+                group: row.group(),
+                row: presentation::generated(row, now),
+                reference: None,
+            })
+            .collect();
         assembly::append(&mut self.sections, Source::Generated, rows);
-        Ok(())
     }
 
     pub fn remote_actions(&mut self, machine: &str, allowed: bool) {
@@ -840,8 +828,8 @@ fn outcome_kind(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rows::WireDocument;
-    use super::{ConsoleDisplay, Row, outcome_kind, presentation};
+    use super::super::rows::{ConsoleDisplay, WireDocument};
+    use super::{Row, outcome_kind, presentation};
 
     fn present(
         value: &serde_json::Value,

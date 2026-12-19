@@ -453,10 +453,12 @@ impl<'a> ConsoleCommand<'a> {
     }
 }
 
-/// A generated row, a reservation or a steward's missed ticks, needs
-/// Console checks but no CLI admission.
+/// A single row checked for the Console alone, without CLI admission, for
+/// presenter tests.
+#[cfg(test)]
 pub(super) struct ConsoleDisplay(Command);
 
+#[cfg(test)]
 impl ConsoleDisplay {
     pub fn check(value: Value) -> Result<Self> {
         let mut command = Command::read(value, false)?;
@@ -578,15 +580,20 @@ impl MissedTicks {
     /// What the row says, on one line: the owning machine's text can't
     /// start another.
     pub fn summary(&self) -> String {
-        let since = match &self.last_tick {
-            Some(last_tick) => format!(" since {}", crate::cronjobs::report_line(last_tick)),
-            None => String::new(),
-        };
-        format!(
-            "No steward tick has completed{since} · schedule {}",
-            crate::cronjobs::report_line(&self.schedule)
-        )
+        missed_ticks_summary(&self.schedule, self.last_tick.as_deref())
     }
+}
+
+/// What a missed-ticks row says, on one line, wherever its facts came from.
+pub(super) fn missed_ticks_summary(schedule: &str, last_tick: Option<&str>) -> String {
+    let since = match last_tick {
+        Some(last_tick) => format!(" since {}", crate::cronjobs::report_line(last_tick)),
+        None => String::new(),
+    };
+    format!(
+        "No steward tick has completed{since} · schedule {}",
+        crate::cronjobs::report_line(schedule)
+    )
 }
 
 fn reservation_reference<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {

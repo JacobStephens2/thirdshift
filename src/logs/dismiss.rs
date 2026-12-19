@@ -276,6 +276,45 @@ fn row_for(
     Ok(target)
 }
 
+/// The target of a Dismissal of a row no Command backs, from its typed
+/// facts: the file its Dismissal is kept beside and what the Activity log
+/// calls it. The Day shift alone dismisses these rows.
+fn generated_target(
+    row: &super::status::generated::Row,
+    input: &str,
+    request: &Request,
+) -> Result<DismissalTarget> {
+    use super::status::generated::Facts;
+
+    let (noun, subject) = match row.facts() {
+        Facts::Reservation(reservation, _) => (
+            "reservation",
+            format!("Reservation {}", reservation.observation.reference),
+        ),
+        Facts::Question(question, _) => ("question", format!("Steward question {}", question.id)),
+        Facts::MissedTicks(_) => bail!("cannot dismiss {input}: row has no Command record"),
+    };
+    let dismissible = row
+        .dismissible()
+        .with_context(|| format!("cannot dismiss {input}: row has no Command record"))?;
+    if request.actor.is_steward() {
+        return Err(StewardBlock::Generated(input.to_owned()).into());
+    }
+    let group = row.group();
+    if !request.undo && group != Group::NeedsYou {
+        bail!("cannot dismiss {input}: {noun} is already dismissed");
+    }
+    Ok(DismissalTarget {
+        repository: row.repository().map(str::to_owned),
+        name: input.into(),
+        subject,
+        group,
+        kind: row.dismissal_kind().into(),
+        members: vec![(dismissible.record.clone(), row.selector().to_owned())],
+        dismissed: dismissible.view.is_some(),
+    })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     Dismiss,
@@ -427,51 +466,13 @@ pub(crate) fn request(input: &str, request: Request) -> Result<Change> {
     let config = UserConfig::load()?;
     let snapshot = Snapshot::for_user(&config, chrono::Local::now())?;
     let github = super::github::load_for_snapshot(&config.logs_dir, &snapshot);
-    let target = if let Some((row, record)) =
-        crate::reservation::inbox::dismissal_target(&config, input)
-    {
-        if actor.is_steward() {
-            return Err(StewardBlock::Generated(input.to_owned()).into());
-        }
-        let group = serde_json::from_value(row["group"].clone())?;
-        if !undo && group != Group::NeedsYou {
-            bail!("cannot dismiss {input}: reservation is already dismissed");
-        }
-        DismissalTarget {
-            repository: Some(row["repository"].as_str().unwrap_or_default().into()),
-            name: input.into(),
-            subject: format!(
-                "Reservation {}",
-                row["reservation"]["reference"].as_str().unwrap_or_default()
-            ),
-            group,
-            kind: "Reservation".into(),
-            members: vec![(record, input.into())],
-            dismissed: !row["dismissal"].is_null(),
-        }
-    } else if let Some((row, record)) = crate::steward::questions::dismissal_target(&config, input)
-    {
-        if actor.is_steward() {
-            return Err(StewardBlock::Generated(input.to_owned()).into());
-        }
-        let group = serde_json::from_value(row["group"].clone())?;
-        if !undo && group != Group::NeedsYou {
-            bail!("cannot dismiss {input}: question is already dismissed");
-        }
-        DismissalTarget {
-            repository: None,
-            name: input.into(),
-            subject: format!(
-                "Steward question {}",
-                row["question"]["id"].as_str().unwrap_or_default()
-            ),
-            group,
-            kind: crate::steward::questions::KIND.into(),
-            members: vec![(record, input.into())],
-            dismissed: !row["dismissal"].is_null(),
-        }
-    } else {
-        row_for(&snapshot, &github, input, config.inbox_days, &request)?
+    // A reservation's or a Steward question's row is read afresh from its
+    // owner's state, before any Command record.
+    let generated = crate::reservation::inbox::dismissal_target(&config, input)
+        .or_else(|| crate::steward::questions::dismissal_target(&config, input));
+    let target = match generated {
+        Some(row) => generated_target(&row, input, &request)?,
+        None => row_for(&snapshot, &github, input, config.inbox_days, &request)?,
     };
     if target.members.is_empty() {
         bail!("cannot dismiss {input}: row has no Command record");
