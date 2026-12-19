@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use chrono::{DateTime, Local};
 
-use super::super::generated::{self, Facts};
-use super::super::rows::{ConsoleCommand, Generated, Source, identity, missed_ticks_summary};
+use super::super::generated::{self, Payload};
+use super::super::rows::{ConsoleCommand, Generated, Source, identity, row_id};
 use super::{Row, TicketProgress, Timing, bind_subject_link, command_release_link, elapsed};
 use crate::logs::command_record::{Issue, TicketRecord, TicketState};
 use crate::logs::dismiss::{Action, DismissalView};
@@ -117,16 +117,8 @@ enum GeneratedDisplay<'a> {
         blocking: &'a str,
         owner_description: &'a str,
     },
-    Question {
-        id: &'a str,
-        text: &'a str,
-        command: Option<&'a str>,
-        answer_in: Option<&'a str>,
-    },
-    MissedTicks {
-        schedule: &'a str,
-        last_tick: Option<&'a str>,
-    },
+    Question(&'a generated::Question),
+    MissedTicks(&'a generated::MissedTicks),
 }
 
 impl<'a> GeneratedDisplay<'a> {
@@ -137,36 +129,20 @@ impl<'a> GeneratedDisplay<'a> {
                 blocking: &reservation.blocking,
                 owner_description: &reservation.owner_description,
             },
-            Generated::Question(question) => Self::Question {
-                id: &question.id,
-                text: &question.text,
-                command: question.command.as_deref(),
-                answer_in: question.answer_in.as_deref(),
-            },
-            Generated::MissedTicks(missed) => Self::MissedTicks {
-                schedule: &missed.schedule,
-                last_tick: missed.last_tick.as_deref(),
-            },
+            Generated::Question(question) => Self::Question(question),
+            Generated::MissedTicks(missed) => Self::MissedTicks(missed),
         }
     }
 
-    fn local(facts: &'a Facts) -> Self {
-        match facts {
-            Facts::Reservation(reservation, _) => Self::Reservation {
+    fn local(payload: &'a Payload) -> Self {
+        match payload {
+            Payload::Reservation(reservation, _) => Self::Reservation {
                 reference: &reservation.observation.reference,
                 blocking: &reservation.blocking,
                 owner_description: &reservation.owner_description,
             },
-            Facts::Question(question, _) => Self::Question {
-                id: &question.id,
-                text: &question.text,
-                command: question.command.as_deref(),
-                answer_in: question.answer_in.as_deref(),
-            },
-            Facts::MissedTicks(missed) => Self::MissedTicks {
-                schedule: &missed.schedule,
-                last_tick: missed.last_tick.as_deref(),
-            },
+            Payload::Question(question, _) => Self::Question(question),
+            Payload::MissedTicks(missed) => Self::MissedTicks(missed),
         }
     }
 }
@@ -560,9 +536,9 @@ fn prepare_generated(row: &generated::Row) -> PreparedRow<'_> {
     let needs_you_kind = row.needs_you_kind();
     let waiting = group == Group::NeedsYou;
     let (kind, state, started_at) = (row.kind(), row.state(), row.started_at());
-    let release_command = match row.facts() {
-        Facts::Reservation(reservation, _) => Some(reservation.release_command.as_str()),
-        Facts::Question(..) | Facts::MissedTicks(_) => None,
+    let release_command = match row.payload() {
+        Payload::Reservation(reservation, _) => Some(reservation.release_command.as_str()),
+        Payload::Question(..) | Payload::MissedTicks(_) => None,
     };
     PreparedRow {
         command: CommandFacts {
@@ -607,9 +583,9 @@ fn prepare_generated(row: &generated::Row) -> PreparedRow<'_> {
         stale_github: false,
         remote_stop: false,
         remote_undo: !waiting && row.dismissal().is_some(),
-        generated: Some(GeneratedDisplay::local(row.facts())),
+        generated: Some(GeneratedDisplay::local(row.payload())),
         release_command,
-        id: identity(&format!("{}\0{kind}\0{started_at}", row.selector())),
+        id: row_id(row.selector(), kind, started_at),
         selector: row.selector().into(),
         selector_label: row.selector().into(),
         log_growth: String::new(),
@@ -755,34 +731,26 @@ fn present(prepared: PreparedRow<'_>, now: DateTime<Local>) -> Row {
             row.timing.age = format!("Held for {}", elapsed(facts.started_at, now));
             row.harness.clear();
         }
-        Some(GeneratedDisplay::Question {
-            id,
-            text,
-            command,
-            answer_in,
-        }) => {
+        Some(GeneratedDisplay::Question(question)) => {
             row.state = "Question".into();
-            row.title = id.into();
+            row.title = question.id.clone();
             row.subject = "Steward question".into();
             row.subject_url = None;
-            row.now_line = text.into();
-            row.proposed_command = command.map(str::to_owned);
-            row.cause = match answer_in {
+            row.now_line = question.text.clone();
+            row.proposed_command = question.command.clone();
+            row.cause = match &question.answer_in {
                 Some(path) => format!("Answer it under its heading in {path}, or dismiss it."),
                 None => "Answer it under its heading in open.md, or dismiss it.".into(),
             };
             row.timing.age = format!("Open for {}", elapsed(facts.started_at, now));
             row.harness.clear();
         }
-        Some(GeneratedDisplay::MissedTicks {
-            schedule,
-            last_tick,
-        }) => {
+        Some(GeneratedDisplay::MissedTicks(missed)) => {
             row.title.clear();
             row.subject = crate::logs::place(None).into();
             row.subject_url = None;
-            row.now_line = missed_ticks_summary(schedule, last_tick);
-            row.timing.age = match last_tick {
+            row.now_line = missed.summary();
+            row.timing.age = match missed.last_tick {
                 Some(_) => format!("Last tick {} ago", elapsed(facts.started_at, now)),
                 None => format!("Scheduled {} ago", elapsed(facts.started_at, now)),
             };

@@ -284,16 +284,6 @@ fn generated_target(
     input: &str,
     request: &Request,
 ) -> Result<DismissalTarget> {
-    use super::status::generated::Facts;
-
-    let (noun, subject) = match row.facts() {
-        Facts::Reservation(reservation, _) => (
-            "reservation",
-            format!("Reservation {}", reservation.observation.reference),
-        ),
-        Facts::Question(question, _) => ("question", format!("Steward question {}", question.id)),
-        Facts::MissedTicks(_) => bail!("cannot dismiss {input}: row has no Command record"),
-    };
     let dismissible = row
         .dismissible()
         .with_context(|| format!("cannot dismiss {input}: row has no Command record"))?;
@@ -302,12 +292,15 @@ fn generated_target(
     }
     let group = row.group();
     if !request.undo && group != Group::NeedsYou {
-        bail!("cannot dismiss {input}: {noun} is already dismissed");
+        bail!(
+            "cannot dismiss {input}: {} is already dismissed",
+            row.dismissal_kind().to_lowercase()
+        );
     }
     Ok(DismissalTarget {
         repository: row.repository().map(str::to_owned),
         name: input.into(),
-        subject,
+        subject: row.dismissal_subject(),
         group,
         kind: row.dismissal_kind().into(),
         members: vec![(dismissible.record.clone(), row.selector().to_owned())],

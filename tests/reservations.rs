@@ -139,6 +139,9 @@ fn an_old_untestable_reservation_that_skips_work_waits_for_manual_release_and_ca
         assert_eq!(rows[0]["group"], "needs you");
         assert_eq!(rows[0]["reservation"]["reference"], reference);
         assert_eq!(rows[0]["reservation"]["sha"], sha);
+        // The version 2 shape: no issue, and a Dismissal that is null until one is made.
+        assert!(rows[0].get("issue").is_none(), "{rows:?}");
+        assert!(rows[0]["dismissal"].is_null(), "{rows:?}");
         assert!(
             rows[0]["release_command"]
                 .as_str()

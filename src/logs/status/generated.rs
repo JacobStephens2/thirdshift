@@ -19,12 +19,12 @@ use crate::logs::reading::{Group, NeedsYouKind};
 pub(crate) struct Row {
     selector: String,
     started_at: String,
-    facts: Facts,
+    payload: Payload,
 }
 
 /// What each kind of row knows. A waiting Reservation or Steward question
 /// carries where its Dismissal is kept; missed ticks have no Dismissal.
-pub(in crate::logs) enum Facts {
+pub(in crate::logs) enum Payload {
     Reservation(Box<Reservation>, Dismissible),
     Question(Question, Dismissible),
     MissedTicks(MissedTicks),
@@ -50,12 +50,28 @@ pub(crate) struct Question {
 }
 
 /// A steward that has missed three scheduled ticks in a row.
+#[derive(serde::Deserialize)]
 pub(crate) struct MissedTicks {
     /// The steward entries' schedules, in cron's local time.
     pub schedule: String,
     /// When the last completed tick started, in local time. `None` when no
     /// tick has completed.
     pub last_tick: Option<String>,
+}
+
+impl MissedTicks {
+    /// What the row says, on one line: the owning machine's text can't
+    /// start another.
+    pub(in crate::logs) fn summary(&self) -> String {
+        let since = match &self.last_tick {
+            Some(last_tick) => format!(" since {}", crate::cronjobs::report_line(last_tick)),
+            None => String::new(),
+        };
+        format!(
+            "No steward tick has completed{since} · schedule {}",
+            crate::cronjobs::report_line(&self.schedule)
+        )
+    }
 }
 
 /// Where a row's Dismissal is kept, and the Dismissal covering it now.
@@ -87,7 +103,7 @@ impl Row {
         Self {
             selector,
             started_at,
-            facts: Facts::Reservation(Box::new(reservation), dismissal),
+            payload: Payload::Reservation(Box::new(reservation), dismissal),
         }
     }
 
@@ -103,7 +119,7 @@ impl Row {
         Self {
             selector,
             started_at,
-            facts: Facts::Question(question, dismissal),
+            payload: Payload::Question(question, dismissal),
         }
     }
 
@@ -112,7 +128,7 @@ impl Row {
         Self {
             selector,
             started_at,
-            facts: Facts::MissedTicks(missed),
+            payload: Payload::MissedTicks(missed),
         }
     }
 
@@ -125,15 +141,15 @@ impl Row {
         &self.started_at
     }
 
-    pub(in crate::logs) fn facts(&self) -> &Facts {
-        &self.facts
+    pub(in crate::logs) fn payload(&self) -> &Payload {
+        &self.payload
     }
 
     /// Where this row's Dismissal is kept, for the rows that take one.
     pub(in crate::logs) fn dismissible(&self) -> Option<&Dismissible> {
-        match &self.facts {
-            Facts::Reservation(_, dismissal) | Facts::Question(_, dismissal) => Some(dismissal),
-            Facts::MissedTicks(_) => None,
+        match &self.payload {
+            Payload::Reservation(_, dismissal) | Payload::Question(_, dismissal) => Some(dismissal),
+            Payload::MissedTicks(_) => None,
         }
     }
 
@@ -143,10 +159,10 @@ impl Row {
 
     /// The Needs you kind this row waits as, while it waits.
     fn waiting_kind(&self) -> NeedsYouKind {
-        match self.facts {
-            Facts::Reservation(..) => NeedsYouKind::Reservation,
-            Facts::Question(..) => NeedsYouKind::Question,
-            Facts::MissedTicks(_) => NeedsYouKind::Missed,
+        match self.payload {
+            Payload::Reservation(..) => NeedsYouKind::Reservation,
+            Payload::Question(..) => NeedsYouKind::Question,
+            Payload::MissedTicks(_) => NeedsYouKind::Missed,
         }
     }
 
@@ -168,35 +184,47 @@ impl Row {
         self.waiting_kind().title()
     }
 
+    /// What the Activity log calls this row when it is dismissed or the
+    /// Dismissal is taken back.
+    pub(in crate::logs) fn dismissal_subject(&self) -> String {
+        match &self.payload {
+            Payload::Reservation(reservation, _) => {
+                format!("Reservation {}", reservation.observation.reference)
+            }
+            Payload::Question(question, _) => format!("Steward question {}", question.id),
+            Payload::MissedTicks(_) => "Steward tick".into(),
+        }
+    }
+
     pub(in crate::logs) fn kind(&self) -> &'static str {
-        match self.facts {
-            Facts::Reservation(..) => "Reservation",
-            Facts::Question(..) => "Steward question",
-            Facts::MissedTicks(_) => "Steward tick",
+        match self.payload {
+            Payload::Reservation(..) => "Reservation",
+            Payload::Question(..) => "Steward question",
+            Payload::MissedTicks(_) => "Steward tick",
         }
     }
 
     pub(in crate::logs) fn state(&self) -> &'static str {
-        match self.facts {
-            Facts::Reservation(..) => "held",
-            Facts::Question(..) => "open",
-            Facts::MissedTicks(_) => "missed",
+        match self.payload {
+            Payload::Reservation(..) => "held",
+            Payload::Question(..) => "open",
+            Payload::MissedTicks(_) => "missed",
         }
     }
 
     fn source(&self) -> &'static str {
-        match self.facts {
-            Facts::Reservation(..) => "reservation",
-            Facts::Question(..) => "steward_question",
-            Facts::MissedTicks(_) => "steward",
+        match self.payload {
+            Payload::Reservation(..) => "reservation",
+            Payload::Question(..) => "steward_question",
+            Payload::MissedTicks(_) => "steward",
         }
     }
 
     /// `owner/repo`, or none for a row that belongs to the machine.
     pub(in crate::logs) fn repository(&self) -> Option<&str> {
-        match &self.facts {
-            Facts::Reservation(reservation, _) => Some(&reservation.repository),
-            Facts::Question(..) | Facts::MissedTicks(_) => None,
+        match &self.payload {
+            Payload::Reservation(reservation, _) => Some(&reservation.repository),
+            Payload::Question(..) | Payload::MissedTicks(_) => None,
         }
     }
 
@@ -218,33 +246,26 @@ impl Row {
             "group": self.group(), "needs_you_kind": self.needs_you_kind(),
             "landing": false, "stopping": false, "count": 1,
         }));
-        put(match &self.facts {
-            Facts::Reservation(reservation, dismissal) => json!({
+        put(match &self.payload {
+            Payload::Reservation(reservation, dismissal) => json!({
                 "reservation": reservation.observation,
                 "release_command": reservation.release_command,
                 "blocking": reservation.blocking,
                 "owner_description": reservation.owner_description,
                 "dismissal": dismissal.view,
             }),
-            Facts::Question(question, dismissal) => json!({
+            Payload::Question(question, dismissal) => json!({
                 "question": {"id": question.id, "text": question.text, "command": question.command},
                 "answer_in": question.answer_in,
                 "dismissal": dismissal.view,
             }),
-            Facts::MissedTicks(missed) => json!({
+            Payload::MissedTicks(missed) => json!({
                 "issue": null,
                 "schedule": missed.schedule,
                 "last_tick": missed.last_tick,
             }),
         });
         Value::Object(fields)
-    }
-
-    /// The file a Dismissal of this row is kept beside, for tests.
-    #[cfg(test)]
-    pub(in crate::logs) fn record(&self) -> Option<&std::path::Path> {
-        self.dismissible()
-            .map(|dismissal| dismissal.record.as_path())
     }
 }
 
@@ -332,7 +353,7 @@ mod tests {
         dismiss(&record, "steward-question:pause-crons", "Question");
         let row = question(record.clone());
         assert!(row.group() == Group::Resolved);
-        assert_eq!(row.record(), Some(record.as_path()));
+        assert_eq!(row.dismissible().unwrap().record, record);
         let value = row.to_value();
         assert_eq!(
             value,

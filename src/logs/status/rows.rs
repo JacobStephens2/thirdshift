@@ -12,6 +12,7 @@ use crate::logs::github::PullRequestChecks;
 use crate::logs::reading::{CurrentStage, Departure, Group, Health, NeedsYouKind, RowOrder};
 
 use super::fleet::Machine;
+use super::generated;
 
 pub(super) const VERSION: u32 = 2;
 const CHILD_FIELDS: [&str; 3] = ["dispatched", "children", "collapsed"];
@@ -569,31 +570,14 @@ pub(super) struct QuestionText {
 #[derive(Deserialize)]
 pub(super) struct MissedTicks {
     pub started_at: String,
-    /// The steward entries' schedules, in cron's local time.
-    pub schedule: String,
-    /// When the last completed tick started, in the owning machine's local
-    /// time. `None` when no tick has completed.
-    pub last_tick: Option<String>,
+    #[serde(flatten)]
+    pub ticks: generated::MissedTicks,
 }
 
 impl MissedTicks {
-    /// What the row says, on one line: the owning machine's text can't
-    /// start another.
     pub fn summary(&self) -> String {
-        missed_ticks_summary(&self.schedule, self.last_tick.as_deref())
+        self.ticks.summary()
     }
-}
-
-/// What a missed-ticks row says, on one line, wherever its facts came from.
-pub(super) fn missed_ticks_summary(schedule: &str, last_tick: Option<&str>) -> String {
-    let since = match last_tick {
-        Some(last_tick) => format!(" since {}", crate::cronjobs::report_line(last_tick)),
-        None => String::new(),
-    };
-    format!(
-        "No steward tick has completed{since} · schedule {}",
-        crate::cronjobs::report_line(schedule)
-    )
 }
 
 fn reservation_reference<'de, D: serde::Deserializer<'de>>(input: D) -> Result<String, D::Error> {
@@ -702,20 +686,12 @@ pub(super) struct Console {
     pub order: RowOrder,
 }
 
-/// A row no Command backs.
+/// A row no Command backs, with the display fields the owning machine's
+/// typed rows also supply.
 pub(super) enum Generated {
     Reservation(ReservationDisplay),
-    Question(QuestionDisplay),
-    MissedTicks(MissedTicks),
-}
-
-/// A Steward question's row: its `id`, its text, the command it proposes
-/// and the file the Day shift answers it in.
-pub(super) struct QuestionDisplay {
-    pub id: String,
-    pub text: String,
-    pub command: Option<String>,
-    pub answer_in: Option<String>,
+    Question(generated::Question),
+    MissedTicks(generated::MissedTicks),
 }
 
 pub(super) struct ReservationDisplay {
@@ -744,10 +720,7 @@ impl Console {
                 summary.ended_at.as_deref().or(Some(&summary.started_at)),
             )
         });
-        let id = identity(&format!(
-            "{selector}\0{}\0{}",
-            summary.kind, summary.started_at
-        ));
+        let id = row_id(selector, &summary.kind, &summary.started_at);
         Ok(Self {
             fields,
             group,
@@ -765,15 +738,15 @@ impl Console {
                     blocking: text(&value["blocking"]),
                     owner_description: text(&value["owner_description"]),
                 })),
-                Source::Question => Some(Generated::Question(QuestionDisplay {
+                Source::Question => Some(Generated::Question(generated::Question {
                     id: text(&value["question"]["id"]),
                     text: text(&value["question"]["text"]),
                     command: value["question"]["command"].as_str().map(str::to_owned),
                     answer_in: value["answer_in"].as_str().map(str::to_owned),
                 })),
-                Source::MissedTicks => {
-                    Some(Generated::MissedTicks(MissedTicks::deserialize(value)?))
-                }
+                Source::MissedTicks => Some(Generated::MissedTicks(
+                    generated::MissedTicks::deserialize(value)?,
+                )),
                 Source::Record | Source::History => None,
             },
             release_command: value["release_command"].as_str().map(str::to_owned),
@@ -794,6 +767,12 @@ impl Console {
             .as_deref()
             .filter(|_| !self.end_time_estimated)
     }
+}
+
+/// The ID of a row with no record path of its own, from its selector, kind
+/// and start, whichever adapter prepares it.
+pub(super) fn row_id(selector: &str, kind: &str, started_at: &str) -> String {
+    identity(&format!("{selector}\0{kind}\0{started_at}"))
 }
 
 pub(super) fn identity(value: &str) -> String {
