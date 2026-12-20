@@ -1,7 +1,7 @@
 //! Whether this account's steward has missed three scheduled ticks in a
 //! row, worked out when Needs you is read, so it doesn't depend on the
 //! steward running. The crontab's `thirdshift steward` entries say when
-//! ticks were due; `last-tick` and `last-tick-ended` say when the last one
+//! ticks were due; Fleet memory's completion says when the last one
 //! completed. A tick due while another ran was skipped, not missed; one
 //! that failed was missed. Time the machine spent off or suspended counts
 //! for nothing, and a new entry waits for three ticks of its own.
@@ -14,7 +14,7 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 
 use super::activity::TIME_FORMAT;
-use super::memory::{Completion, LAST_TICK};
+use super::memory::{CompletedTick, Completion};
 use super::schedule::Schedule;
 use crate::config::UserConfig;
 use crate::cronjobs::{CommandKind, CronJob};
@@ -65,7 +65,7 @@ struct Host {
 #[derive(Debug)]
 struct Facts<'a> {
     schedules: &'a [(Schedule, Option<Mark>)],
-    /// When the last completed tick started, from `last-tick`.
+    /// When the last completed tick started, from Fleet memory.
     last_tick: Option<NaiveDateTime>,
     /// When the last completed tick ended.
     ended: Option<Mark>,
@@ -205,7 +205,7 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     }
     let seen = seen(&seen_path, &jobs, remember);
     // An entry whose schedule can't be read adds no ticks to count. Its
-    // ticks that complete still move `last-tick`, so leaving it out can
+    // ticks that complete still move the completion, so leaving it out can
     // only miss a row, never show a false one.
     let (schedules, readable): (Vec<_>, Vec<_>) = jobs
         .iter()
@@ -223,15 +223,14 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     let fleet = crate::config::home()
         .map(|home| super::fleet_directory(&home))
         .unwrap_or_default();
-    let completion = Completion::read(&fleet).ok().flatten();
-    let last_tick = completion
-        .as_ref()
-        .and_then(|tick| tick.started)
-        .or_else(|| read_last_tick(&fleet));
+    let CompletedTick {
+        started: last_tick,
+        ended,
+    } = Completion::read(&fleet).completed_tick();
     let facts = Facts {
         schedules: &schedules,
         last_tick,
-        ended: completion.map(|tick| tick.ended),
+        ended,
         live,
         host: Host {
             booted: host_booted(),
@@ -308,12 +307,6 @@ fn seen(path: &Path, jobs: &[CronJob], remember: bool) -> BTreeMap<String, Mark>
         let _ = super::memory::replace(path, &text);
     }
     entries
-}
-
-/// When the last completed tick started, from `last-tick` in `fleet`.
-fn read_last_tick(fleet: &Path) -> Option<NaiveDateTime> {
-    let text = std::fs::read_to_string(fleet.join(LAST_TICK)).ok()?;
-    NaiveDateTime::parse_from_str(text.trim(), TIME_FORMAT).ok()
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {

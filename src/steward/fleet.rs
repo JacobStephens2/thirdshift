@@ -1,15 +1,15 @@
 //! Request-owned Console reads and actions for paired Fleet machines.
 
 use std::fmt::Write as _;
-use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use chrono::{Local, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 
 use super::act::{Outcome, Reach, refused};
-use super::activity::{self, Checkpoints, TIME_FORMAT};
+use super::activity::{self, TIME_FORMAT};
 use super::check::{MachineSections, Section};
+use super::memory::{Completion, PeerCutoffs, PeerRead};
 use super::output::{Allowed, issue_reference};
 use crate::config::{UserConfig, console::fleet::Entry};
 use crate::console::fleet::read::{Failure, Refusal, Remote};
@@ -23,6 +23,9 @@ pub(crate) struct Peer {
     address: String,
     #[serde(flatten)]
     pub answer: Section<Facts>,
+    /// Where an admitted answer's Activity was read through.
+    #[serde(skip)]
+    through: Option<NaiveDateTime>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -62,6 +65,15 @@ impl Facts {
 }
 
 impl Peer {
+    /// This machine's Activity read, if it read through its window.
+    pub(super) fn activity_read(&self) -> Option<PeerRead<'_>> {
+        Some(PeerRead {
+            name: &self.name,
+            address: &self.address,
+            through: self.through?,
+        })
+    }
+
     pub fn unread(&self) -> Vec<String> {
         match &self.answer {
             Section::Unread { .. } => vec![self.name.clone()],
@@ -92,23 +104,24 @@ impl Peer {
     }
 }
 
+/// Read each configured machine from its Fleet memory cutoff, with the
+/// cutoffs a tick's completion advances. No Fleet entries, no cutoffs.
 pub(super) fn read(
     config: &UserConfig,
-    directory: &Path,
-    checkpoints: &mut Checkpoints,
-) -> Result<Vec<Peer>> {
+    completion: &Completion,
+) -> Result<(Vec<Peer>, Option<PeerCutoffs>)> {
     if config.console.fleet.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), None));
     }
     let credentials = crate::resend_key::Credentials::read()?;
-    checkpoints.import_peers(directory)?;
-    Ok(std::thread::scope(|scope| {
+    let cutoffs = completion.peer_cutoffs()?;
+    let peers = std::thread::scope(|scope| {
         let reads: Vec<_> = config
             .console
             .fleet
             .iter()
             .map(|entry| {
-                let since = checkpoints.peer_since(&entry.name, &entry.address);
+                let since = cutoffs.since(&entry.name, &entry.address);
                 let read = credentials
                     .has_fleet_token(&entry.name)
                     .then(|| scope.spawn(move || read_peer(config, entry, since)));
@@ -127,22 +140,22 @@ pub(super) fn read(
                         reason: "Console is link-only because it has no Fleet token".into(),
                     },
                 };
-                if let Section::Read { facts } = &answer {
-                    checkpoints.acknowledge_peer(
-                        &entry.name,
-                        &entry.address,
-                        facts.through,
-                        &facts.machine.activity,
-                    );
-                }
+                let through = match &answer {
+                    Section::Read { facts } => {
+                        activity::read_through(facts.through, &facts.machine.activity)
+                    }
+                    Section::Unread { .. } => None,
+                };
                 Peer {
                     name: entry.name.clone(),
                     address: entry.address.clone(),
                     answer,
+                    through,
                 }
             })
             .collect()
-    }))
+    });
+    Ok((peers, Some(cutoffs)))
 }
 
 fn read_peer(config: &UserConfig, entry: &Entry, since: Option<NaiveDateTime>) -> Section<Facts> {

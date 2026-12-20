@@ -392,3 +392,81 @@ fn the_fleet_check_leaves_out_the_stewards_own_missed_ticks() {
         "{check:#}"
     );
 }
+
+#[test]
+fn a_check_reads_the_activity_cutoff_and_missed_ticks_the_completion_start_changing_neither() {
+    let paired = format!(
+        "{CONFIG}\n[[console.fleet]]\nname = 'west'\naddress = 'http://west.example.test'\n"
+    );
+    let scenario = scenario(&paired);
+    crontab_is(&scenario, &format!("{HOURLY}\n"));
+    entries_seen_at(
+        &scenario,
+        &[HOURLY],
+        chrono::Local::now() - chrono::TimeDelta::days(1),
+    );
+    let host = up_two_days();
+    let host = env(&host);
+    let now = chrono::Local::now();
+    let at = |minutes: i64| now - chrono::TimeDelta::minutes(minutes);
+    let shown = |minutes: i64| at(minutes).format("%Y-%m-%d %H:%M:%S").to_string();
+    let iso = |minutes: i64| at(minutes).format("%Y-%m-%dT%H:%M:%S").to_string();
+    // Three distinct times: the mirror, the Activity cutoff and the start.
+    let mirror = format!("{}\n", shown(7 * 60));
+    let (cutoff, started) = (shown(6 * 60), shown(5 * 60));
+    let record = json!({"at": (at(5 * 60) + chrono::TimeDelta::seconds(30)).to_rfc3339(),
+        "suspended_seconds": 0, "started": iso(5 * 60), "activity_after": iso(6 * 60)})
+    .to_string();
+    let legacy =
+        r#"{"west":{"address":"http://west.example.test","through":"2000-01-01T00:00:00"}}"#;
+    write_fleet_file(&scenario, "last-tick", &mirror);
+    write_fleet_file(&scenario, "last-tick-ended", &record);
+    write_fleet_file(&scenario, "machine-activity.json", legacy);
+    let activity = scenario.path("home/.thirdshift/logs/acme/widgets/activity.log");
+    fs::create_dir_all(activity.parent().unwrap()).unwrap();
+    fs::write(
+        &activity,
+        format!(
+            "{} Ticket run #4 failed: before the Activity cutoff\n\
+             {} Ticket run #5 failed: after the Activity cutoff\n",
+            shown(6 * 60 + 30),
+            shown(6 * 60 - 30)
+        ),
+    )
+    .unwrap();
+
+    let text = scenario.run_with_env(&["steward", "--check"], &host);
+    assert!(
+        text.stdout
+            .contains(&format!("since the Activity checkpoint at {cutoff}")),
+        "{}",
+        text.stdout
+    );
+    let json = scenario.run_with_env(&["steward", "--check", "--json"], &host);
+    let check: Value =
+        serde_json::from_str(&json.stdout).unwrap_or_else(|_| panic!("{}", json.stderr));
+    assert_eq!(
+        check["since"],
+        json!({"at": cutoff, "last_tick": true}),
+        "{check:#}"
+    );
+    let lines: Vec<_> = check["activity"]["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["text"].as_str().unwrap())
+        .collect();
+    assert_eq!(lines, ["Ticket run #5 failed: after the Activity cutoff"]);
+    assert_eq!(check["machines"][0]["name"], "west", "{check:#}");
+
+    let row = missed_row(&scenario, &host).expect("five ticks missed");
+    assert_eq!(row["last_tick"], started.as_str(), "{row:#}");
+
+    for (name, text) in [
+        ("last-tick-ended", record.as_str()),
+        ("last-tick", mirror.as_str()),
+        ("machine-activity.json", legacy),
+    ] {
+        assert_eq!(fleet_file(&scenario, name).as_deref(), Some(text), "{name}");
+    }
+}

@@ -236,7 +236,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
              A tick reads text other people can write, so it never runs unconfined."
         ),
     };
-    let facts = super::check::Check::for_tick(config, memory.directory())?;
+    let (facts, pending) = super::check::Check::for_tick(config, memory.directory())?;
     let unread = facts.unread();
     if !unread.is_empty() {
         progress::step(format_args!(
@@ -306,7 +306,8 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         .collect();
     let failure_keys: Vec<_> = failures.keys().cloned().collect();
     let new = left.replace(&output.questions, &proposals, &failure_keys, started)?;
-    memory.complete(started, facts.checkpoints)?;
+    // The tick's completion is its last write.
+    pending.publish(started)?;
     Ok(Ended::of(
         &carried,
         proposals,

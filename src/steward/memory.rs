@@ -1,64 +1,29 @@
 //! What a steward remembers between ticks, in its fleet directory:
 //! `fleet.md`, the standing facts; `open.md`, the open threads;
-//! `notes/<date>.md`, one line per tick; `last-tick`, when the last
-//! completed tick started; and `last-tick-ended`, its completion checkpoint.
-//! thirdshift writes these once the tick's output is valid.
+//! `notes/<date>.md`, one line per tick; and the last completed tick's
+//! completion, which [`completion`] owns. thirdshift writes these once the
+//! tick's output is valid.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
-use serde::{Deserialize, Serialize};
+use chrono::{DateTime, Local, TimeDelta};
 
-use super::activity::{Checkpoints, TIME_FORMAT};
-use super::missed::Mark;
 use super::output::Output;
+
+mod completion;
+
+pub(super) use completion::{
+    CompletedTick, Completion, Cutoff, PeerCutoffs, PeerRead, Pending, Stored,
+};
 
 pub(super) const FLEET: &str = "fleet.md";
 pub(super) const OPEN: &str = "open.md";
 pub(super) const NOTES: &str = "notes";
-/// The last completed tick's start, mirrored in plain text for older readers.
-pub(super) const LAST_TICK: &str = "last-tick";
-/// When the last completed tick ended, with how long the machine had been
-/// suspended by then, beside `last-tick`.
-pub(super) const TICK_ENDED: &str = "last-tick-ended";
 /// The days of notes a tick reads: today and the six before it.
 const NOTE_DAYS: i64 = 7;
-
-/// The completed tick and its Activity checkpoints, published together.
-/// Older files held only the end mark, with the start in `last-tick`.
-#[derive(Deserialize, Serialize)]
-pub(super) struct Completion {
-    #[serde(flatten)]
-    pub ended: Mark,
-    pub started: Option<NaiveDateTime>,
-    #[serde(flatten)]
-    pub checkpoints: Checkpoints,
-}
-
-impl Completion {
-    pub fn read(fleet: &Path) -> Result<Option<Self>> {
-        let path = fleet.join(TICK_ENDED);
-        match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .with_context(|| format!("invalid completion in {}", path.display())),
-            // A directory contains no completion and atomic replacement will
-            // fail there. An unreadable file may hold checkpoints we must keep.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::NotFound | std::io::ErrorKind::IsADirectory
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(error).with_context(|| format!("could not read {}", path.display())),
-        }
-    }
-}
 
 /// The fleet directory a tick reads and writes.
 pub(crate) struct Memory {
@@ -156,30 +121,6 @@ impl Memory {
             })
             .with_context(|| format!("could not add the tick's note to {}", note.display()))?;
         Ok(backup)
-    }
-
-    /// Publish both checkpoints and completion after saving memory and questions.
-    pub(super) fn complete(
-        &self,
-        started: DateTime<Local>,
-        checkpoints: Checkpoints,
-    ) -> Result<()> {
-        replace(
-            &self.directory.join(TICK_ENDED),
-            &serde_json::to_string(&Completion {
-                ended: Mark::now(),
-                started: Some(started.naive_local()),
-                checkpoints,
-            })?,
-        )?;
-        // Keep the plain-text start for readers from before Completion.
-        if let Err(error) = replace(
-            &self.directory.join(LAST_TICK),
-            &format!("{}\n", started.format(TIME_FORMAT)),
-        ) {
-            crate::progress::step(format_args!("warning: {error:#}"));
-        }
-        Ok(())
     }
 
     /// Save `existing`, `fleet.md` as it was, beside it before a change.
@@ -284,15 +225,16 @@ mod tests {
             fs::read_to_string(directory.path().join("notes/2026-12-15.md")).unwrap(),
             "- 10:00:00 Quiet tick.\n- 10:00:00 Quiet tick.\n  - Done: dismiss x: dismissed (Merged.)\n"
         );
-        memory.complete(started, Checkpoints::default()).unwrap();
+        let (_, pending) = Completion::for_tick(directory.path()).unwrap();
+        pending.publish(started).unwrap();
         assert_eq!(
-            fs::read_to_string(directory.path().join(LAST_TICK)).unwrap(),
+            fs::read_to_string(directory.path().join("last-tick")).unwrap(),
             "2026-12-15 10:00:00\n"
         );
-        let ended: Mark =
-            serde_json::from_slice(&fs::read(directory.path().join(TICK_ENDED)).unwrap()).unwrap();
+        let completed = Completion::read(directory.path()).completed_tick();
+        assert_eq!(completed.started, Some(started.naive_local()));
         assert!(
-            ended.at >= written,
+            completed.ended.unwrap().at >= written,
             "the second write's end, not the first's"
         );
     }
