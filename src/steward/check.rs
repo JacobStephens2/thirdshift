@@ -13,8 +13,8 @@ use anyhow::{Result, bail};
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
-use super::activity::{Checkpoints, LocalRead, Since, TIME_FORMAT};
-use super::memory::Completion;
+use super::activity::{LocalRead, Progress, Since, TIME_FORMAT};
+use super::memory::{Completion, Cutoff, Pending};
 use crate::config::UserConfig;
 use crate::config::steward::Settings;
 use crate::github::GitHub;
@@ -66,61 +66,69 @@ pub(crate) struct Check {
     pub machines: Vec<super::fleet::Peer>,
     /// Lines that matched `steward.ignore` or were routine idle skips.
     pub left_out: usize,
-    #[serde(skip)]
-    pub(super) checkpoints: Checkpoints,
+}
+
+/// What a check read that a scheduled tick's completion advances by.
+struct Observed {
+    local: (Option<Cutoff>, Progress),
+    peers: Option<super::memory::PeerCutoffs>,
 }
 
 impl Check {
-    /// Read every section for `config`, whose `steward.owners` must name someone.
+    /// Read every section for `config`, whose `steward.owners` must name
+    /// someone. It changes nothing: Fleet memory is only read.
     pub fn read(config: &UserConfig) -> Result<Self> {
         let directory = super::fleet_directory(&crate::config::home()?);
-        Self::read_fleet(config, &directory, Completion::read(&directory))
+        Ok(Self::read_fleet(config, &Completion::read(&directory))?.0)
     }
 
-    /// A tick needs to load its completion record before it can replace it.
-    pub(super) fn for_tick(config: &UserConfig, directory: &Path) -> Result<Self> {
-        let completion = Completion::read(directory)?;
-        Self::read_fleet(config, directory, Ok(completion))
+    /// A scheduled tick's check, under its lock, with the completion only
+    /// the tick can publish. A completion it can't read or decode fails the
+    /// tick before its session.
+    pub(super) fn for_tick(config: &UserConfig, directory: &Path) -> Result<(Self, Pending)> {
+        let (completion, mut pending) = Completion::for_tick(directory)?;
+        let (check, observed) = Self::read_fleet(config, &completion)?;
+        let (cutoff, progress) = observed.local;
+        pending.advance_local(cutoff, progress);
+        if let Some(cutoffs) = observed.peers {
+            pending.advance_peers(
+                cutoffs,
+                check
+                    .machines
+                    .iter()
+                    .filter_map(super::fleet::Peer::read_through),
+            );
+        }
+        Ok((check, pending))
     }
 
-    fn read_fleet(
-        config: &UserConfig,
-        directory: &Path,
-        completion: Result<Option<Completion>>,
-    ) -> Result<Self> {
-        let mut check = Self::read_local(config, directory, completion)?;
-        check.machines = super::fleet::read(config, directory, &mut check.checkpoints)?;
-        Ok(check)
+    fn read_fleet(config: &UserConfig, completion: &Completion) -> Result<(Self, Observed)> {
+        let (mut check, local) = Self::read_local(config, completion)?;
+        let (machines, peers) = super::fleet::read(config, completion)?;
+        check.machines = machines;
+        Ok((check, Observed { local, peers }))
     }
 
+    /// This machine's sections only: no paired Console is read.
     pub fn local(config: &UserConfig) -> Result<Self> {
         let directory = super::fleet_directory(&crate::config::home()?);
-        Self::read_local(config, &directory, Completion::read(&directory))
+        Ok(Self::read_local(config, &Completion::read(&directory))?.0)
     }
 
     fn read_local(
         config: &UserConfig,
-        directory: &Path,
-        completion: Result<Option<Completion>>,
-    ) -> Result<Self> {
+        completion: &Completion,
+    ) -> Result<(Self, (Option<Cutoff>, Progress))> {
         let settings = configured(config)?;
         let now = Local::now().naive_local();
-        let (mut checkpoints, saved) = match completion {
-            Ok(completion) => {
-                let checkpoints = completion.map(|tick| tick.checkpoints).unwrap_or_default();
-                let saved = Ok(checkpoints.activity_after);
-                (checkpoints, saved)
-            }
-            Err(error) => (Checkpoints::default(), Err(error)),
-        };
-        let activity = LocalRead::at(config, directory, saved, now);
-        checkpoints.activity_after = Some(activity.checkpoint);
+        let cutoff = completion.activity_cutoff();
+        let activity = LocalRead::at(config, cutoff.as_ref().copied(), now);
         let github = GitHub::new();
         let quota = Section::of(github.steward_quotas());
         let (agent_failed, ignored_issues) = Section::of(agent_failed(&github, settings))
             .retain(|issue| !settings.ignores(&issue_line(issue)));
         let (machine, ignored_running) = MachineSections::read(config, activity.section);
-        Ok(Self {
+        let check = Self {
             version: VERSION,
             hostname: crate::host::name().unwrap_or_else(|| "unknown".into()),
             now: now.format(TIME_FORMAT).to_string(),
@@ -130,8 +138,8 @@ impl Check {
             machine,
             machines: Vec::new(),
             left_out: ignored_issues + activity.left_out + ignored_running,
-            checkpoints,
-        })
+        };
+        Ok((check, (cutoff.ok().flatten(), activity.progress)))
     }
 
     /// Sections or machines that couldn't be read.

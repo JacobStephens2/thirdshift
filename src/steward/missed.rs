@@ -14,7 +14,7 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, TimeZone, Timelike};
 use serde::{Deserialize, Serialize};
 
 use super::activity::TIME_FORMAT;
-use super::memory::{Completion, LAST_TICK};
+use super::memory::{CompletedTick, Completion};
 use super::schedule::Schedule;
 use crate::config::UserConfig;
 use crate::cronjobs::{CommandKind, CronJob};
@@ -65,7 +65,7 @@ struct Host {
 #[derive(Debug)]
 struct Facts<'a> {
     schedules: &'a [(Schedule, Option<Mark>)],
-    /// When the last completed tick started, from `last-tick`.
+    /// When the last completed tick started, from Fleet memory.
     last_tick: Option<NaiveDateTime>,
     /// When the last completed tick ended.
     ended: Option<Mark>,
@@ -223,15 +223,14 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     let fleet = crate::config::home()
         .map(|home| super::fleet_directory(&home))
         .unwrap_or_default();
-    let completion = Completion::read(&fleet).ok().flatten();
-    let last_tick = completion
-        .as_ref()
-        .and_then(|tick| tick.started)
-        .or_else(|| read_last_tick(&fleet));
+    let CompletedTick {
+        started: last_tick,
+        ended,
+    } = Completion::read(&fleet).completed_tick();
     let facts = Facts {
         schedules: &schedules,
         last_tick,
-        ended: completion.map(|tick| tick.ended),
+        ended,
         live,
         host: Host {
             booted: host_booted(),
@@ -308,12 +307,6 @@ fn seen(path: &Path, jobs: &[CronJob], remember: bool) -> BTreeMap<String, Mark>
         let _ = super::memory::replace(path, &text);
     }
     entries
-}
-
-/// When the last completed tick started, from `last-tick` in `fleet`.
-fn read_last_tick(fleet: &Path) -> Option<NaiveDateTime> {
-    let text = std::fs::read_to_string(fleet.join(LAST_TICK)).ok()?;
-    NaiveDateTime::parse_from_str(text.trim(), TIME_FORMAT).ok()
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {

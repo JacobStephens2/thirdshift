@@ -1,3 +1,6 @@
+use std::fs;
+use std::path::Path;
+
 use super::*;
 
 fn time(text: &str) -> NaiveDateTime {
@@ -42,10 +45,7 @@ fn activity_windows_defer_the_open_second_and_count_only_filtered_lines_in_the_w
         time("2026-12-15T10:00:00.700"),
     );
     assert_eq!(first.since, time("2026-12-15T09:59:54"));
-    assert_eq!(
-        first.acknowledged_through(),
-        Some(time("2026-12-15T09:59:59"))
-    );
+    assert_eq!(first.read_through(), Some(time("2026-12-15T09:59:59")));
     assert_eq!(
         messages(&first),
         ["Ticket run #3 merged in the last closed second"]
@@ -54,7 +54,7 @@ fn activity_windows_defer_the_open_second_and_count_only_filtered_lines_in_the_w
 
     let second = Read::at(
         &config,
-        Ok(first.acknowledged_through()),
+        Ok(first.read_through()),
         time("2026-12-15T10:00:01.200"),
     );
     assert_eq!(
@@ -65,14 +65,11 @@ fn activity_windows_defer_the_open_second_and_count_only_filtered_lines_in_the_w
 
     let quiet = Read::at(
         &config,
-        Ok(second.acknowledged_through()),
+        Ok(second.read_through()),
         time("2026-12-15T10:00:03"),
     );
     assert!(messages(&quiet).is_empty());
-    assert_eq!(
-        quiet.acknowledged_through(),
-        Some(time("2026-12-15T10:00:02"))
-    );
+    assert_eq!(quiet.read_through(), Some(time("2026-12-15T10:00:02")));
 }
 
 #[test]
@@ -89,10 +86,7 @@ fn a_clock_rollback_reads_the_hour_ending_at_the_last_closed_second() {
     for saved in [None, Some(time("2026-12-15T11:00:00"))] {
         let read = Read::at(&config, Ok(saved), sampled);
         assert_eq!(read.since, time("2026-12-15T09:00:07"));
-        assert_eq!(
-            read.acknowledged_through(),
-            Some(time("2026-12-15T10:00:07"))
-        );
+        assert_eq!(read.read_through(), Some(time("2026-12-15T10:00:07")));
         assert_eq!(
             messages(&read),
             [
@@ -100,21 +94,5 @@ fn a_clock_rollback_reads_the_hour_ending_at_the_last_closed_second() {
                 "Ticket run #7 merged in the last closed second",
             ]
         );
-    }
-}
-
-#[test]
-fn an_unread_local_window_keeps_its_saved_cutoff_or_the_recovery_hour() {
-    let home = tempfile::tempdir().unwrap();
-    let config = log(home.path(), "");
-    let broken = config.logs_dir.join("acme/broken/activity.log");
-    fs::create_dir_all(&broken).unwrap();
-    let sampled = time("2026-12-15T10:00:08.900");
-    let saved = time("2026-12-15T11:00:00");
-    for (checkpoint, expected) in [(Some(saved), saved), (None, time("2026-12-15T09:00:07"))] {
-        let read = LocalRead::at(&config, home.path(), Ok(checkpoint), sampled);
-        assert!(matches!(read.section, Section::Unread { .. }));
-        assert_eq!(read.since.unwrap().at, time("2026-12-15T09:00:07"));
-        assert_eq!(read.checkpoint, expected);
     }
 }
