@@ -7,7 +7,9 @@
 //! record. `machine-activity.json` is the legacy paired Activity map, an
 //! import source while the record has no map of its own.
 //!
-//! Readers learn the formats only here. A Fleet check reads its Activity
+//! Readers learn the files and their compatibility only here; the record's
+//! end mark is Missed ticks' [`Mark`] and the mirror holds a time in the
+//! check's [`TIME_FORMAT`]. A Fleet check reads its Activity
 //! cutoffs and Missed ticks reads completed tick times, each from a
 //! read-only [`Completion`]. A scheduled tick also gets a [`Pending`]
 //! completion, advances it with what its Fleet check read, and publishes it
@@ -168,7 +170,7 @@ pub(in crate::steward) enum Stored {
 }
 
 /// The last completed tick's times, as Missed ticks counts from them.
-pub(crate) struct CompletedTick {
+pub(in crate::steward) struct CompletedTick {
     pub started: Option<NaiveDateTime>,
     pub ended: Option<Mark>,
 }
@@ -205,14 +207,10 @@ pub(in crate::steward) struct Pending {
 
 impl Pending {
     /// Advance local Activity to what `read` read through. An unread read
-    /// keeps the `cutoff` it started from, even after the clock moved
+    /// keeps the saved cutoff it started from, even after the clock moved
     /// back, or pins the start of the hour it tried when it had none.
-    pub fn advance_local(&mut self, cutoff: Option<Cutoff>, read: Progress) {
-        self.activity_after = Some(
-            read.read_through
-                .or(cutoff.map(|cutoff| cutoff.at))
-                .unwrap_or(read.since),
-        );
+    pub fn advance_local(&mut self, read: Progress) {
+        self.activity_after = Some(read.read_through.or(read.saved).unwrap_or(read.since));
     }
 
     /// Take a configured Fleet's cutoffs, imported or loaded, and advance
@@ -240,7 +238,7 @@ impl Pending {
     /// the single durable acknowledgement of Activity. The mirror follows;
     /// failing to write it only warns. A record that can't be replaced
     /// leaves the last one, and its mirror, for the next tick.
-    pub(super) fn publish(self, started: DateTime<Local>) -> Result<()> {
+    pub fn publish(self, started: DateTime<Local>) -> Result<()> {
         let record = Record {
             ended: Mark::now(),
             started: Some(started.naive_local()),

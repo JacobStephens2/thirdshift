@@ -1,7 +1,7 @@
 //! Whether this account's steward has missed three scheduled ticks in a
 //! row, worked out when Needs you is read, so it doesn't depend on the
 //! steward running. The crontab's `thirdshift steward` entries say when
-//! ticks were due; `last-tick` and `last-tick-ended` say when the last one
+//! ticks were due; Fleet memory's completion says when the last one
 //! completed. A tick due while another ran was skipped, not missed; one
 //! that failed was missed. Time the machine spent off or suspended counts
 //! for nothing, and a new entry waits for three ticks of its own.
@@ -205,7 +205,7 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
     }
     let seen = seen(&seen_path, &jobs, remember);
     // An entry whose schedule can't be read adds no ticks to count. Its
-    // ticks that complete still move `last-tick`, so leaving it out can
+    // ticks that complete still move the completion, so leaving it out can
     // only miss a row, never show a false one.
     let (schedules, readable): (Vec<_>, Vec<_>) = jobs
         .iter()

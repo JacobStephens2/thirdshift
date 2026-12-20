@@ -123,12 +123,6 @@ impl Memory {
         Ok(backup)
     }
 
-    /// Publish the tick's `pending` completion once its memory and
-    /// questions are saved.
-    pub(super) fn complete(&self, pending: Pending, started: DateTime<Local>) -> Result<()> {
-        pending.publish(started)
-    }
-
     /// Save `existing`, `fleet.md` as it was, beside it before a change.
     fn back_up(&self, existing: &str, started: DateTime<Local>) -> Result<PathBuf> {
         let stamp = started.format("%Y%m%dT%H%M%S");
@@ -232,7 +226,7 @@ mod tests {
             "- 10:00:00 Quiet tick.\n- 10:00:00 Quiet tick.\n  - Done: dismiss x: dismissed (Merged.)\n"
         );
         let (_, pending) = Completion::for_tick(directory.path()).unwrap();
-        memory.complete(pending, started).unwrap();
+        pending.publish(started).unwrap();
         assert_eq!(
             fs::read_to_string(directory.path().join("last-tick")).unwrap(),
             "2026-12-15 10:00:00\n"

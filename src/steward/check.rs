@@ -14,7 +14,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 
 use super::activity::{LocalRead, Progress, Since, TIME_FORMAT};
-use super::memory::{Completion, Cutoff, Pending};
+use super::memory::{Completion, PeerCutoffs, Pending};
 use crate::config::UserConfig;
 use crate::config::steward::Settings;
 use crate::github::GitHub;
@@ -70,8 +70,8 @@ pub(crate) struct Check {
 
 /// What a check read that a scheduled tick's completion advances by.
 struct Observed {
-    local: (Option<Cutoff>, Progress),
-    peers: Option<super::memory::PeerCutoffs>,
+    local: Progress,
+    peers: Option<PeerCutoffs>,
 }
 
 impl Check {
@@ -88,15 +88,14 @@ impl Check {
     pub(super) fn for_tick(config: &UserConfig, directory: &Path) -> Result<(Self, Pending)> {
         let (completion, mut pending) = Completion::for_tick(directory)?;
         let (check, observed) = Self::read_fleet(config, &completion)?;
-        let (cutoff, progress) = observed.local;
-        pending.advance_local(cutoff, progress);
+        pending.advance_local(observed.local);
         if let Some(cutoffs) = observed.peers {
             pending.advance_peers(
                 cutoffs,
                 check
                     .machines
                     .iter()
-                    .filter_map(super::fleet::Peer::read_through),
+                    .filter_map(super::fleet::Peer::activity_read),
             );
         }
         Ok((check, pending))
@@ -115,14 +114,10 @@ impl Check {
         Ok(Self::read_local(config, &Completion::read(&directory))?.0)
     }
 
-    fn read_local(
-        config: &UserConfig,
-        completion: &Completion,
-    ) -> Result<(Self, (Option<Cutoff>, Progress))> {
+    fn read_local(config: &UserConfig, completion: &Completion) -> Result<(Self, Progress)> {
         let settings = configured(config)?;
         let now = Local::now().naive_local();
-        let cutoff = completion.activity_cutoff();
-        let activity = LocalRead::at(config, cutoff.as_ref().copied(), now);
+        let activity = LocalRead::at(config, completion.activity_cutoff().as_ref().copied(), now);
         let github = GitHub::new();
         let quota = Section::of(github.steward_quotas());
         let (agent_failed, ignored_issues) = Section::of(agent_failed(&github, settings))
@@ -139,7 +134,7 @@ impl Check {
             machines: Vec::new(),
             left_out: ignored_issues + activity.left_out + ignored_running,
         };
-        Ok((check, (cutoff.ok().flatten(), activity.progress)))
+        Ok((check, activity.progress))
     }
 
     /// Sections or machines that couldn't be read.

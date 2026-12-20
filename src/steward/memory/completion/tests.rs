@@ -119,11 +119,14 @@ fn an_unread_local_window_keeps_its_saved_cutoff_or_the_recovery_hour() {
                 "activity_after": checkpoint}),
         );
         let (completion, mut pending) = Completion::for_tick(fleet.path()).unwrap();
-        let cutoff = completion.activity_cutoff();
-        let read = LocalRead::at(&config, cutoff.as_ref().copied(), sampled);
+        let read = LocalRead::at(
+            &config,
+            completion.activity_cutoff().as_ref().copied(),
+            sampled,
+        );
         assert!(matches!(read.section, Section::Unread { .. }));
         assert_eq!(read.progress.since, time("2026-12-15T09:00:07"));
-        pending.advance_local(cutoff.unwrap(), read.progress);
+        pending.advance_local(read.progress);
         pending.publish(started).unwrap();
         assert_eq!(
             published(fleet.path())["activity_after"],

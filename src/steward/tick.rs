@@ -306,7 +306,8 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         .collect();
     let failure_keys: Vec<_> = failures.keys().cloned().collect();
     let new = left.replace(&output.questions, &proposals, &failure_keys, started)?;
-    memory.complete(pending, started)?;
+    // The tick's completion is its last write.
+    pending.publish(started)?;
     Ok(Ended::of(
         &carried,
         proposals,

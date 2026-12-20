@@ -23,6 +23,8 @@ pub(super) struct Read {
     pub through: NaiveDateTime,
     pub section: Section<Vec<ActivityLine>>,
     pub left_out: usize,
+    /// The saved cutoff this read was asked to start from, if one was read.
+    saved: Option<NaiveDateTime>,
     used_saved_cutoff: bool,
 }
 
@@ -57,6 +59,7 @@ impl Read {
             through,
             section,
             left_out,
+            saved: saved.ok().flatten(),
             used_saved_cutoff: saved_in_window.is_some(),
         }
     }
@@ -69,6 +72,7 @@ impl Read {
 
     pub fn progress(&self) -> Progress {
         Progress {
+            saved: self.saved,
             since: self.since,
             read_through: self.read_through(),
         }
@@ -84,9 +88,11 @@ pub(super) fn read_through(
 }
 
 /// What one Activity read observed, as Fleet memory needs it to advance a
-/// checkpoint: the window's effective start, and its end if it read through.
+/// checkpoint: the saved cutoff it was asked to start from, the window's
+/// effective start, and its end if it read through.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Progress {
+    pub saved: Option<NaiveDateTime>,
     pub since: NaiveDateTime,
     pub read_through: Option<NaiveDateTime>,
 }

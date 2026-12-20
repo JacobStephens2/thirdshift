@@ -66,7 +66,7 @@ impl Facts {
 
 impl Peer {
     /// This machine's Activity read, if it read through its window.
-    pub(super) fn read_through(&self) -> Option<PeerRead<'_>> {
+    pub(super) fn activity_read(&self) -> Option<PeerRead<'_>> {
         Some(PeerRead {
             name: &self.name,
             address: &self.address,
