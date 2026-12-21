@@ -26,7 +26,7 @@ const MISSED_BEFORE_SHOWN: usize = 3;
 /// How long after its minute a tick counts as due: long enough for cron to
 /// start it and for its Command record to say it is live.
 const GRACE: TimeDelta = TimeDelta::minutes(1);
-/// How far ahead [`Missed::Wake`] looks for the third due tick.
+/// How far ahead [`Facts::third_missed`] looks for the third due tick.
 const HORIZON: TimeDelta = TimeDelta::days(400);
 /// When this account's steward entries were first read, under the
 /// machine's logs.
@@ -47,9 +47,15 @@ pub(crate) struct Mark {
 impl Mark {
     /// Now, on this machine.
     pub fn now() -> Self {
+        Self::at(Local::now(), host_suspended())
+    }
+
+    /// `at`, when the machine had been suspended for `suspended` since it
+    /// started.
+    pub fn at(at: DateTime<Local>, suspended: Option<Duration>) -> Self {
         Self {
-            at: Local::now(),
-            suspended_seconds: host_suspended().map(|suspended| suspended.as_secs()),
+            at,
+            suspended_seconds: suspended.map(|suspended| suspended.as_secs()),
         }
     }
 }
@@ -161,10 +167,9 @@ fn local_mark(time: NaiveDateTime) -> Option<Mark> {
 
 /// Whether this account's steward has missed its ticks, decided once at a
 /// capture time.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) enum Missed {
     /// Nothing says when counting starts, or no third tick comes.
-    #[default]
     Quiet,
     /// Three ticks in a row have passed their grace without one completing.
     Due(Due),
@@ -213,7 +218,7 @@ impl Missed {
 
 /// Whether an observation records when it first saw new steward entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Entries {
+pub(crate) enum FirstSeen {
     /// Record them, so each gets three ticks of its own, and forget a
     /// record once no entry is left.
     Record,
@@ -237,10 +242,10 @@ pub(crate) fn observe(
     config: &UserConfig,
     live: Option<DateTime<Local>>,
     now: DateTime<Local>,
-    entries: Entries,
+    first_seen: FirstSeen,
 ) -> Missed {
     let jobs: Vec<CronJob> = match crate::cronjobs::entries() {
-        Ok(entries) => entries
+        Ok(crontab) => crontab
             .into_iter()
             .map(|entry| entry.job)
             .filter(|job| matches!(job.command_kind, Some(CommandKind::Steward)))
@@ -252,7 +257,7 @@ pub(crate) fn observe(
         .join(crate::logs::MACHINE)
         .join(ENTRIES_SEEN);
     if jobs.is_empty() {
-        if entries == Entries::Record {
+        if first_seen == FirstSeen::Record {
             let _ = std::fs::remove_file(&seen_path);
         }
         return Missed::Quiet;
@@ -263,11 +268,7 @@ pub(crate) fn observe(
         booted: host_booted(),
         suspended: host_suspended(),
     };
-    let fresh = Mark {
-        at: now,
-        suspended_seconds: host.suspended.map(|suspended| suspended.as_secs()),
-    };
-    let seen = seen(&seen_path, &jobs, fresh, entries);
+    let seen = seen(&seen_path, &jobs, Mark::at(now, host.suspended), first_seen);
     // An entry whose schedule can't be read adds no ticks to count. Its
     // ticks that complete still move the completion, so leaving it out can
     // only miss a row, never show a false one.
@@ -327,7 +328,12 @@ fn entry_key(job: &CronJob) -> String {
 /// Keep each unchanged entry's first read; a new entry is first read at
 /// `fresh`. Older records used one time for all entries, which is the first
 /// read of each entry they contain.
-fn seen(path: &Path, jobs: &[CronJob], fresh: Mark, entries: Entries) -> BTreeMap<String, Mark> {
+fn seen(
+    path: &Path,
+    jobs: &[CronJob],
+    fresh: Mark,
+    first_seen: FirstSeen,
+) -> BTreeMap<String, Mark> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Saved {
@@ -349,7 +355,7 @@ fn seen(path: &Path, jobs: &[CronJob], fresh: Mark, entries: Entries) -> BTreeMa
             (entry, seen)
         })
         .collect();
-    if entries == Entries::Record
+    if first_seen == FirstSeen::Record
         && previous != current
         && let Some(directory) = path.parent()
         && std::fs::create_dir_all(directory).is_ok()

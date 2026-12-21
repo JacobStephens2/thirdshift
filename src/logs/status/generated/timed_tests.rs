@@ -15,7 +15,7 @@ use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::{Entries, Timed};
+use super::{FirstSeen, Timed};
 use crate::config::UserConfig;
 use crate::logs::reading::Snapshot;
 
@@ -80,10 +80,10 @@ fn at(text: &str) -> DateTime<Local> {
         .unwrap()
 }
 
-fn observe(root: &Path, now: &str, entries: Entries) -> Timed {
+fn observe(root: &Path, now: &str, first_seen: FirstSeen) -> Timed {
     let config = config(root);
     let snapshot = Snapshot::for_user(&config, at(now)).unwrap();
-    Timed::observe(&config, &snapshot, entries)
+    Timed::observe(&config, &snapshot, first_seen)
 }
 
 fn selectors(timed: &Timed) -> Vec<String> {
@@ -163,11 +163,11 @@ fn a_reservation_is_due_only_once_held_strictly_over_a_day() {
     let Some(root) = isolated() else { return };
     let selector = reservations(&root, "2026-12-14T12:00:00Z");
 
-    let crossing = observe(&root, "2026-12-15 12:00:00", Entries::ReadOnly);
+    let crossing = observe(&root, "2026-12-15 12:00:00", FirstSeen::ReadOnly);
     assert!(selectors(&crossing).is_empty(), "exactly a day is not over");
     assert_eq!(crossing.next_change(), Some(at("2026-12-15 12:00:00.001")));
 
-    let after = observe(&root, "2026-12-15 12:00:00.001", Entries::ReadOnly);
+    let after = observe(&root, "2026-12-15 12:00:00.001", FirstSeen::ReadOnly);
     assert_eq!(selectors(&after), [selector]);
     assert_eq!(after.next_change(), None, "only the due one could change");
     let row = &after.reservations()[0];
@@ -188,11 +188,11 @@ fn missed_ticks_are_due_at_the_third_ticks_grace_deadline() {
     // Ticks due at eleven, twelve and one, none completing.
     seen_at(&root, &[HOURLY], "2026-12-15T10:20:00+00:00");
 
-    let before = observe(&root, "2026-12-15 13:00:59.999", Entries::ReadOnly);
+    let before = observe(&root, "2026-12-15 13:00:59.999", FirstSeen::ReadOnly);
     assert!(before.missed_ticks().is_none());
     assert_eq!(before.next_change(), Some(at("2026-12-15 13:01:00")));
 
-    let deadline = observe(&root, "2026-12-15 13:01:00", Entries::ReadOnly);
+    let deadline = observe(&root, "2026-12-15 13:01:00", FirstSeen::ReadOnly);
     let row = deadline.missed_ticks().expect("three ticks missed");
     assert_eq!(row.selector(), "steward:missed-ticks");
     assert_eq!(row.started_at(), "2026-12-15T10:20:00+00:00");
@@ -208,24 +208,24 @@ fn the_earliest_of_both_kinds_wakes_the_console() {
     crontab(&root, &[HOURLY]);
     seen_at(&root, &[HOURLY], "2026-12-15T10:20:00+00:00");
 
-    let reservation_first = observe(&root, "2026-12-15 11:30:00", Entries::ReadOnly);
+    let reservation_first = observe(&root, "2026-12-15 11:30:00", FirstSeen::ReadOnly);
     assert_eq!(
         reservation_first.next_change(),
         Some(at("2026-12-15 12:00:00.001"))
     );
 
-    let ticks_next = observe(&root, "2026-12-15 12:30:00", Entries::ReadOnly);
+    let ticks_next = observe(&root, "2026-12-15 12:30:00", FirstSeen::ReadOnly);
     assert_eq!(ticks_next.reservations().len(), 1);
     assert_eq!(ticks_next.next_change(), Some(at("2026-12-15 13:01:00")));
 
     // A reservation crossing after the ticks' deadline leaves the ticks
     // first, until the steward's entries were first read later still.
     reservations(&root, "2026-12-14T14:00:00Z");
-    let later = observe(&root, "2026-12-15 12:30:00", Entries::ReadOnly);
+    let later = observe(&root, "2026-12-15 12:30:00", FirstSeen::ReadOnly);
     assert!(later.reservations().is_empty());
     assert_eq!(later.next_change(), Some(at("2026-12-15 13:01:00")));
     seen_at(&root, &[HOURLY], "2026-12-15T12:20:00+00:00");
-    let reservation_again = observe(&root, "2026-12-15 12:30:00", Entries::ReadOnly);
+    let reservation_again = observe(&root, "2026-12-15 12:30:00", FirstSeen::ReadOnly);
     assert_eq!(
         reservation_again.next_change(),
         Some(at("2026-12-15 14:00:00.001"))
@@ -238,7 +238,7 @@ fn a_read_only_observation_records_no_steward_entries() {
     crontab(&root, &[HOURLY]);
     let path = entries_seen(&root);
 
-    let fresh = observe(&root, "2026-12-15 10:20:00", Entries::ReadOnly);
+    let fresh = observe(&root, "2026-12-15 10:20:00", FirstSeen::ReadOnly);
     assert!(!path.exists(), "nothing recorded");
     // Unrecorded entries count as first read at the capture time.
     assert_eq!(fresh.next_change(), Some(at("2026-12-15 13:01:00")));
@@ -246,14 +246,14 @@ fn a_read_only_observation_records_no_steward_entries() {
     seen_at(&root, &[HOURLY], "2026-12-15T10:20:00+00:00");
     let before = fs::read(&path).unwrap();
     crontab(&root, &[HOURLY, DAILY]);
-    let changed = observe(&root, "2026-12-15 13:01:00", Entries::ReadOnly);
+    let changed = observe(&root, "2026-12-15 13:01:00", FirstSeen::ReadOnly);
     assert_eq!(fs::read(&path).unwrap(), before, "byte-for-byte intact");
     assert!(
         changed.missed_ticks().is_some(),
         "the unchanged entry keeps its first read"
     );
 
-    observe(&root, "2026-12-15 13:01:00", Entries::Record);
+    observe(&root, "2026-12-15 13:01:00", FirstSeen::Record);
     let recorded: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(recorded[HOURLY]["at"], "2026-12-15T10:20:00Z");
     assert_eq!(recorded[DAILY]["at"], "2026-12-15T13:01:00Z");

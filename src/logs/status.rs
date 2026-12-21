@@ -103,19 +103,19 @@ impl Read {
     /// A read that records when it first saw new steward entries in the
     /// crontab, so they get three ticks of their own.
     pub fn capture(config: &UserConfig, refresh: bool) -> Result<Self> {
-        Self::capture_with(config, refresh, generated::Entries::Record)
+        Self::capture_with(config, refresh, generated::FirstSeen::Record)
     }
 
     /// A read that writes nothing at all, refreshing nothing and recording
     /// no steward entries: what the Fleet check needs.
     fn capture_unchanged(config: &UserConfig) -> Result<Self> {
-        Self::capture_with(config, false, generated::Entries::ReadOnly)
+        Self::capture_with(config, false, generated::FirstSeen::ReadOnly)
     }
 
     fn capture_with(
         config: &UserConfig,
         refresh: bool,
-        entries: generated::Entries,
+        first_seen: generated::FirstSeen,
     ) -> Result<Self> {
         if refresh {
             crate::reservation::inbox::refresh(config);
@@ -127,7 +127,7 @@ impl Read {
         } else {
             super::github::load_for_snapshot(&config.logs_dir, &snapshot)
         };
-        let timed = generated::Timed::observe(config, &snapshot, entries);
+        let timed = generated::Timed::observe(config, &snapshot, first_seen);
         let mut generated = timed.reservations();
         generated.extend(crate::steward::questions::rows(config));
         generated.extend(timed.missed_ticks());

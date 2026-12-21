@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 use crate::config::UserConfig;
 use crate::logs::dismiss::DismissalView;
 use crate::logs::reading::{Entry, Group, NeedsYouKind, Snapshot};
-pub(crate) use crate::steward::missed::Entries;
+pub(crate) use crate::steward::missed::FirstSeen;
 
 /// The Needs you rows without a Command that come due with time, observed
 /// at one capture time: each producer decides once whether its row is due
@@ -33,11 +33,11 @@ pub(in crate::logs) struct Timed {
 
 impl Timed {
     /// Observe at `snapshot`'s capture time, with its oldest live Steward
-    /// tick. `entries` says whether newly seen steward entries are recorded.
+    /// tick. `first_seen` says whether newly seen steward entries are recorded.
     pub(in crate::logs) fn observe(
         config: &UserConfig,
         snapshot: &Snapshot,
-        entries: Entries,
+        first_seen: FirstSeen,
     ) -> Self {
         let now = snapshot.observed_at();
         Self {
@@ -46,7 +46,7 @@ impl Timed {
                 config,
                 live_steward_tick(snapshot),
                 now,
-                entries,
+                first_seen,
             ),
         }
     }

@@ -7,7 +7,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local};
 
 use super::super::reading::{Command, Entry, Snapshot};
-use super::generated::Entries;
+use super::generated::FirstSeen;
 use crate::config::UserConfig;
 
 pub(crate) use super::super::reading::Writer as Process;
@@ -28,7 +28,7 @@ pub(crate) fn watching(config: &UserConfig) -> Result<Watching> {
     // Only the clocks of rows without a Command: their origin refresh,
     // Dismissals and presentation belong to the Inbox read.
     if let Some(at) =
-        super::generated::Timed::observe(config, &snapshot, Entries::ReadOnly).next_change()
+        super::generated::Timed::observe(config, &snapshot, FirstSeen::ReadOnly).next_change()
     {
         deadline(at, now, &mut watching);
     }
