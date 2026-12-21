@@ -103,16 +103,20 @@ impl Read {
     /// A read that records when it first saw new steward entries in the
     /// crontab, so they get three ticks of their own.
     pub fn capture(config: &UserConfig, refresh: bool) -> Result<Self> {
-        Self::capture_with(config, refresh, true)
+        Self::capture_with(config, refresh, generated::FirstSeen::Record)
     }
 
     /// A read that writes nothing at all, refreshing nothing and recording
     /// no steward entries: what the Fleet check needs.
     fn capture_unchanged(config: &UserConfig) -> Result<Self> {
-        Self::capture_with(config, false, false)
+        Self::capture_with(config, false, generated::FirstSeen::ReadOnly)
     }
 
-    fn capture_with(config: &UserConfig, refresh: bool, remember: bool) -> Result<Self> {
+    fn capture_with(
+        config: &UserConfig,
+        refresh: bool,
+        first_seen: generated::FirstSeen,
+    ) -> Result<Self> {
         if refresh {
             crate::reservation::inbox::refresh(config);
         }
@@ -123,11 +127,10 @@ impl Read {
         } else {
             super::github::load_for_snapshot(&config.logs_dir, &snapshot)
         };
-        let mut generated = crate::reservation::inbox::rows(config);
+        let timed = generated::Timed::observe(config, &snapshot, first_seen);
+        let mut generated = timed.reservations();
         generated.extend(crate::steward::questions::rows(config));
-        generated.extend(
-            crate::steward::missed::read(config, live_steward_tick(&snapshot), remember).row,
-        );
+        generated.extend(timed.missed_ticks());
         Ok(Self {
             snapshot,
             kept,
@@ -213,24 +216,6 @@ impl Read {
     pub fn times(&self, hours: f64, by_repository: bool) -> Result<time::Views> {
         time::from_read(self, hours, by_repository)
     }
-}
-
-/// When the oldest live steward tick of this account started.
-fn live_steward_tick(snapshot: &Snapshot) -> Option<chrono::DateTime<Local>> {
-    snapshot
-        .entries()
-        .iter()
-        .filter_map(|entry| {
-            let super::reading::Entry::Record(command) = entry else {
-                return None;
-            };
-            (command.account.is_none()
-                && command.state == "live"
-                && command.record.kind == "Steward tick")
-                .then(|| chrono::DateTime::parse_from_rfc3339(&command.record.started_at).ok())?
-        })
-        .min()
-        .map(|started| started.with_timezone(&Local))
 }
 
 /// One Inbox row as `thirdshift steward --check` lists it.

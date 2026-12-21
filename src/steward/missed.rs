@@ -26,7 +26,7 @@ const MISSED_BEFORE_SHOWN: usize = 3;
 /// How long after its minute a tick counts as due: long enough for cron to
 /// start it and for its Command record to say it is live.
 const GRACE: TimeDelta = TimeDelta::minutes(1);
-/// How far ahead [`Missed::next_change`] looks for the third due tick.
+/// How far ahead [`Facts::third_missed`] looks for the third due tick.
 const HORIZON: TimeDelta = TimeDelta::days(400);
 /// When this account's steward entries were first read, under the
 /// machine's logs.
@@ -47,9 +47,15 @@ pub(crate) struct Mark {
 impl Mark {
     /// Now, on this machine.
     pub fn now() -> Self {
+        Self::at(Local::now(), host_suspended())
+    }
+
+    /// `at`, when the machine had been suspended for `suspended` since it
+    /// started.
+    pub fn at(at: DateTime<Local>, suspended: Option<Duration>) -> Self {
         Self {
-            at: Local::now(),
-            suspended_seconds: host_suspended().map(|suspended| suspended.as_secs()),
+            at,
+            suspended_seconds: suspended.map(|suspended| suspended.as_secs()),
         }
     }
 }
@@ -159,14 +165,65 @@ fn local_mark(time: NaiveDateTime) -> Option<Mark> {
     })
 }
 
-/// The steward's Needs you row and Cron jobs note, as read now.
-#[derive(Default)]
-pub(crate) struct Missed {
-    /// The Needs you row, when three ticks in a row have passed without one
-    /// completing.
-    pub row: Option<Row>,
+/// Whether this account's steward has missed its ticks, decided once at a
+/// capture time.
+#[derive(Debug)]
+pub(crate) enum Missed {
+    /// Nothing says when counting starts, or no third tick comes.
+    Quiet,
+    /// Three ticks in a row have passed their grace without one completing.
+    Due(Due),
+    /// When the third tick will pass its grace if nothing else changes.
+    Wake(DateTime<Local>),
+}
+
+/// What the Needs you row of a steward that has missed its ticks says.
+#[derive(Debug)]
+pub(crate) struct Due {
+    /// The readable steward entries' schedules.
+    schedule: String,
+    /// When the last completed tick started.
+    last_tick: Option<NaiveDateTime>,
+    /// When counting started: the last completed tick, else the first read
+    /// of the oldest entry.
+    since: DateTime<Local>,
+}
+
+impl Missed {
+    /// The Needs you row, while it is due.
+    pub(crate) fn row(&self) -> Option<Row> {
+        let Self::Due(due) = self else {
+            return None;
+        };
+        Some(Row::missed_ticks(
+            "steward:missed-ticks".into(),
+            due.since.to_rfc3339(),
+            MissedTicks {
+                schedule: due.schedule.clone(),
+                last_tick: due
+                    .last_tick
+                    .map(|started| started.format(TIME_FORMAT).to_string()),
+            },
+        ))
+    }
+
     /// When the row will appear if nothing else changes.
-    pub next_change: Option<DateTime<Local>>,
+    pub(crate) fn next_change(&self) -> Option<DateTime<Local>> {
+        match self {
+            Self::Wake(at) => Some(*at),
+            Self::Quiet | Self::Due(_) => None,
+        }
+    }
+}
+
+/// Whether an observation records when it first saw new steward entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FirstSeen {
+    /// Record them, so each gets three ticks of its own, and forget a
+    /// record once no entry is left.
+    Record,
+    /// Write nothing: new entries count as seen at the capture time.
+    ReadOnly,
 }
 
 /// The Cron jobs note on a steward entry whose schedule can't be read.
@@ -179,31 +236,39 @@ pub(crate) fn schedule_note(job: &CronJob) -> Option<String> {
     })
 }
 
-/// Read this account's steward entries and ticks now. `live` is when the
-/// oldest live steward tick on this account started. With `remember`, a
-/// read that finds new entries records when it first saw them; without it,
-/// they count as seen now.
-pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember: bool) -> Missed {
-    let now = Local::now();
+/// Read this account's steward entries and ticks at `now`. `live` is when
+/// the oldest live steward tick on this account started.
+pub(crate) fn observe(
+    config: &UserConfig,
+    live: Option<DateTime<Local>>,
+    now: DateTime<Local>,
+    first_seen: FirstSeen,
+) -> Missed {
     let jobs: Vec<CronJob> = match crate::cronjobs::entries() {
-        Ok(entries) => entries
+        Ok(crontab) => crontab
             .into_iter()
             .map(|entry| entry.job)
             .filter(|job| matches!(job.command_kind, Some(CommandKind::Steward)))
             .collect(),
-        Err(_) => return Missed::default(),
+        Err(_) => return Missed::Quiet,
     };
     let seen_path = config
         .logs_dir
         .join(crate::logs::MACHINE)
         .join(ENTRIES_SEEN);
     if jobs.is_empty() {
-        if remember {
+        if first_seen == FirstSeen::Record {
             let _ = std::fs::remove_file(&seen_path);
         }
-        return Missed::default();
+        return Missed::Quiet;
     }
-    let seen = seen(&seen_path, &jobs, remember);
+    // One reading of the machine's clock serves both new entries' first
+    // reads and the time it spent suspended since them.
+    let host = Host {
+        booted: host_booted(),
+        suspended: host_suspended(),
+    };
+    let seen = seen(&seen_path, &jobs, Mark::at(now, host.suspended), first_seen);
     // An entry whose schedule can't be read adds no ticks to count. Its
     // ticks that complete still move the completion, so leaving it out can
     // only miss a row, never show a false one.
@@ -218,7 +283,7 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
         })
         .unzip();
     if schedules.is_empty() {
-        return Missed::default();
+        return Missed::Quiet;
     }
     let fleet = crate::config::home()
         .map(|home| super::fleet_directory(&home))
@@ -232,21 +297,14 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
         last_tick,
         ended,
         live,
-        host: Host {
-            booted: host_booted(),
-            suspended: host_suspended(),
-        },
+        host,
     };
     let Some(third) = facts.third_missed(now) else {
-        return Missed::default();
+        return Missed::Quiet;
     };
     if third > now {
-        return Missed {
-            row: None,
-            next_change: Some(third),
-        };
+        return Missed::Wake(third);
     }
-    let schedule = readable.join("; ");
     let since = last_tick
         .and_then(|started| Local.from_local_datetime(&started).earliest())
         .or_else(|| {
@@ -256,26 +314,26 @@ pub(crate) fn read(config: &UserConfig, live: Option<DateTime<Local>>, remember:
                 .min()
         })
         .unwrap_or(now);
-    Missed {
-        row: Some(Row::missed_ticks(
-            "steward:missed-ticks".into(),
-            since.to_rfc3339(),
-            MissedTicks {
-                schedule,
-                last_tick: last_tick.map(|started| started.format(TIME_FORMAT).to_string()),
-            },
-        )),
-        next_change: None,
-    }
+    Missed::Due(Due {
+        schedule: readable.join("; "),
+        last_tick,
+        since,
+    })
 }
 
 fn entry_key(job: &CronJob) -> String {
     format!("{} {}", job.schedule, job.command)
 }
 
-/// Keep each unchanged entry's first read. Older records used one time
-/// for all entries, which is the first read of each entry they contain.
-fn seen(path: &Path, jobs: &[CronJob], remember: bool) -> BTreeMap<String, Mark> {
+/// Keep each unchanged entry's first read; a new entry is first read at
+/// `fresh`. Older records used one time for all entries, which is the first
+/// read of each entry they contain.
+fn seen(
+    path: &Path,
+    jobs: &[CronJob],
+    fresh: Mark,
+    first_seen: FirstSeen,
+) -> BTreeMap<String, Mark> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum Saved {
@@ -289,24 +347,23 @@ fn seen(path: &Path, jobs: &[CronJob], remember: bool) -> BTreeMap<String, Mark>
         }
         None => BTreeMap::new(),
     };
-    let now = Mark::now();
-    let entries: BTreeMap<_, _> = jobs
+    let current: BTreeMap<_, _> = jobs
         .iter()
         .map(entry_key)
         .map(|entry| {
-            let seen = previous.get(&entry).copied().unwrap_or(now);
+            let seen = previous.get(&entry).copied().unwrap_or(fresh);
             (entry, seen)
         })
         .collect();
-    if remember
-        && previous != entries
+    if first_seen == FirstSeen::Record
+        && previous != current
         && let Some(directory) = path.parent()
         && std::fs::create_dir_all(directory).is_ok()
-        && let Ok(text) = serde_json::to_string(&entries)
+        && let Ok(text) = serde_json::to_string(&current)
     {
         let _ = super::memory::replace(path, &text);
     }
-    entries
+    current
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {

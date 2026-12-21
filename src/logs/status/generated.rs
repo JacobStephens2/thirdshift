@@ -7,13 +7,88 @@
 //! Needs you priority, from the payload and any Dismissal covering it. The
 //! owning Console presents these rows directly, Dismissal takes its target
 //! from them, and `status --json` serializes them at the Document seam.
+//!
+//! [`Timed`] observes the two kinds that come due with time, a Reservation
+//! and missed Steward ticks, from one capture of the local Commands and its
+//! clock: the Inbox takes their due rows, the Console watcher their next
+//! wake. Steward questions come due when their file changes instead.
 
 use std::path::PathBuf;
 
+use chrono::{DateTime, Local};
 use serde_json::{Map, Value, json};
 
+use crate::config::UserConfig;
 use crate::logs::dismiss::DismissalView;
-use crate::logs::reading::{Group, NeedsYouKind};
+use crate::logs::reading::{Entry, Group, NeedsYouKind, Snapshot};
+pub(crate) use crate::steward::missed::FirstSeen;
+
+/// The Needs you rows without a Command that come due with time, observed
+/// at one capture time: each producer decides once whether its row is due
+/// or when it will be.
+pub(in crate::logs) struct Timed {
+    reservations: crate::reservation::inbox::Observed,
+    missed: crate::steward::missed::Missed,
+}
+
+impl Timed {
+    /// Observe at `snapshot`'s capture time, with its oldest live Steward
+    /// tick. `first_seen` says whether newly seen steward entries are recorded.
+    pub(in crate::logs) fn observe(
+        config: &UserConfig,
+        snapshot: &Snapshot,
+        first_seen: FirstSeen,
+    ) -> Self {
+        let now = snapshot.observed_at();
+        Self {
+            reservations: crate::reservation::inbox::observe(config, now.to_utc()),
+            missed: crate::steward::missed::observe(
+                config,
+                live_steward_tick(snapshot),
+                now,
+                first_seen,
+            ),
+        }
+    }
+
+    /// The due Reservations' rows, each with the Dismissal covering it now.
+    pub(in crate::logs) fn reservations(&self) -> Vec<Row> {
+        self.reservations.rows()
+    }
+
+    /// The missed Steward ticks' row, while it is due.
+    pub(in crate::logs) fn missed_ticks(&self) -> Option<Row> {
+        self.missed.row()
+    }
+
+    /// The earliest time after the capture when a row comes due, if nothing
+    /// else changes. Reads no Dismissal and prepares no row.
+    pub(in crate::logs) fn next_change(&self) -> Option<DateTime<Local>> {
+        self.reservations
+            .next_change()
+            .into_iter()
+            .chain(self.missed.next_change())
+            .min()
+    }
+}
+
+/// When the oldest live steward tick of this account started.
+fn live_steward_tick(snapshot: &Snapshot) -> Option<DateTime<Local>> {
+    snapshot
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let Entry::Record(command) = entry else {
+                return None;
+            };
+            (command.account.is_none()
+                && command.state == "live"
+                && command.record.kind == "Steward tick")
+                .then(|| DateTime::parse_from_rfc3339(&command.record.started_at).ok())?
+        })
+        .min()
+        .map(|started| started.with_timezone(&Local))
+}
 
 /// One Inbox row no Command backs, as its producer observed it.
 pub(crate) struct Row {
@@ -268,6 +343,9 @@ impl Row {
         Value::Object(fields)
     }
 }
+
+#[cfg(test)]
+mod timed_tests;
 
 #[cfg(test)]
 mod tests {
