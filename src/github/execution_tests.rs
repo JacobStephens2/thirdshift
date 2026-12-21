@@ -1461,6 +1461,59 @@ esac
 }
 
 #[test]
+fn replacement_workflow_status_survives_partial_job_listings() {
+    with_recorded_signal(
+        "github::execution_tests::replacement_workflow_status_survives_partial_job_listings",
+        |_| {
+            let mut observed = Vec::new();
+            for (job_conclusion, run_fields, expected) in [
+                (
+                    "failure",
+                    r#""status":"in_progress""#,
+                    Conclusion::Unfinished,
+                ),
+                (
+                    "success",
+                    r#""status":"completed","conclusion":"cancelled""#,
+                    Conclusion::Cancelled,
+                ),
+                (
+                    "success",
+                    r#""status":"completed","conclusion":"failure""#,
+                    Conclusion::Failure,
+                ),
+            ] {
+                let script = r#"
+case "$5" in
+  */check-runs*) printf '%s\n' \
+    '{"id":1,"name":"test","status":"completed","conclusion":"failure","details_url":"https://github.com/acme/widgets/actions/runs/900/job/1"}' \
+    '{"id":2,"name":"setup","status":"completed","conclusion":"JOB_CONCLUSION","details_url":"https://github.com/acme/widgets/actions/runs/901/job/2"}' ;;
+  */actions/runs*) printf '%s\n' \
+    '{"id":900,"workflow_id":10,"created_at":"2026-10-19T12:00:00Z","status":"completed","conclusion":"failure"}' \
+    '{"id":901,"workflow_id":10,"created_at":"2026-10-19T12:01:00Z","name":"CI",RUN_FIELDS}' ;;
+  */status*) ;;
+  *) exit 1 ;;
+esac
+"#
+                .replace("JOB_CONCLUSION", job_conclusion)
+                .replace("RUN_FIELDS", run_fields);
+                let _fixture = Fixture::new(&script);
+                let checks = GitHub::new().checks_on(&issue(), "abc").unwrap();
+                observed.push(checks.iter().any(|check| {
+                    check.workflow_run
+                        == Some(WorkflowRun {
+                            id: 901,
+                            workflow_id: 10,
+                        })
+                        && check.conclusion == expected
+                }));
+            }
+            assert_eq!(observed, [true, true, true]);
+        },
+    );
+}
+
+#[test]
 fn github_reports_each_check_as_github_named_it() {
     with_recorded_signal(
         "github::execution_tests::github_reports_each_check_as_github_named_it",
