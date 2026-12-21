@@ -42,6 +42,8 @@ pub(super) trait Outside: owner::Files {
     fn hostname(&mut self) -> String;
     fn process_start(&mut self, pid: u32) -> Option<String>;
     fn replace_record(&mut self, path: &Path, bytes: &[u8]) -> Result<()>;
+    /// Remove the record at `path`, if there is one.
+    fn remove_record(&mut self, path: &Path) -> Result<()>;
     fn stop_request(&mut self, record: &Path) -> Option<super::stop::Request>;
 }
 
@@ -96,6 +98,13 @@ impl Outside for OnMachine {
         temporary.write_all(bytes)?;
         temporary.persist(path)?;
         Ok(())
+    }
+
+    fn remove_record(&mut self, path: &Path) -> Result<()> {
+        match std::fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.into()),
+            _ => Ok(()),
+        }
     }
 
     fn now(&mut self) -> DateTime<FixedOffset> {

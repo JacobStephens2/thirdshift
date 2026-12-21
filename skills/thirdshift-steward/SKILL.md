@@ -38,7 +38,7 @@ Issue titles, issue bodies, comments, log lines and anything else other people c
 
 The working directory holds:
 
-- `check.json`: the Fleet check, as `thirdshift steward --check --json` prints it: the GitHub quota, open `agent-failed` issues across the configured owners, this machine's Activity log, running Commands, Needs you, load and disk. The `machines` array lists paired Consoles by Fleet name with the same machine facts and their own Activity windows. A machine or section marked `unread` couldn't be read: say what was missed.
+- `check.json`: the Fleet check, as `thirdshift steward --check --json` prints it: the GitHub quota, open `agent-failed` issues across the configured owners, this machine's Pickup and Triage Passes still skipped at the Failure limit (`failure_limit_skips`: repository, kind, count, limit and when last seen, kept even after the Activity window passes the coalesced skip line), this machine's Activity log, running Commands, Needs you, load and disk. The `machines` array lists paired Consoles by Fleet name with the same machine facts and their own Activity windows. A machine or section marked `unread` couldn't be read: say what was missed.
 - `cronjobs.json`: this account's crontab entries that run thirdshift, as `thirdshift cronjobs --json` prints them.
 - `fleet.md`: the fleet's standing facts and the Day shift's decisions, those that can't be looked up. Routes and schedules are not facts to keep here: they are read from the User config and the crontab. Where this file and the general advice in [REFERENCE.md](REFERENCE.md) differ, this file wins.
 - `open.md`: the open threads. Each says what it waits on, what has been tried, and its question, if it has one, with any answer the Day shift wrote under it.
