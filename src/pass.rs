@@ -29,7 +29,7 @@ use crate::interrupt;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::{Edit, Label};
 use crate::launch::BaseBranch;
-use crate::logs::failure_limit::Gate;
+use crate::logs::failure_limit::FailureCount;
 use crate::logs::{self, Pass, Work};
 use crate::progress;
 use crate::ready::{self, PickupOrder, PriorityIssue, ReadyIssue};
@@ -103,8 +103,9 @@ pub trait Outside {
     fn step(&mut self, line: String);
     /// Record that `pass` was skipped for `reason`.
     fn skipped(&mut self, pass: Pass, reason: &dyn Display);
-    /// Keep what `pass`'s Failure limit gate read, for the Fleet check.
-    fn failure_gate(&mut self, pass: Pass, gate: Gate);
+    /// Keep the failures `pass`'s Failure limit gate counted, for the Fleet
+    /// check.
+    fn failure_count(&mut self, pass: Pass, count: FailureCount);
     /// Hand on `line` as a progress line and record it in the Activity
     /// log, once per change: Architect idea `issue` carries `needs-triage`
     /// and a label that keeps the Triage Pass from taking it, so it does
@@ -318,8 +319,8 @@ impl Outside for LaunchAndGitHub<'_> {
         logs::skipped(pass, self.repo, reason);
     }
 
-    fn failure_gate(&mut self, pass: Pass, gate: Gate) {
-        logs::failure_gate(pass, self.repo, gate);
+    fn failure_count(&mut self, pass: Pass, count: FailureCount) {
+        logs::failure_count(pass, self.repo, count);
     }
 
     fn conflicted_architect_idea(&mut self, issue: u64, line: String) {
@@ -606,7 +607,7 @@ mod in_memory {
     use crate::github::{Issue, ListedIssue};
     use crate::issue::{IssueUrl, Repo};
     use crate::labels::{Edit, Label, Labels};
-    use crate::logs::failure_limit::Gate;
+    use crate::logs::failure_limit::FailureCount;
     use crate::logs::{Pass, Work};
     use crate::ready::{PickupOrder, ReadyIssue};
     use crate::run::{Ended, Goal, Reached};
@@ -763,8 +764,8 @@ mod in_memory {
         note_failing: bool,
         /// Every call made, in order.
         pub calls: Vec<Call>,
-        /// What each Failure limit gate read, in order.
-        pub failure_gates: Vec<(Pass, Gate)>,
+        /// The failures each Failure limit gate counted, in order.
+        pub failure_counts: Vec<(Pass, FailureCount)>,
     }
 
     /// A repository with no issue, whose Harness check passes and whose
@@ -797,7 +798,7 @@ mod in_memory {
                 close_failing: false,
                 note_failing: false,
                 calls: Vec::new(),
-                failure_gates: Vec::new(),
+                failure_counts: Vec::new(),
             }
         }
     }
@@ -1080,8 +1081,8 @@ mod in_memory {
             self.calls.push(Call::Skipped(reason.to_string()));
         }
 
-        fn failure_gate(&mut self, pass: Pass, gate: Gate) {
-            self.failure_gates.push((pass, gate));
+        fn failure_count(&mut self, pass: Pass, count: FailureCount) {
+            self.failure_counts.push((pass, count));
         }
 
         fn conflicted_architect_idea(&mut self, _: u64, line: String) {

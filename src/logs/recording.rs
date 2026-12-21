@@ -340,16 +340,16 @@ impl<O: Outside> Record<O> {
         }
     }
 
-    pub(super) fn failure_gate(
+    pub(super) fn failure_count(
         &mut self,
         pass: Pass,
         repo: &Repo,
-        gate: super::failure_limit::Gate,
+        count: super::failure_limit::FailureCount,
     ) {
         let path = super::failure_limit::path(&self.root(repo), pass);
         let now = self.outside.now();
         // One atomic replacement per kind, as for the last-fired time.
-        let kept = match super::failure_limit::record(gate, now) {
+        let kept = match super::failure_limit::record(count, now) {
             Some(bytes) => self.outside.replace_record(&path, &bytes),
             None => self.outside.remove_record(&path),
         };

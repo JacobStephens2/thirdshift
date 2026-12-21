@@ -439,8 +439,8 @@ pub(crate) fn pass_fired(repo: &Repo) {
 /// limit, its current skip there, seen now; below it, nothing, clearing an
 /// earlier skip of that kind. The local Fleet check reads it, so a skip the
 /// Activity log coalesced still shows. A failure to keep it is a warning.
-pub(crate) fn failure_gate(pass: Pass, repo: &Repo, gate: failure_limit::Gate) {
-    record().failure_gate(pass, repo, gate);
+pub(crate) fn failure_count(pass: Pass, repo: &Repo, count: failure_limit::FailureCount) {
+    record().failure_count(pass, repo, count);
 }
 
 /// Record that the command starts `work`, its sessions on `harness`: keep its

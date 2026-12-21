@@ -27,7 +27,7 @@ use crate::harness::Choice;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::{self, Edit, Label, READY_FOR_AGENT};
 use crate::launch::{self, Launch, Start};
-use crate::logs::failure_limit::Gate;
+use crate::logs::failure_limit::FailureCount;
 use crate::logs::{self, Pass, Work};
 use crate::pass::{Dispatch, LaunchAndGitHub, Outside};
 use crate::ready::{PickupOrder, ReadyIssue};
@@ -344,12 +344,12 @@ pub(crate) fn failure_gate(
 ) -> Result<Option<Skipped>> {
     sweep(outside);
     let failed = clear_and_count_failures(outside)?;
-    let gate = Gate {
+    let counted = FailureCount {
         count: failed.len(),
         limit,
     };
-    outside.failure_gate(pass, gate);
-    Ok(gate.skips().then(|| Skipped::AtFailureLimit {
+    outside.failure_count(pass, counted);
+    Ok(counted.at_limit().then(|| Skipped::AtFailureLimit {
         repo: repo.clone(),
         failed,
         limit,
@@ -721,7 +721,7 @@ mod tests {
 
     /// What the Failure limit gate of a Pickup run on `repo` with the
     /// Failure limit `limit` keeps for the Fleet check.
-    fn kept(mut repo: InMemory, limit: usize) -> Vec<(Pass, Gate)> {
+    fn kept(mut repo: InMemory, limit: usize) -> Vec<(Pass, FailureCount)> {
         let _ = gates(
             &mut repo,
             &widgets(),
@@ -729,12 +729,12 @@ mod tests {
             PickupOrder::LowestFirst,
             &mut FirstPrBodies::new(),
         );
-        repo.failure_gates
+        repo.failure_counts
     }
 
     #[test]
     fn the_gate_keeps_its_count_and_limit_at_the_limit_and_below_it() {
-        let gate = |count, limit| Gate {
+        let gate = |count, limit| FailureCount {
             count,
             limit: NonZeroUsize::new(limit).unwrap(),
         };

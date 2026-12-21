@@ -9,61 +9,61 @@
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 
 use super::Pass;
 
-/// What a Pass's Failure limit gate read: the repository's open failures
-/// and the limit they were held against.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Gate {
+/// The repository's open failures a Pass's Failure limit gate counted, and
+/// the limit it held them against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct FailureCount {
+    /// Open `agent-failed` issues counted.
     pub count: usize,
+    /// The `pickup.failure_limit` they were held against.
     pub limit: NonZeroUsize,
 }
 
-impl Gate {
+impl FailureCount {
     /// Whether the Pass stops here.
-    pub fn skips(self) -> bool {
+    pub fn at_limit(self) -> bool {
         self.count >= self.limit.get()
     }
 }
 
-/// One file's contents.
-#[derive(Serialize, Deserialize)]
-struct Stored {
-    count: usize,
-    limit: NonZeroUsize,
-    last_seen_at: DateTime<FixedOffset>,
+/// What a skip at the Failure limit counted, and when: one file's contents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Seen {
+    #[serde(flatten)]
+    pub counted: FailureCount,
+    pub last_seen_at: DateTime<FixedOffset>,
 }
 
 /// A Pass kind still skipped at the Failure limit on a repository, as its
 /// last skip saw it.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub(crate) struct FailureLimitSkip {
     /// `owner/repo`.
     pub repository: String,
     pub kind: Pass,
-    /// Open `agent-failed` issues the last skip counted.
-    pub count: usize,
-    /// The `pickup.failure_limit` it was held against.
-    pub limit: NonZeroUsize,
-    /// When the last skip at the limit happened.
-    pub last_seen_at: DateTime<FixedOffset>,
+    #[serde(flatten)]
+    pub seen: Seen,
 }
 
 impl FailureLimitSkip {
     pub fn line(&self) -> String {
+        let Seen {
+            counted: FailureCount { count, limit },
+            last_seen_at,
+        } = self.seen;
         format!(
-            "{}: {} skipped at the Failure limit, {} open agent-failed issue{}, \
-             pickup.failure_limit is {}, last seen {}",
+            "{}: {} skipped at the Failure limit, {count} open agent-failed issue{}, \
+             pickup.failure_limit is {limit}, last seen {}",
             self.repository,
             self.kind,
-            self.count,
-            if self.count == 1 { "" } else { "s" },
-            self.limit,
-            self.last_seen_at
+            if count == 1 { "" } else { "s" },
+            last_seen_at
                 .with_timezone(&Local)
                 .format("%Y-%m-%d %H:%M:%S")
         )
@@ -82,13 +82,12 @@ pub(super) fn path(root: &Path, pass: Pass) -> PathBuf {
     root.join(format!("{}.failure-limit", pass.file_stem()))
 }
 
-/// What to keep for `gate`, seen `now`: the skip's record, or nothing,
+/// What to keep for `counted`, seen `now`: the skip's record, or nothing,
 /// which clears an earlier one.
-pub(super) fn record(gate: Gate, now: DateTime<FixedOffset>) -> Option<Vec<u8>> {
-    gate.skips().then(|| {
-        serde_json::to_vec(&Stored {
-            count: gate.count,
-            limit: gate.limit,
+pub(super) fn record(counted: FailureCount, now: DateTime<FixedOffset>) -> Option<Vec<u8>> {
+    counted.at_limit().then(|| {
+        serde_json::to_vec(&Seen {
+            counted,
             last_seen_at: now,
         })
         .expect("a Failure limit skip serializes")
@@ -98,35 +97,25 @@ pub(super) fn record(gate: Gate, now: DateTime<FixedOffset>) -> Option<Vec<u8>> 
 /// The current skips kept at `root`, the logs of `repository`. A damaged
 /// record is no evidence of a skip.
 pub(super) fn read(root: &Path, repository: &str) -> Result<Vec<FailureLimitSkip>> {
-    let mut skips = Vec::new();
-    for pass in Pass::ALL {
-        let path = path(root, pass);
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("could not read {}", path.display()));
-            }
-        };
-        if let Ok(stored) = serde_json::from_slice::<Stored>(&bytes) {
-            skips.push(FailureLimitSkip {
+    Ok(super::reading::each_kind(root, path)?
+        .into_iter()
+        .filter_map(|(kind, bytes)| {
+            let seen = serde_json::from_slice(&bytes).ok()?;
+            Some(FailureLimitSkip {
                 repository: repository.into(),
-                kind: pass,
-                count: stored.count,
-                limit: stored.limit,
-                last_seen_at: stored.last_seen_at,
-            });
-        }
-    }
-    Ok(skips)
+                kind,
+                seen,
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn gate(count: usize, limit: usize) -> Gate {
-        Gate {
+    fn counted(count: usize, limit: usize) -> FailureCount {
+        FailureCount {
             count,
             limit: NonZeroUsize::new(limit).unwrap(),
         }
@@ -141,11 +130,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let now = at("2026-12-21T17:17:00.250-05:00");
         for (count, kept) in [(3, true), (4, true), (2, false), (0, false)] {
-            assert_eq!(record(gate(count, 3), now).is_some(), kept, "{count}");
+            assert_eq!(record(counted(count, 3), now).is_some(), kept, "{count}");
         }
         std::fs::write(
             path(root.path(), Pass::Triage),
-            record(gate(4, 3), now).unwrap(),
+            record(counted(4, 3), now).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -153,9 +142,10 @@ mod tests {
             [FailureLimitSkip {
                 repository: "acme/widgets".into(),
                 kind: Pass::Triage,
-                count: 4,
-                limit: NonZeroUsize::new(3).unwrap(),
-                last_seen_at: now,
+                seen: Seen {
+                    counted: counted(4, 3),
+                    last_seen_at: now,
+                },
             }]
         );
     }
@@ -172,9 +162,10 @@ mod tests {
         let skip = FailureLimitSkip {
             repository: "acme/widgets".into(),
             kind: Pass::Pickup,
-            count: 1,
-            limit: NonZeroUsize::new(1).unwrap(),
-            last_seen_at: Local::now().fixed_offset(),
+            seen: Seen {
+                counted: counted(1, 1),
+                last_seen_at: Local::now().fixed_offset(),
+            },
         };
         let line = skip.line();
         assert!(

@@ -1,7 +1,7 @@
 //! The latest observed start of each Pass, independent of skip history.
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::{DateTime, FixedOffset, Local};
 use serde::{Deserialize, Serialize};
 
@@ -44,25 +44,18 @@ pub(super) fn path(root: &Path, pass: Pass) -> PathBuf {
 }
 
 pub(super) fn read(root: &Path, repository: &str, now: DateTime<Local>) -> Result<Vec<PassStart>> {
-    let mut starts = Vec::new();
-    for pass in Pass::ALL {
-        let path = path(root, pass);
-        let text = match std::fs::read_to_string(&path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(error).with_context(|| format!("could not read {}", path.display()));
-            }
-        };
-        // A damaged time is no evidence that a Pass fired.
-        if let Ok(last_fired_at) = DateTime::parse_from_rfc3339(text.trim()) {
-            starts.push(PassStart {
+    Ok(reading::each_kind(root, path)?
+        .into_iter()
+        .filter_map(|(kind, bytes)| {
+            // A damaged time is no evidence that a Pass fired.
+            let text = String::from_utf8_lossy(&bytes);
+            let last_fired_at = DateTime::parse_from_rfc3339(text.trim()).ok()?;
+            Some(PassStart {
                 repository: repository.into(),
-                kind: pass,
+                kind,
                 last_fired_at,
                 age_seconds: (now.fixed_offset() - last_fired_at).num_seconds().max(0),
-            });
-        }
-    }
-    Ok(starts)
+            })
+        })
+        .collect())
 }
