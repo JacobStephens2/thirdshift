@@ -2306,44 +2306,46 @@ mod tests {
 
     #[test]
     fn a_failed_external_check_prevents_rerunning_cancelled_replacement() {
-        for (conclusion, requested) in [(Conclusion::Cancelled, &[] as &[u64])] {
-            let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
-            let mut old = job(red("release-declaration"), 1, 900);
-            old.workflow_run = Some(WorkflowRun {
-                id: 900,
-                workflow_id: 10,
-            });
-            // GitHub can list the replacement before it lists any of its jobs.
-            let mut replacement = check(
-                "Release",
-                conclusion.clone(),
-                "https://github.com/acme/widgets/actions/runs/901",
-            );
-            replacement.workflow_run = Some(WorkflowRun {
-                id: 901,
-                workflow_id: 10,
-            });
-            let mut passed = job(green("release-declaration"), 2, 901);
-            passed.workflow_run = replacement.workflow_run;
-            let mut github = InMemory::new().listing(
-                HEAD,
-                vec![
-                    vec![old.clone()],
-                    vec![old],
-                    vec![replacement.clone(), red("external")],
-                    vec![replacement, red("external")],
-                    vec![passed, red("external")],
-                ],
-            );
-            let mut watch = Watch::new(&issue);
-            let failed = failed_of(watch.assess_through(&mut github, HEAD, Some(BASE)).unwrap());
-            watch.after_repair(HEAD.to_string(), failed);
+        let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
+        let mut old = job(red("release-declaration"), 1, 900);
+        old.workflow_run = Some(WorkflowRun {
+            id: 900,
+            workflow_id: 10,
+        });
+        // GitHub can list the replacement before it lists any of its jobs.
+        let mut replacement = check(
+            "Release",
+            Conclusion::Cancelled,
+            "https://github.com/acme/widgets/actions/runs/901",
+        );
+        replacement.workflow_run = Some(WorkflowRun {
+            id: 901,
+            workflow_id: 10,
+        });
+        let mut passed = job(green("release-declaration"), 2, 901);
+        passed.workflow_run = replacement.workflow_run;
+        let mut github = InMemory::new().listing(
+            HEAD,
+            vec![
+                vec![old.clone()],
+                vec![old],
+                vec![replacement.clone(), red("external")],
+                vec![replacement, red("external")],
+                vec![passed, red("external")],
+            ],
+        );
+        let mut watch = Watch::new(&issue);
+        let failed = failed_of(watch.assess_through(&mut github, HEAD, Some(BASE)).unwrap());
+        watch.after_repair(HEAD.to_string(), failed);
 
-            let ci = watch.assess_through(&mut github, HEAD, Some(BASE));
+        let ci = watch.assess_through(&mut github, HEAD, Some(BASE));
 
-            assert_eq!(github.reruns, requested, "replacement was {conclusion:?}");
-            assert!(ci.is_err());
-        }
+        assert!(
+            github.reruns.is_empty(),
+            "unexpected Check re-run requests {:?}",
+            github.reruns
+        );
+        assert!(ci.is_err());
     }
 
     #[test]

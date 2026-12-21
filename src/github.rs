@@ -1417,7 +1417,14 @@ impl GitHub {
                         ),
                         Conclusion::Success | Conclusion::Neutral | Conclusion::Skipped => true,
                         Conclusion::Cancelled => check.conclusion == Conclusion::Cancelled,
-                        _ => !matches!(
+                        Conclusion::Failure
+                        | Conclusion::TimedOut
+                        | Conclusion::ActionRequired
+                        | Conclusion::Stale
+                        | Conclusion::StartupFailure
+                        | Conclusion::Pending
+                        | Conclusion::Error
+                        | Conclusion::Unrecognised(_) => !matches!(
                             check.conclusion,
                             Conclusion::Success
                                 | Conclusion::Neutral
