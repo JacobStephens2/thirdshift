@@ -371,6 +371,15 @@ It prints this machine's sections:
   acts as, and when each resets.
 - **Open agent-failed issues**: every open issue labelled `agent-failed` in the
   repositories of each owner in `steward.owners`.
+- **Failure limit skips**: each Pickup or Triage Pass still skipped at the
+  [Failure limit](#the-failure-limit) on a repository on this machine, one per
+  repository and Pass kind, with the open `agent-failed` count and
+  `pickup.failure_limit` it last saw and when. Each skip at the limit
+  refreshes that time, so it shows even when the Activity log kept the
+  repeated skip only once, before the Activity window. A later Pass of that
+  kind on that repository that counts below the limit clears it, even if it
+  then finds no work; one skipped before the count, or whose count fails,
+  leaves it.
 - **Activity log**: every repository's Activity log lines after the last
   checkpoint and through the last closed second on this machine. The first
   read uses the hour ending at that second, or `~/.thirdshift/fleet/last-tick`
@@ -399,8 +408,8 @@ check leaves every checkpoint in place.
 
 Routine Activity log lines are left out: idle skips such as `skipped: no Ready`
 or `at the Command limit`, Quota waits, and Triage start and filing chatter.
-So is any Activity log line, running Command or `agent-failed` issue that
-matches one of the `steward.ignore` regular expressions, matched against the
+So is any Activity log line, running Command, Failure limit skip or
+`agent-failed` issue that matches one of the `steward.ignore` regular expressions, matched against the
 line as the check prints it. Needs you rows are never left out. The check ends
 with how many lines it left out.
 
@@ -410,7 +419,8 @@ still print, stderr names the unread ones, and the command exits `1`.
 ...}` or `{"state": "unread", "reason": ...}`, beside `since`, `now`,
 `hostname` and `left_out`. Needs you's facts are its `rows` and
 `github_answer`, with `age_seconds`, `last_answered_at`, `failure` and
-`stale`. The Console API answers the same document at
+`stale`. Failure limit skips' facts each have `repository`, `kind`,
+`count`, `limit` and `last_seen_at`. The Console API answers the same document at
 `GET /api/v1/steward/check` with the `read` scope for the owning machine.
 The CLI reads paired machines with `machine=true` and, after a successful
 read, the owning machine's Activity boundary in `since`. The result of
@@ -4867,7 +4877,8 @@ A Pickup run or Triage Pass takes nothing while the repository is at its **Failu
 - The label comes off when you act on the failure, in one of three ways ([ADR 0029](adr/0029-in-progress-marks-only-a-live-run.md)). Put `ready-for-agent` back to retry: before it counts, each Pickup run or Triage Pass takes `agent-failed` off every open issue that has `ready-for-agent` again and doesn't count that issue, saying `taking agent-failed off #<n>, which the Day shift handed back` on stderr. Take `agent-failed` off yourself to take the failure over. Removing `ready-for-human` alone is not acknowledgement. Or close the issue, and the [Sweep](#the-sweep) takes it off. The issue's next Claim takes it off too. An open issue labelled `agent-failed` with neither `in-progress` nor `needs-triage` is not taken over: a failure leaves it that way, so it still counts. A failure to take the label off a handed-back issue is a `warning:` line, and the issue is still not counted.
 - `pickup.failure_limit` in the [User config](#user-config) sets the limit, a whole number from 1 up, by default 3. `failure_limit = 1` stops at the first failure. There is no command-line flag for it.
 - At or over the limit, the pass is skipped: exit `0`, stdout empty, no Run notification, and the reason on stderr names every counted issue, lowest number first, along with the limit, such as `at the Failure limit on acme/widgets: #924, #936 and #953 are labelled agent-failed, pickup.failure_limit is 3`. No Ready issue is looked for, and no session is started.
-- If the issues can't be counted, the pass stops with exit `1` and `gh`'s error.
+- Each count keeps what it saw beside the repository's Activity log, as `pickup.failure-limit` or `triage.failure-limit`: at or over the limit, the count, the limit and the time of this skip; below it, nothing, clearing an earlier skip of that kind. The Activity log records a repeated skip only once, so the [Fleet check](#fleet-check) reads these to show a Pass that keeps stopping. A failure to keep it is a `warning:` line.
+- If the issues can't be counted, the pass stops with exit `1` and `gh`'s error, and what the last count kept stays.
 - The old `pickup.limit` counted every Claim, pull requests waiting for review included. It is accepted and ignored, whatever its value: each Command warns of it on stderr, naming `pickup.failure_limit`, and the repository's [Activity log](#logs) records the warning once per change. Remove the line; a later release will refuse it as an unknown key. See [ADR 0026](adr/0026-pickup-counts-failures-and-passes-share-a-repository-up-to-a-command-limit.md).
 
 ### The Sweep

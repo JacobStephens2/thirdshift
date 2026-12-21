@@ -20,6 +20,7 @@ use crate::config::steward::Settings;
 use crate::github::GitHub;
 use crate::github::steward::{FailedIssue, Quotas};
 use crate::logs::ActivityLine;
+use crate::logs::failure_limit::FailureLimitSkip;
 use crate::logs::status::{NeedsYou, StewardRow};
 
 /// The JSON document's version.
@@ -60,6 +61,11 @@ pub(crate) struct Check {
     pub since: Option<Since>,
     pub quota: Section<Quotas>,
     pub agent_failed: Section<Vec<FailedIssue>>,
+    /// Each Pass kind still skipped at the Failure limit on a repository
+    /// on this machine, as its last skip saw it. The Activity log keeps a
+    /// repeated skip only once, so this shows it after that line leaves
+    /// the window.
+    pub failure_limit_skips: Section<Vec<FailureLimitSkip>>,
     #[serde(flatten)]
     pub(super) machine: MachineSections,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -122,6 +128,9 @@ impl Check {
         let quota = Section::of(github.steward_quotas());
         let (agent_failed, ignored_issues) = Section::of(agent_failed(&github, settings))
             .retain(|issue| !settings.ignores(&issue_line(issue)));
+        let (failure_limit_skips, ignored_skips) =
+            Section::of(crate::logs::failure_limit::load(&config.logs_dir))
+                .retain(|skip| !settings.ignores(&skip.line()));
         let (machine, ignored_running) = MachineSections::read(config, activity.section);
         let check = Self {
             version: VERSION,
@@ -130,9 +139,10 @@ impl Check {
             since: activity.since,
             quota,
             agent_failed,
+            failure_limit_skips,
             machine,
             machines: Vec::new(),
-            left_out: ignored_issues + activity.left_out + ignored_running,
+            left_out: ignored_issues + ignored_skips + activity.left_out + ignored_running,
         };
         Ok((check, activity.progress))
     }
@@ -142,6 +152,7 @@ impl Check {
         [
             ("GitHub quota", self.quota.is_read()),
             ("agent-failed issues", self.agent_failed.is_read()),
+            ("Failure limit skips", self.failure_limit_skips.is_read()),
         ]
         .into_iter()
         .filter(|(_, read)| !read)
@@ -176,6 +187,12 @@ impl Check {
             "Open agent-failed issues",
             &self.agent_failed,
             |text, issues| lines(text, issues.iter().map(issue_line)),
+        );
+        section(
+            &mut text,
+            "Failure limit skips",
+            &self.failure_limit_skips,
+            |text, skips| lines(text, skips.iter().map(FailureLimitSkip::line)),
         );
         self.machine.write_text(&mut text);
         if self.left_out > 0 {

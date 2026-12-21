@@ -216,6 +216,13 @@ impl Outside for Scripted {
             .insert(path.into(), String::from_utf8(bytes.to_vec())?);
         Ok(())
     }
+    fn remove_record(&mut self, path: &Path) -> Result<()> {
+        if self.0.lock().unwrap().record_write_fails {
+            anyhow::bail!("disk full");
+        }
+        self.0.lock().unwrap().files.remove(path);
+        Ok(())
+    }
 
     fn now(&mut self) -> DateTime<FixedOffset> {
         self.0
@@ -2213,4 +2220,37 @@ fn conflicted_architect_idea_logs_once_per_change_per_idea() {
     assert_eq!(activity.matches(line).count(), 1, "{activity}");
     assert_eq!(activity.matches(changed).count(), 1, "{activity}");
     assert_eq!(activity.matches(other).count(), 1, "{activity}");
+}
+
+#[test]
+fn a_failure_limit_skip_is_kept_per_kind_refreshed_and_cleared_below_the_limit() {
+    use crate::logs::failure_limit::FailureCount;
+    let memory = Scripted::default();
+    let mut record = Record::new(memory.clone());
+    record.begin(Begin::Run(&issue()));
+    record.configured(&config(false));
+    let repo = issue().repo();
+    let gate = |count| FailureCount {
+        count,
+        limit: std::num::NonZeroUsize::new(2).unwrap(),
+    };
+    let pickup = "/logs/acme/widgets/pickup.failure-limit";
+    let triage = "/logs/acme/widgets/triage.failure-limit";
+
+    record.failure_count(Pass::Pickup, &repo, gate(2));
+    record.failure_count(Pass::Triage, &repo, gate(3));
+    let first: serde_json::Value = serde_json::from_str(&memory.file(pickup)).unwrap();
+    assert_eq!(first["count"], 2);
+    assert_eq!(first["limit"], 2);
+    assert_eq!(first["last_seen_at"], "2026-10-03T12:00:00-04:00");
+
+    memory.advance(60, 60);
+    record.failure_count(Pass::Pickup, &repo, gate(2));
+    let refreshed: serde_json::Value = serde_json::from_str(&memory.file(pickup)).unwrap();
+    assert_eq!(refreshed["last_seen_at"], "2026-10-03T12:01:00-04:00");
+
+    record.failure_count(Pass::Pickup, &repo, gate(1));
+    let files = &memory.0.lock().unwrap().files;
+    assert!(!files.contains_key(Path::new(pickup)), "{files:?}");
+    assert!(files.contains_key(Path::new(triage)), "{files:?}");
 }

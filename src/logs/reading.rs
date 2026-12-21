@@ -24,6 +24,7 @@ use serde::Serialize;
 
 use super::command_record::{CommandRecord, CommandTree};
 use super::effects::OnMachine;
+use super::failure_limit::{self, FailureLimitSkip};
 use super::pass_starts::{self, PassStart};
 pub(super) use super::usual_range::UsualRange;
 use super::{Pass, activity};
@@ -343,15 +344,53 @@ pub(super) fn pass_starts(root: &Path, now: DateTime<Local>) -> Result<Vec<PassS
 }
 
 fn starts_in(inventory: &Inventory, now: DateTime<Local>) -> Result<Vec<PassStart>> {
-    let mut starts = Vec::new();
-    for repo in inventory.repositories() {
-        // Passes run on repositories; the machine's folder records none.
-        if let Some(name) = repo.name() {
-            starts.extend(pass_starts::read(&repo.path, &name, now)?);
-        }
-    }
+    let mut starts = each_repository(inventory, |root, name| pass_starts::read(root, name, now))?;
     starts.sort_by(|a, b| (&a.repository, &a.kind).cmp(&(&b.repository, &b.kind)));
     Ok(starts)
+}
+
+/// Every repository's current Failure limit skips, by repository and kind.
+pub(super) fn failure_limit_skips(root: &Path) -> Result<Vec<FailureLimitSkip>> {
+    let inventory = Inventory::capture(Arc::new(inventory::Native), root)?;
+    let mut skips = each_repository(&inventory, failure_limit::read)?;
+    skips.sort_by(|a, b| (&a.repository, &a.kind).cmp(&(&b.repository, &b.kind)));
+    Ok(skips)
+}
+
+/// What `read` finds in each repository's logs, given their root and the
+/// repository's name. Passes run on repositories; the machine's folder
+/// records none.
+fn each_repository<T>(
+    inventory: &Inventory,
+    mut read: impl FnMut(&Path, &str) -> Result<Vec<T>>,
+) -> Result<Vec<T>> {
+    let mut found = Vec::new();
+    for repo in inventory.repositories() {
+        if let Some(name) = repo.name() {
+            found.extend(read(&repo.path, &name)?);
+        }
+    }
+    Ok(found)
+}
+
+/// The contents of each Pass kind's file at `path` under one repository's
+/// logs `root`, for the kinds that have one.
+pub(super) fn each_kind(
+    root: &Path,
+    path: impl Fn(&Path, Pass) -> PathBuf,
+) -> Result<Vec<(Pass, Vec<u8>)>> {
+    let mut found = Vec::new();
+    for pass in Pass::ALL {
+        let path = path(root, pass);
+        match std::fs::read(&path) {
+            Ok(bytes) => found.push((pass, bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not read {}", path.display()));
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Match a PR to the exact retained Run, including child and dispatched Runs.
