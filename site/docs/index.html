@@ -369,6 +369,15 @@ with this machine&#39;s Console through the owning Console API.</p>
 acts as, and when each resets.</li>
 <li><strong>Open agent-failed issues</strong>: every open issue labelled <code>agent-failed</code> in the
 repositories of each owner in <code>steward.owners</code>.</li>
+<li><strong>Failure limit skips</strong>: each Pickup or Triage Pass still skipped at the
+<a href="#the-failure-limit">Failure limit</a> on a repository on this machine, one per
+repository and Pass kind, with the open <code>agent-failed</code> count and
+<code>pickup.failure_limit</code> it last saw and when. Each skip at the limit
+refreshes that time, so it shows even when the Activity log kept the
+repeated skip only once, before the Activity window. A later Pass of that
+kind on that repository that counts below the limit clears it, even if it
+then finds no work; one skipped before the count, or whose count fails,
+leaves it.</li>
 <li><strong>Activity log</strong>: every repository&#39;s Activity log lines after the last
 checkpoint and through the last closed second on this machine. The first
 read uses the hour ending at that second, or <code>~/.thirdshift/fleet/last-tick</code>
@@ -396,8 +405,8 @@ the hour ending at that second and may show some lines again. A standalone
 check leaves every checkpoint in place.</p>
 <p>Routine Activity log lines are left out: idle skips such as <code>skipped: no Ready</code>
 or <code>at the Command limit</code>, Quota waits, and Triage start and filing chatter.
-So is any Activity log line, running Command or <code>agent-failed</code> issue that
-matches one of the <code>steward.ignore</code> regular expressions, matched against the
+So is any Activity log line, running Command, Failure limit skip or
+<code>agent-failed</code> issue that matches one of the <code>steward.ignore</code> regular expressions, matched against the
 line as the check prints it. Needs you rows are never left out. The check ends
 with how many lines it left out.</p>
 <p>A section that can&#39;t be read prints <code>unread:</code> and why. The other sections
@@ -405,7 +414,8 @@ still print, stderr names the unread ones, and the command exits <code>1</code>.
 <code>--json</code> gives the same facts: each section is <code>{&quot;state&quot;: &quot;read&quot;, &quot;facts&quot;: ...}</code> or <code>{&quot;state&quot;: &quot;unread&quot;, &quot;reason&quot;: ...}</code>, beside <code>since</code>, <code>now</code>,
 <code>hostname</code> and <code>left_out</code>. Needs you&#39;s facts are its <code>rows</code> and
 <code>github_answer</code>, with <code>age_seconds</code>, <code>last_answered_at</code>, <code>failure</code> and
-<code>stale</code>. The Console API answers the same document at
+<code>stale</code>. Failure limit skips&#39; facts each have <code>repository</code>, <code>kind</code>,
+<code>count</code>, <code>limit</code> and <code>last_seen_at</code>. The Console API answers the same document at
 <code>GET /api/v1/steward/check</code> with the <code>read</code> scope for the owning machine.
 The CLI reads paired machines with <code>machine=true</code> and, after a successful
 read, the owning machine&#39;s Activity boundary in <code>since</code>. The result of
@@ -4512,7 +4522,8 @@ list for one Pass, including a Spec run and its Tickets.</p>
 <li>The label comes off when you act on the failure, in one of three ways (<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0029-in-progress-marks-only-a-live-run.md">ADR 0029</a>). Put <code>ready-for-agent</code> back to retry: before it counts, each Pickup run or Triage Pass takes <code>agent-failed</code> off every open issue that has <code>ready-for-agent</code> again and doesn&#39;t count that issue, saying <code>taking agent-failed off #&lt;n&gt;, which the Day shift handed back</code> on stderr. Take <code>agent-failed</code> off yourself to take the failure over. Removing <code>ready-for-human</code> alone is not acknowledgement. Or close the issue, and the <a href="#the-sweep">Sweep</a> takes it off. The issue&#39;s next Claim takes it off too. An open issue labelled <code>agent-failed</code> with neither <code>in-progress</code> nor <code>needs-triage</code> is not taken over: a failure leaves it that way, so it still counts. A failure to take the label off a handed-back issue is a <code>warning:</code> line, and the issue is still not counted.</li>
 <li><code>pickup.failure_limit</code> in the <a href="#user-config">User config</a> sets the limit, a whole number from 1 up, by default 3. <code>failure_limit = 1</code> stops at the first failure. There is no command-line flag for it.</li>
 <li>At or over the limit, the pass is skipped: exit <code>0</code>, stdout empty, no Run notification, and the reason on stderr names every counted issue, lowest number first, along with the limit, such as <code>at the Failure limit on acme/widgets: #924, #936 and #953 are labelled agent-failed, pickup.failure_limit is 3</code>. No Ready issue is looked for, and no session is started.</li>
-<li>If the issues can&#39;t be counted, the pass stops with exit <code>1</code> and <code>gh</code>&#39;s error.</li>
+<li>Each count keeps what it saw beside the repository&#39;s Activity log, as <code>pickup.failure-limit</code> or <code>triage.failure-limit</code>: at or over the limit, the count, the limit and the time of this skip; below it, nothing, clearing an earlier skip of that kind. The Activity log records a repeated skip only once, so the <a href="#fleet-check">Fleet check</a> reads these to show a Pass that keeps stopping. A failure to keep it is a <code>warning:</code> line.</li>
+<li>If the issues can&#39;t be counted, the pass stops with exit <code>1</code> and <code>gh</code>&#39;s error, and what the last count kept stays.</li>
 <li>The old <code>pickup.limit</code> counted every Claim, pull requests waiting for review included. It is accepted and ignored, whatever its value: each Command warns of it on stderr, naming <code>pickup.failure_limit</code>, and the repository&#39;s <a href="#logs">Activity log</a> records the warning once per change. Remove the line; a later release will refuse it as an unknown key. See <a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0026-pickup-counts-failures-and-passes-share-a-repository-up-to-a-command-limit.md">ADR 0026</a>.</li>
 </ul>
 </div></details>

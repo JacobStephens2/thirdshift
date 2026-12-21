@@ -24,6 +24,7 @@ use serde::Serialize;
 
 use super::command_record::{CommandRecord, CommandTree};
 use super::effects::OnMachine;
+use super::failure_limit::{self, FailureLimitSkip};
 use super::pass_starts::{self, PassStart};
 pub(super) use super::usual_range::UsualRange;
 use super::{Pass, activity};
@@ -352,6 +353,19 @@ fn starts_in(inventory: &Inventory, now: DateTime<Local>) -> Result<Vec<PassStar
     }
     starts.sort_by(|a, b| (&a.repository, &a.kind).cmp(&(&b.repository, &b.kind)));
     Ok(starts)
+}
+
+/// Every repository's current Failure limit skips, by repository and kind.
+pub(super) fn failure_limit_skips(root: &Path) -> Result<Vec<FailureLimitSkip>> {
+    let inventory = Inventory::capture(Arc::new(inventory::Native), root)?;
+    let mut skips = Vec::new();
+    for repo in inventory.repositories() {
+        if let Some(name) = repo.name() {
+            skips.extend(failure_limit::read(&repo.path, &name)?);
+        }
+    }
+    skips.sort_by(|a, b| (&a.repository, &a.kind).cmp(&(&b.repository, &b.kind)));
+    Ok(skips)
 }
 
 /// Match a PR to the exact retained Run, including child and dispatched Runs.

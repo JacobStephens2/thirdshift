@@ -27,6 +27,7 @@ use crate::harness::Choice;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::{self, Edit, Label, READY_FOR_AGENT};
 use crate::launch::{self, Launch, Start};
+use crate::logs::failure_limit::Gate;
 use crate::logs::{self, Pass, Work};
 use crate::pass::{Dispatch, LaunchAndGitHub, Outside};
 use crate::ready::{PickupOrder, ReadyIssue};
@@ -321,13 +322,8 @@ fn gates(
     order: PickupOrder,
     first_pr_bodies: &mut FirstPrBodies,
 ) -> Result<Decision> {
-    let failed = failures(outside)?;
-    if failed.len() >= limit.get() {
-        return Ok(Decision::Skip(Skipped::AtFailureLimit {
-            repo: repo.clone(),
-            failed,
-            limit,
-        }));
+    if let Some(skipped) = failure_gate(outside, Pass::Pickup, repo, limit)? {
+        return Ok(Decision::Skip(skipped));
     }
     Ok(match outside.ready_issue(order, None, first_pr_bodies)? {
         Some(ready) => Decision::Take(ready),
@@ -335,10 +331,29 @@ fn gates(
     })
 }
 
-/// Shared Sweep and open-failure accounting for Pickup and Triage Passes.
-pub(crate) fn failures(outside: &mut impl Outside) -> Result<Vec<u64>> {
+/// The Sweep and Failure limit gate Pickup and Triage Passes share: the
+/// Sweep, then a count of the open issues that still wait for the Day
+/// shift after the factory failed on them, a skip for `pass` on `repo` if
+/// `limit` or more do. What it read is kept for the Fleet check, at the
+/// limit or below it; a count that fails keeps nothing.
+pub(crate) fn failure_gate(
+    outside: &mut impl Outside,
+    pass: Pass,
+    repo: &Repo,
+    limit: NonZeroUsize,
+) -> Result<Option<Skipped>> {
     sweep(outside);
-    clear_and_count_failures(outside)
+    let failed = clear_and_count_failures(outside)?;
+    let gate = Gate {
+        count: failed.len(),
+        limit,
+    };
+    outside.failure_gate(pass, gate);
+    Ok(gate.skips().then(|| Skipped::AtFailureLimit {
+        repo: repo.clone(),
+        failed,
+        limit,
+    }))
 }
 
 /// The labels the Sweep takes off closed issues, and a handback takes off an
@@ -702,6 +717,48 @@ mod tests {
         let mut expected = counted();
         expected.push(Call::ReadySearch);
         assert_eq!(calls, expected);
+    }
+
+    /// What the Failure limit gate of a Pickup run on `repo` with the
+    /// Failure limit `limit` keeps for the Fleet check.
+    fn kept(mut repo: InMemory, limit: usize) -> Vec<(Pass, Gate)> {
+        let _ = gates(
+            &mut repo,
+            &widgets(),
+            NonZeroUsize::new(limit).unwrap(),
+            PickupOrder::LowestFirst,
+            &mut FirstPrBodies::new(),
+        );
+        repo.failure_gates
+    }
+
+    #[test]
+    fn the_gate_keeps_its_count_and_limit_at_the_limit_and_below_it() {
+        let gate = |count, limit| Gate {
+            count,
+            limit: NonZeroUsize::new(limit).unwrap(),
+        };
+        let failing = || {
+            InMemory::default()
+                .issue(4, true, &["agent-failed"])
+                .issue(5, true, &["agent-failed"])
+        };
+        assert_eq!(kept(failing(), 2), [(Pass::Pickup, gate(2, 2))]);
+        assert_eq!(kept(failing(), 3), [(Pass::Pickup, gate(2, 3))]);
+        assert_eq!(
+            kept(InMemory::default(), 3),
+            [(Pass::Pickup, gate(0, 3))],
+            "an idle pass below the limit keeps its count too"
+        );
+    }
+
+    #[test]
+    fn a_gate_that_cannot_count_the_failures_keeps_nothing() {
+        let repo = InMemory::default()
+            .issue(4, true, &["agent-failed"])
+            .open_listing_failing();
+
+        assert!(kept(repo, 1).is_empty());
     }
 
     #[test]

@@ -20,6 +20,7 @@ mod command_record;
 pub(crate) use command_record::steward_tick_name;
 pub mod dismiss;
 mod effects;
+pub(crate) mod failure_limit;
 mod live;
 pub(crate) use live::Command as LiveCommand;
 pub mod export;
@@ -286,6 +287,19 @@ impl Pass {
             Self::Release => "Release",
         }
     }
+
+    /// How the files kept for this kind in a repository's logs begin.
+    pub(super) fn file_stem(self) -> &'static str {
+        match self {
+            Self::Architect => "architect",
+            Self::Pickup => "pickup",
+            Self::Security => "secure",
+            Self::Review => "review",
+            Self::Fix => "fix",
+            Self::Triage => "triage",
+            Self::Release => "release",
+        }
+    }
 }
 
 impl Display for Pass {
@@ -419,6 +433,14 @@ pub(crate) fn preflight_issue(issue: &IssueUrl) {
 /// Keep the Pass's latest start once its repository is known, before gates.
 pub(crate) fn pass_fired(repo: &Repo) {
     record().pass_fired(repo);
+}
+
+/// Keep what `pass`'s Failure limit gate on `repo` read: at or over the
+/// limit, its current skip there, seen now; below it, nothing, clearing an
+/// earlier skip of that kind. The local Fleet check reads it, so a skip the
+/// Activity log coalesced still shows. A failure to keep it is a warning.
+pub(crate) fn failure_gate(pass: Pass, repo: &Repo, gate: failure_limit::Gate) {
+    record().failure_gate(pass, repo, gate);
 }
 
 /// Record that the command starts `work`, its sessions on `harness`: keep its

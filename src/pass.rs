@@ -29,6 +29,7 @@ use crate::interrupt;
 use crate::issue::{IssueUrl, Repo};
 use crate::labels::{Edit, Label};
 use crate::launch::BaseBranch;
+use crate::logs::failure_limit::Gate;
 use crate::logs::{self, Pass, Work};
 use crate::progress;
 use crate::ready::{self, PickupOrder, PriorityIssue, ReadyIssue};
@@ -102,6 +103,8 @@ pub trait Outside {
     fn step(&mut self, line: String);
     /// Record that `pass` was skipped for `reason`.
     fn skipped(&mut self, pass: Pass, reason: &dyn Display);
+    /// Keep what `pass`'s Failure limit gate read, for the Fleet check.
+    fn failure_gate(&mut self, pass: Pass, gate: Gate);
     /// Hand on `line` as a progress line and record it in the Activity
     /// log, once per change: Architect idea `issue` carries `needs-triage`
     /// and a label that keeps the Triage Pass from taking it, so it does
@@ -313,6 +316,10 @@ impl Outside for LaunchAndGitHub<'_> {
 
     fn skipped(&mut self, pass: Pass, reason: &dyn Display) {
         logs::skipped(pass, self.repo, reason);
+    }
+
+    fn failure_gate(&mut self, pass: Pass, gate: Gate) {
+        logs::failure_gate(pass, self.repo, gate);
     }
 
     fn conflicted_architect_idea(&mut self, issue: u64, line: String) {
@@ -599,6 +606,7 @@ mod in_memory {
     use crate::github::{Issue, ListedIssue};
     use crate::issue::{IssueUrl, Repo};
     use crate::labels::{Edit, Label, Labels};
+    use crate::logs::failure_limit::Gate;
     use crate::logs::{Pass, Work};
     use crate::ready::{PickupOrder, ReadyIssue};
     use crate::run::{Ended, Goal, Reached};
@@ -720,6 +728,8 @@ mod in_memory {
         interrupted: bool,
         /// Whether listing the closed issues fails.
         closed_listing_fails: bool,
+        /// Whether listing the open issues fails.
+        open_listing_fails: bool,
         /// The number of each issue an Edit to fails.
         failing_edits: Vec<u64>,
         /// The number of each issue another run holds reserved on origin.
@@ -753,6 +763,8 @@ mod in_memory {
         note_failing: bool,
         /// Every call made, in order.
         pub calls: Vec<Call>,
+        /// What each Failure limit gate read, in order.
+        pub failure_gates: Vec<(Pass, Gate)>,
     }
 
     /// A repository with no issue, whose Harness check passes and whose
@@ -765,6 +777,7 @@ mod in_memory {
                 viewable: Vec::new(),
                 interrupted: false,
                 closed_listing_fails: false,
+                open_listing_fails: false,
                 failing_edits: Vec::new(),
                 reserved_elsewhere: Vec::new(),
                 ready: Vec::new(),
@@ -784,6 +797,7 @@ mod in_memory {
                 close_failing: false,
                 note_failing: false,
                 calls: Vec::new(),
+                failure_gates: Vec::new(),
             }
         }
     }
@@ -833,6 +847,12 @@ mod in_memory {
         /// Make listing the closed issues fail.
         pub fn closed_listing_failing(mut self) -> Self {
             self.closed_listing_fails = true;
+            self
+        }
+
+        /// Make listing the open issues fail.
+        pub fn open_listing_failing(mut self) -> Self {
+            self.open_listing_fails = true;
             self
         }
 
@@ -965,6 +985,9 @@ mod in_memory {
 
         fn open_issues(&mut self, label: Label) -> Result<Vec<ListedIssue>> {
             self.calls.push(Call::Open(label.name()));
+            if self.open_listing_fails {
+                bail!("gh: could not list the open issues");
+            }
             Ok(self.labelled(label, true))
         }
 
@@ -1055,6 +1078,10 @@ mod in_memory {
 
         fn skipped(&mut self, _: Pass, reason: &dyn Display) {
             self.calls.push(Call::Skipped(reason.to_string()));
+        }
+
+        fn failure_gate(&mut self, pass: Pass, gate: Gate) {
+            self.failure_gates.push((pass, gate));
         }
 
         fn conflicted_architect_idea(&mut self, _: u64, line: String) {

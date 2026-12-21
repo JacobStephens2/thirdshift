@@ -40,16 +40,7 @@ pub(crate) fn load(root: &Path) -> Result<Vec<PassStart>> {
 }
 
 pub(super) fn path(root: &Path, pass: Pass) -> PathBuf {
-    let kind = match pass {
-        Pass::Architect => "architect",
-        Pass::Pickup => "pickup",
-        Pass::Security => "secure",
-        Pass::Review => "review",
-        Pass::Fix => "fix",
-        Pass::Triage => "triage",
-        Pass::Release => "release",
-    };
-    root.join(format!("{kind}.last-fired"))
+    root.join(format!("{}.last-fired", pass.file_stem()))
 }
 
 pub(super) fn read(root: &Path, repository: &str, now: DateTime<Local>) -> Result<Vec<PassStart>> {

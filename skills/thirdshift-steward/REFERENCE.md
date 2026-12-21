@@ -71,7 +71,7 @@ Read the Command log tail first (`<owner>/<repo>/commands/<kind>/<stamp>.log` un
 | `adopted head … has no recorded agent review` | held merge | Propose `thirdshift review <PR>`, then `thirdshift fix <PR> merge`. |
 | `CI-fix found nothing to change on main` repeatedly while main stays red | outside the repo | The fix needs a server, secret or setting. Find the failing step and hand the infrastructure change to the user. Propose pausing Fix crons only if they keep merging churn. |
 | `Base branch … hasn't changed since the last completed Security audit` after a failed audit | stale skip | A failed reproduction still counts as a completed audit, so the findings wait until the base branch changes or the user triages them. Tell the user. |
-| Skipped at the Failure limit | stuck repo | `pickup.failure_limit` open `agent-failed` issues halt both Pickup and Triage on that repo. Clear the transient ones; report the real ones. |
+| Skipped at the Failure limit, or an entry in `failure_limit_skips` | stuck repo | `pickup.failure_limit` open `agent-failed` issues halt both Pickup and Triage on that repo. The entry stays, with a fresh last-seen time, while the Passes keep stopping, though the Activity log line came only once. Clear the transient ones; report the real ones. |
 
 **Silent** is decided by log growth only (#2247). Before calling a run hung, check its process tree and CPU on the host: Scoring and long test commands read as Silent while they work.
 

@@ -574,3 +574,101 @@ fn an_issue_title_cannot_forge_or_erase_check_lines() {
         "the title forged a section: {out:?}"
     );
 }
+
+/// The check's Failure limit skips, as JSON.
+fn failure_limit_skips(scenario: &Scenario) -> (Value, Vec<Value>) {
+    let result = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let check: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(check["failure_limit_skips"]["state"], "read", "{check}");
+    let skips = check["failure_limit_skips"]["facts"]
+        .as_array()
+        .unwrap()
+        .clone();
+    (check, skips)
+}
+
+fn last_seen(skip: &Value) -> chrono::DateTime<chrono::FixedOffset> {
+    chrono::DateTime::parse_from_rfc3339(skip["last_seen_at"].as_str().unwrap()).unwrap()
+}
+
+#[test]
+fn a_failure_limit_skip_shows_once_per_kind_past_the_checkpoint_until_a_pass_gets_through() {
+    let scenario = Scenario::new();
+    scenario.user_config_is(&format!("{CONFIG}[pickup]\nfailure_limit = 2\n"));
+    for number in [4, 5] {
+        scenario.issue_is(number, "OPEN");
+        scenario.issue_labelled(number, &["agent-failed"]);
+    }
+    let passes = |at_limit: bool| {
+        for pass in ["pickup", "triage"] {
+            let result = scenario.run(&[pass]);
+            assert_eq!(result.code, Some(0), "{pass}: {}", result.stderr);
+            assert_eq!(
+                result.stderr.contains("at the Failure limit"),
+                at_limit,
+                "{pass}: {}",
+                result.stderr
+            );
+        }
+    };
+
+    passes(true);
+    let (_, first) = failure_limit_skips(&scenario);
+    let kinds: Vec<_> = first.iter().map(|skip| &skip["kind"]).collect();
+    assert_eq!(kinds, ["Pickup run", "Triage run"], "{first:?}");
+    for skip in &first {
+        assert_eq!(skip["repository"], "acme/widgets");
+        assert_eq!(skip["count"], 2);
+        assert_eq!(skip["limit"], 2);
+    }
+
+    // The next tick's Activity window starts after these skips, and the
+    // Activity log keeps each repeated skip only once.
+    let checkpoint = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+    write(&scenario, LAST_TICK, &format!("{checkpoint}\n"));
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    passes(true);
+    let (check, again) = failure_limit_skips(&scenario);
+    let window = check["activity"]["facts"].as_array().unwrap();
+    assert!(
+        window
+            .iter()
+            .all(|line| !line["text"].as_str().unwrap().contains("Failure limit")),
+        "{check}"
+    );
+    assert_eq!(again.len(), 2, "{again:?}");
+    for (before, after) in first.iter().zip(&again) {
+        assert_eq!(before["kind"], after["kind"]);
+        assert!(last_seen(after) > last_seen(before), "{before} {after}");
+    }
+    let text = scenario.run(&["steward", "--check"]);
+    assert_eq!(text.code, Some(0), "{}", text.stderr);
+    let section = text
+        .stdout
+        .split("## Failure limit skips\n")
+        .nth(1)
+        .unwrap();
+    for kind in ["Pickup run", "Triage run"] {
+        assert!(
+            section.contains(&format!(
+                "acme/widgets: {kind} skipped at the Failure limit, 2 open agent-failed \
+                 issues, pickup.failure_limit is 2, last seen "
+            )),
+            "{}",
+            text.stdout
+        );
+    }
+
+    // The Day shift takes #5 over: each idle Pass now gets through the gate.
+    scenario.issue_labelled(5, &[]);
+    passes(false);
+    let (_, cleared) = failure_limit_skips(&scenario);
+    assert!(cleared.is_empty(), "{cleared:?}");
+    let text = scenario.run(&["steward", "--check"]);
+    assert!(
+        text.stdout.contains("## Failure limit skips\nnone\n"),
+        "{}",
+        text.stdout
+    );
+}

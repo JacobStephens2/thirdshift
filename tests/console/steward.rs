@@ -547,6 +547,13 @@ fn the_steward_check_api_answers_the_cli_json() {
         r#"{"at":"2000-01-01T09:00:05Z","suspended_seconds":0,"started":"2000-01-01T09:00:03","activity_after":"2000-01-01T09:00:01"}"#,
     )
     .unwrap();
+    let widgets = home.path().join(".thirdshift/logs/acme/widgets");
+    fs::create_dir_all(&widgets).unwrap();
+    fs::write(
+        widgets.join("triage.failure-limit"),
+        r#"{"count":3,"limit":3,"last_seen_at":"2000-01-01T09:00:02Z"}"#,
+    )
+    .unwrap();
     let console = Console::start(Path::new(env!("CARGO_BIN_EXE_thirdshift")), home.path());
     let mut paths = vec![bin];
     paths.extend(std::env::split_paths(
@@ -576,6 +583,13 @@ fn the_steward_check_api_answers_the_cli_json() {
     );
     assert_eq!(observed["quota"]["facts"]["rest"]["remaining"], 4321);
     assert_eq!(observed["agent_failed"]["facts"][0]["number"], 7);
+    assert_eq!(
+        observed["failure_limit_skips"]["facts"],
+        json!([{
+            "repository": "acme/widgets", "kind": "Triage run", "count": 3, "limit": 3,
+            "last_seen_at": "2000-01-01T09:00:02Z"
+        }])
+    );
     for document in [&mut cli, &mut observed] {
         document.as_object_mut().unwrap().remove("now");
         assert_eq!(document["resources"]["state"], "read");

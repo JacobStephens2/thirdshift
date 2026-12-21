@@ -340,6 +340,27 @@ impl<O: Outside> Record<O> {
         }
     }
 
+    pub(super) fn failure_gate(
+        &mut self,
+        pass: Pass,
+        repo: &Repo,
+        gate: super::failure_limit::Gate,
+    ) {
+        let path = super::failure_limit::path(&self.root(repo), pass);
+        let now = self.outside.now();
+        // One atomic replacement per kind, as for the last-fired time.
+        let kept = match super::failure_limit::record(gate, now) {
+            Some(bytes) => self.outside.replace_record(&path, &bytes),
+            None => self.outside.remove_record(&path),
+        };
+        if let Err(error) = kept {
+            self.show_held();
+            self.step(format_args!(
+                "warning: could not keep the Pass's Failure limit observation: {error:#}"
+            ));
+        }
+    }
+
     pub(super) fn started(&mut self, work: Work, harness: &Choice) {
         let first = !self.started;
         self.started = true;

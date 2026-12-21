@@ -46,26 +46,23 @@ pub fn run(
         Start::Clear(launch) => launch,
         Start::NotAdmitted(running) => return Ok(skipped(&running.repo, &running)),
     };
-    let failed = crate::pickup::failures(&mut LaunchAndGitHub {
-        skip_authors: &Default::default(),
-        authors: &[],
-        launch: directory.git(),
-        base: &base,
-        repo: &repo,
-        harness,
-        flags,
-        config,
-        security_review_harness: None,
-    })?;
-    if failed.len() >= config.pickup_failure_limit.get() {
-        return Ok(skipped(
-            &repo,
-            crate::pickup::Skipped::AtFailureLimit {
-                repo: repo.clone(),
-                failed,
-                limit: config.pickup_failure_limit,
-            },
-        ));
+    if let Some(at_limit) = crate::pickup::failure_gate(
+        &mut LaunchAndGitHub {
+            skip_authors: &Default::default(),
+            authors: &[],
+            launch: directory.git(),
+            base: &base,
+            repo: &repo,
+            harness,
+            flags,
+            config,
+            security_review_harness: None,
+        },
+        Pass::Triage,
+        &repo,
+        config.pickup_failure_limit,
+    )? {
+        return Ok(skipped(&repo, at_limit));
     }
     let github = GitHub::new();
     let isolation = existing::Isolation::default();
