@@ -1402,20 +1402,24 @@ impl GitHub {
                 continue;
             }
             let mut saw_job = false;
-            let mut every_job_passed = true;
+            let mut saw_pending_job = false;
+            let mut saw_cancelled_job = false;
             for check in checks.iter() {
                 if check.job.is_some_and(|job| job.workflow_run == run.id) {
                     saw_job = true;
-                    every_job_passed &= matches!(
+                    saw_pending_job |= matches!(
                         check.conclusion,
-                        Conclusion::Success | Conclusion::Neutral | Conclusion::Skipped
+                        Conclusion::Pending | Conclusion::Unfinished
                     );
+                    saw_cancelled_job |= check.conclusion == Conclusion::Cancelled;
                 }
             }
             // A present status other than completed is still running. An
             // absent one leaves the jobs to speak: GitHub sends a status.
             let open = matches!(run.status.as_deref(), Some(status) if status != "completed");
-            if saw_job && (!open || !every_job_passed) {
+            let cancelled = run.status.as_deref() == Some("completed")
+                && run.conclusion.as_deref() == Some("cancelled");
+            if saw_job && !(open && !saw_pending_job || cancelled && !saw_cancelled_job) {
                 continue;
             }
             checks.push(Check {

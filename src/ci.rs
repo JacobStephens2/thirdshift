@@ -165,6 +165,7 @@ impl<'a> Watch<'a> {
             .handed_to_repair
             .take()
             .filter(|(handed, _)| handed == head);
+        let mut replaced = Vec::new();
         // A push can supersede cancellations, and a label can change after
         // the Repair started without a new head. Reassess before a re-run.
         if let Some((_, failed)) = &unchanged
@@ -182,6 +183,9 @@ impl<'a> Watch<'a> {
             });
             match self.watch_to_end(outside, head, base_commit, expected.as_mut())? {
                 Ci::Failed(failed) if !failed.own.is_empty() => {
+                    if let Some(expected) = expected {
+                        replaced = expected.replaced;
+                    }
                     unchanged = Some((head.to_string(), failed));
                 }
                 ci @ (Ci::Absent
@@ -195,7 +199,7 @@ impl<'a> Watch<'a> {
         }
         let ci = match unchanged {
             Some((_, failed)) if self.consumed.insert(head.to_string()) => {
-                self.rerun_through(outside, head, base_commit, &failed)?
+                self.rerun_through(outside, head, base_commit, &failed, replaced)?
             }
             _ => {
                 let watched = self.watch_through(outside, head, base_commit)?;
@@ -496,84 +500,108 @@ impl Watch<'_> {
         sha: &str,
         base_commit: Option<&str>,
         failed: &FailedChecks,
+        replaced: Vec<WorkflowRun>,
     ) -> Result<Option<Ci>> {
         let short = short(sha);
-        let not_jobs = failed
-            .own
-            .iter()
-            .filter(|check| check.job.is_none() && check_rerun_workflow(check).is_none());
-        let not_jobs = check_names(not_jobs);
-        if !not_jobs.is_empty() {
-            outside.step(format!(
-                "the failed checks on {short} can't be re-run: not GitHub Actions jobs: {not_jobs}"
-            ));
-            return Ok(None);
-        }
-        let off_commit = failed
-            .own
-            .iter()
-            .filter(|check| check_rerun_workflow(check).is_none());
-        let off_commit = check_names(off_commit);
-        if !off_commit.is_empty() {
-            outside.step(format!(
-                "the failed checks on {short} can't be re-run: no workflow run on {short} for: {off_commit}"
-            ));
-            return Ok(None);
-        }
-        let mut rerun_checks = RerunChecks::observing(failed);
-        let before = self.checks_before_rerun(outside, sha, failed, &mut rerun_checks)?;
-        let mut targets: Vec<_> = failed
+        let mut rerun_checks = RerunChecks {
+            replaced,
+            ..RerunChecks::observing(failed)
+        };
+        let before = self.checks_before_rerun(outside, sha, &mut rerun_checks)?;
+        let ineligible = |check: &Check| check_rerun_workflow(check).is_none();
+        let known_own = |check: &Check| {
+            failed
+                .own
+                .iter()
+                .any(|old| old.name == check.name && same_check_origin(old, check))
+        };
+        let mut blocked: Vec<_> = failed
             .own
             .iter()
             .filter(|check| {
-                check
-                    .workflow_run
-                    .is_none_or(|run| !rerun_checks.replaced.contains(&run))
+                ineligible(check)
+                    && !rerun_checks.is_replacement(check)
+                    && !before
+                        .iter()
+                        .any(|listed| listed.name == check.name && same_check_origin(listed, check))
             })
             .collect();
+        let unsupported: Vec<_> = before
+            .iter()
+            .filter(|check| is_failed(check) && ineligible(check))
+            .collect();
+        let held = if unsupported.is_empty() {
+            None
+        } else {
+            self.recognize_sign_off_hold(outside, sha, &before)?
+                .map(|(index, _)| &before[index])
+        };
         let cancelled: Vec<_> = before
             .iter()
             .filter(|check| {
                 check.conclusion == Conclusion::Cancelled
-                    && check_rerun_workflow(check).is_some()
-                    && rerun_checks
-                        .replaced
-                        .iter()
-                        .any(|old| replaces_workflow(check, *old))
+                    && !ineligible(check)
+                    && rerun_checks.is_replacement(check)
+            })
+            .collect();
+        let on_base = match base_commit {
+            Some(base)
+                if !cancelled.is_empty() || unsupported.iter().any(|check| !known_own(check)) =>
+            {
+                self.read_checks(outside, base)?.checks
+            }
+            _ => Vec::new(),
+        };
+        blocked.extend(unsupported.into_iter().filter(|check| {
+            held != Some(*check) && (known_own(check) || !failed_on_base(check, &on_base))
+        }));
+        if !blocked.is_empty() {
+            let not_jobs = check_names(blocked.iter().copied().filter(|check| check.job.is_none()));
+            let reason = if not_jobs.is_empty() {
+                format!("no workflow run on {short} for: {}", check_names(blocked))
+            } else {
+                format!("not GitHub Actions jobs: {not_jobs}")
+            };
+            outside.step(format!(
+                "the failed checks on {short} can't be re-run: {reason}"
+            ));
+            return Ok(None);
+        }
+        let mut targets: Vec<_> = failed
+            .own
+            .iter()
+            .filter(|check| {
+                !ineligible(check)
+                    && !rerun_checks.is_replacement(check)
+                    && check
+                        .workflow_run
+                        .is_none_or(|run| !rerun_checks.replaced.contains(&run))
             })
             .collect();
         if !cancelled.is_empty() && !outside.head_moved(sha)? {
-            let on_base = match base_commit {
-                Some(base) => self.read_checks(outside, base)?.checks,
-                None => Vec::new(),
-            };
             targets.extend(
                 cancelled
                     .into_iter()
                     .filter(|check| !failed_on_base(check, &on_base)),
             );
         }
-        let workflow_runs: Vec<_> = targets
-            .iter()
-            .filter_map(|check| check_rerun_workflow(check))
-            .collect();
-        // The request includes other failed jobs of the replacement run,
-        // including Inherited failures that share it.
-        rerun_checks.checks.extend(before.iter().filter(|check| {
-            is_failed(check)
-                && check_rerun_workflow(check).is_some_and(|run| workflow_runs.contains(&run))
-                && rerun_checks
-                    .replaced
-                    .iter()
-                    .any(|old| replaces_workflow(check, *old))
-        }));
+        // Every known replacement failure must remain visible, even in a
+        // workflow that receives no request.
+        for check in &before {
+            if is_failed(check)
+                && rerun_checks.is_replacement(check)
+                && !rerun_checks.checks.contains(&check)
+            {
+                rerun_checks.checks.push(check);
+            }
+        }
         if !targets.is_empty() {
             outside.step(format!(
                 "re-running the failed checks on {short}: {}",
                 check_names(targets.iter().copied())
             ));
         }
-        self.request_reruns(outside, sha, &before, workflow_runs, &mut rerun_checks)?;
+        self.request_reruns(outside, sha, &before, targets, &mut rerun_checks)?;
         if rerun_checks.requested.is_empty() {
             return self
                 .watch_to_end(outside, sha, base_commit, Some(&mut rerun_checks))
@@ -588,34 +616,20 @@ impl Watch<'_> {
         &mut self,
         outside: &mut impl Outside,
         sha: &str,
-        failed: &FailedChecks,
         rerun_checks: &mut RerunChecks<'_>,
     ) -> Result<Vec<Check>> {
-        let mut workflows: Vec<_> = failed
-            .own
-            .iter()
-            .filter_map(|check| check.workflow_run)
-            .collect();
-        workflows.sort_unstable_by_key(|run| run.id);
-        workflows.dedup();
         let mut waiting_line = poll::WaitingLine::new();
         until(outside, |outside| {
             let observation = self.read_checks(outside, sha)?;
+            rerun_checks.remember_replacements(&observation.checks);
             rerun_checks.require_replacements(&observation.checks, sha)?;
-            let mut pending = 0;
-            for old in &workflows {
-                let mut replacements = observation
-                    .checks
-                    .iter()
-                    .filter(|check| replaces_workflow(check, *old))
-                    .peekable();
-                if replacements.peek().is_some() && !rerun_checks.replaced.contains(old) {
-                    rerun_checks.replaced.push(*old);
-                }
-                pending += replacements
-                    .filter(|check| reading(check) == Reading::Pending)
-                    .count();
-            }
+            let pending = observation
+                .checks
+                .iter()
+                .filter(|check| {
+                    reading(check) == Reading::Pending && rerun_checks.is_replacement(check)
+                })
+                .count();
             if pending == 0 {
                 return Ok((Some(observation.checks), (observation.head, Vec::new())));
             }
@@ -660,13 +674,7 @@ impl Watch<'_> {
         ));
         let before = self.read_checks(outside, sha)?.checks;
         let mut rerun_checks = RerunChecks::observing(failed);
-        self.request_reruns(
-            outside,
-            sha,
-            &before,
-            failed.own.iter().filter_map(scoped_workflow_run).collect(),
-            &mut rerun_checks,
-        )?;
+        self.request_reruns(outside, sha, &before, &failed.own, &mut rerun_checks)?;
         if !rerun_checks.all_requested {
             return Ok(None);
         }
@@ -675,14 +683,18 @@ impl Watch<'_> {
 
     /// Ask GitHub to re-run the failed jobs of the selected workflow runs,
     /// stopping at the first refusal. Record the attempts the watch must see.
-    fn request_reruns(
+    fn request_reruns<'a>(
         &mut self,
         outside: &mut impl Outside,
         sha: &str,
         before: &[Check],
-        mut workflow_runs: Vec<u64>,
+        targets: impl IntoIterator<Item = &'a Check>,
         rerun_checks: &mut RerunChecks<'_>,
     ) -> Result<()> {
+        let mut workflow_runs: Vec<_> = targets
+            .into_iter()
+            .filter_map(check_rerun_workflow)
+            .collect();
         workflow_runs.sort_unstable();
         workflow_runs.dedup();
         if let Some((index, hold)) = self.recognize_sign_off_hold(outside, sha, before)?
@@ -766,7 +778,10 @@ impl Watch<'_> {
         let mut settle = None;
         let checks = until(outside, |outside| {
             let CheckObservation { head, checks } = self.read_checks(outside, sha)?;
-            if let Some(rerun) = rerun_checks.as_ref() {
+            if let Some(rerun) = rerun_checks.as_deref_mut() {
+                if rerun.require_check_identity {
+                    rerun.remember_replacements(&checks);
+                }
                 rerun.require_replacements(&checks, sha)?;
             }
             ensure!(
@@ -860,6 +875,7 @@ impl Watch<'_> {
 /// afterwards those attempts must stay listed.
 struct RerunChecks<'a> {
     checks: Vec<&'a Check>,
+    own_workflows: Vec<WorkflowRun>,
     /// Workflow runs that a fresh observation has already superseded.
     replaced: Vec<WorkflowRun>,
     /// A fresh assessment before any request must still see the same
@@ -881,6 +897,11 @@ impl<'a> RerunChecks<'a> {
     fn observing(failed: &'a FailedChecks) -> Self {
         Self {
             checks: failed.own.iter().chain(&failed.inherited).collect(),
+            own_workflows: failed
+                .own
+                .iter()
+                .filter_map(|check| check.workflow_run)
+                .collect(),
             replaced: Vec::new(),
             require_check_identity: false,
             base_checks_before_repair: None,
@@ -893,6 +914,22 @@ impl<'a> RerunChecks<'a> {
 
     fn is_requested(&self, check: &Check) -> bool {
         check_rerun_workflow(check).is_some_and(|run| self.requested.contains(&run))
+    }
+
+    fn remember_replacements(&mut self, checks: &[Check]) {
+        for old in &self.own_workflows {
+            if !self.replaced.contains(old)
+                && checks.iter().any(|check| replaces_workflow(check, *old))
+            {
+                self.replaced.push(*old);
+            }
+        }
+    }
+
+    fn is_replacement(&self, check: &Check) -> bool {
+        self.replaced
+            .iter()
+            .any(|old| replaces_workflow(check, *old))
     }
 
     fn require_replacements(&self, checks: &[Check], sha: &str) -> Result<()> {
@@ -997,7 +1034,8 @@ impl<'a> RerunChecks<'a> {
                 && if self.is_requested(expected) {
                     same_workflow_check(check, expected) && !self.is_previous_attempt(check)
                 } else {
-                    !self.require_check_identity || same_check_origin(check, expected)
+                    !(self.require_check_identity || self.is_replacement(expected))
+                        || same_check_origin(check, expected)
                 }
         })
     }
@@ -1996,7 +2034,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, None, &failed)
+            .rerun_through(&mut github, HEAD, None, &failed, Vec::new())
             .expect("the watch must end, not wait for verified forever");
 
         let failed = failed_of(ci.expect("a re-run to watch"));
@@ -2023,7 +2061,9 @@ mod tests {
             on_base: Vec::new(),
         };
 
-        let Err(err) = watch_without_hold().rerun_through(&mut github, HEAD, None, &failed) else {
+        let Err(err) =
+            watch_without_hold().rerun_through(&mut github, HEAD, None, &failed, Vec::new())
+        else {
             panic!("an absent job must not establish green: {:?}", github.steps);
         };
 
@@ -2246,6 +2286,144 @@ mod tests {
             assert_eq!(github.reruns, requested, "replacement was {conclusion:?}");
             assert!(matches!(ci.unwrap(), Ci::Passed));
         }
+    }
+
+    #[test]
+    fn a_failed_external_check_prevents_rerunning_cancelled_replacement() {
+        for (conclusion, requested) in [(Conclusion::Cancelled, &[] as &[u64])] {
+            let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
+            let mut old = job(red("release-declaration"), 1, 900);
+            old.workflow_run = Some(WorkflowRun {
+                id: 900,
+                workflow_id: 10,
+            });
+            // GitHub can list the replacement before it lists any of its jobs.
+            let mut replacement = check(
+                "Release",
+                conclusion.clone(),
+                "https://github.com/acme/widgets/actions/runs/901",
+            );
+            replacement.workflow_run = Some(WorkflowRun {
+                id: 901,
+                workflow_id: 10,
+            });
+            let mut passed = job(green("release-declaration"), 2, 901);
+            passed.workflow_run = replacement.workflow_run;
+            let mut github = InMemory::new().listing(
+                HEAD,
+                vec![
+                    vec![old.clone()],
+                    vec![old],
+                    vec![replacement.clone(), red("external")],
+                    vec![replacement, red("external")],
+                    vec![passed, red("external")],
+                ],
+            );
+            let mut watch = Watch::new(&issue);
+            let failed = failed_of(watch.assess_through(&mut github, HEAD, Some(BASE)).unwrap());
+            watch.after_repair(HEAD.to_string(), failed);
+
+            let ci = watch.assess_through(&mut github, HEAD, Some(BASE));
+
+            assert_eq!(github.reruns, requested, "replacement was {conclusion:?}");
+            assert!(ci.is_err());
+        }
+    }
+
+    #[test]
+    fn replacement_workflow_cannot_pass_when_a_failed_job_disappears() {
+        let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
+        let mut original = job(red("test"), 1, 900);
+        original.workflow_run = Some(WorkflowRun {
+            id: 900,
+            workflow_id: 10,
+        });
+        let mut replacement = job(red("test"), 2, 901);
+        replacement.workflow_run = Some(WorkflowRun {
+            id: 901,
+            workflow_id: 10,
+        });
+        let mut lint = job(green("lint"), 3, 901);
+        lint.workflow_run = replacement.workflow_run;
+        let mut github = InMemory::new().listing(
+            HEAD,
+            vec![
+                vec![original.clone()],
+                vec![original],
+                vec![replacement, lint.clone()],
+                vec![lint],
+            ],
+        );
+        let mut watch = Watch::new(&issue);
+        let original_failures = failed_of(watch.assess_through(&mut github, HEAD, None).unwrap());
+        watch.after_repair(HEAD.to_string(), original_failures);
+        let result = watch.assess_through(&mut github, HEAD, None);
+        assert!(github.reruns.is_empty());
+        assert!(
+            !matches!(result, Ok(Ci::Passed)),
+            "the replacement's failed test disappeared"
+        );
+    }
+
+    #[test]
+    fn configured_hold_does_not_rerun_an_ordinary_red_replacement() {
+        let hold = sign_off_hold();
+        let mut watch = watch_without_hold().with_sign_off_hold(Some(&hold));
+        let mut original = job(red("test"), 1, 900);
+        original.workflow_run = Some(WorkflowRun {
+            id: 900,
+            workflow_id: 10,
+        });
+        let mut replacement = job(red("test"), 2, 901);
+        replacement.workflow_run = Some(WorkflowRun {
+            id: 901,
+            workflow_id: 10,
+        });
+        let mut running = replacement.clone();
+        running.conclusion = Conclusion::Unfinished;
+
+        let mut github = InMemory::new().listing(
+            HEAD,
+            vec![
+                vec![original.clone()],
+                vec![original],
+                vec![running],
+                vec![replacement],
+            ],
+        );
+        let failed = failed_of(watch.assess_through(&mut github, HEAD, None).unwrap());
+        watch.after_repair(HEAD.to_owned(), failed);
+
+        let result = watch.assess_through(&mut github, HEAD, None);
+        assert!(result.is_err());
+        assert!(github.reruns.is_empty(), "{:?}", github.reruns);
+    }
+
+    #[test]
+    fn recovered_commit_status_does_not_hide_a_passing_replacement() {
+        let mut watch = watch_without_hold();
+        let mut original = job(red("test"), 1, 900);
+        original.workflow_run = Some(WorkflowRun {
+            id: 900,
+            workflow_id: 10,
+        });
+        let mut replacement = job(green("test"), 2, 901);
+        replacement.workflow_run = Some(WorkflowRun {
+            id: 901,
+            workflow_id: 10,
+        });
+        let original = vec![original, red("external-status")];
+        let replacement = vec![replacement, green("external-status")];
+        let mut github =
+            InMemory::new().listing(HEAD, vec![original.clone(), original, replacement]);
+        let failed = failed_of(watch.assess_through(&mut github, HEAD, None).unwrap());
+        watch.after_repair(HEAD.to_owned(), failed);
+
+        assert!(matches!(
+            watch.assess_through(&mut github, HEAD, None),
+            Ok(Ci::Passed)
+        ));
+        assert!(github.reruns.is_empty());
     }
 
     #[test]
@@ -2789,7 +2967,7 @@ mod tests {
 
             assert!(matches!(
                 watch_without_hold()
-                    .rerun_through(&mut github, HEAD, None, &failed)
+                    .rerun_through(&mut github, HEAD, None, &failed, Vec::new())
                     .unwrap(),
                 Some(Ci::Passed)
             ));
@@ -2813,7 +2991,7 @@ mod tests {
             .truncated_on(HEAD, 2);
         assert!(
             watch_without_hold()
-                .rerun_through(&mut github, HEAD, None, &failed)
+                .rerun_through(&mut github, HEAD, None, &failed, Vec::new())
                 .unwrap()
                 .is_none()
         );
@@ -2823,7 +3001,7 @@ mod tests {
             .listing(HEAD, vec![failed.own.clone(), vec![new], vec![]])
             .truncated_on(HEAD, 3);
         let error = watch_without_hold()
-            .rerun_through(&mut github, HEAD, None, &failed)
+            .rerun_through(&mut github, HEAD, None, &failed, Vec::new())
             .err()
             .unwrap();
         assert!(error.to_string().contains("checks disappeared"));
@@ -2845,7 +3023,7 @@ mod tests {
             .truncated_on(HEAD, 4);
 
         let error = watch_without_hold()
-            .rerun_through(&mut github, HEAD, None, &failed)
+            .rerun_through(&mut github, HEAD, None, &failed, Vec::new())
             .err()
             .unwrap();
 
@@ -3200,7 +3378,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         assert!(
@@ -3228,7 +3406,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         let failed = failed_of(ci.expect("a re-run to watch"));
@@ -3252,7 +3430,8 @@ mod tests {
             on_base: Vec::new(),
         };
 
-        let result = watch_without_hold().rerun_through(&mut github, HEAD, Some(BASE), &failed);
+        let result =
+            watch_without_hold().rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new());
 
         assert_eq!(
             result.err().expect("unverified CI").to_string(),
@@ -3279,7 +3458,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         let failed = failed_of(ci.expect("a re-run newer than the request-time listing"));
@@ -3302,7 +3481,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         assert!(ci.is_none());
@@ -3329,7 +3508,8 @@ mod tests {
             on_base: Vec::new(),
         };
 
-        let result = watch_without_hold().rerun_through(&mut github, HEAD, None, &failed);
+        let result =
+            watch_without_hold().rerun_through(&mut github, HEAD, None, &failed, Vec::new());
 
         assert!(
             !matches!(result, Ok(Some(Ci::Passed))),
@@ -3365,7 +3545,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         assert!(matches!(ci, Some(Ci::Passed)));
@@ -3399,7 +3579,7 @@ mod tests {
             };
 
             let ci = watch_without_hold()
-                .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+                .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
                 .unwrap();
 
             assert!(ci.is_none());
@@ -3478,7 +3658,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         assert!(matches!(ci, Some(Ci::Failed(_))));
@@ -3512,7 +3692,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         assert!(matches!(ci, Some(Ci::Passed)));
@@ -3539,7 +3719,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         let failed = failed_of(ci.expect("current CI after refusal"));
@@ -3592,7 +3772,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         let failed = failed_of(ci.expect("current CI after refusal"));
@@ -3618,7 +3798,8 @@ mod tests {
             on_base: Vec::new(),
         };
 
-        let result = watch_without_hold().rerun_through(&mut github, HEAD, Some(BASE), &failed);
+        let result =
+            watch_without_hold().rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new());
 
         assert_eq!(
             result.err().expect("interrupted watch").to_string(),
@@ -3638,7 +3819,8 @@ mod tests {
             on_base: Vec::new(),
         };
 
-        let result = watch_without_hold().rerun_through(&mut github, HEAD, Some(BASE), &failed);
+        let result =
+            watch_without_hold().rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new());
 
         assert_eq!(
             result.err().expect("unverified CI").to_string(),
@@ -3657,7 +3839,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         assert!(ci.is_none());
@@ -3697,7 +3879,7 @@ mod tests {
         };
 
         let ci = watch_without_hold()
-            .rerun_through(&mut github, HEAD, Some(BASE), &failed)
+            .rerun_through(&mut github, HEAD, Some(BASE), &failed, Vec::new())
             .unwrap();
 
         // The watch starts with test's new attempt and still waits for

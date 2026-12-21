@@ -4467,9 +4467,11 @@ The branch's own failures can start up to five CI-fix Repairs across Delivery;
 a Custom process may lower that cap. Each Repair validates its final commit
 with the repository instructions and configured extra commands before thirdshift
 publishes it and watches its CI. One CI watch retains the usual Abandoned-job
-and Check re-run allowances across all heads. An unchanged Repair gets its one
-eligible Check re-run and then fails if still red, without another session on
-that head. Repair reports receive the same private Security-material filtering.
+and Check re-run allowances across all heads. On an unchanged head, CI watch
+follows newer runs of failing workflows and allows one eligible Check re-run
+if needed. If the head's own checks stay red, Delivery fails without another
+session on that head. Repair reports receive the same private Security-material
+filtering.
 
 Without Self-merge, Review runs never merge or rebase the author's branch or stack,
 force-update history or replace the pull request. A concurrent change to the
