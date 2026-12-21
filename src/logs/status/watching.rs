@@ -7,6 +7,7 @@ use anyhow::Result;
 use chrono::{DateTime, Local};
 
 use super::super::reading::{Command, Entry, Snapshot};
+use super::generated::Entries;
 use crate::config::UserConfig;
 
 pub(crate) use super::super::reading::Writer as Process;
@@ -24,11 +25,11 @@ pub(crate) fn watching(config: &UserConfig) -> Result<Watching> {
     let mut watching = Watching::default();
     let kept = crate::logs::github::load_for_snapshot(&config.logs_dir, &snapshot);
     watching.deadline = kept.next_warning_change();
-    if let Some(at) = crate::reservation::inbox::next_change(config) {
-        deadline(at, now, &mut watching);
-    }
-    let live = super::live_steward_tick(&snapshot);
-    if let Some(at) = crate::steward::missed::read(config, live, false).next_change {
+    // Only the clocks of rows without a Command: their origin refresh,
+    // Dismissals and presentation belong to the Inbox read.
+    if let Some(at) =
+        super::generated::Timed::observe(config, &snapshot, Entries::ReadOnly).next_change()
+    {
         deadline(at, now, &mut watching);
     }
     if let Some(at) = snapshot

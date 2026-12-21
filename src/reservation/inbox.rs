@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
-use chrono::Utc;
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -154,79 +154,125 @@ fn identity(repo: &str, observation: &Observation) -> String {
     )
 }
 
-/// The Needs you rows of reservations that have blocked work for over a
-/// day, each with the file its Dismissal is kept beside.
-pub(crate) fn rows(config: &UserConfig) -> Vec<Row> {
-    let now = Utc::now();
+/// A retained reservation that has blocked work for over a day, read with
+/// its file. Its release command and Dismissal are read only for its row.
+struct Held {
+    repository: String,
+    launch: PathBuf,
+    /// The `reservations.json` it was retained in.
+    path: PathBuf,
+    observation: Observation,
+    started: DateTime<Utc>,
+}
+
+impl Held {
+    fn identity(&self) -> String {
+        identity(&self.repository, &self.observation)
+    }
+
+    fn selector(&self) -> String {
+        format!("reservation:{}", self.identity())
+    }
+
+    /// The Needs you row, with the file its Dismissal is kept beside.
+    fn row(&self) -> Row {
+        let id = self.identity();
+        let observation = &self.observation;
+        let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
+        let release = format!(
+            "git -C {} push --no-verify --force-with-lease={}:{} origin :{}",
+            quote(&self.launch.to_string_lossy()),
+            observation.reference,
+            observation.sha,
+            observation.reference
+        );
+        let owner = &observation.owner;
+        Row::reservation(
+            self.selector(),
+            self.started.to_rfc3339(),
+            Reservation {
+                repository: self.repository.clone(),
+                observation: observation.clone(),
+                release_command: release,
+                blocking: observation.blocking(&self.repository),
+                owner_description: format!(
+                    "Host: {}; Launch: {}; Process: {}; Started: {}",
+                    owner.host.as_deref().unwrap_or("unknown"),
+                    owner.launch.as_deref().unwrap_or("unknown"),
+                    owner
+                        .process
+                        .map_or_else(|| "unknown".into(), |pid| pid.to_string()),
+                    owner.started.as_deref().unwrap_or("unknown")
+                ),
+            },
+            self.path.with_file_name(format!("reservation-{id}.json")),
+        )
+    }
+}
+
+/// The retained reservations, observed at one capture time: those that
+/// have blocked work for over a day, and when the next one will have.
+#[derive(Default)]
+pub(crate) struct Observed {
+    due: Vec<Held>,
+    next_change: Option<DateTime<Utc>>,
+}
+
+impl Observed {
+    /// The Needs you rows, each with the Dismissal covering it now.
+    pub(crate) fn rows(&self) -> Vec<Row> {
+        self.due.iter().map(Held::row).collect()
+    }
+
+    /// When a reservation not yet due will be, if nothing else changes: an
+    /// unchanged origin still needs a Console update then.
+    pub(crate) fn next_change(&self) -> Option<DateTime<Local>> {
+        self.next_change.map(|at| at.with_timezone(&Local))
+    }
+}
+
+/// Read each retained reservation once at `now`. Only one whose owner this
+/// host cannot test and whose start is known can become a row, once it has
+/// been held strictly over 24 hours. Until then it wakes the Console a
+/// millisecond past that crossing, so the row is due when it reads again.
+pub(crate) fn observe(config: &UserConfig, now: DateTime<Utc>) -> Observed {
     let host = crate::host::name();
-    let mut rows = Vec::new();
+    let mut observed = Observed::default();
     for path in files(config) {
         let Ok(file) = read(&path) else {
             continue;
         };
-        for observation in &file.observations {
+        for observation in file.observations {
+            if observation.owner.testable(host.as_deref()) {
+                continue;
+            }
             let Some(started) = observation.owner.started() else {
                 continue;
             };
-            if now - started <= chrono::Duration::hours(24)
-                || observation.owner.testable(host.as_deref())
-            {
-                continue;
-            }
-            let id = identity(&file.repository, observation);
-            let quote = |value: &str| format!("'{}'", value.replace('\'', "'\\''"));
-            let release = format!(
-                "git -C {} push --no-verify --force-with-lease={}:{} origin :{}",
-                quote(&file.launch.to_string_lossy()),
-                observation.reference,
-                observation.sha,
-                observation.reference
-            );
-            let owner = &observation.owner;
-            rows.push(Row::reservation(
-                format!("reservation:{id}"),
-                started.to_rfc3339(),
-                Reservation {
+            let crossing = started + TimeDelta::hours(24);
+            if now > crossing {
+                observed.due.push(Held {
                     repository: file.repository.clone(),
-                    observation: observation.clone(),
-                    release_command: release,
-                    blocking: observation.blocking(&file.repository),
-                    owner_description: format!(
-                        "Host: {}; Launch: {}; Process: {}; Started: {}",
-                        owner.host.as_deref().unwrap_or("unknown"),
-                        owner.launch.as_deref().unwrap_or("unknown"),
-                        owner
-                            .process
-                            .map_or_else(|| "unknown".into(), |pid| pid.to_string()),
-                        owner.started.as_deref().unwrap_or("unknown")
-                    ),
-                },
-                path.with_file_name(format!("reservation-{id}.json")),
-            ));
+                    launch: file.launch.clone(),
+                    path: path.clone(),
+                    observation,
+                    started,
+                });
+            } else {
+                let wake = crossing + TimeDelta::milliseconds(1);
+                observed.next_change = observed.next_change.into_iter().chain([wake]).min();
+            }
         }
     }
-    rows
+    observed
 }
 
-/// An unchanged origin still needs a Console update when a previously blocked
-/// reservation becomes old enough to ask for the Day shift.
-pub(crate) fn next_change(config: &UserConfig) -> Option<chrono::DateTime<chrono::Local>> {
-    let now = Utc::now();
-    let host = crate::host::name();
-    files(config)
-        .into_iter()
-        .filter_map(|path| read(&path).ok())
-        .flat_map(|file| file.observations)
-        .filter(|row| !row.owner.testable(host.as_deref()))
-        .filter_map(|row| row.owner.started())
-        .map(|started| started + chrono::Duration::hours(24) + chrono::Duration::milliseconds(1))
-        .filter(|at| *at > now)
-        .min()
-        .map(|at| at.with_timezone(&chrono::Local))
-}
-
-/// The row a Dismissal of `input`, a reservation's selector, is about, read
-/// afresh.
+/// The row a Dismissal of `input`, a reservation's selector, is about, from
+/// a fresh observation.
 pub(crate) fn dismissal_target(config: &UserConfig, input: &str) -> Option<Row> {
-    rows(config).into_iter().find(|row| row.selector() == input)
+    observe(config, Utc::now())
+        .due
+        .iter()
+        .find(|held| held.selector() == input)
+        .map(Held::row)
 }
