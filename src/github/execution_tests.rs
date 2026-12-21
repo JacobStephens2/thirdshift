@@ -1477,6 +1477,11 @@ fn replacement_workflow_status_survives_partial_job_listings() {
                     r#""status":"completed","conclusion":"cancelled""#,
                     Conclusion::Cancelled,
                 ),
+                (
+                    "success",
+                    r#""status":"completed","conclusion":"failure""#,
+                    Conclusion::Failure,
+                ),
             ] {
                 let script = r#"
 case "$5" in
@@ -1503,7 +1508,7 @@ esac
                         && check.conclusion == expected
                 }));
             }
-            assert_eq!(observed, [true, true]);
+            assert_eq!(observed, [true, true, true]);
         },
     );
 }

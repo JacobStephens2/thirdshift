@@ -520,7 +520,7 @@ impl Watch<'_> {
             .iter()
             .filter(|check| {
                 ineligible(check)
-                    && !rerun_checks.is_replacement(check)
+                    && !rerun_checks.has_replacement(check)
                     && !before
                         .iter()
                         .any(|listed| listed.name == check.name && same_check_origin(listed, check))
@@ -573,9 +573,7 @@ impl Watch<'_> {
             .filter(|check| {
                 !ineligible(check)
                     && !rerun_checks.is_replacement(check)
-                    && check
-                        .workflow_run
-                        .is_none_or(|run| !rerun_checks.replaced.contains(&run))
+                    && !rerun_checks.has_replacement(check)
             })
             .collect();
         if !cancelled.is_empty() && !outside.head_moved(sha)? {
@@ -584,16 +582,6 @@ impl Watch<'_> {
                     .into_iter()
                     .filter(|check| !failed_on_base(check, &on_base)),
             );
-        }
-        // Every known replacement failure must remain visible, even in a
-        // workflow that receives no request.
-        for check in &before {
-            if is_failed(check)
-                && rerun_checks.is_replacement(check)
-                && !rerun_checks.checks.contains(&check)
-            {
-                rerun_checks.checks.push(check);
-            }
         }
         if !targets.is_empty() {
             outside.step(format!(
@@ -874,7 +862,7 @@ impl Watch<'_> {
 /// Requested jobs may be absent until their new attempts first appear;
 /// afterwards those attempts must stay listed.
 struct RerunChecks<'a> {
-    checks: Vec<&'a Check>,
+    checks: Vec<Check>,
     own_workflows: Vec<WorkflowRun>,
     /// Workflow runs that a fresh observation has already superseded.
     replaced: Vec<WorkflowRun>,
@@ -896,7 +884,12 @@ struct RerunChecks<'a> {
 impl<'a> RerunChecks<'a> {
     fn observing(failed: &'a FailedChecks) -> Self {
         Self {
-            checks: failed.own.iter().chain(&failed.inherited).collect(),
+            checks: failed
+                .own
+                .iter()
+                .chain(&failed.inherited)
+                .cloned()
+                .collect(),
             own_workflows: failed
                 .own
                 .iter()
@@ -924,12 +917,31 @@ impl<'a> RerunChecks<'a> {
                 self.replaced.push(*old);
             }
         }
+        // A replacement can list a failed job while other jobs are pending.
+        // Keep that failure as evidence even if a later poll omits the job.
+        for check in checks {
+            if is_failed(check)
+                && self.is_replacement(check)
+                && !self
+                    .checks
+                    .iter()
+                    .any(|known| known.name == check.name && same_check_origin(known, check))
+            {
+                self.checks.push(check.clone());
+            }
+        }
     }
 
     fn is_replacement(&self, check: &Check) -> bool {
         self.replaced
             .iter()
             .any(|old| replaces_workflow(check, *old))
+    }
+
+    fn has_replacement(&self, check: &Check) -> bool {
+        check
+            .workflow_run
+            .is_some_and(|run| self.replaced.contains(&run))
     }
 
     fn require_replacements(&self, checks: &[Check], sha: &str) -> Result<()> {
@@ -2244,13 +2256,17 @@ mod tests {
 
     #[test]
     fn check_rerun_uses_a_replacement_workflow_already_visible_after_repair() {
-        for (conclusion, requested) in [
-            (Conclusion::Unfinished, [].as_slice()),
-            (Conclusion::Cancelled, [901].as_slice()),
-            (Conclusion::Success, [].as_slice()),
+        for (conclusion, requested, original_job_listed) in [
+            (Conclusion::Unfinished, [].as_slice(), true),
+            (Conclusion::Cancelled, [901].as_slice(), true),
+            (Conclusion::Success, [].as_slice(), true),
+            (Conclusion::Success, [].as_slice(), false),
         ] {
             let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
             let mut old = job(red("release-declaration"), 1, 900);
+            if !original_job_listed {
+                old.job = None;
+            }
             old.workflow_run = Some(WorkflowRun {
                 id: 900,
                 workflow_id: 10,
@@ -2345,24 +2361,32 @@ mod tests {
         });
         let mut lint = job(green("lint"), 3, 901);
         lint.workflow_run = replacement.workflow_run;
-        let mut github = InMemory::new().listing(
-            HEAD,
-            vec![
-                vec![original.clone()],
-                vec![original],
-                vec![replacement, lint.clone()],
-                vec![lint],
-            ],
-        );
-        let mut watch = Watch::new(&issue);
-        let original_failures = failed_of(watch.assess_through(&mut github, HEAD, None).unwrap());
-        watch.after_repair(HEAD.to_string(), original_failures);
-        let result = watch.assess_through(&mut github, HEAD, None);
-        assert!(github.reruns.is_empty());
-        assert!(
-            !matches!(result, Ok(Ci::Passed)),
-            "the replacement's failed test disappeared"
-        );
+        let mut running = pending("CI");
+        running.workflow_run = replacement.workflow_run;
+        for first_read in [
+            vec![replacement.clone(), lint.clone()],
+            vec![replacement, lint.clone(), running],
+        ] {
+            let mut github = InMemory::new().listing(
+                HEAD,
+                vec![
+                    vec![original.clone()],
+                    vec![original.clone()],
+                    first_read,
+                    vec![lint.clone()],
+                ],
+            );
+            let mut watch = Watch::new(&issue);
+            let original_failures =
+                failed_of(watch.assess_through(&mut github, HEAD, None).unwrap());
+            watch.after_repair(HEAD.to_string(), original_failures);
+            let result = watch.assess_through(&mut github, HEAD, None);
+            assert!(github.reruns.is_empty());
+            assert!(
+                !matches!(result, Ok(Ci::Passed)),
+                "the replacement's failed test disappeared"
+            );
+        }
     }
 
     #[test]

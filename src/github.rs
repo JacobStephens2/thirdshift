@@ -1393,33 +1393,43 @@ impl GitHub {
 
     fn include_unobserved_workflows(runs: &[ListedRun], checks: &mut Vec<Check>) {
         // The two reads are separate observations. A new run may have none of
-        // its jobs yet, or only jobs that already finished while a later one
-        // has not been created. Until the run has completed, that gap must
-        // stay pending: the older run's checks are already gone, and a
-        // listing of only finished successes is CI passed.
+        // its jobs yet, or only an earlier job while a later job is running
+        // or has failed. Include the workflow's status when its jobs don't
+        // convey it, so a partial listing cannot look settled or green.
         for run in runs {
             if run.superseded {
                 continue;
             }
+            let conclusion = if run.status.as_deref() == Some("completed") {
+                Conclusion::of_check_run(run.conclusion.as_deref())
+            } else {
+                Conclusion::Unfinished
+            };
             let mut saw_job = false;
-            let mut saw_pending_job = false;
-            let mut saw_cancelled_job = false;
+            let mut represented = false;
             for check in checks.iter() {
                 if check.job.is_some_and(|job| job.workflow_run == run.id) {
                     saw_job = true;
-                    saw_pending_job |= matches!(
-                        check.conclusion,
-                        Conclusion::Pending | Conclusion::Unfinished
-                    );
-                    saw_cancelled_job |= check.conclusion == Conclusion::Cancelled;
+                    represented |= match conclusion {
+                        Conclusion::Unfinished => matches!(
+                            check.conclusion,
+                            Conclusion::Pending | Conclusion::Unfinished
+                        ),
+                        Conclusion::Success | Conclusion::Neutral | Conclusion::Skipped => true,
+                        Conclusion::Cancelled => check.conclusion == Conclusion::Cancelled,
+                        _ => !matches!(
+                            check.conclusion,
+                            Conclusion::Success
+                                | Conclusion::Neutral
+                                | Conclusion::Skipped
+                                | Conclusion::Pending
+                                | Conclusion::Unfinished
+                                | Conclusion::Cancelled
+                        ),
+                    };
                 }
             }
-            // A present status other than completed is still running. An
-            // absent one leaves the jobs to speak: GitHub sends a status.
-            let open = matches!(run.status.as_deref(), Some(status) if status != "completed");
-            let cancelled = run.status.as_deref() == Some("completed")
-                && run.conclusion.as_deref() == Some("cancelled");
-            if saw_job && !(open && !saw_pending_job || cancelled && !saw_cancelled_job) {
+            if saw_job && (represented || run.status.is_none()) {
                 continue;
             }
             checks.push(Check {
@@ -1427,11 +1437,7 @@ impl GitHub {
                     .name
                     .clone()
                     .unwrap_or_else(|| format!("workflow {}", run.workflow_id)),
-                conclusion: if run.status.as_deref() == Some("completed") {
-                    Conclusion::of_check_run(run.conclusion.as_deref())
-                } else {
-                    Conclusion::Unfinished
-                },
+                conclusion,
                 url: run.html_url.clone(),
                 job: None,
                 workflow_run: Some(WorkflowRun {
