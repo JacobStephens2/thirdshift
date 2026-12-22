@@ -4411,6 +4411,68 @@ fn private_record_update_errors_still_fail_the_security_run() {
 }
 
 #[test]
+fn triaged_private_issue_with_null_body_does_not_stop_reproduction_queue() {
+    let scenario = Scenario::new();
+    let mut github = scenario.gh_state();
+    github["private"] = json!(true);
+    scenario.write_gh_state(&github);
+    scenario.agent_does_in_session(
+        1,
+        &audit_script(&json!([finding("input-size"), finding("storage-bound")]).to_string()),
+    );
+    scenario.agent_does_in_session(2, &format!(r#"
+printf '%s\n' '{{"body":null}}' | gh api --method PATCH repos/acme/widgets/issues/8 --input - >/dev/null
+gh api --method DELETE repos/acme/widgets/issues/8/labels/needs-triage
+{}
+"#, reproduction_script("reproduced critical single")));
+    scenario.agent_does_in_session(3, &reproduction_script("reproduced low single"));
+
+    let result = scenario.run(&["secure"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert_eq!(state["bodies"]["8"], Value::Null);
+    assert!(
+        state["bodies"]["9"]
+            .as_str()
+            .unwrap()
+            .contains("bounded_fixture();")
+    );
+}
+
+#[test]
+fn malformed_successful_patch_response_fails_the_security_run() {
+    let scenario = Scenario::new();
+    fs::create_dir(scenario.path("bin/real")).unwrap();
+    fs::rename(scenario.path("bin/gh"), scenario.path("bin/real/gh")).unwrap();
+    write_executable(
+        &scenario.path("bin/gh"),
+        r#"#!/bin/sh
+if [ "$*" = 'api --method PATCH repos/acme/widgets/security-advisories/GHSA-test-test-0001 --input -' ]; then
+    cat >/dev/null
+    printf '%s\n' 'malformed response'
+    exit 0
+fi
+exec "$(dirname "$0")/real/gh" "$@"
+"#,
+    );
+    scenario.agent_does_in_session(
+        1,
+        &audit_script(&json!([finding("input-size")]).to_string()),
+    );
+    scenario.agent_does_in_session(2, &reproduction_script("reproduced low single"));
+
+    let result = scenario.run(&["secure"]);
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("updating a private Security finding record returned invalid JSON"),
+        "{}",
+        result.stderr
+    );
+}
+
+#[test]
 fn an_informational_advisory_requires_a_day_shift_decision_without_an_invented_grade() {
     let scenario = Scenario::new();
     scenario.agent_does_in_session(

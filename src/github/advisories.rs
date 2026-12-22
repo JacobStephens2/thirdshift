@@ -39,6 +39,11 @@ pub(crate) enum ReproductionUpdate {
     AlreadyTriaged,
 }
 
+enum ReproductionRecord<'a> {
+    Untriaged(&'a str),
+    Triaged,
+}
+
 enum FixUpdate {
     LinkPending,
     End(FixEnding),
@@ -319,10 +324,15 @@ impl SecurityRecords {
         })
     }
 
-    /// Only a valid observation can settle the run's wait for a finding.
-    fn validate_triage_state(&self, value: &Value) -> Result<()> {
+    /// GitHub allows a private record's write-up to be cleared. Only a record
+    /// still awaiting triage needs the write-up we intend to update.
+    fn reproduction_record<'a>(
+        &self,
+        value: &'a Value,
+        expected: &SecurityRecord,
+    ) -> Result<ReproductionRecord<'a>> {
         let state = value["state"].as_str();
-        match &self.storage {
+        let (identity, field) = match &self.storage {
             RecordStorage::Advisories(_) => {
                 ensure!(
                     matches!(
@@ -339,6 +349,7 @@ impl SecurityRecords {
                         ),
                     "the Security finding record has an invalid advisory severity"
                 );
+                ("ghsa_id", "description")
             }
             RecordStorage::Issues(_) => {
                 ensure!(
@@ -352,9 +363,26 @@ impl SecurityRecords {
                         .all(|label| issue_label_name(label).is_some_and(|name| !name.is_empty()))),
                     "the Security finding record has invalid issue labels"
                 );
+                ("number", "body")
             }
+        };
+        ensure!(
+            value[identity] == expected.value[identity],
+            "GitHub returned a different private Security finding record"
+        );
+        let description = match value.get(field) {
+            Some(Value::String(text)) => Some(text.as_str()),
+            Some(Value::Null) => None,
+            None if field == "body" => None,
+            _ => bail!("the Security finding record has an invalid {field}"),
+        };
+        if self.untriaged(value) {
+            let description = description
+                .with_context(|| format!("the Security finding record has no {field}"))?;
+            Ok(ReproductionRecord::Untriaged(description))
+        } else {
+            Ok(ReproductionRecord::Triaged)
         }
-        Ok(())
     }
 }
 
@@ -918,43 +946,25 @@ impl GitHub {
         if !record.untriaged() {
             bail!("refusing to replace a triaged Security finding record");
         }
-        let (path, storage, identity) = match &record.data {
+        let (path, storage) = match &record.data {
             RecordData::Advisory { id, .. } => (
                 format!("repos/{repo}/security-advisories/{id}"),
                 SecurityRecords::advisories(Vec::new()),
-                "ghsa_id",
             ),
             RecordData::Issue { number, .. } => (
                 format!("repos/{repo}/issues/{number}"),
                 SecurityRecords::issues(Vec::new()),
-                "number",
             ),
         };
         let observed = self.private_record(
             &path,
             "reading a private Security finding record before its update",
         )?;
-        let current = storage.decode_state(&observed)?;
-        ensure!(
-            observed[identity] == record.value[identity],
-            "reading the private Security finding record returned a different record"
-        );
-        storage.validate_triage_state(&observed)?;
-        let (description, untriaged) = match &current {
-            RecordData::Advisory {
-                description,
-                untriaged,
-                ..
-            }
-            | RecordData::Issue {
-                description,
-                untriaged,
-                ..
-            } => (description, *untriaged),
-        };
-        if !untriaged {
+        let ReproductionRecord::Untriaged(description) =
+            storage.reproduction_record(&observed, record)?
+        else {
             return Ok(ReproductionUpdate::AlreadyTriaged);
-        }
+        };
         if description != record.description() {
             bail!(
                 "the Security finding changed during its reproduction; leaving the record unchanged"
@@ -998,6 +1008,9 @@ impl GitHub {
                 output.status
             );
         }
+        let updated = serde_json::from_slice(&output.stdout)
+            .context("updating a private Security finding record returned invalid JSON")?;
+        storage.reproduction_record(&updated, record)?;
         Ok(if closed {
             ReproductionUpdate::Closed
         } else {
