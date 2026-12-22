@@ -75,7 +75,7 @@ new for email if its id was absent after the last scheduled tick. A dismissed
 question comes back when its text or command changes. When the answer you
 expect is a command to run, give it as the question's `command`.
 
-The Day shift is emailed about each new question, and about each proposal whose command the last tick didn't propose. Keep a proposal's command the same while it still applies, so a repeated proposal sends nothing.
+The Day shift is emailed about each new question, and about each proposal whose command the last tick didn't propose. The email holds only counts and points to Needs you and the Command log, so write each question and reason for the Day shift reading it there. Keep a proposal's command the same while it still applies, so a repeated proposal sends nothing.
 
 Filing an issue or a comment that describes a pattern needs dated evidence from at least two occurrences.
 
