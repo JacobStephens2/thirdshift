@@ -5468,6 +5468,7 @@ Session destructive-command signals flag `thirdshift release` and tag pushes
 using `git push --tags` or `refs/tags/` refspecs.
 
 On tag pushes, the release workflow checks `github.actor` is `JacobStephens2`
+or the `thirdshift-fleet[bot]` GitHub App, which the release host's Pass runs as (#1993),
 and the tagged Git tree is exactly a commit reachable on `origin/main` with
 only the root Cargo manifest and lockfile bumped to the tag's version.
 This gate precedes planning, artifact builds/hosting and crates.io publication.

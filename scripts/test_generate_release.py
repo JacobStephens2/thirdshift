@@ -64,7 +64,11 @@ class GenerateRelease(unittest.TestCase):
             self.assertIn("      - 'processes/**'", expected)
             self.assertIn("  push:\n    tags: ['v*']", expected)
             self.assertIn("  release-tag-guard:\n", expected)
-            self.assertIn('run: test "$RELEASE_ACTOR" = JacobStephens2', expected)
+            self.assertIn(
+                "run: test \"$RELEASE_ACTOR\" = JacobStephens2"
+                " || test \"$RELEASE_ACTOR\" = 'thirdshift-fleet[bot]'",
+                expected,
+            )
             self.assertIn("python3 scripts/release-tag-guard.py", expected)
             self.assertIn("fetch-depth: 0", expected)
             self.assertIn("  plan:\n    needs: [release-tag-guard]\n", expected)
