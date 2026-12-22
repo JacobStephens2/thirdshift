@@ -315,7 +315,8 @@ the dispatched Run or run metrics, starts folded behind a one-line preview (a
 title, a name or a count); open it to drill down, as deep as the record goes.
 Session traces fold into one count. Folds stay as you left them while live
 updates refresh the same Command. A file path shows on one line with its end
-kept and a copy icon that copies the whole path.
+kept and a copy icon that copies the whole path. Copying it ticks every icon
+for that path in the Command, and the ticks stay through live updates.
 
 Above **Full Command log**, Command details shows the last five lines of recent
 Command output, reading at most 4 KiB. It updates with the page's existing live
