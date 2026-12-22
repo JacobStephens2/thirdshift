@@ -20,16 +20,17 @@ use anyhow::Result;
 use crate::asks::Flags;
 use crate::branch::FirstPrBodies;
 use crate::claim;
-use crate::command_limit::{NotAdmitted, Sharing};
+use crate::command_limit::NotAdmitted;
 use crate::config::UserConfig;
 use crate::github::{GitHub, ListedIssue};
 use crate::harness::Choice;
 use crate::issue::{IssueUrl, Repo};
+use crate::issue_route::{self, Selection};
 use crate::labels::{self, Edit, Label, READY_FOR_AGENT};
 use crate::launch::{self, Launch, Start};
 use crate::logs::failure_limit::FailureCount;
 use crate::logs::{self, Pass, Work};
-use crate::pass::{Dispatch, LaunchAndGitHub, Outside};
+use crate::pass::{Dispatch, LaunchAndGitHub, Outside, ReadyRoute};
 use crate::ready::{PickupOrder, ReadyIssue};
 use crate::reservation::{self, Reservation};
 use crate::run::Ended;
@@ -75,6 +76,12 @@ pub enum Skipped {
     /// another run or ceased to be Ready once reserved, and none is
     /// left past them.
     NoneReservable { repo: Repo, tried: Vec<u64> },
+    /// Every remaining Ready issue was either unreservable or had no usable
+    /// route. Keep the route diagnostics even when quiet skips hide stderr.
+    NoRunnableIssue {
+        repo: Repo,
+        route_skips: Vec<String>,
+    },
 }
 
 impl fmt::Display for Skipped {
@@ -96,6 +103,14 @@ impl fmt::Display for Skipped {
                 )
             }
             Self::NoReadyIssue(repo) => write!(f, "no Ready issue on {}", repo.slug()),
+            Self::NoRunnableIssue { repo, route_skips } => {
+                write!(
+                    f,
+                    "no runnable Ready issue on {}: {}",
+                    repo.slug(),
+                    route_skips.join("; ")
+                )
+            }
             Self::NoneReservable { repo, tried } => {
                 write!(f, "no Ready issue on {} it can reserve, past ", repo.slug())?;
                 crate::issue::write_numbers(f, tried)?;
@@ -159,18 +174,21 @@ pub fn run(
         directory,
         repo,
         base,
-    } = match launch::start(base, config.command_limit, Sharing::UpToTheLimit, harness)? {
+    } = match launch::start_pickup(base, config, harness)? {
         Start::Clear(launch) => launch,
         Start::NotAdmitted(running) => {
             logs::skipped(Pass::Pickup, &running.repo, &running);
             return Ok(Outcome::Skipped(Skipped::NotAdmitted(running)));
         }
     };
-    // Only Pickup handles Base branch CI reporting. A CI or publication failure
-    // must never prevent the usual Ready search or dispatch.
-    if let Err(error) = handle_base_ci(directory.git(), &repo, base.name()) {
-        crate::progress::warn(&error, format_args!("could not file CI-red Ticket"));
-    }
+    let maintenance = if !config.issue_routes.is_empty()
+        && crate::plan_usage::pass_exhaustion(config, harness, false).is_some()
+    {
+        Maintenance::BeforeClaim(directory.git())
+    } else {
+        report_base_ci(directory.git(), &repo, base.name());
+        Maintenance::BeforeSearch
+    };
     let authors = config.implementation_authors(&repo, &flags.trust_authors);
     let mut outside = LaunchAndGitHub {
         skip_authors,
@@ -183,12 +201,16 @@ pub fn run(
         config,
         security_review_harness: None,
     };
+    if matches!(maintenance, Maintenance::BeforeClaim(_)) {
+        sweep_routed_handbacks(&mut outside)?;
+    }
     run_through(
         &mut outside,
         &repo,
         base.name(),
         config.pickup_failure_limit,
         order,
+        maintenance,
         |ready, first_pr_bodies| {
             let Some(reservation) = Reservation::take(directory.git(), &ready.listed.issue)? else {
                 return Ok(None);
@@ -199,6 +221,13 @@ pub fn run(
             )
         },
     )
+}
+
+// A CI or publication failure must never prevent Ready search or dispatch.
+fn report_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) {
+    if let Err(error) = handle_base_ci(git, repo, base) {
+        crate::progress::warn(&error, format_args!("could not file CI-red Ticket"));
+    }
 }
 
 fn handle_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) -> Result<()> {
@@ -224,13 +253,21 @@ fn handle_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) -> Result<()> 
     Ok(())
 }
 
+/// With a held default route, wait until Pickup finds a runnable issue
+/// before running the Sweep or taking action on Base branch CI.
+enum Maintenance<'a> {
+    BeforeSearch,
+    BeforeClaim(&'a crate::git::Git),
+}
+
 /// [`run`], once it holds a slot on its repository, on `repo` with the Base
 /// branch `base` and the Failure limit `limit`, through `outside`: its
 /// [`gates`], then `reserve` acquiring cross-machine ownership and refreshing
 /// the selection. An issue either refuses gets a line saying so, and the
-/// search goes on past it in `order`, with a skip recorded once no Ready
-/// issue is left. Then the line naming the issue taken; then the check of
-/// its Harness, failing before any work if it can't run; then the record
+/// search goes on past it in `order`. The issue's named route is checked
+/// under reservation too; if it can't run, selection continues. With no
+/// named route, the usual Harness check follows the line naming the issue
+/// taken and fails before any work if it can't run. Then comes the record
 /// that it started work on the issue, which keeps its Command log; then the
 /// issue dispatched, a Spec run on a Spec and a Run otherwise, on `base`.
 fn run_through<R>(
@@ -239,10 +276,15 @@ fn run_through<R>(
     base: &str,
     limit: NonZeroUsize,
     order: PickupOrder,
+    maintenance: Maintenance<'_>,
     mut reserve: impl FnMut(ReadyIssue, &mut FirstPrBodies) -> Result<Option<(ReadyIssue, R)>>,
 ) -> Result<Outcome> {
     let mut first_pr_bodies = FirstPrBodies::new();
-    let mut ready = match gates(outside, repo, limit, order, &mut first_pr_bodies)? {
+    let decision = match maintenance {
+        Maintenance::BeforeSearch => gates(outside, repo, limit, order, &mut first_pr_bodies)?,
+        Maintenance::BeforeClaim(_) => ready_gate(outside, repo, order, &mut first_pr_bodies)?,
+    };
+    let mut ready = match decision {
         Decision::Take(ready) => ready,
         Decision::Skip(skipped) => {
             outside.skipped(Pass::Pickup, &skipped);
@@ -250,6 +292,7 @@ fn run_through<R>(
         }
     };
     let mut tried = Vec::new();
+    let mut route_skips = Vec::new();
     // A reservation spans dispatch, including Claim ending and Failed run
     // preservation. No start is recorded and no Claim made by a losing host.
     // One refused is released before the next issue is tried.
@@ -260,30 +303,56 @@ fn run_through<R>(
             claim_generation,
         },
         _reservation,
+        checked,
     ) = loop {
         let number = ready.listed.issue.number;
-        if let Some(taken) = reserve(ready, &mut first_pr_bodies)? {
-            break taken;
+        if let Some((refreshed, reservation)) = reserve(ready, &mut first_pr_bodies)? {
+            match outside.check_ready_route(&refreshed.listed)? {
+                ReadyRoute::Normal => break (refreshed, reservation, false),
+                ReadyRoute::Checked => break (refreshed, reservation, true),
+                ReadyRoute::Skip(reason) => {
+                    let line = format!("#{number} passed over: {reason}");
+                    outside.step(line.clone());
+                    route_skips.push(line);
+                }
+            }
+        } else {
+            outside.step(unreservable(number));
+            tried.push(number);
         }
-        outside.step(unreservable(number));
-        tried.push(number);
         match outside.ready_issue(order, Some(number), &mut first_pr_bodies)? {
             Some(next) => ready = next,
             None => {
-                let skipped = Skipped::NoneReservable {
-                    repo: repo.clone(),
-                    tried,
+                let skipped = if route_skips.is_empty() {
+                    Skipped::NoneReservable {
+                        repo: repo.clone(),
+                        tried,
+                    }
+                } else {
+                    Skipped::NoRunnableIssue {
+                        repo: repo.clone(),
+                        route_skips,
+                    }
                 };
                 outside.skipped(Pass::Pickup, &skipped);
                 return Ok(Outcome::Skipped(skipped));
             }
         }
     };
+    if let Maintenance::BeforeClaim(git) = maintenance {
+        report_base_ci(git, repo, base);
+        if let Some(skipped) = failure_gate(outside, Pass::Pickup, repo, limit)? {
+            outside.skipped(Pass::Pickup, &skipped);
+            return Ok(Outcome::Skipped(skipped));
+        }
+    }
     outside.step(format!(
         "taking Ready issue #{} \"{}\", as thirdshift {} would",
         listed.issue.number, listed.title, listed.issue.url
     ));
-    outside.check_harness(true)?;
+    if !checked {
+        outside.check_harness(true)?;
+    }
     outside.started(Work::PickupRun(&listed));
     let ended = outside.dispatch(Dispatch::ReadyIssue {
         issue: &listed.issue,
@@ -325,6 +394,15 @@ fn gates(
     if let Some(skipped) = failure_gate(outside, Pass::Pickup, repo, limit)? {
         return Ok(Decision::Skip(skipped));
     }
+    ready_gate(outside, repo, order, first_pr_bodies)
+}
+
+fn ready_gate(
+    outside: &mut impl Outside,
+    repo: &Repo,
+    order: PickupOrder,
+    first_pr_bodies: &mut FirstPrBodies,
+) -> Result<Decision> {
     Ok(match outside.ready_issue(order, None, first_pr_bodies)? {
         Some(ready) => Decision::Take(ready),
         None => Decision::Skip(Skipped::NoReadyIssue(repo.clone())),
@@ -360,6 +438,48 @@ pub(crate) fn failure_gate(
 /// open failed one.
 const SWEPT: [Label; 2] = [claim::IN_PROGRESS, claim::AGENT_FAILED];
 
+/// A handed-back issue can still carry the failed run's Claim label. While
+/// the default route is held, clean up that label on a routed hand-back so
+/// it can enter the Ready search. Defer the rest of the Sweep until admission.
+fn sweep_routed_handbacks(outside: &mut LaunchAndGitHub<'_>) -> Result<()> {
+    let pending = |labels: &labels::Labels| {
+        labels.has(READY_FOR_AGENT)
+            && SWEPT.iter().all(|label| labels.has(*label))
+            && labels.starting_with(issue_route::PREFIX).next().is_some()
+    };
+    let github = GitHub::new();
+    for mut listed in outside.open_issues(claim::AGENT_FAILED)? {
+        if !pending(&listed.labels) {
+            continue;
+        }
+        let Some(_reservation) = Reservation::take(outside.launch, &listed.issue)? else {
+            continue;
+        };
+        let current = outside.issue(&listed.issue)?;
+        if !current.is_open || !pending(&current.labels) {
+            continue;
+        }
+        listed.labels = current.labels;
+        if let Selection::Named { choice, .. } = outside.config.issue_routes.select(
+            &github,
+            &listed,
+            &outside.flags.harness,
+            &outside.config.harness,
+        )? && choice.harness.installed()
+            && crate::plan_usage::pass_exhaustion(outside.config, &choice, false).is_none()
+        {
+            sweep_issue_labels(
+                outside,
+                &listed.issue,
+                listed.labels,
+                &SWEPT,
+                "the Day shift handed back",
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The Sweep of closed issues: take `in-progress` and `agent-failed` off
 /// every closed issue that still carries either, as an issue merged by hand
 /// does, leaving its other labels. A failure, to list them or to take the
@@ -385,21 +505,7 @@ fn sweep(outside: &mut impl Outside) {
         }
     }
     for ListedIssue { issue, labels, .. } in closed {
-        let edit = Edit::of(&issue, labels, &SWEPT, &[]);
-        let taken_off = labels::joined(SWEPT.into_iter().filter(|label| edit.takes_off(*label)));
-        if taken_off.is_empty() {
-            continue;
-        }
-        outside.step(format!(
-            "taking {taken_off} off #{}, which is closed",
-            issue.number
-        ));
-        if let Err(error) = outside.apply(&edit) {
-            outside.step(format!(
-                "warning: could not take {taken_off} off #{}: {error:#}",
-                issue.number
-            ));
-        }
+        sweep_issue_labels(outside, &issue, labels, &SWEPT, "is closed");
     }
 }
 
@@ -427,24 +533,34 @@ fn clear_and_count_failures(outside: &mut impl Outside) -> Result<Vec<u64>> {
                 format!("is labelled {}", claim::AGENT_FAILED),
             )
         };
-        let edit = Edit::of(&issue, labels, off, &[]);
-        let taken_off = labels::joined(off.iter().copied().filter(|label| edit.takes_off(*label)));
-        if taken_off.is_empty() {
-            continue;
-        }
-        outside.step(format!(
-            "taking {taken_off} off #{}, which {why}",
-            issue.number
-        ));
-        if let Err(error) = outside.apply(&edit) {
-            outside.step(format!(
-                "warning: could not take {taken_off} off #{}: {error:#}",
-                issue.number
-            ));
-        }
+        sweep_issue_labels(outside, &issue, labels, off, &why);
     }
     failed.sort_unstable();
     Ok(failed)
+}
+
+fn sweep_issue_labels(
+    outside: &mut impl Outside,
+    issue: &IssueUrl,
+    labels: labels::Labels,
+    off: &[Label],
+    why: &str,
+) {
+    let edit = Edit::of(issue, labels, off, &[]);
+    let taken_off = labels::joined(off.iter().copied().filter(|label| edit.takes_off(*label)));
+    if taken_off.is_empty() {
+        return;
+    }
+    outside.step(format!(
+        "taking {taken_off} off #{}, which {why}",
+        issue.number
+    ));
+    if let Err(error) = outside.apply(&edit) {
+        outside.step(format!(
+            "warning: could not take {taken_off} off #{}: {error:#}",
+            issue.number
+        ));
+    }
 }
 
 #[cfg(test)]
@@ -938,6 +1054,7 @@ mod tests {
             "main",
             limit,
             PickupOrder::LowestFirst,
+            Maintenance::BeforeSearch,
             |ready, _| Ok(Some((ready, ()))),
         );
         (outcome, repo.calls)
@@ -952,9 +1069,15 @@ mod tests {
     ) -> (Result<Outcome>, Vec<Call>) {
         let mut repo = repo.dispatched_ending(ready_for_review());
         let limit = NonZeroUsize::new(3).unwrap();
-        let outcome = run_through(&mut repo, &widgets(), "main", limit, order, |ready, _| {
-            reserve(ready)
-        });
+        let outcome = run_through(
+            &mut repo,
+            &widgets(),
+            "main",
+            limit,
+            order,
+            Maintenance::BeforeSearch,
+            |ready, _| reserve(ready),
+        );
         (outcome, repo.calls)
     }
 

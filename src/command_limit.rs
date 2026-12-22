@@ -14,8 +14,8 @@
 //! takes no lock of a kind.
 //!
 //! A live Experiment, then quota admission, then Plan usage, comes before
-//! any GitHub call, remote preparation and slot acquisition. Each skips
-//! every Pass without holding any of these locks, and none sleeps.
+//! any GitHub call, remote preparation and slot acquisition. Pickup with
+//! named issue routes checks Plan usage after selecting its candidate.
 //!
 //! A Pass also tries a shared lock on the file a thirdshift from before the
 //! Command limit locks exclusively. Every overlapping newer Pass keeps its
@@ -123,8 +123,8 @@ impl fmt::Display for NotAdmitted {
 
 /// Check for a live Experiment, then quota, then whether every route a
 /// Pass whose sessions run on `harness` may take, a Security run's when
-/// `security`, is unavailable by this machine's Plan usage, before any
-/// GitHub call, remote preparation or Command-limit slot. A failed
+/// `security`, is unavailable by this machine's Plan usage, before remote
+/// preparation or the Command-limit slot. A failed
 /// Experiment read is left to [`hold_pass`]; probe failures other than
 /// exhaustion preserve the existing admission behavior.
 pub fn early_skip(
@@ -133,11 +133,21 @@ pub fn early_skip(
     harness: &crate::harness::Choice,
     security: bool,
 ) -> Option<NotAdmitted> {
+    early_skip_with_plan_usage(repo, limit, Some(harness), security)
+}
+
+/// A missing Harness defers Plan usage admission until issue selection.
+pub(crate) fn early_skip_with_plan_usage(
+    repo: &Repo,
+    limit: NonZeroUsize,
+    harness: Option<&crate::harness::Choice>,
+    security: bool,
+) -> Option<NotAdmitted> {
     let why = match live_experiment().ok().flatten() {
         Some(id) => Why::Experiment(id),
         None => match crate::github::GitHub::new().pass_quota_wait() {
             Some(reason) => Why::QuotaWait(reason),
-            None => Why::PlanUsage(plan_usage_skip(harness, security)?),
+            None => Why::PlanUsage(plan_usage_skip(harness?, security)?),
         },
     };
     Some(NotAdmitted {

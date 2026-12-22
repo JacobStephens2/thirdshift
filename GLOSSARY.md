@@ -106,6 +106,9 @@ The model a **Harness** runs a session on, such as Opus 5.5 or GPT-6.1-Sol. One 
 How hard the **Model** reasons in a session, such as `high` or `max`. One per **Step**, defaulting to the **Command**'s, chosen the way the Model is.
 _Avoid_: reasoning level, thinking budget
 
+**Issue route**:
+A **Harness**, **Model** and optional **Effort** named in the **User config** under `harness.issue_routes`. A `route:<name>` label currently applied by a **Trusted account** selects it for the **Ticket run** or **Spec run** that a **Pickup run** dispatches. The command's choices take precedence. The route pins implementation, **Resumes** and **Repairs**, and the **Security review** uses its own configured routes. Pickup checks the label and the route before the **Claim**. It leaves the issue Ready and looks for the next one if the route is unavailable, the name is unconfigured or multiple current route labels were applied by Trusted accounts.
+
 **Resume**:
 A continuation of the same agent session, started once when that session ended its turn with background work still running, which was killed with it: thirdshift takes it as work the session was waiting on. Its **Session prompt** asks the agent to re-run that work in the foreground and finish. Any session **Step** of a **Process** can get one, a **Ticket run**'s implement session included. A Resume that ends the same way gets no second Resume and does not fail the Process: the work may have been abandoned rather than awaited, so thirdshift names it in a progress line and carries on, and the Steps that follow decide the outcome. If the Process then fails, as a **Failed ticket run** for instance, its cause names the killed work ahead of the Step that failed. A Resume is not a **Repair** and does not count against the Repair cap.
 

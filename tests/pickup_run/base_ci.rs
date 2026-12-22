@@ -787,3 +787,26 @@ fn an_untrusted_comment_cannot_hide_a_new_failing_commit() {
         assert_eq!(comments[0][2], "7", "{association} {comments:?}");
     }
 }
+
+#[test]
+fn pickup_does_not_rerun_base_ci_when_only_unlabelled_work_is_held() {
+    let scenario = ready_ticket();
+    scenario.user_config_is(FAST_ISSUE_ROUTE);
+    scenario.plan_usage_is(json!({"claude": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+    failed_push(&scenario);
+    let mut state = scenario.gh_state();
+    state["runs"][0]["run_attempt"] = json!(1);
+    state["runs"][0]["updated_at"] = json!(chrono::Utc::now().to_rfc3339());
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        scenario.gh_calls_of("run", "rerun").is_empty(),
+        "{}",
+        result.stderr
+    );
+}
