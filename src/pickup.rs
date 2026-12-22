@@ -25,6 +25,7 @@ use crate::config::UserConfig;
 use crate::github::{GitHub, ListedIssue};
 use crate::harness::Choice;
 use crate::issue::{IssueUrl, Repo};
+use crate::issue_route::{self, Selection};
 use crate::labels::{self, Edit, Label, READY_FOR_AGENT};
 use crate::launch::{self, Launch, Start};
 use crate::logs::failure_limit::FailureCount;
@@ -200,6 +201,9 @@ pub fn run(
         config,
         security_review_harness: None,
     };
+    if matches!(maintenance, Maintenance::BeforeClaim(_)) {
+        sweep_routed_handbacks(&mut outside)?;
+    }
     run_through(
         &mut outside,
         &repo,
@@ -434,6 +438,48 @@ pub(crate) fn failure_gate(
 /// open failed one.
 const SWEPT: [Label; 2] = [claim::IN_PROGRESS, claim::AGENT_FAILED];
 
+/// A handed-back issue can still carry the failed run's Claim label. While
+/// the default route is held, clean up that label on a routed hand-back so
+/// it can enter the Ready search. Defer the rest of the Sweep until admission.
+fn sweep_routed_handbacks(outside: &mut LaunchAndGitHub<'_>) -> Result<()> {
+    let pending = |labels: &labels::Labels| {
+        labels.has(READY_FOR_AGENT)
+            && SWEPT.iter().all(|label| labels.has(*label))
+            && labels.starting_with(issue_route::PREFIX).next().is_some()
+    };
+    let github = GitHub::new();
+    for mut listed in outside.open_issues(claim::AGENT_FAILED)? {
+        if !pending(&listed.labels) {
+            continue;
+        }
+        let Some(_reservation) = Reservation::take(outside.launch, &listed.issue)? else {
+            continue;
+        };
+        let current = outside.issue(&listed.issue)?;
+        if !current.is_open || !pending(&current.labels) {
+            continue;
+        }
+        listed.labels = current.labels;
+        if let Selection::Named { choice, .. } = outside.config.issue_routes.select(
+            &github,
+            &listed,
+            &outside.flags.harness,
+            &outside.config.harness,
+        )? && choice.harness.installed()
+            && crate::plan_usage::pass_exhaustion(outside.config, &choice, false).is_none()
+        {
+            sweep_issue_labels(
+                outside,
+                &listed.issue,
+                listed.labels,
+                &SWEPT,
+                "the Day shift handed back",
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The Sweep of closed issues: take `in-progress` and `agent-failed` off
 /// every closed issue that still carries either, as an issue merged by hand
 /// does, leaving its other labels. A failure, to list them or to take the
@@ -459,21 +505,7 @@ fn sweep(outside: &mut impl Outside) {
         }
     }
     for ListedIssue { issue, labels, .. } in closed {
-        let edit = Edit::of(&issue, labels, &SWEPT, &[]);
-        let taken_off = labels::joined(SWEPT.into_iter().filter(|label| edit.takes_off(*label)));
-        if taken_off.is_empty() {
-            continue;
-        }
-        outside.step(format!(
-            "taking {taken_off} off #{}, which is closed",
-            issue.number
-        ));
-        if let Err(error) = outside.apply(&edit) {
-            outside.step(format!(
-                "warning: could not take {taken_off} off #{}: {error:#}",
-                issue.number
-            ));
-        }
+        sweep_issue_labels(outside, &issue, labels, &SWEPT, "is closed");
     }
 }
 
@@ -501,24 +533,34 @@ fn clear_and_count_failures(outside: &mut impl Outside) -> Result<Vec<u64>> {
                 format!("is labelled {}", claim::AGENT_FAILED),
             )
         };
-        let edit = Edit::of(&issue, labels, off, &[]);
-        let taken_off = labels::joined(off.iter().copied().filter(|label| edit.takes_off(*label)));
-        if taken_off.is_empty() {
-            continue;
-        }
-        outside.step(format!(
-            "taking {taken_off} off #{}, which {why}",
-            issue.number
-        ));
-        if let Err(error) = outside.apply(&edit) {
-            outside.step(format!(
-                "warning: could not take {taken_off} off #{}: {error:#}",
-                issue.number
-            ));
-        }
+        sweep_issue_labels(outside, &issue, labels, off, &why);
     }
     failed.sort_unstable();
     Ok(failed)
+}
+
+fn sweep_issue_labels(
+    outside: &mut impl Outside,
+    issue: &IssueUrl,
+    labels: labels::Labels,
+    off: &[Label],
+    why: &str,
+) {
+    let edit = Edit::of(issue, labels, off, &[]);
+    let taken_off = labels::joined(off.iter().copied().filter(|label| edit.takes_off(*label)));
+    if taken_off.is_empty() {
+        return;
+    }
+    outside.step(format!(
+        "taking {taken_off} off #{}, which {why}",
+        issue.number
+    ));
+    if let Err(error) = outside.apply(&edit) {
+        outside.step(format!(
+            "warning: could not take {taken_off} off #{}: {error:#}",
+            issue.number
+        ));
+    }
 }
 
 #[cfg(test)]

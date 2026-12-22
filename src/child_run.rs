@@ -581,6 +581,10 @@ impl Reader {
             "only a child Ticket run is given {NAMED_TICKET_AUTHOR}"
         );
         let Some(kind) = kind else {
+            anyhow::ensure!(
+                !self.security_review_routed,
+                "only a child Ticket run is given {SECURITY_REVIEW_ROUTED}"
+            );
             if self.process.is_some()
                 || self.command.is_some()
                 || self.delivery_limits.is_some()
@@ -594,14 +598,13 @@ impl Reader {
                 || self.session_routing.is_some()
                 || self.review.is_given()
                 || self.review_default.is_given()
-                || self.security_review_routed
             {
                 bail!(
                     "only a child Ticket run is given {STAMP}, {ALLOW_BASE_FIX}, {OFFER_BASE_FIX}, \
                      {SESSIONS_HARNESS}, {SESSIONS_MODEL}, {SESSIONS_EFFORT}, {SESSIONS_ROUTED}, \
                      {SESSIONS_SECURITY_FIX}, {SESSIONS_SECURITY_OVERRIDE}, \
                      {SECURITY_REVIEW_HARNESS}, {SECURITY_REVIEW_MODEL}, \
-                     {SECURITY_REVIEW_EFFORT}, {SECURITY_REVIEW_ROUTED}, {SECURITY_REVIEW_DEFAULT}, \
+                     {SECURITY_REVIEW_EFFORT}, {SECURITY_REVIEW_DEFAULT}, \
                      {SECURITY_REVIEW_DEFAULT_MODEL}, {SECURITY_REVIEW_DEFAULT_EFFORT}, {LOGS_COMMAND} or \
                      {SUPPRESS_OTLP}"
                 );

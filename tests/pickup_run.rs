@@ -4231,12 +4231,30 @@ gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]
 }
 
 #[test]
-fn a_ready_security_finding_uses_its_security_routes_for_deferred_admission() {
+fn a_trusted_issue_route_overrides_a_security_findings_ordinary_route() {
     let scenario = ready_ticket();
-    ready_issue(&scenario, 7, &["security-finding"]);
+    ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
+    scenario.issue_labelled(7, &[READY_FOR_AGENT, "security-finding", "route:fast"]);
     scenario.user_config_is(&format!(
-        "{FAST_ISSUE_ROUTE}\n[security]\nroutes = ['codex']\n"
+        "{FAST_ISSUE_ROUTE}\n[security]\nroutes = ['claude']\n"
     ));
+    scenario.plan_usage_is(serde_json::json!({"claude": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+    let result = scenario.run(&["pickup"]);
+    assert!(!scenario.codex_calls().is_empty(), "{}", result.stderr);
+}
+
+#[test]
+fn pickup_can_retake_a_sweep_eligible_handback_when_the_default_route_is_held() {
+    let scenario = ready_ticket();
+    ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
+    scenario.issue_labelled(
+        7,
+        &[READY_FOR_AGENT, AGENT_FAILED, IN_PROGRESS, "route:fast"],
+    );
+    scenario.user_config_is(FAST_ISSUE_ROUTE);
     scenario.plan_usage_is(serde_json::json!({"claude": {
         "observed_at": chrono::Utc::now().to_rfc3339(),
         "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
@@ -4916,4 +4934,86 @@ fi
         })
         .count();
     assert_eq!(reviews, 3, "{}", result.stderr);
+}
+
+#[test]
+fn pickup_sweeps_and_runs_a_handed_back_issue_on_its_own_route() {
+    let scenario = ready_ticket();
+    ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
+    scenario.issue_labelled(
+        7,
+        &[READY_FOR_AGENT, IN_PROGRESS, AGENT_FAILED, "route:fast"],
+    );
+    scenario.user_config_is(FAST_ISSUE_ROUTE);
+    scenario.plan_usage_is(serde_json::json!({"claude": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+
+    let result = scenario.run(&["pickup"]);
+    assert!(
+        result
+            .stderr
+            .contains("taking in-progress and agent-failed off #7"),
+        "{}",
+        result.stderr
+    );
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
+}
+
+#[test]
+fn configuring_a_named_route_does_not_change_unlabelled_security_finding_admission() {
+    for named in ["", FAST_ISSUE_ROUTE] {
+        let scenario = ready_ticket();
+        ready_issue(&scenario, 7, &["security-finding"]);
+        scenario.user_config_is(&format!("{named}\n[security]\nroutes = ['codex']\n"));
+        scenario.plan_usage_is(serde_json::json!({"claude": {
+            "observed_at": chrono::Utc::now().to_rfc3339(),
+            "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+        }}));
+        let result = scenario.run(&["pickup"]);
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert!(scenario.codex_calls().is_empty(), "{}", result.stderr);
+        assert_eq!(
+            scenario.issue_labels(7),
+            [READY_FOR_AGENT, "security-finding"]
+        );
+    }
+}
+
+#[test]
+fn an_unstartable_later_security_route_does_not_hide_a_working_route() {
+    let scenario = ready_ticket();
+    ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
+    scenario.user_config_is(&format!(
+        "{FAST_ISSUE_ROUTE}\n[security]\nreview = true\n\
+         routes = ['agy', {{ harness = 'claude', model = 'bogus-claude-model' }}, {{ harness = 'codex', model = 'gpt-6-luna' }}]\n"
+    ));
+    scenario.plan_usage_is(serde_json::json!({"agy": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+    scenario.agent_does_for(7, &format!(r#"
+if printf '%s' "$FAKE_CLAUDE_PROMPT" | grep -q 'guidance mode'; then
+    if [ -z "${{FAKE_CODEX_ERROR:-}}" ]; then
+        printf '%s\n' 'no such model: bogus-claude-model' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+        exit 1
+    fi
+    report=$(printf '%s' "$FAKE_CLAUDE_PROMPT" | sed -n 's/^Private report file: `\(.*\)`\.$/\1/p')
+    printf '%s\n' '[]' > "$report"
+    printf '%s\n' 'Security review: {{"unaddressed_count":0,"findings":[],"pre_existing_count":0}}' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+    exit 0
+fi
+{}
+"#, agent_opens_pr(7, "main")));
+    let result = scenario.run(&["pickup"]);
+    assert!(
+        scenario.codex_calls().iter().any(|call| call["prompt"]
+            .as_str()
+            .unwrap_or("")
+            .contains("guidance mode")),
+        "{}",
+        result.stderr
+    );
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
 }

@@ -396,7 +396,7 @@ impl Outside for LaunchAndGitHub<'_> {
             Selection::Normal => {
                 return Ok(if self.config.issue_routes.is_empty() {
                     ReadyRoute::Normal
-                } else if let Some(reason) = exhaustion(&self.ready_issue_choice(&issue.labels)) {
+                } else if let Some(reason) = exhaustion(self.harness) {
                     ReadyRoute::Skip(reason.to_string())
                 } else {
                     ReadyRoute::Normal

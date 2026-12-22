@@ -9,7 +9,7 @@ use toml::Value;
 use crate::github::{GitHub, ListedIssue};
 use crate::harness::{Asked, Choice, ChosenBy, Harness, ModelAndEffort, Settings};
 
-const PREFIX: &str = "route:";
+pub(crate) const PREFIX: &str = "route:";
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct IssueRoutes(BTreeMap<String, Choice>);
