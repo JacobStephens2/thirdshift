@@ -180,11 +180,14 @@ pub fn run(
             return Ok(Outcome::Skipped(Skipped::NotAdmitted(running)));
         }
     };
-    // Only Pickup handles Base branch CI reporting. A CI or publication failure
-    // must never prevent the usual Ready search or dispatch.
-    if let Err(error) = handle_base_ci(directory.git(), &repo, base.name()) {
-        crate::progress::warn(&error, format_args!("could not file CI-red Ticket"));
-    }
+    let maintenance = if !config.issue_routes.is_empty()
+        && crate::plan_usage::pass_exhaustion(config, harness, false).is_some()
+    {
+        Maintenance::BeforeClaim(directory.git())
+    } else {
+        report_base_ci(directory.git(), &repo, base.name());
+        Maintenance::BeforeSearch
+    };
     let authors = config.implementation_authors(&repo, &flags.trust_authors);
     let mut outside = LaunchAndGitHub {
         skip_authors,
@@ -203,6 +206,7 @@ pub fn run(
         base.name(),
         config.pickup_failure_limit,
         order,
+        maintenance,
         |ready, first_pr_bodies| {
             let Some(reservation) = Reservation::take(directory.git(), &ready.listed.issue)? else {
                 return Ok(None);
@@ -213,6 +217,13 @@ pub fn run(
             )
         },
     )
+}
+
+// A CI or publication failure must never prevent Ready search or dispatch.
+fn report_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) {
+    if let Err(error) = handle_base_ci(git, repo, base) {
+        crate::progress::warn(&error, format_args!("could not file CI-red Ticket"));
+    }
 }
 
 fn handle_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) -> Result<()> {
@@ -238,6 +249,13 @@ fn handle_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) -> Result<()> 
     Ok(())
 }
 
+/// With a held default route, wait until Pickup finds a runnable issue
+/// before running the Sweep or taking action on Base branch CI.
+enum Maintenance<'a> {
+    BeforeSearch,
+    BeforeClaim(&'a crate::git::Git),
+}
+
 /// [`run`], once it holds a slot on its repository, on `repo` with the Base
 /// branch `base` and the Failure limit `limit`, through `outside`: its
 /// [`gates`], then `reserve` acquiring cross-machine ownership and refreshing
@@ -254,10 +272,15 @@ fn run_through<R>(
     base: &str,
     limit: NonZeroUsize,
     order: PickupOrder,
+    maintenance: Maintenance<'_>,
     mut reserve: impl FnMut(ReadyIssue, &mut FirstPrBodies) -> Result<Option<(ReadyIssue, R)>>,
 ) -> Result<Outcome> {
     let mut first_pr_bodies = FirstPrBodies::new();
-    let mut ready = match gates(outside, repo, limit, order, &mut first_pr_bodies)? {
+    let decision = match maintenance {
+        Maintenance::BeforeSearch => gates(outside, repo, limit, order, &mut first_pr_bodies)?,
+        Maintenance::BeforeClaim(_) => ready_gate(outside, repo, order, &mut first_pr_bodies)?,
+    };
+    let mut ready = match decision {
         Decision::Take(ready) => ready,
         Decision::Skip(skipped) => {
             outside.skipped(Pass::Pickup, &skipped);
@@ -312,6 +335,13 @@ fn run_through<R>(
             }
         }
     };
+    if let Maintenance::BeforeClaim(git) = maintenance {
+        report_base_ci(git, repo, base);
+        if let Some(skipped) = failure_gate(outside, Pass::Pickup, repo, limit)? {
+            outside.skipped(Pass::Pickup, &skipped);
+            return Ok(Outcome::Skipped(skipped));
+        }
+    }
     outside.step(format!(
         "taking Ready issue #{} \"{}\", as thirdshift {} would",
         listed.issue.number, listed.title, listed.issue.url
@@ -360,6 +390,15 @@ fn gates(
     if let Some(skipped) = failure_gate(outside, Pass::Pickup, repo, limit)? {
         return Ok(Decision::Skip(skipped));
     }
+    ready_gate(outside, repo, order, first_pr_bodies)
+}
+
+fn ready_gate(
+    outside: &mut impl Outside,
+    repo: &Repo,
+    order: PickupOrder,
+    first_pr_bodies: &mut FirstPrBodies,
+) -> Result<Decision> {
     Ok(match outside.ready_issue(order, None, first_pr_bodies)? {
         Some(ready) => Decision::Take(ready),
         None => Decision::Skip(Skipped::NoReadyIssue(repo.clone())),
@@ -973,6 +1012,7 @@ mod tests {
             "main",
             limit,
             PickupOrder::LowestFirst,
+            Maintenance::BeforeSearch,
             |ready, _| Ok(Some((ready, ()))),
         );
         (outcome, repo.calls)
@@ -987,9 +1027,15 @@ mod tests {
     ) -> (Result<Outcome>, Vec<Call>) {
         let mut repo = repo.dispatched_ending(ready_for_review());
         let limit = NonZeroUsize::new(3).unwrap();
-        let outcome = run_through(&mut repo, &widgets(), "main", limit, order, |ready, _| {
-            reserve(ready)
-        });
+        let outcome = run_through(
+            &mut repo,
+            &widgets(),
+            "main",
+            limit,
+            order,
+            Maintenance::BeforeSearch,
+            |ready, _| reserve(ready),
+        );
         (outcome, repo.calls)
     }
 

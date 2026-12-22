@@ -4137,7 +4137,7 @@ fn pickup_takes_a_specs_issue_route_without_looking_up_its_tickets_routes() {
     let scenario = ready_spec("");
     scenario.user_config_is(FAST_ISSUE_ROUTE);
     ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
-    scenario.spec_has_tickets(7, &[(8, &["route:unknown"]), (9, &[])]);
+    ready_issue_with_routes(&scenario, 8, &[("route:unknown", "acme")]);
 
     let result = scenario.run(&["pickup"]);
 
@@ -4169,7 +4169,7 @@ fn the_issue_route_stays_on_implement_resume_and_repair_with_a_separate_security
     ready_issue_with_routes(&scenario, 7, &[("route:careful", "acme")]);
     scenario.user_config_is(
         "[harness.issue_routes.careful]\nharness = 'claude'\nmodel = 'opus'\neffort = 'high'\n\
-         [security]\nreview = true\nroutes = [{ harness = 'codex', model = 'gpt-6-luna', effort = 'medium' }]\n",
+         [security]\nreview = true\nroutes = [{ harness = 'codex', model = 'bogus-model' }, { harness = 'codex', model = 'gpt-6-luna', effort = 'medium' }]\n",
     );
     let security_review = r#"
 if [ -n "${FAKE_CODEX_ERROR:-}" ]; then
@@ -4228,6 +4228,21 @@ gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]
         argv.iter()
             .any(|arg| arg == "model_reasoning_effort=\"medium\"")
     );
+}
+
+#[test]
+fn a_ready_security_finding_uses_its_security_routes_for_deferred_admission() {
+    let scenario = ready_ticket();
+    ready_issue(&scenario, 7, &["security-finding"]);
+    scenario.user_config_is(&format!(
+        "{FAST_ISSUE_ROUTE}\n[security]\nroutes = ['codex']\n"
+    ));
+    scenario.plan_usage_is(serde_json::json!({"claude": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+    let result = scenario.run(&["pickup"]);
+    assert!(!scenario.codex_calls().is_empty(), "{}", result.stderr);
 }
 
 #[test]
@@ -4848,4 +4863,57 @@ printf '%s\n' 'Security review: {"unaddressed_count":0,"findings":[],"pre_existi
             .unwrap()
             .contains("No unaddressed introduced findings.")
     );
+}
+
+#[test]
+fn a_spec_issue_route_preserves_the_security_routes_utilization_ceiling_for_its_tickets() {
+    let scenario = ready_spec("");
+    ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
+    scenario.user_config_is(&format!(
+        "{FAST_ISSUE_ROUTE}\n[security]\nreview = true\n\
+         routes = [{{ harness = 'codex', model = 'gpt-6-luna', max_utilization = 50 }}, 'claude']\n"
+    ));
+    let now = chrono::Utc::now().to_rfc3339();
+    scenario.plan_usage_is(serde_json::json!({"codex": {
+        "observed_at": now, "read_at": now,
+        "windows": [{"name": "five_hour", "used_percent": 90.0, "resets_at": "2096-10-02T07:06:40Z"}]
+    }}));
+    let review = r#"
+if printf '%s' "$FAKE_CLAUDE_PROMPT" | grep -q 'guidance mode'; then
+    report=$(printf '%s' "$FAKE_CLAUDE_PROMPT" | sed -n 's/^Private report file: `\(.*\)`\.$/\1/p')
+    printf '%s\n' '[]' > "$report"
+    printf '%s\n' 'Security review: {"unaddressed_count":0,"findings":[],"pre_existing_count":0}' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+    exit 0
+fi
+"#;
+    scenario.agent_does(review);
+    for ticket in [8, 9] {
+        scenario.agent_does_for(
+            ticket,
+            &format!("{review}\n{}", agent_opens_pr(ticket, "issue-7")),
+        );
+    }
+
+    let result = scenario.run(&["pickup"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let calls = scenario.codex_calls();
+    assert!(
+        !calls.iter().any(|call| call["prompt"]
+            .as_str()
+            .unwrap_or("")
+            .contains("guidance mode")),
+        "{}",
+        result.stderr
+    );
+    let reviews = scenario
+        .claude_calls()
+        .iter()
+        .filter(|call| {
+            call["prompt"]
+                .as_str()
+                .unwrap_or("")
+                .contains("guidance mode")
+        })
+        .count();
+    assert_eq!(reviews, 3, "{}", result.stderr);
 }

@@ -9,6 +9,8 @@ use toml::Value;
 use crate::github::{GitHub, ListedIssue};
 use crate::harness::{Asked, Choice, ChosenBy, Harness, ModelAndEffort, Settings};
 
+const PREFIX: &str = "route:";
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct IssueRoutes(BTreeMap<String, Choice>);
 
@@ -75,11 +77,7 @@ impl IssueRoutes {
         asked: &Asked,
         settings: &Settings,
     ) -> Result<Selection<'a>> {
-        let labels: Vec<_> = issue
-            .labels
-            .names()
-            .filter(|label| name(label).is_some())
-            .collect();
+        let labels: Vec<_> = issue.labels.starting_with(PREFIX).collect();
         let trusted = github.trusted_labellings(&issue.issue, &labels)?;
         let label = match trusted.as_slice() {
             [] => return Ok(Selection::Normal),
@@ -91,7 +89,7 @@ impl IssueRoutes {
                 )));
             }
         };
-        let name = name(label).expect("the route label has a name");
+        let name = &label[PREFIX.len()..];
         let Some(route) = self.0.get(&name.to_ascii_lowercase()) else {
             return Ok(Selection::Skip(format!(
                 "{label} has no entry in harness.issue_routes"
@@ -122,9 +120,4 @@ impl IssueRoutes {
         };
         Ok(Selection::Named { label, choice })
     }
-}
-
-fn name(label: &str) -> Option<&str> {
-    let (prefix, name) = label.split_once(':')?;
-    prefix.eq_ignore_ascii_case("route").then_some(name)
 }

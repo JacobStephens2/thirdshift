@@ -252,27 +252,49 @@ impl LaunchAndGitHub<'_> {
             .filter(|_| dispatches);
         let mut default = (dispatches && flags.security_review(config))
             .then(|| Choice::of(&crate::harness::Asked::default(), &config.harness));
+        if choice.chosen_by == ChosenBy::IssueLabel
+            && let (Some(primary), Some(default)) = (&mut security, &mut default)
+        {
+            let router =
+                crate::plan_usage::router::Router::of(config, choice, Some(primary), Some(default));
+            let candidates = router.candidates(true);
+            if candidates.len() > 1 {
+                choice.check()?;
+                for candidate in candidates {
+                    let mut review = candidate.choice.clone();
+                    if !review.runs_as(primary) || primary.chosen_by == ChosenBy::Routes {
+                        review.chosen_by = ChosenBy::Routes;
+                    }
+                    if review.runs_as(choice) {
+                        return Ok(Some(Choice {
+                            chosen_by: review.chosen_by,
+                            ..choice.clone()
+                        }));
+                    }
+                    if review.check_without_probe().is_ok() {
+                        return Ok(Some(review));
+                    }
+                    interrupt::check()?;
+                }
+                primary.check_security_review(default)?;
+                return Ok(security);
+            }
+        }
         choice.check_with_security_review(&mut security, default.as_mut())?;
         Ok(security)
     }
 
     /// A Ready issue labelled `security-finding` or `security-fix` starts on
     /// the Security routes, as a dispatched Security fix does. The command's
-    /// Harness, Model or Effort still wins. The ordinary Harness was already
-    /// checked; a different Security choice is checked here.
-    fn harness_for_ready_issue(&self, labels: &crate::labels::Labels) -> Result<Choice> {
+    /// Harness, Model or Effort still wins.
+    fn ready_issue_choice(&self, labels: &crate::labels::Labels) -> Choice {
         if self.harness.chosen_by == ChosenBy::IssueLabel
             || !crate::asks::issue_uses_security_routes(labels)
         {
-            return Ok(self.harness.clone());
+            return self.harness.clone();
         }
-        let mut choice = self
-            .flags
-            .security_fix_harness(self.config, self.flags.security_harness(self.config));
-        if !choice.runs_as(self.harness) {
-            choice.check()?;
-        }
-        Ok(choice)
+        self.flags
+            .security_fix_harness(self.config, self.flags.security_harness(self.config))
     }
 }
 
@@ -374,7 +396,7 @@ impl Outside for LaunchAndGitHub<'_> {
             Selection::Normal => {
                 return Ok(if self.config.issue_routes.is_empty() {
                     ReadyRoute::Normal
-                } else if let Some(reason) = exhaustion(self.harness) {
+                } else if let Some(reason) = exhaustion(&self.ready_issue_choice(&issue.labels)) {
                     ReadyRoute::Skip(reason.to_string())
                 } else {
                     ReadyRoute::Normal
@@ -530,16 +552,19 @@ impl Outside for LaunchAndGitHub<'_> {
                 .flags
                 .security_fix_harness(self.config, self.harness.clone()),
             Dispatch::ArchitectPlan { .. } => self.harness.clone(),
-            Dispatch::ReadyIssue { labels, .. } => match self.harness_for_ready_issue(labels) {
-                Ok(choice) => choice,
-                Err(error) => {
+            Dispatch::ReadyIssue { labels, .. } => {
+                let mut choice = self.ready_issue_choice(labels);
+                if !choice.runs_as(self.harness)
+                    && let Err(error) = choice.check()
+                {
                     return Ended {
                         outcome: Err(error.into()),
                         base_fix: None,
                         advice: Vec::new(),
                     };
                 }
-            },
+                choice
+            }
         };
         let (issue, asks, base, is_spec) = match dispatch {
             Dispatch::SecurityFix {
@@ -666,7 +691,7 @@ mod in_memory {
 
     use anyhow::{Result, anyhow, bail};
 
-    use super::{Dispatch, FirstPrBodies, Outside};
+    use super::{Dispatch, FirstPrBodies, Outside, ReadyRoute};
     use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
     use crate::github::{Issue, ListedIssue};
     use crate::issue::{IssueUrl, Repo};

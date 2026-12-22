@@ -713,7 +713,8 @@ impl<'a> Sessions<'a> {
                 return Ok(Some(0));
             };
             let choice = &routes[index];
-            if let Err(error) = self.outside.borrow_mut().switch(purpose, choice) {
+            let switched = self.outside.borrow_mut().switch(purpose, choice);
+            if let Err(error) = switched {
                 crate::interrupt::check()?;
                 let reason = format!("{error:#}")
                     .split_whitespace()

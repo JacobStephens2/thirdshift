@@ -100,6 +100,14 @@ impl Labels {
             .find(|name| label.is_named(name))
     }
 
+    /// Names whose prefix matches, ignoring ASCII case, as GitHub spells them.
+    pub(crate) fn starting_with<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = &'a str> {
+        self.0.iter().map(String::as_str).filter(move |name| {
+            name.get(..prefix.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+        })
+    }
+
     /// The first of the [`UNREADY`] labels among them, if any.
     pub fn unready(&self) -> Option<Label> {
         UNREADY.into_iter().find(|label| self.has(*label))
