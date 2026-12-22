@@ -400,6 +400,7 @@ impl<'a> Steward<'a> {
             Err(error) => match error.downcast::<StewardBlock>() {
                 Ok(
                     block @ (StewardBlock::Unresolved(_)
+                    | StewardBlock::Triage(_)
                     | StewardBlock::Finding(_)
                     | StewardBlock::Generated(_)),
                 ) => Ok(refused(Some(dismiss_command(selector)), block.to_string())),

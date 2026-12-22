@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::reading::{Group, InboxItem, Observation, Snapshot};
+use super::reading::{Group, InboxItem, NeedsYouKind, Observation, Snapshot};
 use crate::config::UserConfig;
 use crate::issue::IssueUrl;
+use crate::labels::NEEDS_TRIAGE;
 
 /// The stored kind of a dismissed Ready for review row.
 pub(crate) const READY_KIND: &str = "Ready";
@@ -221,7 +222,7 @@ fn row_for(
     })?;
     // A waiting Security finding is not resolved work. Dismissing the failure
     // it came with leaves this kind, and the Day shift is who dismisses it.
-    if steward && found.needs_you_kind == Some(super::reading::NeedsYouKind::Finding) {
+    if steward && found.needs_you_kind == Some(NeedsYouKind::Finding) {
         return Err(StewardBlock::Finding(input.to_owned()).into());
     }
     let current = steward.then(crate::github::GitHub::new);
@@ -242,6 +243,11 @@ fn row_for(
                 }
                 if read.labels.has(crate::claim::AGENT_FAILED) {
                     return Err(StewardBlock::Unresolved(issue.identity().to_string()).into());
+                }
+                if found.needs_you_kind == Some(NeedsYouKind::Triage)
+                    && read.labels.has(NEEDS_TRIAGE)
+                {
+                    return Err(StewardBlock::Triage(issue.identity().to_string()).into());
                 }
             }
         }
@@ -363,6 +369,7 @@ pub(crate) enum StewardBlock {
     NoLongerWaiting(String),
     Closed(String),
     Unresolved(String),
+    Triage(String),
     Finding(String),
     Generated(String),
 }
@@ -375,6 +382,7 @@ impl std::fmt::Display for StewardBlock {
             }
             Self::Closed(issue) => write!(formatter, "{issue} is closed"),
             Self::Unresolved(issue) => write!(formatter, "{issue} still has agent-failed"),
+            Self::Triage(issue) => write!(formatter, "{issue} still has needs-triage"),
             Self::Finding(selector) => write!(
                 formatter,
                 "{selector} is a Security finding still waiting for the Day shift"

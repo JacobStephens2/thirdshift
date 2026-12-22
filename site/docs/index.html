@@ -501,8 +501,12 @@ must be a Needs you row or an open <code>agent-failed</code> issue in the tick&#
 check. <code>ready-for-agent</code> goes back only where the issue&#39;s last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has <code>agent-failed</code> stays in Needs you, and so
-does a Security finding that is still waiting. A
-proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
+does a Security finding that is still waiting.</p>
+<p>After a Stop without requeue, a Triage row stays in Needs you while its issue
+is open and labelled <code>needs-triage</code>. A tick&#39;s request to dismiss it becomes a
+proposal. The owning machine checks this for local and paired ticks. You can
+still dismiss the row from the CLI or Console.</p>
+<p>A proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
 repository outside the fleet (one whose owner <code>steward.owners</code> doesn&#39;t name, or
 that this machine doesn&#39;t run and the check doesn&#39;t name) or comment on an
 issue outside the check, and skipped when an open issue has its title or the

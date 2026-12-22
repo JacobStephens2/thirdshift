@@ -11,6 +11,11 @@ Consult this during an interactive or unattended tick. The fleet's standing fact
 | `dismiss` | Dismiss a resolved Needs you row. Leave rows whose linked issues still carry `agent-failed` and waiting Security findings. |
 | `label` | Take off `agent-failed` or put back `ready-for-agent` where the last Claim took it off, on an issue that still meets the Trusted account rules. Never put `ready-for-agent` on a Security finding or fix. |
 
+After a Stop without requeue, leave a Triage row in Needs you while its
+issue is open and labelled `needs-triage`. A local or paired tick's request
+to dismiss it becomes a proposal. The Day shift can still dismiss it from
+the CLI or Console.
+
 Target a Needs you row or open `agent-failed` issue from the Fleet check on
 the machine that owns it. Recheck state before doing anything. A failure,
 identified by its issue or otherwise its Command, gets at most two retries

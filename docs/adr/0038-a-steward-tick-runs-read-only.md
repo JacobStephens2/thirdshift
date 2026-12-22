@@ -22,6 +22,7 @@ Every other action is a proposal too, with the exact command for the Day shift: 
 
 - Its target is a Needs you row or an open `agent-failed` issue in this tick's Fleet check.
 - A row whose issue still has `agent-failed` stays in Needs you. For a row that represents several failed Commands, thirdshift checks every linked issue before granting the Dismissal. A waiting Security finding stays too: a tick does not dismiss that kind, so dismissing the failure it came with leaves the finding for the Day shift.
+- A tick's Dismissal of a Triage row from a Stop without requeue becomes a proposal while the issue is open and still labelled `needs-triage` (#2552). The owning machine checks the issue's current state for local and paired ticks. The row stays in Needs you, and the Day shift can still dismiss it from the CLI or Console.
 - `ready-for-agent` goes back only where the issue's last Claim took it off, on an issue that still passes the Trusted account rules and is no Security finding or fix. The steward never adds it to any other issue.
 - One failure, by its issue or else its Command, is retried at most twice in seven days, counted in the fleet directory's `retries.json`. Past that, the action becomes a Steward question.
 

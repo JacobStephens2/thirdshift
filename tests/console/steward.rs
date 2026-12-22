@@ -252,6 +252,91 @@ fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
 }
 
 #[test]
+fn a_paired_tick_leaves_waiting_triage_for_the_day_shift() {
+    let caller = support::Scenario::new();
+    caller.user_config_is("[steward]\nowners = [\"acme\"]\n");
+    caller.use_forwarding_triage_sandbox();
+    let home = caller.path("home");
+    let fleet = home.join(".thirdshift/fleet");
+    fs::create_dir_all(&fleet).unwrap();
+    fs::write(fleet.join("fleet.md"), "# Fleet\n").unwrap();
+
+    let peer = support::Scenario::new();
+    peer.user_config_is("[console]\nport = 0\n");
+    peer.issue_is(7, "OPEN");
+    peer.issue_labelled(7, &["needs-triage"]);
+    let peer_home = peer.path("home");
+    let mut fixture = record(&peer_home, 7, Some("interrupted"), 0);
+    fixture["name"] = json!("acme/widgets#7");
+    write_record(&peer_home, 7, &fixture);
+    fs::write(
+        peer_home.join(".thirdshift/logs/acme/widgets/commands/issue/7-fixture.command.stop.json"),
+        r#"{"who":"jacob","requeue":false}"#,
+    )
+    .unwrap();
+    let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
+    let token = tokens::create(&peer_home, "origin", &["--scopes", "read,act"]);
+    assert!(
+        super::fleet::add(&home, "east", &console.address, &token)
+            .status
+            .success()
+    );
+    let owner_row = || api::json(console.get("/api/v1/status?all=true"))["commands"][0].clone();
+    let before = owner_row();
+    assert_eq!(before["group"], "needs you", "{before}");
+    assert_eq!(before["needs_you_kind"], "triage", "{before}");
+
+    let check = caller.run(&["steward", "--check", "--json"]);
+    assert_eq!(check.code, Some(0), "{}", check.stderr);
+    let check: Value = serde_json::from_str(&check.stdout).unwrap();
+    let row = check["machines"][0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
+        .as_str()
+        .unwrap();
+    let output = json!({"note":"Checked east.", "open":"# Open\n", "fleet":null,
+        "actions":[{"do":"dismiss", "machine":"east", "row":row, "reason":"Resolved."}],
+        "questions":[]});
+    caller.agent_does(&format!(
+        "cat > steward-tick.json <<'JSON'\n{output}\nJSON\n"
+    ));
+
+    let tick = caller.run(&["steward"]);
+
+    assert_eq!(tick.code, Some(0), "{}\n{}", tick.stdout, tick.stderr);
+    assert_eq!(
+        owner_row()["group"],
+        "needs you",
+        "{}\n{}",
+        tick.stdout,
+        tick.stderr
+    );
+    assert!(
+        tick.stderr
+            .contains("0 done, 0 skipped, 0 failed, 1 proposal"),
+        "{}\n{}",
+        tick.stdout,
+        tick.stderr
+    );
+    assert!(
+        tick.stdout.contains("still has needs-triage"),
+        "{}\n{}",
+        tick.stdout,
+        tick.stderr
+    );
+
+    let dismissed = reqwest::blocking::Client::new()
+        .post(format!("{}/api/v1/dismiss", console.address))
+        .bearer_auth(token)
+        .form(&[("command", "acme/widgets#7")])
+        .send()
+        .unwrap();
+    assert_eq!(dismissed.status(), 200, "{}", dismissed.text().unwrap());
+    let after = owner_row();
+    assert_eq!(after["group"], "done", "{after}");
+    assert_eq!(after["dismissal"]["kind"], "Triage", "{after}");
+    assert_eq!(after["dismissal"]["source"], "Console", "{after}");
+}
+
+#[test]
 fn a_peer_check_reads_recent_activity_after_its_clock_moves_back() {
     let home = tempfile::tempdir().unwrap();
     configure(home.path());
