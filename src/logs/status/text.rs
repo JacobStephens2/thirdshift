@@ -1,7 +1,9 @@
 //! Format the CLI view of the checked Inbox.
-use crate::logs::reading::Group;
+use crate::logs::command_record::CommandRecord;
+use crate::logs::reading::{Group, Observation};
 
 use super::{
+    generated::{self, Payload},
     ready,
     rows::{Cli, CliCommand, Row},
 };
@@ -54,65 +56,153 @@ fn print_command(command: CliCommand<'_>, state: &str, indent: &str, machine: Op
 
 /// The first line `status` prints for `command`.
 fn head_line(command: CliCommand<'_>, state: &str, indent: &str, machine: Option<&str>) -> String {
-    let tag = machine
-        .map(|machine| format!("[{machine}] "))
-        .unwrap_or_default();
-    match command.facts {
-        Cli::Reservation(row) => {
-            format!(
-                "{indent}{tag}{} · {state} · {}",
-                row.repository, row.reference
-            )
+    Headline::checked(command.facts).line(state, indent, machine)
+}
+
+/// What a row's first `status` line shows, from a checked status row or
+/// from this machine's own capture: `status` and the Fleet check word each
+/// kind of row the same way.
+pub(super) enum Headline<'a> {
+    Record {
+        facts: &'a CommandRecord,
+        /// The Command's stage words, as [`super::stage_details`] gives them.
+        stage: String,
+        account: Option<&'a str>,
+    },
+    History {
+        account: Option<&'a str>,
+        repository: Option<&'a str>,
+        issue: Option<u64>,
+        kind: &'a str,
+        started_at: &'a str,
+        ended_at: Option<&'a str>,
+        outcome: Option<&'a str>,
+    },
+    Reservation {
+        repository: &'a str,
+        reference: &'a str,
+    },
+    Question {
+        id: &'a str,
+    },
+    MissedTicks {
+        summary: String,
+    },
+}
+
+impl<'a> Headline<'a> {
+    /// A row the status document admitted.
+    fn checked(facts: &'a Cli) -> Self {
+        match facts {
+            Cli::Record(record) => Self::Record {
+                facts: &record.facts,
+                stage: super::stage_details(
+                    record.facts.outcome.as_deref(),
+                    &record.view.state,
+                    record.view.stage.as_ref(),
+                    record.view.health.as_ref(),
+                    &record.facts.waiting_for,
+                ),
+                account: record.view.account.as_deref(),
+            },
+            Cli::History(history) => Self::History {
+                account: history.account.as_deref(),
+                repository: history.repository.as_deref(),
+                issue: history.issue.as_ref().map(|issue| issue.number),
+                kind: &history.kind,
+                started_at: &history.started_at,
+                ended_at: history.ended_at.as_deref(),
+                outcome: history.outcome.as_deref(),
+            },
+            Cli::Reservation(row) => Self::Reservation {
+                repository: &row.repository,
+                reference: &row.reference,
+            },
+            Cli::Question(row) => Self::Question {
+                id: &row.question.id,
+            },
+            Cli::MissedTicks(row) => Self::MissedTicks {
+                summary: row.summary(),
+            },
         }
-        Cli::Question(row) => {
-            format!(
-                "{indent}{tag}Steward question · {state} · {}",
-                row.question.id
-            )
+    }
+
+    /// A Command this machine captured.
+    pub(super) fn local(command: Observation<'a>) -> Self {
+        match command {
+            Observation::Record(command) => Self::Record {
+                facts: &command.record,
+                stage: super::stage_text(command),
+                account: command.account.as_deref(),
+            },
+            Observation::History(history) => Self::History {
+                account: history.account.as_deref(),
+                repository: Some(&history.repository),
+                issue: history.issue.as_ref().map(|issue| issue.number),
+                kind: &history.kind,
+                started_at: &history.started_at,
+                ended_at: history.ended_at.as_deref(),
+                outcome: history.outcome.as_deref(),
+            },
         }
-        Cli::MissedTicks(row) => {
-            format!(
-                "{indent}{tag}{} · {state} · {}",
-                crate::logs::place(None),
-                row.summary()
-            )
+    }
+
+    /// A row no Command backs, as its producer observed it.
+    pub(super) fn generated(row: &'a generated::Row) -> Self {
+        match row.payload() {
+            Payload::Reservation(reservation, _) => Self::Reservation {
+                repository: &reservation.repository,
+                reference: &reservation.observation.reference,
+            },
+            Payload::Question(question, _) => Self::Question { id: &question.id },
+            Payload::MissedTicks(missed) => Self::MissedTicks {
+                summary: missed.summary(),
+            },
         }
-        Cli::Record(record) => {
-            let stage = super::stage_details(
-                record.facts.outcome.as_deref(),
-                &record.view.state,
-                record.view.stage.as_ref(),
-                record.view.health.as_ref(),
-                &record.facts.waiting_for,
-            );
-            super::command_line(
-                &record.facts,
-                &stage,
-                record.view.account.as_deref(),
-                state,
-                indent,
-                machine,
-            )
-        }
-        Cli::History(history) => {
-            let account = history
-                .account
-                .as_ref()
-                .map(|account| format!("[{account}] "))
-                .unwrap_or_default();
-            let issue = history
-                .issue
-                .as_ref()
-                .map(|issue| format!("#{}", issue.number))
-                .unwrap_or_default();
-            format!(
-                "{indent}{tag}{account}{}{issue} {} · {} → {} · {}",
-                crate::logs::place(history.repository.as_deref()),
-                crate::logs::display_name(&history.kind),
-                history.started_at,
-                history.ended_at.as_deref().unwrap_or("unknown end"),
-                history.outcome.as_deref().unwrap_or("unknown outcome")
-            )
+    }
+
+    /// The line, after `indent` and any `machine` tag, with `state` as the
+    /// row's state word.
+    pub(super) fn line(&self, state: &str, indent: &str, machine: Option<&str>) -> String {
+        let tag = machine
+            .map(|machine| format!("[{machine}] "))
+            .unwrap_or_default();
+        match self {
+            Self::Reservation {
+                repository,
+                reference,
+            } => format!("{indent}{tag}{repository} · {state} · {reference}"),
+            Self::Question { id } => format!("{indent}{tag}Steward question · {state} · {id}"),
+            Self::MissedTicks { summary } => format!(
+                "{indent}{tag}{} · {state} · {summary}",
+                crate::logs::place(None)
+            ),
+            Self::Record {
+                facts,
+                stage,
+                account,
+            } => super::command_line(facts, stage, *account, state, indent, machine),
+            Self::History {
+                account,
+                repository,
+                issue,
+                kind,
+                started_at,
+                ended_at,
+                outcome,
+            } => {
+                let account = account
+                    .map(|account| format!("[{account}] "))
+                    .unwrap_or_default();
+                let issue = issue.map(|number| format!("#{number}")).unwrap_or_default();
+                format!(
+                    "{indent}{tag}{account}{}{issue} {} · {started_at} → {} · {}",
+                    crate::logs::place(*repository),
+                    crate::logs::display_name(kind),
+                    ended_at.unwrap_or("unknown end"),
+                    outcome.unwrap_or("unknown outcome")
+                )
+            }
         }
     }
 }
@@ -122,7 +212,9 @@ impl Row {
         self.print_indented(tags, "");
     }
 
-    /// The row's first `status` line, untagged.
+    /// The row's first `status` line, untagged, which the Fleet check's
+    /// typed read must match.
+    #[cfg(test)]
     pub fn line(&self) -> String {
         head_line(self.command(), self.state_word(), "", None)
     }

@@ -1,6 +1,7 @@
 //! Format machine-wide Command observations.
 
 pub(crate) mod fleet;
+mod fleet_check;
 pub(crate) mod generated;
 mod inbox;
 pub mod inspect;
@@ -10,6 +11,9 @@ mod target;
 mod text;
 pub(crate) mod time;
 mod watching;
+#[cfg(test)]
+pub(crate) use fleet_check::RowFacts;
+pub(crate) use fleet_check::{NeedsYou, StewardRow, steward_rows};
 pub(crate) use inbox::{Archive, ArchivePage};
 pub(crate) use inbox::{
     DisplayRow, DisplaySection, Inbox, Row, issue_url, subject, subject_link_matches,
@@ -23,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use super::command_record::CommandRecord;
 use super::pass_starts::PassStart;
-use super::reading::{Command, Group, IdlePass, NeedsYouKind, Snapshot};
+use super::reading::{Command, Group, IdlePass, Snapshot};
 use crate::config::UserConfig;
 use crate::issue::IssueUrl;
 
@@ -108,7 +112,7 @@ impl Read {
 
     /// A read that writes nothing at all, refreshing nothing and recording
     /// no steward entries: what the Fleet check needs.
-    fn capture_unchanged(config: &UserConfig) -> Result<Self> {
+    pub(super) fn capture_unchanged(config: &UserConfig) -> Result<Self> {
         Self::capture_with(config, false, generated::FirstSeen::ReadOnly)
     }
 
@@ -216,154 +220,6 @@ impl Read {
     pub fn times(&self, hours: f64, by_repository: bool) -> Result<time::Views> {
         time::from_read(self, hours, by_repository)
     }
-}
-
-/// One Inbox row as `thirdshift steward --check` lists it.
-#[derive(Debug, Clone, Serialize, serde::Deserialize)]
-pub(crate) struct StewardRow {
-    /// What `show`, `stop` and `dismiss` take for this row.
-    pub selector: String,
-    /// The row's first `status` line.
-    pub line: String,
-    /// What a steward action reads about the row's Command; not in the
-    /// check's output.
-    #[serde(skip)]
-    pub facts: RowFacts,
-    /// Whether Needs you is reporting a failed or dead Command.
-    #[serde(skip)]
-    pub failed: bool,
-}
-
-/// A steward row's Command, as its record has it.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct RowFacts {
-    /// Whether a Command record of this OS account backs the row.
-    pub own_record: bool,
-    /// `owner/repo`, or none for a Command that belongs to the machine.
-    pub repository: Option<String>,
-    /// The Issue URL it worked on, if it had one.
-    pub issue: Option<String>,
-    pub harness: Option<String>,
-    /// The command that continues or retries it, as its Recovery gives it.
-    pub recovery: Option<String>,
-}
-
-impl RowFacts {
-    fn of(facts: &rows::Cli) -> Self {
-        match facts {
-            rows::Cli::Record(record) => {
-                let facts = &record.facts;
-                Self {
-                    own_record: record.view.account.is_none(),
-                    repository: facts.repository.clone(),
-                    issue: facts.issue.as_ref().map(|issue| issue.url.clone()),
-                    harness: Some(facts.harness.clone()),
-                    recovery: facts.resume_command.clone(),
-                }
-            }
-            rows::Cli::History(summary) => Self {
-                own_record: false,
-                repository: summary.repository.clone(),
-                issue: summary.issue.as_ref().map(|issue| issue.url.clone()),
-                harness: None,
-                recovery: None,
-            },
-            // None is backed by a Command record a steward could act on.
-            rows::Cli::Reservation(_) | rows::Cli::MissedTicks(_) | rows::Cli::Question(_) => {
-                Self::default()
-            }
-        }
-    }
-}
-
-/// The Inbox's kept GitHub answer that Needs you rows were grouped from,
-/// as `status --json` reports it.
-#[derive(Debug, Serialize, serde::Deserialize)]
-pub(crate) struct KeptAnswer {
-    /// How old the answer is, in seconds. `None` where no answer is kept.
-    pub age_seconds: Option<u64>,
-    pub last_answered_at: Option<String>,
-    /// Why the last GitHub read failed, when it did.
-    pub failure: Option<String>,
-    /// Whether rows that rely on it show stale GitHub facts.
-    pub stale: bool,
-}
-
-impl KeptAnswer {
-    /// How old the answer is and whether it can be trusted, when there is
-    /// anything to say.
-    pub fn line(&self) -> Option<String> {
-        let kept = match self.age_seconds {
-            Some(age) => format!(
-                "From the GitHub answer kept {} ago{}",
-                self::age(age as i64),
-                if self.stale { ", which is stale" } else { "" }
-            ),
-            None if self.failure.is_some() => "No GitHub answer kept".to_owned(),
-            None => return None,
-        };
-        Some(match &self.failure {
-            Some(failure) => format!("{kept}. The last GitHub read failed: {failure}"),
-            None => format!("{kept}."),
-        })
-    }
-}
-
-/// This machine's Needs you rows, with the answer they came from.
-#[derive(Debug, Serialize, serde::Deserialize)]
-pub(crate) struct NeedsYou {
-    pub github_answer: KeptAnswer,
-    pub rows: Vec<StewardRow>,
-}
-
-/// This machine's Needs you rows and running Commands.
-pub(crate) struct StewardRows {
-    pub needs_you: NeedsYou,
-    pub running: Vec<StewardRow>,
-}
-
-/// This machine's rows, with the GitHub answer the Inbox last kept: unlike
-/// `status`, the check makes no GitHub call here and writes nothing.
-pub(crate) fn steward_rows(config: &UserConfig) -> Result<StewardRows> {
-    let read = Read::capture_unchanged(config)?;
-    let document = read.local_document(config, false)?.check_cli()?;
-    let age_seconds = read.kept.age.map(|age| age.as_secs());
-    let mut rows = StewardRows {
-        needs_you: NeedsYou {
-            github_answer: KeptAnswer {
-                age_seconds,
-                last_answered_at: read.kept.last_answered_at(),
-                failure: read.kept.failure.clone(),
-                stale: stale_github_answer(age_seconds, read.kept.failure.is_some()),
-            },
-            rows: Vec::new(),
-        },
-        running: Vec::new(),
-    };
-    for row in &document.commands {
-        // Each row is listed by what `show`, `stop` and `dismiss` take. The
-        // steward's own missed ticks are no Command, and the tick that reads
-        // this is the one that would end them.
-        if matches!(row.command().facts, rows::Cli::MissedTicks(_)) {
-            continue;
-        }
-        let listed = || StewardRow {
-            selector: row.command().selector().to_owned(),
-            line: row.line(),
-            facts: RowFacts::of(row.command().facts),
-            failed: matches!(
-                row.metadata.needs_you_kind,
-                Some(NeedsYouKind::Failed | NeedsYouKind::Died)
-            ),
-        };
-        if row.metadata.group == Group::NeedsYou {
-            rows.needs_you.rows.push(listed());
-        }
-        if row.command().facts.state() == "live" {
-            rows.running.push(listed());
-        }
-    }
-    Ok(rows)
 }
 
 fn command_line(

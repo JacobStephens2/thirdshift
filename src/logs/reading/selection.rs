@@ -35,6 +35,9 @@ pub(in crate::logs) fn path_selector(path: &Path) -> Cow<'_, str> {
     }
 }
 
+/// The state `status` lists for a legacy History row.
+pub(in crate::logs) const LISTED_HISTORY_STATE: &str = "unknown";
+
 fn encoded_path(path: &Path) -> String {
     format!("{ENCODED_PATH_PREFIX}{}", super::catalog::id(path))
 }
@@ -220,6 +223,27 @@ impl<'a> Observation<'a> {
     pub(in crate::logs) fn selector(self) -> Option<String> {
         let (path, name) = self.selector_parts()?;
         Some(recorded_selector(path_selector(path), name))
+    }
+
+    /// What `status` lists for this row as its selector: a record's durable
+    /// selector, or a legacy History row's Command log, empty without one.
+    pub(in crate::logs) fn listed_selector(self) -> String {
+        match self {
+            Self::Record(_) => self.selector().unwrap_or_default(),
+            Self::History(_) => self
+                .command_log()
+                .map(|log| path_selector(log).into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// The state `status` lists for this row: a record's own, while a legacy
+    /// History row has no liveness of its own.
+    pub(in crate::logs) fn listed_state(self) -> &'a str {
+        match self {
+            Self::Record(command) => command.state,
+            Self::History(_) => LISTED_HISTORY_STATE,
+        }
     }
 
     /// GitHub facts share a machine-wide file. Encode even an actual U+FFFD

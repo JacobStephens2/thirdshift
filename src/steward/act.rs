@@ -313,59 +313,15 @@ impl<'a> Steward<'a> {
             Ok(row) => row,
             Err(skipped) => return Ok(skipped),
         };
-        let facts = &row.facts;
-        if !facts.own_record {
-            return Ok(refused(None, "it has no Command record of this account"));
-        }
-        let Some(repository) = facts.repository.as_deref() else {
-            return Ok(refused(None, "it belongs to no repository"));
+        let Restart {
+            repository,
+            issue,
+            args,
+            command,
+        } = match restart(row, harness)? {
+            Ok(restart) => restart,
+            Err(refused) => return Ok(refused),
         };
-        let issue = facts.issue.as_deref().map(IssueUrl::parse).transpose()?;
-        let recovery = facts.recovery.as_deref().map(recovery_args);
-        let args = match (harness, &recovery, &issue) {
-            (None, Some(Ok(args)), _) => args.words.clone(),
-            (None, Some(Err(why)), _) => {
-                return Ok(refused(facts.recovery.clone(), format!("{why:#}")));
-            }
-            (None, None, _) => return Ok(refused(None, "it has no Recovery command")),
-            (Some(_), _, None) => return Ok(refused(None, "it worked on no issue")),
-            (Some(harness), recovery, Some(issue)) => {
-                let flags = match recovery {
-                    Some(Ok(RecoveryArgs {
-                        issue: Some(recovered),
-                        flags,
-                        ..
-                    })) if same_issue(recovered, issue) => flags.clone(),
-                    _ => crate::asks::Flags::default(),
-                };
-                let words = on_harness(issue, flags, harness);
-                if facts.harness.as_deref() == Some(harness) {
-                    return Ok(refused(
-                        Some(thirdshift(&words)),
-                        format!("it ran on {harness} already; retry it instead"),
-                    ));
-                }
-                words
-            }
-        };
-        let command = thirdshift(&args);
-        if let (
-            Some(Ok(RecoveryArgs {
-                issue: Some(recovered),
-                ..
-            })),
-            Some(issue),
-        ) = (&recovery, &issue)
-            && !same_issue(recovered, issue)
-        {
-            return Ok(refused(
-                Some(command),
-                "its Recovery command names another issue",
-            ));
-        }
-        if !row.failed {
-            return Ok(refused(Some(command), "it is not a failed Command"));
-        }
         if now.running.iter().any(|running| {
             running.selector == selector
                 || issue.as_ref().is_some_and(|issue| {
@@ -759,6 +715,84 @@ fn current_row<'a>(selector: &str, rows: &'a [StewardRow]) -> Result<&'a Steward
         .ok_or_else(|| Outcome::Skipped(format!("{selector} is no longer in Needs you")))
 }
 
+/// What starting a failed Needs you row again runs: its Recovery command,
+/// or with a `harness`, its issue on that Harness.
+struct Restart<'a> {
+    repository: &'a str,
+    issue: Option<IssueUrl>,
+    args: Vec<String>,
+    /// `args` as one `thirdshift` command line.
+    command: String,
+}
+
+/// What starting `row` again runs, or why it is refused, from the row's
+/// own facts alone: a failed Command of this account's own record, in a
+/// repository, whose Recovery or issue gives the command to run.
+fn restart<'a>(row: &'a StewardRow, harness: Option<&str>) -> Result<Result<Restart<'a>, Outcome>> {
+    let facts = &row.facts;
+    if !facts.own_record {
+        return Ok(Err(refused(
+            None,
+            "it has no Command record of this account",
+        )));
+    }
+    let Some(repository) = facts.repository.as_deref() else {
+        return Ok(Err(refused(None, "it belongs to no repository")));
+    };
+    let issue = facts.issue.as_deref().map(IssueUrl::parse).transpose()?;
+    let recovery = facts.recovery.as_deref().map(recovery_args);
+    let args = match (harness, &recovery, &issue) {
+        (None, Some(Ok(args)), _) => args.words.clone(),
+        (None, Some(Err(why)), _) => {
+            return Ok(Err(refused(facts.recovery.clone(), format!("{why:#}"))));
+        }
+        (None, None, _) => return Ok(Err(refused(None, "it has no Recovery command"))),
+        (Some(_), _, None) => return Ok(Err(refused(None, "it worked on no issue"))),
+        (Some(harness), recovery, Some(issue)) => {
+            let flags = match recovery {
+                Some(Ok(RecoveryArgs {
+                    issue: Some(recovered),
+                    flags,
+                    ..
+                })) if same_issue(recovered, issue) => flags.clone(),
+                _ => crate::asks::Flags::default(),
+            };
+            let words = on_harness(issue, flags, harness);
+            if facts.harness.as_deref() == Some(harness) {
+                return Ok(Err(refused(
+                    Some(thirdshift(&words)),
+                    format!("it ran on {harness} already; retry it instead"),
+                )));
+            }
+            words
+        }
+    };
+    let command = thirdshift(&args);
+    if let (
+        Some(Ok(RecoveryArgs {
+            issue: Some(recovered),
+            ..
+        })),
+        Some(issue),
+    ) = (&recovery, &issue)
+        && !same_issue(recovered, issue)
+    {
+        return Ok(Err(refused(
+            Some(command),
+            "its Recovery command names another issue",
+        )));
+    }
+    if !row.failed {
+        return Ok(Err(refused(Some(command), "it is not a failed Command")));
+    }
+    Ok(Ok(Restart {
+        repository,
+        issue,
+        args,
+        command,
+    }))
+}
+
 /// This machine's Launch directory for `repository`, an `owner/repo`.
 fn launch_directory(repository: &str) -> Result<Option<crate::launch_directories::Directory>> {
     Ok(crate::launch_directories::load()?
@@ -887,6 +921,55 @@ mod tests {
             "thirdshift 'unterminated",
         ] {
             assert!(recovery_args(command).is_err(), "{command}");
+        }
+    }
+
+    fn failed_row(own_record: bool) -> StewardRow {
+        StewardRow {
+            selector: "/logs/acme/widgets/commands/issue/12-fixture.command.json::run-12".into(),
+            line: "Ticket run acme/widgets#12 Issue 12 · Failed".into(),
+            facts: crate::logs::status::RowFacts {
+                own_record,
+                repository: Some("acme/widgets".into()),
+                issue: Some("https://github.com/acme/widgets/issues/12".into()),
+                harness: Some("codex".into()),
+                recovery: Some("thirdshift https://github.com/acme/widgets/issues/12".into()),
+            },
+            failed: true,
+        }
+    }
+
+    #[test]
+    fn only_a_failure_of_this_accounts_own_record_may_start_its_recovery() {
+        let own = failed_row(true);
+        let Ok(retry) = restart(&own, None).unwrap() else {
+            panic!("this account's failure has a Recovery");
+        };
+        assert_eq!(retry.repository, "acme/widgets");
+        assert_eq!(
+            retry.command,
+            "thirdshift https://github.com/acme/widgets/issues/12"
+        );
+        let Ok(rerun) = restart(&own, Some("claude")).unwrap() else {
+            panic!("this account's failure can run on another Harness");
+        };
+        assert!(
+            rerun.command.contains("harness claude"),
+            "{}",
+            rerun.command
+        );
+
+        let other = failed_row(false);
+        for harness in [None, Some("claude")] {
+            let Err(Outcome::Proposed { command, refused }) = restart(&other, harness).unwrap()
+            else {
+                panic!("an Other-account failure is refused");
+            };
+            assert_eq!(command, None);
+            assert_eq!(
+                refused.as_deref(),
+                Some("it has no Command record of this account")
+            );
         }
     }
 
