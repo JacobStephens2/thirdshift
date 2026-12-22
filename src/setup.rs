@@ -1678,6 +1678,7 @@ review = false
 [harness]
 default = \"claude\"
 routes = []
+issue_routes = { fast = { harness = \"codex\", model = \"gpt-6.1-sol\" } }
 max_utilization = 100
 
 [harness.claude]
