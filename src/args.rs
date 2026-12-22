@@ -356,8 +356,9 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
     shell_command(words)
 }
 
-/// Re-run the original issue with the effective public choices. Spec parallelism
-/// is valid only on a Spec; Launch directory/Base branch are stated separately.
+/// Re-run the original issue with its effective public choices. A Spec run
+/// with named routes repeats only explicit route flags so its Tickets can
+/// resolve their own routes.
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
     let (harness, model, effort) = match asks.harness.chosen_by {
         // Re-resolve the routing policy from the issue and config on retry.
@@ -369,6 +370,7 @@ pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -
         } => (harness, model, effort),
         harness::ChosenBy::Command
         | harness::ChosenBy::IssueLabel
+        | harness::ChosenBy::Ticket
         | harness::ChosenBy::UserConfig
         | harness::ChosenBy::SecurityConfig
         | harness::ChosenBy::Default
@@ -380,12 +382,16 @@ pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -
         trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
-        harness: harness::Asked {
-            harness: harness.then_some(asks.harness.harness),
-            model_and_effort: crate::harness::ModelAndEffort {
-                model: asks.harness.model.as_ref().filter(|_| model).cloned(),
-                effort: asks.harness.effort.as_ref().filter(|_| effort).cloned(),
-            },
+        harness: if is_spec && asks.has_issue_routes {
+            asks.harness_flags.clone()
+        } else {
+            harness::Asked {
+                harness: harness.then_some(asks.harness.harness),
+                model_and_effort: crate::harness::ModelAndEffort {
+                    model: asks.harness.model.as_ref().filter(|_| model).cloned(),
+                    effort: asks.harness.effort.as_ref().filter(|_| effort).cloned(),
+                },
+            }
         },
         security_fix: Some(if asks.security_fix {
             crate::security::FixAsk::Allow
@@ -2207,6 +2213,15 @@ mod tests {
                         security_review: true,
                         launch_pull: false,
                         notification: NotificationAsk::Skip,
+                        has_issue_routes: true,
+                        ticket_fallback: None,
+                        harness_flags: harness::Asked {
+                            model_and_effort: crate::harness::ModelAndEffort {
+                                effort: Some("high".into()),
+                                ..Default::default()
+                            },
+                            ..Default::default()
+                        },
                         harness: Choice {
                             harness: Harness::Codex,
                             model: Some("vendor/model's $(touch never); `literal`".into()),
@@ -2224,12 +2239,16 @@ mod tests {
                         run.flags.parallel,
                         is_spec.then_some(NonZeroUsize::new(5).unwrap())
                     );
-                    assert_eq!(run.flags.harness.harness, Some(Harness::Codex));
-                    assert_eq!(run.flags.harness.model_and_effort.model, asks.harness.model);
-                    assert_eq!(
-                        run.flags.harness.model_and_effort.effort,
-                        asks.harness.effort
-                    );
+                    if is_spec {
+                        assert_eq!(run.flags.harness, asks.harness_flags);
+                    } else {
+                        assert_eq!(run.flags.harness.harness, Some(Harness::Codex));
+                        assert_eq!(run.flags.harness.model_and_effort.model, asks.harness.model);
+                        assert_eq!(
+                            run.flags.harness.model_and_effort.effort,
+                            asks.harness.effort
+                        );
+                    }
                     assert_eq!(
                         run.flags.base_fix,
                         if matches!(base_fix, BaseFixAsk::Undecided { .. }) {

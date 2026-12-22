@@ -18,6 +18,7 @@ use anyhow::{Result, bail};
 
 use crate::base_fix::BaseFixAsk;
 use crate::child_run::{ChildAsks, Ended, Kind, Runs};
+use crate::config::UserConfig;
 use crate::delivery::{Delivery, Opening};
 use crate::failed_run::{FailedRun, interrupted_or};
 use crate::github::{GitHub, Ticket};
@@ -33,6 +34,9 @@ use crate::trust;
 use crate::worktree::Worktree;
 
 use ticket_board::TicketBoard;
+
+mod route;
+pub(crate) use route::check_spec_route;
 
 /// Whether an issue has Tickets, as a Spec has, and every one is closed:
 /// `open` says of each of its sub-issues whether it is open.
@@ -96,6 +100,7 @@ pub fn run(
     let (spec, base) = (delivery.issue.issue(), delivery.base);
     let mut spec_pr = PullRequest::for_selection(spec, selection, base, GitHub::new());
     spec_pr.resume_spec()?;
+    let config = UserConfig::load()?;
     let mut held = Some(worktree);
     let mut outside = ChildRunsAndGitHub::new(
         &mut held,
@@ -104,6 +109,7 @@ pub fn run(
         &sequence.process,
         skip_authors,
         authors,
+        &config,
     );
     crate::processes::spec::run_through(
         &mut outside,
@@ -126,6 +132,7 @@ pub(crate) fn land(
     child_asks: &ChildAsks,
     parallel: NonZeroUsize,
     process: &str,
+    config: &UserConfig,
 ) -> Result<AccountedTickets, FailedRun> {
     let tickets = GitHub::new().tickets(spec)?;
     spec_pr.resume_spec()?;
@@ -139,6 +146,7 @@ pub(crate) fn land(
         delivery: None,
         base_fix: BaseFixAsk::Forbid,
         child_asks,
+        config,
         spec_pr,
         process,
     };
@@ -287,6 +295,7 @@ struct ChildRunsAndGitHub<'a> {
     delivery: Option<Delivery<'a>>,
     base_fix: BaseFixAsk,
     child_asks: &'a ChildAsks,
+    config: &'a UserConfig,
     spec_pr: &'a mut PullRequest,
     process: &'a str,
 }
@@ -301,6 +310,7 @@ impl<'a> ChildRunsAndGitHub<'a> {
         process: &'a str,
         skip_authors: &'a crate::skip_authors::SkipAuthors,
         authors: &'a [String],
+        config: &'a UserConfig,
     ) -> Self {
         Self {
             skip_authors,
@@ -311,6 +321,7 @@ impl<'a> ChildRunsAndGitHub<'a> {
             worktree,
             base_fix: delivery.base_fix.ask_of_tickets(),
             child_asks: delivery.child_asks,
+            config,
             delivery: Some(delivery),
             spec_pr,
             process,
@@ -372,11 +383,24 @@ impl Outside for ChildRunsAndGitHub<'_> {
         let author = self
             .ticket_author(ticket)?
             .map_err(|check| anyhow::anyhow!("Ticket #{}: {check}", ticket.number))?;
+        let mut asks = self.child_asks.clone();
+        asks.harness = if self.delivery.is_some() {
+            route::ticket(ticket, self.config, self.child_asks)?
+        } else {
+            route::inherited(ticket, self.config, self.child_asks)?
+        };
+        if asks.harness.chosen_by == crate::harness::ChosenBy::Ticket {
+            asks.ticket_fallback = Some(self.child_asks.harness.clone());
+            if asks.security_review && asks.security_review_harness.is_none() {
+                asks.security_review_harness =
+                    crate::asks::security_review_choice(self.config, &asks.harness);
+            }
+        }
         self.children.start(
             ticket,
             kind,
             self.base_fix.clone(),
-            self.child_asks,
+            &asks,
             self.process,
             author.named(),
         )?;

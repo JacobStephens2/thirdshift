@@ -344,7 +344,14 @@ fn run(
     {
         asks.harness = choice.clone();
     }
-    if direct {
+    let tickets = match started_by.child() {
+        Some(_) => Vec::new(),
+        None => github.tickets(issue)?,
+    };
+    let checked_spec_route = !tickets.is_empty()
+        && !matches!(started_by, StartedBy::Pickup { .. })
+        && spec_run::check_spec_route(&github, issue, asks)?;
+    if direct && !checked_spec_route {
         asks.harness.check_with_security_review(
             &mut asks.security_review_harness,
             asks.security_review_default.as_mut(),
@@ -402,6 +409,7 @@ fn run(
         asks,
         started_by,
         directory.checked_out(),
+        tickets,
     );
     outside.record_branch_left();
     outcome
@@ -434,11 +442,8 @@ fn start<O: Outside>(
     asks: &Asks,
     started_by: StartedBy,
     checked_out: Option<&str>,
+    tickets: Vec<Ticket>,
 ) -> Result<Reached, FailedRun> {
-    let tickets = match started_by.child() {
-        Some(_) => Vec::new(),
-        None => outside.tickets()?,
-    };
     outside.started(match (started_by.child(), tickets.is_empty()) {
         (Some(Kind::BaseFix { .. }), _) => Work::BaseFix(issue),
         (_, true) => Work::Run(issue),
@@ -597,8 +602,6 @@ trait Outside {
 
     fn launch_path(&self) -> &Path;
 
-    /// The issue's Tickets, its sub-issues, if it is a Spec.
-    fn tickets(&mut self) -> Result<Vec<Ticket>>;
     /// Record `work` as started.
     fn started(&mut self, work: Work);
     /// Select the Issue branch.
@@ -735,10 +738,6 @@ impl<'a> Outside for LaunchAndGitHub<'a> {
 
     fn launch_path(&self) -> &Path {
         self.directory.git().dir()
-    }
-
-    fn tickets(&mut self) -> Result<Vec<Ticket>> {
-        GitHub::new().tickets(self.author.issue())
     }
 
     fn started(&mut self, work: Work) {
@@ -982,17 +981,6 @@ mod tests {
             Path::new("/launch")
         }
 
-        fn tickets(&mut self) -> Result<Vec<Ticket>> {
-            self.calls.push(Call::Tickets);
-            Ok(self
-                .script
-                .tickets
-                .iter()
-                .enumerate()
-                .map(|(at, &is_open)| ticket(10 + at as u64, is_open))
-                .collect())
-        }
-
         fn started(&mut self, work: Work) {
             let spec_run = match work {
                 Work::Run(_) | Work::BaseFix(_) => false,
@@ -1164,6 +1152,9 @@ mod tests {
             base_fix: BaseFixAsk::Forbid,
             launch_pull: false,
             harness: Choice::default(),
+            harness_flags: Default::default(),
+            has_issue_routes: false,
+            ticket_fallback: None,
         }
     }
 
@@ -1174,7 +1165,26 @@ mod tests {
         asks: &Asks,
         started_by: StartedBy,
     ) -> Result<Reached, FailedRun> {
-        start(outside, &seven(), asks, started_by, Some(CHECKED_OUT))
+        let tickets = if started_by.child().is_some() {
+            Vec::new()
+        } else {
+            outside.calls.push(Call::Tickets);
+            outside
+                .script
+                .tickets
+                .iter()
+                .enumerate()
+                .map(|(at, &is_open)| ticket(10 + at as u64, is_open))
+                .collect()
+        };
+        start(
+            outside,
+            &seven(),
+            asks,
+            started_by,
+            Some(CHECKED_OUT),
+            tickets,
+        )
     }
 
     /// The calls of a Run its command started on `script`, and how it ended.

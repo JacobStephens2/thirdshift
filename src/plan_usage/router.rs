@@ -112,6 +112,7 @@ impl Router {
             }
             ChosenBy::Command
             | ChosenBy::IssueLabel
+            | ChosenBy::Ticket
             | ChosenBy::UserConfig
             | ChosenBy::SecurityConfig
             | ChosenBy::SecurityFixOverride { .. }
@@ -131,6 +132,7 @@ impl Router {
             // `harness.default` when it can't start.
             ChosenBy::Command
             | ChosenBy::IssueLabel
+            | ChosenBy::Ticket
             | ChosenBy::SecurityFixOverride { .. }
             | ChosenBy::UserConfig
             | ChosenBy::Default
@@ -142,6 +144,33 @@ impl Router {
             security,
             routing: routing.clone(),
         }
+    }
+
+    /// A named Ticket can use its Spec run's route if its own route is
+    /// unavailable. Keep the Ticket itself pinned at the normal full window.
+    pub(crate) fn with_ticket_fallback(
+        mut self,
+        config: &UserConfig,
+        ticket: &Choice,
+        spec: &Choice,
+        shared_review: bool,
+    ) -> Self {
+        let pinned = |choice: &Choice| Candidate {
+            route: super::exhaustion::pinned(choice.harness, choice.model.clone()),
+            choice: choice.clone(),
+        };
+        let mut fallback = Self::of(config, spec, None, None).ordinary;
+        if fallback.is_empty() {
+            fallback.push(pinned(spec));
+        }
+        fallback.retain(|candidate| !candidate.choice.runs_as(ticket));
+        if !fallback.is_empty() {
+            self.ordinary = std::iter::once(pinned(ticket)).chain(fallback).collect();
+            if shared_review {
+                self.security.clone_from(&self.ordinary);
+            }
+        }
+        self
     }
 
     fn security_candidates(
