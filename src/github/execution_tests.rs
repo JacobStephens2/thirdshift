@@ -1918,3 +1918,306 @@ fn cancellation_during_a_ci_check_read_starts_no_further_request() {
         },
     );
 }
+
+/// A running Command, whose failures to connect wait up to `limit`, trying
+/// again every 20ms so a test spends little time waiting.
+fn connection_wait(limit: &str) {
+    // SAFETY: this isolated process runs one test; no environment readers
+    // or execution workers have started.
+    unsafe {
+        std::env::set_var("THIRDSHIFT_CONNECTION_WAIT_MS", limit);
+        std::env::set_var("THIRDSHIFT_CONNECTION_RETRY_MS", "20");
+    }
+    crate::connection::begin();
+}
+
+/// A `gh` that records each call in `calls` and fails the first `fails`
+/// with `stderr`, then runs `answer`.
+fn failing_then(fixture: &Fixture, fails: u32, stderr: &str, answer: &str) -> PathBuf {
+    let calls = fixture.path("calls");
+    fixture.script(&format!(
+        r#"echo "$*" >> '{calls}'
+n=$(wc -l < '{calls}')
+if [ "$n" -le {fails} ]; then printf '%s\n' '{stderr}' >&2; exit 1; fi
+{answer}"#,
+        calls = calls.display(),
+    ));
+    calls
+}
+
+fn lines(path: &std::path::Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(String::from)
+        .collect()
+}
+
+#[test]
+fn a_read_waits_out_a_connection_dropped_for_longer_than_three_attempts() {
+    with_recorded_signal(
+        "github::execution_tests::a_read_waits_out_a_connection_dropped_for_longer_than_three_attempts",
+        |_| {
+            let fixture = Fixture::new("");
+            connection_wait("60000");
+            let calls = failing_then(
+                &fixture,
+                6,
+                "Get \"https://api.github.com/graphql\": dial tcp 140.82.112.6:443: connect: connection refused",
+                r#"printf '%s' '{"title":"Reached"}'"#,
+            );
+            assert_eq!(GitHub::new().issue_title(&issue()).unwrap(), "Reached");
+            assert_eq!(lines(&calls).len(), 7);
+        },
+    );
+}
+
+#[test]
+fn a_connection_that_never_returns_fails_the_read_once_the_wait_is_over() {
+    with_recorded_signal(
+        "github::execution_tests::a_connection_that_never_returns_fails_the_read_once_the_wait_is_over",
+        |_| {
+            let fixture = Fixture::new("");
+            connection_wait("300");
+            let calls = failing_then(&fixture, 1000, "error connecting to api.github.com", "");
+            let started = Instant::now();
+            let error = GitHub::new().issue_title(&issue()).unwrap_err();
+            assert!(
+                format!("{error:#}").contains("error connecting to api.github.com"),
+                "{error:#}"
+            );
+            assert!(started.elapsed() >= Duration::from_millis(300));
+            // The short retries, a second then two, would follow a wait
+            // that has already run out.
+            assert!(
+                started.elapsed() < Duration::from_secs(3),
+                "the short retries after the wait would repeat it: {:?}",
+                started.elapsed()
+            );
+            assert!(lines(&calls).len() > 3, "{:?}", lines(&calls));
+        },
+    );
+}
+
+#[test]
+fn an_answer_from_github_never_waits() {
+    with_recorded_signal(
+        "github::execution_tests::an_answer_from_github_never_waits",
+        |_| {
+            let fixture = Fixture::new("");
+            connection_wait("60000");
+            for stderr in [
+                "gh: Bad credentials (HTTP 401)",
+                "gh: Resource not accessible by integration (HTTP 403)",
+                "To get started with GitHub CLI, please run: gh auth login",
+            ] {
+                let calls = failing_then(&fixture, 1000, stderr, "");
+                assert!(GitHub::new().issue_title(&issue()).is_err());
+                assert!(
+                    GitHub::new()
+                        .set_labels(&issue(), &["bug"].into_iter().collect())
+                        .is_err()
+                );
+                assert_eq!(lines(&calls).len(), 2, "{stderr}");
+                fs::remove_file(calls).unwrap();
+            }
+        },
+    );
+}
+
+#[test]
+fn a_write_that_never_left_is_sent_again_once_the_connection_returns() {
+    with_recorded_signal(
+        "github::execution_tests::a_write_that_never_left_is_sent_again_once_the_connection_returns",
+        |_| {
+            let fixture = Fixture::new("");
+            connection_wait("60000");
+            let calls = failing_then(
+                &fixture,
+                4,
+                "Put \"https://api.github.com/x\": dial tcp: lookup api.github.com: no such host",
+                "",
+            );
+            GitHub::new()
+                .set_labels(&issue(), &["in-progress"].into_iter().collect())
+                .unwrap();
+            let calls = lines(&calls);
+            assert_eq!(calls.len(), 5, "{calls:?}");
+            assert!(
+                calls
+                    .iter()
+                    .all(|call| call.starts_with("api --method PUT"))
+            );
+        },
+    );
+}
+
+#[test]
+fn a_label_write_whose_answer_was_lost_is_sent_again_only_if_a_read_shows_it_did_not_take_effect() {
+    with_recorded_signal(
+        "github::execution_tests::a_label_write_whose_answer_was_lost_is_sent_again_only_if_a_read_shows_it_did_not_take_effect",
+        |_| {
+            let fixture = Fixture::new("");
+            connection_wait("60000");
+            let calls = fixture.path("calls");
+            let removed = fixture.path("removed");
+            let lost = fixture.path("lost");
+            // The first removal takes effect, and the connection loses its
+            // answer; the second never reaches GitHub, and its answer too is
+            // lost, so only a read can tell the two apart.
+            let script = |takes_effect: bool| {
+                format!(
+                    r#"echo "$*" >> '{calls}'
+case "$1 $2 $3" in
+  'api --method DELETE')
+    n=$(grep -c DELETE '{calls}')
+    if [ "$n" -eq 1 ]; then
+      {effect}
+      echo 'Delete "https://api.github.com/x": read tcp 10.0.0.2:5000->140.82.112.6:443: read: connection reset by peer' >&2
+      exit 1
+    fi
+    touch '{removed}' ;;
+  'issue view 7')
+    if [ -f '{removed}' ]; then echo '{{"labels":[{{"name":"bug"}}]}}'
+    else echo '{{"labels":[{{"name":"bug"}},{{"name":"in-progress"}}]}}'; fi ;;
+esac"#,
+                    calls = calls.display(),
+                    removed = removed.display(),
+                    effect = if takes_effect {
+                        format!("touch '{}'", removed.display())
+                    } else {
+                        format!("touch '{}'", lost.display())
+                    },
+                )
+            };
+            for takes_effect in [true, false] {
+                let _ = fs::remove_file(&calls);
+                let _ = fs::remove_file(&removed);
+                fixture.script(&script(takes_effect));
+                GitHub::new().remove_label(&issue(), "in-progress").unwrap();
+                let deletes = lines(&calls)
+                    .into_iter()
+                    .filter(|call| call.contains("DELETE"))
+                    .count();
+                assert_eq!(deletes, if takes_effect { 1 } else { 2 });
+                assert!(removed.exists());
+            }
+        },
+    );
+}
+
+#[test]
+fn an_interrupt_ends_the_connection_wait_promptly() {
+    with_recorded_signal(
+        "github::execution_tests::an_interrupt_ends_the_connection_wait_promptly",
+        |signal| {
+            let fixture = Fixture::new("");
+            connection_wait("900000");
+            let calls = failing_then(
+                &fixture,
+                u32::MAX,
+                "dial tcp 140.82.112.6:443: connect: connection refused",
+                "",
+            );
+            let marker = calls.clone();
+            let sender = std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !marker.exists() && Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+                signal_hook::low_level::raise(signal).unwrap();
+            });
+            let started = Instant::now();
+            let result = GitHub::new().issue_title(&issue());
+            sender.join().unwrap();
+            assert_eq!(result.unwrap_err().to_string(), "interrupted");
+            assert!(started.elapsed() < Duration::from_secs(2));
+            // Completion work, such as Claim ending, keeps going after the
+            // interrupt, but no longer waits for the connection.
+            let started = Instant::now();
+            let error = GitHub::new()
+                .completion()
+                .issue_title(&issue())
+                .unwrap_err();
+            assert_ne!(error.to_string(), "interrupted");
+            assert!(started.elapsed() < Duration::from_secs(2));
+        },
+    );
+}
+
+#[test]
+fn only_viewing_listing_and_get_requests_and_graphql_queries_count_as_reads() {
+    for args in [
+        &["issue", "view", "7", "--json", "labels"][..],
+        &["pr", "list", "--head", "issue-7"],
+        &["pr", "checks", "3"],
+        &["api", "repos/acme/widgets/issues/7"],
+        &[
+            "api",
+            "--paginate",
+            "--jq",
+            ".check_runs[]",
+            "repos/a/b/commits/x/check-runs",
+        ],
+        &["api", "--method", "GET", "search/issues", "-f", "q=is:open"],
+        &["api", "graphql", "-f", "query=query { viewer { login } }"],
+    ] {
+        assert!(reads_only(args), "{args:?}");
+    }
+    for args in [
+        &["pr", "merge", "3", "--merge"][..],
+        &["pr", "ready", "3"],
+        &["issue", "comment", "7", "--body", "x"],
+        &[
+            "api",
+            "--method",
+            "PUT",
+            "repos/a/b/issues/7/labels",
+            "-f",
+            "labels[]=x",
+        ],
+        &["api", "--method", "DELETE", "repos/a/b/issues/7/labels/x"],
+        &[
+            "api",
+            "repos/a/b/issues/7/sub_issues",
+            "-F",
+            "sub_issue_id=3",
+        ],
+        &[
+            "api",
+            "graphql",
+            "-f",
+            "query=mutation { addComment { id } }",
+        ],
+        &["run", "rerun", "5", "--failed"],
+    ] {
+        assert!(!reads_only(args), "{args:?}");
+    }
+}
+
+#[test]
+fn a_drop_after_secondary_limit_retries_still_gets_its_connection_wait() {
+    with_recorded_signal(
+        "github::execution_tests::a_drop_after_secondary_limit_retries_still_gets_its_connection_wait",
+        |_| {
+            let fixture = Fixture::new("");
+            // SAFETY: this isolated process runs one test.
+            unsafe { std::env::set_var("THIRDSHIFT_QUOTA_MINUTE_MS", "150") };
+            quota::command::begin();
+            // The secondary-limit retries take longer than the whole wait,
+            // which counts only from the first failure to connect.
+            connection_wait("500");
+            let calls = fixture.path("calls");
+            fixture.script(&format!(
+                r#"echo "$*" >> '{calls}'
+n=$(wc -l < '{calls}')
+if [ "$n" -le 5 ]; then echo 'GraphQL: You have exceeded a secondary rate limit (HTTP 403)' >&2; exit 1; fi
+if [ "$n" -le 7 ]; then echo 'dial tcp 140.82.112.6:443: connect: connection refused' >&2; exit 1; fi
+printf '%s' '{{"title":"Reached"}}'"#,
+                calls = calls.display(),
+            ));
+            assert_eq!(GitHub::new().issue_title(&issue()).unwrap(), "Reached");
+        },
+    );
+}

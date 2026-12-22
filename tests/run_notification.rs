@@ -1574,11 +1574,16 @@ fn a_dropped_stream_while_selecting_the_issue_branch_is_retried_without_a_failur
     );
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
+    // A dropped stream is a closed connection, so the read waits for it.
     assert!(
         result.stderr.contains(
-            "git ls-remote --heads origin refs/heads/issue-7 refs/heads/issue-7-branch-* failed: \
-             error: RPC failed; curl 16 Error in the HTTP2 framing layer (attempt 1/3); retrying in 1s"
+            "GitHub could not be reached (git ls-remote: connection closed); trying again"
         ),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains("GitHub reachable again after"),
         "{}",
         result.stderr
     );

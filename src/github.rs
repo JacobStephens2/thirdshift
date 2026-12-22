@@ -22,6 +22,7 @@ mod check_read;
 pub(crate) mod evals;
 pub(crate) mod quota;
 pub(crate) use check_read::before as check_read_before;
+pub(crate) use check_read::http_status;
 pub(crate) use check_read::is_transient as check_read_is_transient;
 pub(crate) use quota::{Quota, QuotaWait};
 
@@ -200,20 +201,74 @@ impl GitHub {
         for field in &fields {
             args.extend(["-f", field]);
         }
-        self.gh(&args)
+        self.write_confirmed(&args, || {
+            let now = self.issue_labels(issue)?;
+            let same = |one: &Labels, other: &Labels| {
+                one.names()
+                    .all(|name| other.names().any(|it| it.eq_ignore_ascii_case(name)))
+            };
+            Ok(same(&now, labels) && same(labels, &now))
+        })
     }
 
     /// Take `label` off `issue`, in one request that keeps its other labels.
     /// Through the REST API, as [`GitHub::set_labels`] is. GitHub refuses it if the issue
     /// does not have the label.
     pub fn remove_label(&self, issue: &IssueUrl, label: &str) -> Result<()> {
-        self.gh(&[
-            "api",
-            "--method",
-            "DELETE",
-            &label_path(issue, label),
-            "--silent",
-        ])
+        self.write_confirmed(
+            &[
+                "api",
+                "--method",
+                "DELETE",
+                &label_path(issue, label),
+                "--silent",
+            ],
+            || {
+                Ok(!self
+                    .issue_labels(issue)?
+                    .names()
+                    .any(|name| name.eq_ignore_ascii_case(label)))
+            },
+        )
+    }
+
+    /// Run the write `gh <args>`. When the connection lost its answer, ask
+    /// `took_effect`, a read, and send it again only if it did not, within
+    /// the Connection wait counted from its first lost answer. A write that
+    /// never left was already tried again by `output_if`.
+    fn write_confirmed(&self, args: &[&str], took_effect: impl Fn() -> Result<bool>) -> Result<()> {
+        let mut first_failure = None;
+        loop {
+            let output = self.output(args)?;
+            if output.status.success() {
+                return Ok(());
+            }
+            let failure = Self::ensure_success(args, &output).unwrap_err();
+            let Some(lost) = crate::connection::Failure::of_gh(&output.stderr)
+                .filter(|failure| failure.maybe_sent)
+            else {
+                return Err(failure);
+            };
+            let first_failure = *first_failure.get_or_insert_with(std::time::Instant::now);
+            match took_effect() {
+                Ok(true) => {
+                    crate::progress::step(format!(
+                        "{} took effect, though the connection lost its answer",
+                        command_name(args)
+                    ));
+                    return Ok(());
+                }
+                Ok(false) => {}
+                Err(_) => return Err(failure),
+            }
+            if !crate::connection::wait(
+                first_failure,
+                &format!("{}: {}", command_name(args), lost.cause),
+                self.interruption,
+            )? {
+                return Err(failure);
+            }
+        }
     }
 
     /// The sub-issues of `issue`, its Tickets if it has any, in one query.
@@ -1571,7 +1626,10 @@ impl GitHub {
             };
             // During CI recovery retry the complete observation, including
             // the PR gate, rather than spending its deadline on inner retries.
-            if check_read::deadline().is_some() || attempt == 3 || !check_read::is_transient(&error)
+            if check_read::deadline().is_some()
+                || attempt == 3
+                || !check_read::is_transient(&error)
+                || connection_waited(&error)
             {
                 return Err(error);
             }
@@ -1614,6 +1672,7 @@ impl GitHub {
     ) -> Result<Option<Output>> {
         let mut secondary_retries = 0;
         let mut reset_retried = false;
+        let mut first_failure = None;
         loop {
             if !before_attempt()? {
                 return Ok(None);
@@ -1623,8 +1682,31 @@ impl GitHub {
                 self.wait_for_graphql_reserve(args)?;
             }
             let output = self.raw_output_with_input(args, input)?;
+            let reaches_github = !matches!(args, ["--version", ..] | ["auth", "token", ..]);
             if output.status.success() {
+                if reaches_github {
+                    crate::connection::reached();
+                }
                 return Ok(Some(output));
+            }
+            if let Some(failure) = crate::connection::Failure::of_gh(&output.stderr) {
+                // A read, or a request that never left, is tried again. A
+                // write whose answer was lost waits for its caller's read.
+                // During CI recovery the observation's cutoff owns timing.
+                if check_read::deadline().is_none()
+                    && (!failure.maybe_sent || reads_only(args))
+                    && crate::connection::wait(
+                        *first_failure.get_or_insert_with(std::time::Instant::now),
+                        &format!("{}: {}", command_name(args), failure.cause),
+                        self.interruption,
+                    )?
+                {
+                    continue;
+                }
+                return Ok(Some(output));
+            }
+            if reaches_github {
+                crate::connection::reached();
             }
             match quota::Limit::of(args, &output.stderr) {
                 Some(quota::Limit::Primary(resource)) => {
@@ -1708,6 +1790,82 @@ impl GitHub {
                 .unwrap_or_else(|| error.context(CommandFailure::Execution))
         })
     }
+}
+
+/// `gh` and its first two words, as progress lines name a call.
+fn command_name(args: &[&str]) -> String {
+    let words: Vec<&str> = args
+        .iter()
+        .take(2)
+        .copied()
+        .filter(|word| !word.starts_with('-'))
+        .collect();
+    format!("gh {}", words.join(" "))
+}
+
+/// Whether `gh <args>` only reads, so trying it again cannot repeat a
+/// change: a viewing or listing command, a GET of the REST API, or a GraphQL
+/// query that is not a mutation. Anything unrecognized counts as a write.
+fn reads_only(args: &[&str]) -> bool {
+    match args {
+        ["api", rest @ ..] => {
+            let mut method = None;
+            let mut fields = false;
+            let mut mutation = false;
+            let mut graphql = false;
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                match *word {
+                    "-X" | "--method" => method = words.next().copied(),
+                    "-f" | "-F" | "--field" | "--raw-field" | "--input" => {
+                        fields = true;
+                        if let Some(field) = words.next() {
+                            let value = field.split_once('=').map_or("", |(_, value)| value);
+                            mutation |= value.trim_start().starts_with("mutation");
+                        }
+                    }
+                    "graphql" => graphql = true,
+                    word => {
+                        if let Some(value) = word.strip_prefix("--method=") {
+                            method = Some(value);
+                        }
+                    }
+                }
+            }
+            if graphql {
+                return !mutation;
+            }
+            match method {
+                Some(method) => method.eq_ignore_ascii_case("GET"),
+                None => !fields,
+            }
+        }
+        [
+            "pr" | "issue" | "run" | "repo" | "label" | "release" | "workflow",
+            "view" | "list" | "checks" | "diff" | "status",
+            ..,
+        ] => true,
+        ["search", ..] => true,
+        _ => false,
+    }
+}
+
+/// The connection failure behind `error`, a failed `gh` call, if that is
+/// what failed it.
+pub(crate) fn connection_failure(error: &anyhow::Error) -> Option<crate::connection::Failure> {
+    let stderr = match error.downcast_ref::<CommandFailure>() {
+        Some(CommandFailure::Rejected { stderr, .. }) => stderr,
+        _ => &error.downcast_ref::<check_read::ReadFailure>()?.stderr,
+    };
+    crate::connection::Failure::of_gh(stderr.as_bytes())
+}
+
+/// Whether the Connection wait has already had its turn at `error`, a failed
+/// read: the short transient retries would only repeat a wait that ran out.
+fn connection_waited(error: &anyhow::Error) -> bool {
+    crate::connection::active()
+        && check_read::deadline().is_none()
+        && connection_failure(error).is_some()
 }
 
 /// Whether the issue `json` describes, with its `state`, is open.

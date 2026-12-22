@@ -1,11 +1,13 @@
 //! Running `git` in a directory.
 
+use std::collections::BTreeMap;
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::process::Output;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use chrono::{DateTime, Utc};
 
 use crate::process::{self, Control, Interruption};
 use crate::progress;
@@ -151,17 +153,38 @@ impl Git {
                 result
             })
         };
+        if let Some(push) = Push::of(args) {
+            return self.push_confirmed(&push, &attempt, check);
+        }
         if !reads_remote(args) {
             return attempt();
         }
-        // A read of origin that a dropped connection failed is tried again,
-        // after one then two seconds. Pushes and other mutations never are.
-        for tried in 1..=TRANSPORT_ATTEMPTS {
+        // A read of origin that cannot connect waits for the connection
+        // while a Command runs. Otherwise, as on an HTTP 5xx, a read a
+        // dropped connection failed is tried again after one then two
+        // seconds. Other mutations never are.
+        let mut tried = 1;
+        let mut first_failure = None;
+        loop {
             let output = attempt()?;
-            if output.status.success()
-                || tried == TRANSPORT_ATTEMPTS
-                || !transport::is_transient(&output.stderr)
+            if output.status.success() {
+                crate::connection::reached();
+                return Ok(output);
+            }
+            if let Some(failure) = crate::connection::Failure::of_git(&output.stderr)
+                && crate::connection::active()
             {
+                if crate::connection::wait(
+                    *first_failure.get_or_insert_with(Instant::now),
+                    &format!("{}: {}", command_name(args), failure.cause),
+                    self.interruption,
+                )? {
+                    continue;
+                }
+                return Ok(output);
+            }
+            crate::connection::reached();
+            if tried == TRANSPORT_ATTEMPTS || !transport::is_transient(&output.stderr) {
                 return Ok(output);
             }
             let cause = command_result(args, &output).unwrap_err();
@@ -172,8 +195,70 @@ impl Git {
             ));
             self.interruption
                 .pause(Duration::from_secs(u64::from(tried)))?;
+            tried += 1;
         }
-        unreachable!("the last attempt returns its output")
+    }
+
+    /// Push as `attempt` does. When it cannot connect while a Command runs,
+    /// whether or not the request left, read origin's ref: a push that took
+    /// effect succeeded, one origin shows not taken is sent again within the
+    /// Connection wait counted from its first failure, and anything else
+    /// keeps the failure for the caller.
+    fn push_confirmed(
+        &self,
+        push: &Push,
+        attempt: &dyn Fn() -> Result<Output>,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Output> {
+        let mut first_failure = None;
+        loop {
+            let output = attempt()?;
+            let Some(failure) = crate::connection::Failure::of_git(&output.stderr)
+                .filter(|_| !output.status.success() && crate::connection::active())
+            else {
+                crate::connection::reached();
+                return Ok(output);
+            };
+            let first_failure = *first_failure.get_or_insert_with(Instant::now);
+            let Ok(remote) = self.remote_ref(&push.reference, check) else {
+                return Ok(output);
+            };
+            if remote == push.target {
+                progress::step(format_args!(
+                    "the push to {} took effect, though the connection lost its answer",
+                    push.reference
+                ));
+                return Ok(Output {
+                    status: std::os::unix::process::ExitStatusExt::from_raw(0),
+                    stdout: Vec::new(),
+                    stderr: Vec::new(),
+                });
+            }
+            if !push.expected.allows(remote.as_deref())
+                || !crate::connection::wait(
+                    first_failure,
+                    &format!("git push to {}: {}", push.reference, failure.cause),
+                    self.interruption,
+                )?
+            {
+                return Ok(output);
+            }
+        }
+    }
+
+    /// The commit origin's `reference` names, as origin itself answers.
+    fn remote_ref(
+        &self,
+        reference: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<Option<String>> {
+        let args = ["ls-remote", "origin", reference];
+        let output = self.retried_output_checked(&args, check)?;
+        let listed = command_result(&args, &output)?;
+        Ok(listed.lines().find_map(|line| {
+            let (commit, name) = line.split_once('\t')?;
+            (name == reference).then(|| commit.to_string())
+        }))
     }
 
     fn retry_output(attempt: impl Fn() -> Result<Output>) -> Result<Output> {
@@ -319,6 +404,7 @@ impl Git {
         let refspec = format!("{head}:refs/heads/{branch}");
         progress::step(format_args!("pushing {branch}"));
         self.run_checked(&["push", "--no-verify", &lease, "origin", &refspec], check)?;
+        origin_matched(branch, head);
         Ok(())
     }
 
@@ -367,6 +453,35 @@ fn command_result(args: &[&str], output: &Output) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// When origin's branch was last confirmed to match the local work, during
+/// this Command, and at which head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OriginMatch {
+    pub head: String,
+    pub at: DateTime<Utc>,
+}
+
+/// The last [`OriginMatch`] of each branch, by branch name.
+static ORIGIN_MATCHED: std::sync::Mutex<BTreeMap<String, OriginMatch>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+/// Origin's `branch` was just confirmed to be the local work's `head`.
+pub(crate) fn origin_matched(branch: &str, head: &str) {
+    ORIGIN_MATCHED.lock().unwrap().insert(
+        branch.to_string(),
+        OriginMatch {
+            head: head.to_string(),
+            at: Utc::now(),
+        },
+    );
+}
+
+/// When origin's `branch` was last confirmed to match the local work during
+/// this Command, if it was.
+pub(crate) fn last_origin_match(branch: &str) -> Option<OriginMatch> {
+    ORIGIN_MATCHED.lock().unwrap().get(branch).cloned()
+}
+
 /// Where a checkout is, as [`Git::checkout_location`] reads it.
 pub struct CheckoutLocation {
     pub root: PathBuf,
@@ -377,6 +492,101 @@ pub struct CheckoutLocation {
 
 /// How many times a read of origin is run while it fails in transport.
 const TRANSPORT_ATTEMPTS: u32 = 3;
+
+/// `git` and its command, as progress lines name a call.
+fn command_name(args: &[&str]) -> String {
+    let command = args.iter().find(|arg| !arg.starts_with('-')).unwrap_or(&"");
+    format!("git {command}")
+}
+
+/// One ref a `git push` to origin sets or deletes, from a full commit, as
+/// thirdshift's own pushes do: what origin shows once it took effect, and
+/// what it may show for the push to be sent again.
+#[derive(Debug, PartialEq, Eq)]
+struct Push {
+    reference: String,
+    /// The commit the ref names once the push took effect; none to delete.
+    target: Option<String>,
+    expected: Expected,
+}
+
+/// What origin's ref may name for a push that did not take effect to be
+/// sent again: its lease's, or, without one, anything but the target.
+#[derive(Debug, PartialEq, Eq)]
+enum Expected {
+    Any,
+    Lease(Option<String>),
+}
+
+impl Expected {
+    fn allows(&self, remote: Option<&str>) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Lease(expected) => expected.as_deref() == remote,
+        }
+    }
+}
+
+impl Push {
+    /// The push `args` make, when it is one ref from a full commit, or a
+    /// deletion, to origin. Anything else has no read to settle it.
+    fn of(args: &[&str]) -> Option<Self> {
+        let ("push", rest) = args.split_first().map(|(first, rest)| (*first, rest))? else {
+            return None;
+        };
+        let full = |name: &str| {
+            if name.starts_with("refs/") {
+                name.to_string()
+            } else {
+                format!("refs/heads/{name}")
+            }
+        };
+        let commit = |name: &str| {
+            (matches!(name.len(), 40 | 64) && name.bytes().all(|byte| byte.is_ascii_hexdigit()))
+                .then(|| name.to_string())
+        };
+        let mut lease = None;
+        let mut delete = false;
+        let mut positional = Vec::new();
+        for arg in rest {
+            if let Some(value) = arg.strip_prefix("--force-with-lease=") {
+                lease = Some(value);
+            } else if matches!(*arg, "--delete" | "-d") {
+                delete = true;
+            } else if !arg.starts_with('-') {
+                positional.push(*arg);
+            }
+        }
+        let ["origin", refspec] = positional[..] else {
+            return None;
+        };
+        let (target, destination) = match refspec.split_once(':') {
+            None if delete => (None, refspec),
+            Some(("", destination)) if !delete => (None, destination),
+            Some((source, destination)) if !delete => (Some(commit(source)?), destination),
+            _ => return None,
+        };
+        let reference = full(destination);
+        let expected = match lease {
+            None => Expected::Any,
+            Some(lease) => {
+                let (leased, value) = lease.split_once(':')?;
+                if full(leased) != reference {
+                    return None;
+                }
+                Expected::Lease(match value {
+                    "" => None,
+                    value => Some(commit(value)?),
+                })
+            }
+        };
+        Some(Self {
+            reference,
+            target,
+            expected,
+        })
+    }
+}
 
 /// Whether `args` is a git command that only reads a remote, such as
 /// origin, over the network: `ls-remote` or `fetch`, after any of git's own
@@ -795,6 +1005,197 @@ mod tests {
 
         assert_eq!(connections(&count), 1);
         assert!(error.contains(DROPPED_STREAM), "{error}");
+    }
+
+    /// A receive-pack for origin that, on its first connection, runs
+    /// `first` against origin, then fails as a dropped connection does.
+    fn first_push_lost(temp: &tempfile::TempDir, git: &Git, first: &str) -> PathBuf {
+        let count = temp.path().join("receivepack-connections");
+        let script = temp.path().join("receivepack");
+        crate::test_support::write_executable(
+            &script,
+            &format!(
+                "#!/bin/sh\n\
+                 n=$(($(cat '{count}' 2>/dev/null || echo 0) + 1))\n\
+                 echo $n > '{count}'\n\
+                 if [ $n -eq 1 ]; then\n\
+                   git --git-dir=\"$1\" {first}\n\
+                   echo 'error: RPC failed; curl 56 Recv failure: Connection reset by peer' >&2\n\
+                   exit 128\n\
+                 fi\n\
+                 exec git receive-pack \"$@\"\n",
+                count = count.display(),
+            ),
+        );
+        git.run(&[
+            "config",
+            "remote.origin.receivepack",
+            &script.display().to_string(),
+        ])
+        .unwrap();
+        count
+    }
+
+    fn in_a_command(command: &mut std::process::Command) {
+        command
+            .env("THIRDSHIFT_CONNECTION_WAIT_MS", "60000")
+            .env("THIRDSHIFT_CONNECTION_RETRY_MS", "20");
+    }
+
+    #[test]
+    fn a_push_whose_answer_was_lost_is_settled_by_reading_origin() {
+        if crate::test_support::ran_in_isolated_child(|_, command| in_a_command(command)) {
+            return;
+        }
+        crate::connection::begin();
+        let (temp, git) = repo_with_origin();
+        let head = git.run(&["rev-parse", "HEAD"]).unwrap();
+        git.run(&["push", "--no-verify", "origin", "HEAD:refs/heads/objects"])
+            .unwrap();
+        let count = first_push_lost(&temp, &git, &format!("update-ref refs/heads/main {head}"));
+
+        git.push_checked("main", &head, None, || Ok(())).unwrap();
+
+        assert_eq!(connections(&count), 1, "the push was sent again");
+        assert_eq!(last_origin_match("main").unwrap().head, head);
+    }
+
+    #[test]
+    fn a_deletion_whose_answer_was_lost_is_settled_by_reading_origin() {
+        if crate::test_support::ran_in_isolated_child(|_, command| in_a_command(command)) {
+            return;
+        }
+        crate::connection::begin();
+        let (temp, git) = repo_with_origin();
+        let head = git.run(&["rev-parse", "HEAD"]).unwrap();
+        git.run(&["push", "--no-verify", "origin", "HEAD:refs/heads/reserved"])
+            .unwrap();
+        let count = first_push_lost(&temp, &git, "update-ref -d refs/heads/reserved");
+
+        git.run(&[
+            "push",
+            "--no-verify",
+            &format!("--force-with-lease=refs/heads/reserved:{head}"),
+            "origin",
+            ":refs/heads/reserved",
+        ])
+        .unwrap();
+
+        assert_eq!(connections(&count), 1);
+        assert!(!git.on_origin("reserved").unwrap());
+    }
+
+    #[test]
+    fn a_push_that_could_not_connect_is_sent_again_once_origin_shows_it_did_not_take_effect() {
+        if crate::test_support::ran_in_isolated_child(|_, command| in_a_command(command)) {
+            return;
+        }
+        crate::connection::begin();
+        let (temp, git) = repo_with_origin();
+        let head = git.run(&["rev-parse", "HEAD"]).unwrap();
+        let count = origin_fails(
+            &temp,
+            &git,
+            "receivepack",
+            4,
+            "ssh: connect to host github.com port 22: Connection refused",
+        );
+
+        git.push_checked("main", &head, None, || Ok(())).unwrap();
+
+        assert_eq!(connections(&count), 5);
+        assert!(git.on_origin("main").unwrap());
+    }
+
+    #[test]
+    fn a_push_whose_ref_someone_else_moved_keeps_its_failure() {
+        if crate::test_support::ran_in_isolated_child(|_, command| in_a_command(command)) {
+            return;
+        }
+        crate::connection::begin();
+        let (temp, git) = repo_with_origin();
+        let first = git.run(&["rev-parse", "HEAD"]).unwrap();
+        git.run(&["push", "--no-verify", "origin", "main"]).unwrap();
+        git.run(&["commit", "-q", "--allow-empty", "-m", "Elsewhere"])
+            .unwrap();
+        let elsewhere = git.run(&["rev-parse", "HEAD"]).unwrap();
+        git.run(&["push", "--no-verify", "origin", "HEAD:refs/heads/objects"])
+            .unwrap();
+        git.run(&["reset", "-q", "--hard", &first]).unwrap();
+        git.run(&["commit", "-q", "--allow-empty", "-m", "Ours"])
+            .unwrap();
+        let ours = git.run(&["rev-parse", "HEAD"]).unwrap();
+        let count = first_push_lost(
+            &temp,
+            &git,
+            &format!("update-ref refs/heads/main {elsewhere}"),
+        );
+
+        let error = git
+            .push_checked("main", &ours, Some(&first), || Ok(()))
+            .unwrap_err();
+
+        assert_eq!(connections(&count), 1);
+        assert!(
+            format!("{error:#}").contains("Connection reset"),
+            "{error:#}"
+        );
+    }
+
+    #[test]
+    fn a_push_from_a_full_commit_or_a_deletion_names_what_settles_it() {
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(
+            Push::of(&[
+                "push",
+                "--no-verify",
+                "--force-with-lease=refs/heads/issue-7:",
+                "origin",
+                &format!("{commit}:refs/heads/issue-7"),
+            ]),
+            Some(Push {
+                reference: "refs/heads/issue-7".into(),
+                target: Some(commit.into()),
+                expected: Expected::Lease(None),
+            })
+        );
+        assert_eq!(
+            Push::of(&[
+                "push",
+                "--no-verify",
+                &format!("--force-with-lease=refs/heads/thirdshift/pickup/7:{commit}"),
+                "origin",
+                ":refs/heads/thirdshift/pickup/7",
+            ]),
+            Some(Push {
+                reference: "refs/heads/thirdshift/pickup/7".into(),
+                target: None,
+                expected: Expected::Lease(Some(commit.into())),
+            })
+        );
+        assert_eq!(
+            Push::of(&["push", "--no-verify", "origin", "--delete", "issue-7"]),
+            Some(Push {
+                reference: "refs/heads/issue-7".into(),
+                target: None,
+                expected: Expected::Any,
+            })
+        );
+        for args in [
+            &["push", "origin", "main"][..],
+            &["push", "origin", "HEAD:refs/heads/main"],
+            &["push", "elsewhere", &format!("{commit}:refs/heads/main")],
+            &["push", "origin", "a:refs/heads/a", "b:refs/heads/b"],
+            &[
+                "push",
+                "--force-with-lease=refs/heads/other:",
+                "origin",
+                &format!("{commit}:refs/heads/main"),
+            ],
+            &["fetch", "origin", "main"],
+        ] {
+            assert_eq!(Push::of(args), None, "{args:?}");
+        }
     }
 
     #[test]
