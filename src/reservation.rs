@@ -99,15 +99,20 @@ impl Reservation {
         // A reservation carries no source tree or parent: naming a Base branch
         // permits a Launch directory with unrelated, unpublished local work.
         let tree = launch.run(&["mktree"])?;
-        let message = format!(
+        let pid = std::process::id();
+        let mut message = format!(
             "thirdshift Pickup reservation for {}\n\nToken: {}\nHost: {}\nLaunch: {}\nProcess: {}\nStarted: {}",
             subject,
             nonce.path().display(),
             crate::host::name().unwrap_or_else(|| "unknown".into()),
             launch.dir().display(),
-            std::process::id(),
+            pid,
             chrono::Utc::now(),
         );
+        if let Some(identity) = crate::logs::process_identity::start(pid) {
+            message.push_str("\nProcess identity: ");
+            message.push_str(&identity);
+        }
         let token = launch.run(&[
             "-c",
             "commit.gpgSign=false",

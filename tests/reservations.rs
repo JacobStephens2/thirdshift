@@ -24,10 +24,13 @@ fn dead_pid() -> u32 {
 }
 
 fn reserve(scenario: &Scenario, reference: &str, host: &str, pid: u32, started: &str) -> String {
+    let owner = format!("{host}Launch: /old/checkout\nProcess: {pid}\nStarted: {started}");
+    reserve_with_owner(scenario, reference, &owner)
+}
+
+fn reserve_with_owner(scenario: &Scenario, reference: &str, owner: &str) -> String {
     let tree = scenario.launch_git(&["mktree"]);
-    let message = format!(
-        "thirdshift Pickup reservation for test\n\n{host}Launch: /old/checkout\nProcess: {pid}\nStarted: {started}"
-    );
+    let message = format!("thirdshift Pickup reservation for test\n\n{owner}");
     let sha = scenario.launch_git(&["commit-tree", tree.trim(), "-m", &message]);
     scenario.launch_git(&[
         "push",
@@ -36,6 +39,102 @@ fn reserve(scenario: &Scenario, reference: &str, host: &str, pid: u32, started: 
         &format!("{}:{reference}", sha.trim()),
     ]);
     sha.trim().into()
+}
+
+fn linux_identity(pid: u32) -> (String, u64) {
+    let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let ticks = stat
+        .rsplit_once(") ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .nth(19)
+        .unwrap()
+        .parse()
+        .unwrap();
+    (boot_id.trim().to_owned(), ticks)
+}
+
+fn reserve_local(
+    scenario: &Scenario,
+    reference: &str,
+    pid: u32,
+    started: &str,
+    boot_id: &str,
+    ticks: u64,
+) -> String {
+    reserve_with_owner(
+        scenario,
+        reference,
+        &format!(
+            "Host: {}\nProcess: {pid}\nStarted: {started}\nProcess identity: {boot_id}:{ticks}",
+            hostname()
+        ),
+    )
+}
+
+#[test]
+fn a_pickup_reservation_records_its_commands_linux_process_identity() {
+    let scenario = Scenario::new();
+    scenario.issue_is(7, "OPEN");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does(&format!(
+        "touch '{}'\nwhile [ ! -e '{}' ]; do sleep 0.1; done\nexit 3\n",
+        scenario.path("started").display(),
+        scenario.path("release").display(),
+    ));
+    let held = scenario.run_until(&["pickup"], &[], "started");
+    let commit = scenario.origin_git(&["show", "-s", "--format=%B", REFERENCES[0]]);
+    let pid = commit
+        .lines()
+        .find_map(|line| line.strip_prefix("Process: "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    let (boot_id, ticks) = linux_identity(pid);
+    let identity = format!("Process identity: {boot_id}:{ticks}");
+    assert!(commit.lines().any(|line| line == identity), "{commit}");
+
+    std::fs::write(scenario.path("release"), "").unwrap();
+    held.finish();
+}
+
+#[test]
+fn a_clock_step_cannot_release_a_matching_live_linux_owner() {
+    let scenario = Scenario::new();
+    let reference = REFERENCES[0];
+    let pid = std::process::id();
+    let (boot_id, ticks) = linux_identity(pid);
+    let boot = std::fs::read_to_string("/proc/stat").unwrap();
+    let boot_seconds: i64 = boot
+        .lines()
+        .find_map(|line| line.strip_prefix("btime "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // Offset the recorded wall time instead of changing the machine clock.
+    let started = chrono::DateTime::from_timestamp(boot_seconds - 120, 0).unwrap();
+    let sha = reserve_local(
+        &scenario,
+        reference,
+        pid,
+        &started.to_string(),
+        &boot_id,
+        ticks,
+    );
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario
+            .launch_git(&["ls-remote", "origin", reference])
+            .trim(),
+        format!("{sha}\t{reference}"),
+        "clock step released the live reservation: {}",
+        result.stderr
+    );
 }
 
 #[test]
@@ -117,13 +216,17 @@ fn reservation_rows(scenario: &Scenario) -> Vec<serde_json::Value> {
 
 #[test]
 fn an_old_untestable_reservation_that_skips_work_waits_for_manual_release_and_can_be_dismissed() {
-    for host in ["Host: retired-host\n", ""] {
+    for (host, pid) in [
+        ("Host: retired-host\n".to_owned(), dead_pid()),
+        (String::new(), dead_pid()),
+        (format!("Host: {}\n", hostname()), std::process::id()),
+    ] {
         let scenario = Scenario::new();
         scenario.issue_is(7, "OPEN");
         scenario.issue_labelled(7, &["ready-for-agent"]);
         let started = (chrono::Utc::now() - chrono::Duration::hours(25)).to_rfc3339();
         let reference = REFERENCES[0];
-        let sha = reserve(&scenario, reference, host, dead_pid(), &started);
+        let sha = reserve(&scenario, reference, &host, pid, &started);
 
         let skipped = scenario.run(&["pickup"]);
         assert_eq!(skipped.code, Some(0), "{}", skipped.stderr);
@@ -196,66 +299,48 @@ fn live_local_foreign_legacy_and_young_owners_are_retained_without_an_inbox_warn
 }
 
 #[test]
-fn a_reused_pid_and_a_reservation_from_before_boot_are_released() {
-    for started in ["2000-01-01 00:00:00 UTC", "2000-01-01T00:00:00Z"] {
-        let scenario = Scenario::new();
-        reserve(
-            &scenario,
-            REFERENCES[0],
-            &format!("Host: {}\n", hostname()),
-            std::process::id(),
-            started,
-        );
-        let result = scenario.run(&["pickup"]);
-        assert_eq!(result.code, Some(0), "{}", result.stderr);
+fn pid_reuse_and_reboot_release_reservations_even_when_started_appears_in_the_future() {
+    let scenario = Scenario::new();
+    let pid = std::process::id();
+    let (boot_id, ticks) = linux_identity(pid);
+    let other_boot = if boot_id == "9265d3ff-46ed-4d31-905c-3ebc43048758" {
+        "33b2e274-622e-44cd-b96c-94890dbe77b5"
+    } else {
+        "9265d3ff-46ed-4d31-905c-3ebc43048758"
+    };
+    // A backward clock step can put the recorded Started after both the boot
+    // and the process currently using this PID.
+    let started = (chrono::Utc::now() + chrono::Duration::minutes(2)).to_rfc3339();
+    reserve_local(&scenario, REFERENCES[0], pid, &started, &boot_id, ticks - 1);
+    reserve_local(&scenario, REFERENCES[1], pid, &started, other_boot, ticks);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    for reference in &REFERENCES[..2] {
         assert!(
             scenario
-                .launch_git(&["ls-remote", "origin", REFERENCES[0]])
+                .launch_git(&["ls-remote", "origin", reference])
                 .is_empty(),
-            "{}",
+            "{reference}: {}",
             result.stderr
         );
     }
 }
 
 #[test]
-fn a_process_started_after_the_reservation_is_pid_reuse_even_during_this_boot() {
-    let scenario = Scenario::new();
-    let started = (chrono::Utc::now() - chrono::Duration::seconds(10)).to_rfc3339();
-    let mut replacement = std::process::Command::new("sleep")
-        .arg("120")
-        .spawn()
-        .unwrap();
-    reserve(
-        &scenario,
-        REFERENCES[0],
-        &format!("Host: {}\n", hostname()),
-        replacement.id(),
-        &started,
-    );
-    let result = scenario.run(&["pickup"]);
-    replacement.kill().unwrap();
-    replacement.wait().unwrap();
-    assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert!(
-        scenario
-            .launch_git(&["ls-remote", "origin", REFERENCES[0]])
-            .is_empty(),
-        "{}",
-        result.stderr
-    );
-}
-
-#[test]
 fn a_moved_reservation_loses_its_release_lease_and_warns_without_deleting_the_new_owner() {
     let scenario = Scenario::new();
     let reference = REFERENCES[0];
-    let old = reserve(
+    let pid = std::process::id();
+    let (boot_id, ticks) = linux_identity(pid);
+    let old = reserve_local(
         &scenario,
         reference,
-        &format!("Host: {}\n", hostname()),
-        dead_pid(),
+        pid,
         &chrono::Utc::now().to_rfc3339(),
+        &boot_id,
+        ticks + 1,
     );
     let replacement = scenario.origin_git(&["rev-parse", "main"]);
     let git = std::process::Command::new("which")
