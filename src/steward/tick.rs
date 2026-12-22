@@ -119,77 +119,63 @@ impl Ended {
         )
     }
 
-    /// What the Run notification adds: each new question, with the command
-    /// it proposes, those still open from earlier ticks, and the tick's
-    /// proposals, new ones first. Text the session wrote is indented under
-    /// its label, a line at a time, with every control character shown, so
-    /// none of it can pass for one of the notification's own lines.
+    /// What the Run notification adds: how many questions, proposals and
+    /// action failures are new and how many an earlier tick already told,
+    /// and where the Day shift finds them. The email passes through a third
+    /// party, so it carries no text the session wrote, not even a question's
+    /// id: each question waits in Needs you, and each proposal and action
+    /// failure is in the Command log.
     pub fn notification(&self) -> String {
-        let shown = crate::cronjobs::report_line;
+        let new_questions = self.new.questions.len();
+        let new_proposals = self
+            .proposals
+            .iter()
+            .filter(|proposal| self.new.proposals.contains(proposal))
+            .count();
+        let new_failures = self
+            .failures
+            .keys()
+            .filter(|action| self.new.failures.contains(action))
+            .count();
+        let counts = |questions: usize, proposals: usize, failures: usize| {
+            [
+                (questions, "question"),
+                (proposals, "proposal"),
+                (failures, "action failure"),
+            ]
+            .into_iter()
+            .filter(|(n, _)| *n > 0)
+            .map(|(n, word)| plural(n, word))
+            .collect::<Vec<_>>()
+            .join(", ")
+        };
         let mut text = String::new();
-        if !self.new.questions.is_empty() {
+        let fresh = counts(new_questions, new_proposals, new_failures);
+        if !fresh.is_empty() {
+            text += &format!("New:          {fresh}\n");
+        }
+        let again = counts(
+            self.questions.len().saturating_sub(new_questions),
+            self.proposals.len() - new_proposals,
+            self.failures.len() - new_failures,
+        );
+        if !again.is_empty() {
+            text += &format!("Seen before:  {again}\n");
+        }
+        if !self.questions.is_empty() {
             text += &format!(
-                "\nNew questions: answer each under its heading in {}, or dismiss its Needs you row.\n",
+                "Needs you:    {} open in Needs you (thirdshift status, or the Console); \
+                 answer each under its heading in {}, or dismiss its row\n",
+                plural(self.questions.len(), "question"),
                 self.open_md.display()
             );
         }
-        for question in &self.new.questions {
-            text += &format!("\nQuestion {}:\n", question.id);
-            for line in question.question.lines() {
-                text += &format!("    {}\n", shown(line));
-            }
-            if let Some(command) = &question.command {
-                text += &format!("  Proposed: {}\n", shown(command));
-            }
-            text += &format!(
-                "  Dismiss:  thirdshift dismiss {}{}\n",
-                super::questions::SELECTOR,
-                question.id
-            );
-        }
-        let still_open: Vec<&str> = self
-            .questions
-            .iter()
-            .filter(|question| !self.new.questions.contains(question))
-            .map(|question| question.id.as_str())
-            .collect();
-        if !still_open.is_empty() {
-            text += &format!("\nStill open:   {}\n", still_open.join(", "));
-        }
-        let (new, again): (Vec<&Proposal>, Vec<&Proposal>) = self
-            .proposals
-            .iter()
-            .partition(|proposal| self.new.proposals.contains(proposal));
-        for (label, proposals) in [("New proposals", new), ("Proposed again", again)] {
-            if proposals.is_empty() {
-                continue;
-            }
-            text += &format!("\n{label}:\n");
-            for proposal in proposals {
-                text += &format!(
-                    "  {}\n    {}\n",
-                    shown(&proposal.command),
-                    shown(&proposal.reason)
-                );
-            }
-        }
-        for (label, fresh) in [
-            ("New action failures", true),
-            ("Action failures seen again", false),
-        ] {
-            let failures = self
-                .failures
-                .iter()
-                .filter(|(action, _)| self.new.failures.contains(action) == fresh);
-            let mut heading = Some(label);
-            for (action, error) in failures {
-                if let Some(label) = heading.take() {
-                    text += &format!("\n{label}:\n");
-                }
-                text += &format!("  {}\n    {}\n", shown(action), shown(error));
-            }
+        if !self.proposals.is_empty() || !self.failures.is_empty() {
+            text += "Details:      each proposal's command and reason, and each action failure, \
+                     are in the Command log\n";
         }
         if !text.is_empty() {
+            text.insert(0, '\n');
             text.push('\n');
         }
         text

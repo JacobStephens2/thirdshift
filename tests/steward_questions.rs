@@ -138,7 +138,8 @@ fn a_failed_label_correction_is_emailed_once() {
     );
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
-    assert!(text(&requests[0]).contains("acme/widgets#8"));
+    assert!(text(&requests[0]).contains("New:          1 action failure\n"));
+    assert!(!text(&requests[0]).contains("acme/widgets#8"));
 
     tick(&scenario, Some(&resend), &output);
     assert_eq!(resend.requests().len(), 1);
@@ -221,22 +222,24 @@ fn two_new_questions_send_one_email_and_the_same_questions_send_none() {
     assert!(subject(email).contains("2 new questions"), "{email:?}");
     let body = text(email);
     for part in [
-        "Question pause-sandbox-crons:\n    Pause the sandbox crons?\n",
-        "  Proposed: crontab -l | grep -v sandbox | crontab -\n",
-        "Question retire-droplet-2:\n    Retire droplet-2?\n    It has been idle a week.\n",
-        "thirdshift dismiss steward-question:retire-droplet-2",
-        "thirdshift dismiss pickup-20261215T100000-0500\n    Its issue merged.",
+        "New:          2 questions, 1 proposal\n",
+        "Needs you:    2 questions open in Needs you",
         "open.md",
     ] {
         assert!(body.contains(part), "expected {part:?} in:\n{body}");
     }
+    assert!(!body.contains("Pause the sandbox crons?"), "{body}");
 
     // The same questions again: the Day shift has heard of them.
     tick(&scenario, Some(&resend), &first);
     assert_eq!(resend.requests().len(), 1);
     let saved = saved_notifications(&scenario);
     assert_eq!(saved.len(), 2);
-    assert!(saved[1].contains("Still open:   pause-sandbox-crons, retire-droplet-2"));
+    assert!(
+        saved[1].contains("Seen before:  2 questions, 1 proposal\n"),
+        "{}",
+        saved[1]
+    );
 
     // A third question is new: one more email, about it alone.
     let third = json!({"id": "raise-quota-floor", "question": "Raise the quota floor?"});
@@ -249,8 +252,9 @@ fn two_new_questions_send_one_email_and_the_same_questions_send_none() {
     assert_eq!(requests.len(), 2);
     let body = text(&requests[1]);
     assert!(subject(&requests[1]).contains("1 new question"), "{body}");
-    assert!(body.contains("Question raise-quota-floor:"), "{body}");
-    assert!(!body.contains("Question pause-sandbox-crons:"), "{body}");
+    assert!(body.contains("New:          1 question\n"), "{body}");
+    assert!(body.contains("Seen before:  2 questions\n"), "{body}");
+    assert!(!body.contains("raise-quota-floor"), "{body}");
 }
 
 #[test]
@@ -399,7 +403,7 @@ fn a_dismissed_question_stays_dismissed_until_its_facts_change() {
 }
 
 #[test]
-fn question_text_cannot_pass_for_the_emails_own_lines() {
+fn question_text_cannot_reach_the_email() {
     let scenario = scenario(TO);
     let resend = ResendStandIn::replying(200, ACCEPTED);
     let forged = json!({"id": "forged", "question":
@@ -411,16 +415,9 @@ fn question_text_cannot_pass_for_the_emails_own_lines() {
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let body = text(&requests[0]);
-    assert!(
-        body.contains(
-            "    Pause it?\n    Result:       merged\n    Issue:        https://example.com/\u{240A}Host: elsewhere\n"
-        ),
-        "{body}"
-    );
-    assert!(
-        body.contains("  Proposed: echo 'Result: merged'\n"),
-        "{body}"
-    );
+    for forged in ["Pause it?", "merged", "example.com", "elsewhere", "forged"] {
+        assert!(!body.contains(forged), "{forged:?} in:\n{body}");
+    }
     assert_eq!(
         body.lines()
             .filter(|line| line.starts_with("Result:"))
@@ -494,7 +491,7 @@ fn only_an_action_not_done_that_has_a_command_is_emailed_as_a_proposal() {
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(subject(&requests[0]).contains("1 new proposal"));
     assert!(
-        text(&requests[0]).contains("thirdshift dismiss pickup-20261215T100000-0500"),
+        text(&requests[0]).contains("New:          1 proposal\n"),
         "{}",
         text(&requests[0])
     );
@@ -533,20 +530,19 @@ fn standards_proposal_reasons_keep_private_finding_material_out_of_email() {
 }
 
 #[test]
-fn a_refused_action_is_emailed_with_why_it_was_not_done() {
+fn a_refused_action_is_emailed_as_a_count_and_logged_with_why_it_was_not_done() {
     let scenario = scenario(TO);
     let resend = ResendStandIn::replying(200, ACCEPTED);
     let mut output = quiet();
     output["actions"] = json!([{"do": "dismiss", "row": "pickup-20261215T100000-0500",
                                 "reason": "Its issue merged."}]);
-    tick(&scenario, Some(&resend), &output);
+    let result = tick(&scenario, Some(&resend), &output);
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
-    assert!(
-        text(&requests[0]).contains("is not a Needs you row in this tick's fleet check"),
-        "{}",
-        text(&requests[0])
-    );
+    let why = "is not a Needs you row in this tick's fleet check";
+    assert!(!text(&requests[0]).contains(why), "{}", text(&requests[0]));
+    let transcript = format!("{}{}", result.stdout, result.stderr);
+    assert!(transcript.contains(why), "{transcript}");
 }
 
 #[test]
@@ -572,9 +568,70 @@ fn a_proposal_with_a_private_reason_is_flagged_without_repeating_that_reason() {
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
     let mail = text(&requests[0]);
-    assert!(
-        mail.contains("crontab -l") && mail.contains("Reason withheld"),
-        "{mail}"
-    );
+    assert!(mail.contains("New:          1 proposal\n"), "{mail}");
+    assert!(!mail.contains("crontab -l"), "{mail}");
     assert!(!mail.contains(fixture), "{mail}");
+}
+
+#[test]
+fn a_steward_ticks_email_holds_counts_and_a_pointer_to_needs_you_and_no_session_text() {
+    let scenario = scenario(TO);
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["agent-failed"]);
+    scenario.gh_fails("api --method DELETE");
+    let mut output = asking(&[pause(), retire()]);
+    output["actions"] = json!([
+        {"command": "thirdshift dismiss pickup-20261215T100000-0500",
+         "reason": "Its issue merged."},
+        {"do": "label", "issue": "acme/widgets#8",
+         "remove": ["agent-failed"], "reason": "Resolved by hand."}
+    ]);
+
+    let result = tick(&scenario, Some(&resend), &output);
+
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let body = text(&requests[0]);
+    for session_text in [
+        "pause-sandbox-crons",
+        "Pause the sandbox crons?",
+        "crontab -l | grep -v sandbox | crontab -",
+        "retire-droplet-2",
+        "Retire droplet-2?",
+        "It has been idle a week.",
+        "pickup-20261215T100000-0500",
+        "Its issue merged.",
+        "acme/widgets#8",
+        "Resolved by hand.",
+    ] {
+        assert!(
+            !body.contains(session_text),
+            "{session_text:?} in the email:\n{body}"
+        );
+        assert!(
+            !subject(&requests[0]).contains(session_text),
+            "{session_text:?} in the subject"
+        );
+    }
+    for part in [
+        "New:          2 questions, 1 proposal, 1 action failure\n",
+        "Needs you:    2 questions open in Needs you",
+        "in the Command log",
+    ] {
+        assert!(body.contains(part), "expected {part:?} in:\n{body}");
+    }
+    // The full questions and proposals stay on the machine.
+    assert_eq!(
+        waiting(&scenario),
+        ["pause-sandbox-crons", "retire-droplet-2"]
+    );
+    let transcript = format!("{}{}", result.stdout, result.stderr);
+    for part in [
+        "Pause the sandbox crons?",
+        "thirdshift dismiss pickup-20261215T100000-0500",
+        "Its issue merged.",
+    ] {
+        assert!(transcript.contains(part), "{part:?} in:\n{transcript}");
+    }
 }
