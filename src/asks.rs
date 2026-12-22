@@ -77,9 +77,11 @@ pub struct Asks {
     /// Whether it first brings the Launch directory's checkout of the Base
     /// branch up to date with origin.
     pub launch_pull: bool,
-    /// The Harness, Model and Effort its sessions, and its child Runs', run
-    /// on.
+    /// The Harness, Model and Effort its sessions run on.
     pub harness: Choice,
+    /// The command's explicit settings. A Spec run applies them to each
+    /// Ticket before consulting its Issue route.
+    pub harness_flags: harness::Asked,
     /// What its Security review, and its child Runs', run on instead of
     /// [`Asks::harness`], if anything: see [`Flags::security_review_harness`].
     pub security_review_harness: Option<Choice>,
@@ -133,6 +135,7 @@ impl Asks {
                 .security_review(config)
                 .then(|| Choice::of(&harness::Asked::default(), &config.harness)),
             harness,
+            harness_flags: flags.harness.clone(),
         }
     }
 
@@ -168,6 +171,7 @@ impl Asks {
             security_review: given.asks.security_review,
             launch_pull: false,
             harness: given.asks.harness.clone(),
+            harness_flags: harness::Asked::default(),
             security_review_harness: given.asks.security_review_harness.clone(),
             security_review_default: given.asks.security_review_default.clone(),
         }
@@ -586,6 +590,7 @@ mod tests {
                 base_fix: undecided(""),
                 launch_pull: false,
                 harness: Choice::default(),
+                harness_flags: Default::default(),
             }
         );
     }
@@ -615,6 +620,7 @@ mod tests {
                 base_fix: BaseFixAsk::Allow,
                 launch_pull: true,
                 harness: configured_codex(),
+                harness_flags: Default::default(),
             }
         );
     }
@@ -656,6 +662,7 @@ mod tests {
                 // No flag sets it.
                 launch_pull: true,
                 harness: sonnet(Some("high")),
+                harness_flags: claude_on_sonnet(),
             }
         );
 
@@ -693,6 +700,7 @@ mod tests {
                 base_fix: BaseFixAsk::Allow,
                 launch_pull: false,
                 harness: sonnet(None),
+                harness_flags: claude_on_sonnet(),
             }
         );
     }
@@ -880,6 +888,7 @@ mod tests {
                 ),
                 launch_pull: false,
                 harness: sonnet(None),
+                harness_flags: claude_on_sonnet(),
             }
         );
 
@@ -906,6 +915,7 @@ mod tests {
                 base_fix: BaseFixAsk::Allow,
                 launch_pull: true,
                 harness: configured_codex(),
+                harness_flags: Default::default(),
             }
         );
     }
@@ -936,6 +946,7 @@ mod tests {
                 ),
                 launch_pull: false,
                 harness: sonnet(None),
+                harness_flags: claude_on_sonnet(),
             }
         );
 
@@ -962,6 +973,7 @@ mod tests {
                 base_fix: BaseFixAsk::Allow,
                 launch_pull: true,
                 harness: configured_codex(),
+                harness_flags: Default::default(),
             }
         );
     }

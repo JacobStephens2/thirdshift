@@ -6,8 +6,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use toml::Value;
 
-use crate::github::{GitHub, ListedIssue};
+use crate::github::GitHub;
 use crate::harness::{Asked, Choice, ChosenBy, Harness, ModelAndEffort, Settings};
+use crate::issue::IssueUrl;
+use crate::labels::Labels;
 
 pub(crate) const PREFIX: &str = "route:";
 
@@ -79,12 +81,13 @@ impl IssueRoutes {
     pub(crate) fn select<'a>(
         &self,
         github: &GitHub,
-        issue: &'a ListedIssue,
+        issue: &IssueUrl,
+        labels: &'a Labels,
         asked: &Asked,
         settings: &Settings,
     ) -> Result<Selection<'a>> {
-        let labels: Vec<_> = issue.labels.starting_with(PREFIX).collect();
-        let trusted = github.trusted_labellings(&issue.issue, &labels)?;
+        let labels: Vec<_> = labels.starting_with(PREFIX).collect();
+        let trusted = github.trusted_labellings(issue, &labels)?;
         let label = match trusted.as_slice() {
             [] => return Ok(Selection::Normal),
             [label] => *label,

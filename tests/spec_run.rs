@@ -47,6 +47,237 @@ fn linear_spec() -> Scenario {
     scenario
 }
 
+const TICKET_ROUTES: &str = "
+[harness.issue_routes.simulation]
+harness = 'codex'
+model = 'gpt-6.1-sol'
+effort = 'max'
+
+[harness.issue_routes.canvas]
+harness = 'claude'
+model = 'sonnet'
+effort = 'high'
+";
+
+fn label_routes(scenario: &Scenario, issue: u32, labels: &[&str]) {
+    scenario.issue_labelled(issue, labels);
+    let mut state = scenario.gh_state();
+    if state["trust_events"].is_null() {
+        state["trust_events"] = serde_json::json!({});
+    }
+    state["trust_events"][issue.to_string()] = serde_json::json!(
+        labels
+            .iter()
+            .map(|label| {
+                serde_json::json!({
+                    "created_at": "2020-01-01T00:00:00Z",
+                    "event": "labeled",
+                    "label": {"name": label},
+                    "actor": {"login": "acme"}
+                })
+            })
+            .collect::<Vec<_>>()
+    );
+    scenario.write_gh_state(&state);
+}
+
+fn assert_ticket_built_with(scenario: &Scenario, ticket: u32, harness: &str, model_effort: &str) {
+    let pr = pr_from(scenario, &format!("issue-{ticket}")).unwrap();
+    assert_eq!(pr["state"], "MERGED");
+    let body = pr["body"].as_str().unwrap();
+    let line = body
+        .lines()
+        .find(|line| line.starts_with("Built with "))
+        .unwrap();
+    assert!(
+        line.starts_with(&format!("Built with {harness} ")),
+        "{line}"
+    );
+    assert_contains(line, model_effort);
+}
+
+#[test]
+fn a_pickup_spec_runs_each_ticket_on_its_trusted_route() {
+    let scenario = linear_spec();
+    scenario.user_config_is(TICKET_ROUTES);
+    label_routes(&scenario, SPEC, &["ready-for-agent"]);
+    label_routes(&scenario, 21, &["route:simulation"]);
+    label_routes(&scenario, 22, &["route:canvas"]);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(issues_of(&scenario.codex_calls()), ["21"]);
+    assert_eq!(sessions_by_issue(&scenario), ["22", "20"]);
+    assert_ticket_built_with(&scenario, 21, "codex", "· gpt-6.1-sol · max");
+    assert_ticket_built_with(&scenario, 22, "claude", "· sonnet · high");
+}
+
+#[test]
+fn explicit_harness_and_model_apply_to_both_tickets() {
+    let scenario = linear_spec();
+    scenario.user_config_is(TICKET_ROUTES);
+    label_routes(&scenario, 21, &["route:simulation"]);
+    label_routes(&scenario, 22, &["route:canvas"]);
+
+    let result = scenario.run(&[
+        "harness",
+        "codex",
+        "model",
+        "gpt-6-luna",
+        &spec_url(&scenario),
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(issues_of(&scenario.codex_calls()), ["21", "22", "20"]);
+    for ticket in [21, 22] {
+        assert_ticket_built_with(&scenario, ticket, "codex", "· gpt-6-luna ·");
+    }
+}
+
+#[test]
+fn unlabelled_tickets_inherit_the_spec_issue_route_or_config() {
+    for (config, label, model_effort) in [
+        (
+            TICKET_ROUTES.to_string(),
+            Some("route:simulation"),
+            "· gpt-6.1-sol · max",
+        ),
+        (
+            format!(
+                "[harness]\nroutes = [{{ harness = 'codex', model = 'gpt-6-luna' }}]\n{TICKET_ROUTES}"
+            ),
+            None,
+            "· gpt-6-luna ·",
+        ),
+        (
+            format!(
+                "[harness]\ndefault = 'codex'\n[harness.codex]\nmodel = 'gpt-6-luna'\n{TICKET_ROUTES}"
+            ),
+            None,
+            "· gpt-6-luna ·",
+        ),
+    ] {
+        let scenario = linear_spec();
+        scenario.user_config_is(&config);
+        if let Some(label) = label {
+            label_routes(&scenario, SPEC, &[label]);
+        }
+
+        let result = scenario.run(&[&spec_url(&scenario)]);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert_eq!(issues_of(&scenario.codex_calls()), ["21", "22", "20"]);
+        for ticket in [21, 22] {
+            assert_ticket_built_with(&scenario, ticket, "codex", model_effort);
+        }
+    }
+}
+
+#[test]
+fn unusable_ticket_routes_fall_back_to_the_spec_route_and_other_tickets_run() {
+    let scenario = linear_spec();
+    scenario.user_config_is(&format!(
+        "{TICKET_ROUTES}\n+         [harness.issue_routes.uninstalled]\nharness = 'muse'\nmodel = 'missing'\n+         [harness.issue_routes.unknown]\nharness = 'codex'\nmodel = 'bogus-model'\n"
+    ));
+    // Scenario supplies its own Muse. Remove it from the isolated PATH.
+    std::fs::remove_file(scenario.path("bin/muse")).unwrap();
+    label_routes(&scenario, SPEC, &["route:canvas"]);
+    label_routes(&scenario, 21, &["route:uninstalled"]);
+    label_routes(&scenario, 22, &["route:unknown"]);
+
+    let isolated_path = format!("{}:/usr/bin:/bin", scenario.path("bin").display());
+    let result = scenario.run_with_env(&[&spec_url(&scenario)], &[("PATH", &isolated_path)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    for (ticket, label, reason) in [
+        (21, "uninstalled", "muse is not on PATH"),
+        (22, "unknown", "bogus-model"),
+    ] {
+        let line = result
+            .stderr
+            .lines()
+            .find(|line| line.contains(&format!("#{ticket}: route:{label} cannot run:")))
+            .unwrap_or_else(|| panic!("{}", result.stderr));
+        assert_contains(line, reason);
+        assert_contains(line, "using the Spec run's route: claude · sonnet · high");
+        assert_ticket_built_with(&scenario, ticket, "claude", "· sonnet · high");
+    }
+    assert_eq!(sessions_by_issue(&scenario), ["21", "22", "20"]);
+}
+
+#[test]
+fn a_ticket_route_held_by_plan_usage_falls_back_to_the_spec_route() {
+    let scenario = linear_spec();
+    scenario.user_config_is(TICKET_ROUTES);
+    scenario.plan_usage_is(serde_json::json!({"codex": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+    label_routes(&scenario, 21, &["route:simulation"]);
+
+    let result = scenario.run(&[&spec_url(&scenario)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_contains(
+        &result.stderr,
+        "#21: route:simulation cannot run: no allowed route has available Plan usage",
+    );
+    assert_ticket_built_with(&scenario, 21, "claude", "· default model · default effort");
+    assert_eq!(sessions_by_issue(&scenario), ["21", "22", "20"]);
+}
+
+#[test]
+fn a_ticket_reads_the_current_trusted_route_at_launch() {
+    let scenario = linear_spec();
+    scenario.user_config_is(TICKET_ROUTES);
+    label_routes(&scenario, 22, &["route:canvas"]);
+    scenario.agent_does_for(
+        21,
+        &format!(
+            "touch '{started}'\nwhile ! test -f '{release}'; do sleep 0.02; done\n{land}",
+            started = scenario.path("started").display(),
+            release = scenario.path("release").display(),
+            land = agent_lands(21, "first.txt")
+        ),
+    );
+    let spec = spec_url(&scenario);
+    let running = scenario.run_until(&[&spec], &[], "started");
+    label_routes(&scenario, 22, &["route:simulation", "route:canvas"]);
+    let mut state = scenario.gh_state();
+    state["trust_events"]["22"][1]["actor"]["login"] = "visitor".into();
+    scenario.write_gh_state(&state);
+    std::fs::write(scenario.path("release"), "").unwrap();
+    let result = running.finish();
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(issues_of(&scenario.codex_calls()), ["22"]);
+    assert_ticket_built_with(&scenario, 22, "codex", "· gpt-6.1-sol · max");
+}
+
+#[test]
+fn a_ticket_resumes_its_session_on_its_own_route() {
+    let scenario = linear_spec();
+    scenario.user_config_is(&format!("[harness]\ndefault = 'codex'\n{TICKET_ROUTES}"));
+    label_routes(&scenario, 21, &["route:canvas"]);
+    scenario.agent_does_for_in_session(21, 1, &leaves_running("Verify simulation balance"));
+
+    let result = scenario.run(&[&spec_url(&scenario)]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let calls = claude_sessions(&scenario);
+    assert_eq!(issues_of(&calls), ["21", "21"]);
+    assert!(
+        calls[1]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|arg| arg == "--resume"),
+        "{calls:?}"
+    );
+    assert_ticket_built_with(&scenario, 21, "claude", "· sonnet · high");
+}
+
 #[test]
 fn a_named_authors_spec_runs_its_named_authors_tickets_with_the_same_trust() {
     let scenario = linear_spec();
@@ -427,7 +658,21 @@ fn spec_url(scenario: &Scenario) -> String {
 /// The issue number each agent session was for, the first Issue URL its
 /// prompt names, in order.
 fn sessions_by_issue(scenario: &Scenario) -> Vec<String> {
-    issues_of(&scenario.claude_calls())
+    issues_of(&claude_sessions(scenario))
+}
+
+fn claude_sessions(scenario: &Scenario) -> Vec<serde_json::Value> {
+    scenario
+        .claude_calls()
+        .into_iter()
+        .filter(|call| {
+            call["argv"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|arg| arg == "--output-format")
+        })
+        .collect()
 }
 
 /// The issue each of `calls` was for, the first Issue URL its prompt names.
@@ -444,7 +689,7 @@ fn issues_of(calls: &[serde_json::Value]) -> Vec<String> {
 
 /// The Spec review's session: the only one for the Spec.
 fn spec_review_call(scenario: &Scenario) -> serde_json::Value {
-    let calls = scenario.claude_calls();
+    let calls = claude_sessions(scenario);
     let sessions = sessions_by_issue(scenario);
     let reviews: Vec<_> = sessions
         .iter()
@@ -3566,7 +3811,7 @@ fn failed_spec_review_reports_preserved_progress_and_the_same_recovery_in_notifi
 }
 
 #[test]
-fn recovery_command_preserves_effective_options_and_continues_without_rebuilding_tickets() {
+fn recovery_command_preserves_spec_options_and_lets_tickets_resolve_routes_again() {
     let scenario = linear_spec();
     let model = "team/model's choice; $(touch should-not-exist)";
     scenario.user_config_is(&format!(
@@ -3598,14 +3843,9 @@ fn recovery_command_preserves_effective_options_and_continues_without_rebuilding
         .filter(|word| !word.is_empty())
         .map(|word| std::str::from_utf8(word).unwrap())
         .collect();
-    assert!(
-        words.windows(2).any(|pair| pair == ["model", model]),
-        "{words:?}"
-    );
-    assert!(
-        words.windows(2).any(|pair| pair == ["effort", "high"]),
-        "{words:?}"
-    );
+    for route_flag in ["harness", "model", "effort"] {
+        assert!(!words.contains(&route_flag), "{words:?}");
+    }
     assert!(
         words.windows(2).any(|pair| pair == ["parallel", "2"]),
         "{words:?}"

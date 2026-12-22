@@ -166,6 +166,9 @@ const SESSIONS_HARNESS: &str = "--sessions-harness";
 /// session Step away from.
 const SESSIONS_ROUTED: &str = "--sessions-routed";
 
+/// The hidden argument preserving a child Ticket's pinned Issue route.
+const SESSIONS_TICKET_ROUTE: &str = "--sessions-ticket-route";
+
 /// The hidden argument carrying the Security fix route policy to a Spec's Ticket.
 const SESSIONS_SECURITY_FIX: &str = "--sessions-security-fix";
 
@@ -228,6 +231,7 @@ impl Given {
         let explicit;
         match self.asks.harness.chosen_by {
             ChosenBy::Routes => args.push(SESSIONS_ROUTED),
+            ChosenBy::Ticket => args.push(SESSIONS_TICKET_ROUTE),
             ChosenBy::SecurityFix if matches!(self.kind, Kind::Ticket { .. }) => {
                 args.push(SESSIONS_SECURITY_FIX);
             }
@@ -466,12 +470,12 @@ impl Reader {
                 }
                 self.security_close = true;
             }
-            SESSIONS_ROUTED | SESSIONS_SECURITY_FIX => {
+            SESSIONS_ROUTED | SESSIONS_SECURITY_FIX | SESSIONS_TICKET_ROUTE => {
                 not_yet_given(&self.session_routing, arg)?;
-                self.session_routing = Some(if arg == SESSIONS_ROUTED {
-                    ChosenBy::Routes
-                } else {
-                    ChosenBy::SecurityFix
+                self.session_routing = Some(match arg {
+                    SESSIONS_ROUTED => ChosenBy::Routes,
+                    SESSIONS_TICKET_ROUTE => ChosenBy::Ticket,
+                    _ => ChosenBy::SecurityFix,
                 });
             }
             SESSIONS_SECURITY_OVERRIDE => {
@@ -602,7 +606,7 @@ impl Reader {
                 bail!(
                     "only a child Ticket run is given {STAMP}, {ALLOW_BASE_FIX}, {OFFER_BASE_FIX}, \
                      {SESSIONS_HARNESS}, {SESSIONS_MODEL}, {SESSIONS_EFFORT}, {SESSIONS_ROUTED}, \
-                     {SESSIONS_SECURITY_FIX}, {SESSIONS_SECURITY_OVERRIDE}, \
+                     {SESSIONS_SECURITY_FIX}, {SESSIONS_SECURITY_OVERRIDE}, {SESSIONS_TICKET_ROUTE}, \
                      {SECURITY_REVIEW_HARNESS}, {SECURITY_REVIEW_MODEL}, \
                      {SECURITY_REVIEW_EFFORT}, {SECURITY_REVIEW_DEFAULT}, \
                      {SECURITY_REVIEW_DEFAULT_MODEL}, {SECURITY_REVIEW_DEFAULT_EFFORT}, {LOGS_COMMAND} or \
@@ -646,6 +650,7 @@ impl Reader {
                 sign_off_hold: None,
                 self_merge_check: self.self_merge_check,
                 harness,
+                harness_flags: Default::default(),
                 security_review_harness,
                 security_review_default,
                 security_fix: self.security_fix,
@@ -734,7 +739,7 @@ pub(super) fn start_process(
     process: &str,
     named_author: Option<&str>,
 ) -> Result<Handle> {
-    let mut given = Given {
+    let given = Given {
         named_author: named_author.map(str::to_owned),
         process: (process != "ticket-run").then(|| process.to_string()),
         kind,
@@ -744,41 +749,7 @@ pub(super) fn start_process(
         base_fix,
         asks: asks.clone(),
     };
-    if matches!(given.kind, Kind::Ticket { .. })
-        && let Some(harness) = security_ticket_harness(issue, &given.asks.harness)?
-    {
-        given.asks.harness = harness;
-    }
     start_from(own_executable(), issue, &given)
-}
-
-/// A child Ticket labelled `security-finding` or `security-fix` starts on
-/// the Security routes when the command left the Harness, Model and Effort
-/// unpinned. No security routing in the User config skips the label read.
-fn security_ticket_harness(issue: &IssueUrl, current: &Choice) -> Result<Option<Choice>> {
-    if !matches!(
-        current.chosen_by,
-        ChosenBy::Routes | ChosenBy::UserConfig | ChosenBy::Default
-    ) {
-        return Ok(None);
-    }
-    let config = crate::config::UserConfig::load()?;
-    if config.security_harness.is_none() && config.routing.security_routes.is_empty() {
-        return Ok(None);
-    }
-    let labels = crate::github::GitHub::new().issue_labels(issue)?;
-    if !crate::asks::issue_uses_security_routes(&labels) {
-        return Ok(None);
-    }
-    let flags = crate::asks::Flags::default();
-    let mut choice = flags.security_fix_harness(&config, flags.security_harness(&config));
-    if choice == *current {
-        return Ok(None);
-    }
-    if !choice.runs_as(current) {
-        choice.check()?;
-    }
-    Ok(Some(choice))
 }
 
 /// The executable this process is running, as a child `thirdshift` is
@@ -1320,6 +1291,7 @@ mod tests {
                         sign_off_hold: None,
                         self_merge_check: None,
                         harness: harness.clone(),
+                        harness_flags: Default::default(),
                         security_review_harness: security_review_harness.clone(),
                         security_review_default: security_review.then(|| Choice {
                             harness: Harness::Codex,
@@ -1355,7 +1327,7 @@ mod tests {
     /// a kind, is rejected with.
     const ONLY_A_CHILD_RUN: &str = "only a child Ticket run is given --stamp, --allow-base-fix, \
         --offer-base-fix, --sessions-harness, --sessions-model, --sessions-effort, \
-        --sessions-routed, --sessions-security-fix, --sessions-security-override, \
+        --sessions-routed, --sessions-security-fix, --sessions-security-override, --sessions-ticket-route, \
         --security-review-harness, --security-review-model, --security-review-effort, \
         --security-review-default, --security-review-default-model, --security-review-default-effort, \
         --logs-command or --suppress-otlp";

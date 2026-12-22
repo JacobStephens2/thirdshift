@@ -112,6 +112,7 @@ impl Router {
             }
             ChosenBy::Command
             | ChosenBy::IssueLabel
+            | ChosenBy::Ticket
             | ChosenBy::UserConfig
             | ChosenBy::SecurityConfig
             | ChosenBy::SecurityFixOverride { .. }
@@ -131,6 +132,7 @@ impl Router {
             // `harness.default` when it can't start.
             ChosenBy::Command
             | ChosenBy::IssueLabel
+            | ChosenBy::Ticket
             | ChosenBy::SecurityFixOverride { .. }
             | ChosenBy::UserConfig
             | ChosenBy::Default

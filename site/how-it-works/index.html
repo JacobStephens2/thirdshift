@@ -252,6 +252,7 @@ thirdshift stop &lt;command&gt; --requeue</code></pre>
       <summary class="sec-head"><p class="eyebrow">06 / The same primitive, composed</p><h2 id="specs-title">Scale one Ticket run into a Spec run</h2></summary>
       <div class="guide-content" id="specs">
       <p>When the Issue URL has Tickets as GitHub sub-issues, thirdshift starts a <strong>Spec run</strong>. GitHub's “blocked by” links determine when a Ticket can start. Independent Tickets can run in parallel, each in its own Worktree; a blocked Ticket waits for its prerequisites to land.</p>
+      <p>Each Ticket uses the command's Harness, Model and Effort flags first, then its own trusted <code>route:&lt;name&gt;</code> label, then the Spec's trusted label, then the User config. If a Ticket's route cannot run, it falls back to the Spec run's route. The Ticket PR's <strong>Built with</strong> line shows the route that ran Implement.</p>
       <figure class="guide-diagram grid-bg">
         <figcaption>Example dependency graph: A and B are independent; C needs both</figcaption>
         <div class="guide-pair">

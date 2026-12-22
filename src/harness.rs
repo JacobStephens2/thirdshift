@@ -173,6 +173,8 @@ pub enum ChosenBy {
     Routes,
     /// A Trusted account selected the issue's route in the User config.
     IssueLabel,
+    /// A Spec run selected the Ticket's trusted Issue route.
+    Ticket,
     /// The User config's `security.harness`.
     SecurityConfig,
     /// The User config's Security routes for a fix run's ordinary sessions.
@@ -423,6 +425,7 @@ impl fmt::Display for ChosenBy {
             ChosenBy::UserConfig => "harness.default in the User config",
             ChosenBy::Routes => "harness.routes in the User config",
             ChosenBy::IssueLabel => "the issue's route label",
+            ChosenBy::Ticket => "the Ticket's route label",
             ChosenBy::SecurityConfig => "security.harness in the User config",
             ChosenBy::SecurityFix => "the Security fix routing settings in the User config",
             ChosenBy::SecurityFixOverride { .. } => {

@@ -389,7 +389,8 @@ impl Outside for LaunchAndGitHub<'_> {
             |choice: &Choice| crate::plan_usage::pass_exhaustion(self.config, choice, false);
         let (label, mut choice) = match self.config.issue_routes.select(
             &GitHub::new(),
-            issue,
+            &issue.issue,
+            &issue.labels,
             &self.flags.harness,
             &self.config.harness,
         )? {
