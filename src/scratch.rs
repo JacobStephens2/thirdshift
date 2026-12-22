@@ -22,6 +22,8 @@ struct Owner {
     host: Option<String>,
     process: u32,
     started: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_identity: Option<String>,
     record: Option<PathBuf>,
     command: Vec<String>,
     launch: PathBuf,
@@ -56,7 +58,12 @@ impl Owner {
             .map(Option::unwrap_or_default)
     }
     fn dead(&self) -> bool {
-        crate::reservation::owner_is_dead(self.host.clone(), self.process, self.started.clone())
+        crate::reservation::owner_is_dead(
+            self.host.clone(),
+            self.process,
+            self.started.clone(),
+            self.process_identity.clone(),
+        )
     }
 }
 
@@ -138,10 +145,12 @@ pub(crate) fn begin(child: bool) -> Result<()> {
         .tempdir_in(&root)?;
     let lease = File::create(directory.path().join("lease"))?;
     lease.try_lock()?;
+    let pid = std::process::id();
     let owner = Owner {
         host: crate::host::name(),
-        process: std::process::id(),
+        process: pid,
         started: chrono::Utc::now().to_rfc3339(),
+        process_identity: crate::logs::process_identity::start(pid),
         record: None,
         command: std::env::args().skip(1).collect(),
         launch: std::env::current_dir()?.canonicalize()?,

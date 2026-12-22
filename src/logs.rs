@@ -28,7 +28,7 @@ pub(crate) mod github;
 pub mod metrics;
 pub(crate) mod owner;
 pub(crate) mod pass_starts;
-mod process_identity;
+pub(crate) mod process_identity;
 mod reading;
 pub(crate) use reading::Framing;
 pub(crate) use reading::SelfMergeCheckHolds;

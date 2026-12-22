@@ -103,6 +103,14 @@ fn owner(host: &str, started: Option<&str>) -> serde_json::Value {
 /// host, and one whose start isn't known. Returns the first's selector.
 fn reservations(root: &Path, started: &str) -> String {
     let here = crate::host::name().unwrap();
+    let pid = std::process::id();
+    let local = json!({
+        "host": here,
+        "launch": "/srv/widgets",
+        "process": pid,
+        "started": "2026-12-01T08:00:00Z",
+        "process_identity": crate::logs::process_identity::start(pid).unwrap(),
+    });
     let observation = |number: u32, owner| {
         json!({
             "reference": format!("refs/thirdshift/reservations/{number}"),
@@ -119,7 +127,7 @@ fn reservations(root: &Path, started: &str) -> String {
             "launch": "/srv/widgets",
             "observations": [
                 observation(7, owner("elsewhere.invalid", Some(started))),
-                observation(8, owner(&here, Some("2026-12-01T08:00:00Z"))),
+                observation(8, local),
                 observation(9, owner("elsewhere.invalid", None)),
             ],
         })
