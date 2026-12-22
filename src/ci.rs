@@ -88,6 +88,7 @@ pub struct Watch<'a> {
     handed_to_repair: Option<(String, FailedChecks)>,
     consumed: HashSet<String>,
     abandoned_jobs_rerun: HashSet<String>,
+    suspended_seconds: u64,
 }
 
 impl<'a> Watch<'a> {
@@ -100,6 +101,7 @@ impl<'a> Watch<'a> {
             handed_to_repair: None,
             consumed: HashSet::new(),
             abandoned_jobs_rerun: HashSet::new(),
+            suspended_seconds: 0,
         }
     }
 
@@ -156,6 +158,7 @@ impl<'a> Watch<'a> {
         head: &str,
         base_commit: Option<&str>,
     ) -> Result<Ci> {
+        self.suspended_seconds = outside.suspended_seconds();
         if let Some((observed_head, _)) = &self.observed_hold
             && observed_head != head
         {
@@ -239,7 +242,7 @@ impl<'a> Watch<'a> {
         {
             return Ok(true);
         }
-        Ok(sign_off_check(&self.read_checks(outside, head)?.checks, hold).is_some())
+        Ok(sign_off_check(&self.read_checks(outside, head, None)?.checks, hold).is_some())
     }
 
     /// A refused or unseen Abandoned job re-run retains the original red
@@ -285,11 +288,29 @@ impl<'a> Watch<'a> {
         Ok(Some((index, hold.clone())))
     }
 
-    fn read_checks(&self, outside: &mut impl Outside, sha: &str) -> Result<CheckObservation> {
+    fn read_checks(
+        &mut self,
+        outside: &mut impl Outside,
+        sha: &str,
+        phase_deadline: Option<Instant>,
+    ) -> Result<CheckObservation> {
+        let mut recovery_deadline = None;
         let observation = retry_check_read(
             outside,
             sha,
             |outside| outside.checks_on(sha),
+            |outside| {
+                if recovery_deadline.is_none() {
+                    let suspended = outside.suspended_seconds();
+                    if suspended > self.suspended_seconds {
+                        self.suspended_seconds = suspended;
+                        let (_, deadline) = outside.start_grace();
+                        recovery_deadline =
+                            Some(phase_deadline.map_or(deadline, |phase| phase.min(deadline)));
+                    }
+                }
+                recovery_deadline.map(|deadline| deadline.saturating_duration_since(outside.now()))
+            },
             |outside, message, delay| {
                 outside.step(message);
                 outside.retry_pause(delay)
@@ -323,8 +344,6 @@ struct CheckObservation {
 /// What the CI watch reads of GitHub and asks of it, how it waits, and
 /// where its progress lines go.
 trait Outside {
-    /// A point the grace period ends at, from when it was started.
-    type Deadline;
     /// The checks and statuses on the commit `sha`.
     fn checks_on(&mut self, sha: &str) -> Result<CheckObservation>;
     /// The full head from a fresh actionable PR observation carrying `label`.
@@ -343,11 +362,14 @@ trait Outside {
     fn pause(&mut self, delay: Duration) -> Result<()>;
     /// Wait a check-read retry delay, interruptibly, without polling CI.
     fn retry_pause(&mut self, delay: Duration) -> Result<()>;
-    /// Start a grace period: how long it is, for progress lines, and the
-    /// deadline it ends at.
-    fn start_grace(&mut self) -> (Duration, Self::Deadline);
-    /// Whether `deadline` has passed.
-    fn passed(&mut self, deadline: &Self::Deadline) -> bool;
+    fn now(&mut self) -> Instant;
+    fn grace_period(&self) -> Duration;
+    /// Sample the Command's cumulative Suspended time.
+    fn suspended_seconds(&mut self) -> u64;
+    fn start_grace(&mut self) -> (Duration, Instant) {
+        let grace = self.grace_period();
+        (grace, self.now() + grace)
+    }
     /// Hand on the progress line `line`.
     fn step(&mut self, line: String);
 }
@@ -361,8 +383,6 @@ struct OnGitHub<'a> {
 }
 
 impl Outside for OnGitHub<'_> {
-    type Deadline = Instant;
-
     fn checks_on(&mut self, sha: &str) -> Result<CheckObservation> {
         let head = (self.actionable)(None)?;
         let checks = GitHub::new().checks_on(self.issue, sha)?;
@@ -396,13 +416,16 @@ impl Outside for OnGitHub<'_> {
         poll::sleep(delay)
     }
 
-    fn start_grace(&mut self) -> (Duration, Instant) {
-        let grace = poll::grace_period();
-        (grace, Instant::now() + grace)
+    fn now(&mut self) -> Instant {
+        Instant::now()
     }
 
-    fn passed(&mut self, deadline: &Instant) -> bool {
-        Instant::now() >= *deadline
+    fn grace_period(&self) -> Duration {
+        poll::grace_period()
+    }
+
+    fn suspended_seconds(&mut self) -> u64 {
+        crate::logs::suspended_seconds()
     }
 
     fn step(&mut self, line: String) {
@@ -418,6 +441,7 @@ pub(crate) fn checks_with_retry(issue: &IssueUrl, sha: &str) -> Result<Vec<Check
         &mut github,
         sha,
         |github| github.checks_on(issue, sha),
+        |_| None,
         |_, message, delay| {
             progress::step(message);
             poll::sleep(delay)
@@ -425,43 +449,65 @@ pub(crate) fn checks_with_retry(issue: &IssueUrl, sha: &str) -> Result<Vec<Check
     )
 }
 
-/// A fresh, whole observation on the same full commit each time. Three total
-/// attempts, separated by one then two seconds; only transient failures retry.
-/// Successful observations alone can establish CI facts.
+/// Retry the whole observation on the same full commit. Only transient errors
+/// retry, normally with three attempts. A suspension can provide extra attempts
+/// while `recovery_remaining` reports time left on its fixed deadline.
 fn retry_check_read<C, T>(
     context: &mut C,
     sha: &str,
     mut observe: impl FnMut(&mut C) -> Result<T>,
+    mut recovery_remaining: impl FnMut(&mut C) -> Option<Duration>,
     mut pause: impl FnMut(&mut C, String, Duration) -> Result<()>,
 ) -> Result<T> {
     let mut failures = Vec::new();
-    for attempt in 1..=3 {
-        match observe(context) {
+    let mut attempt = 1;
+    loop {
+        let error = match observe(context) {
             Ok(checks) => return Ok(checks),
-            Err(error) => {
-                if !crate::github::check_read_is_transient(&error) {
-                    return Err(error);
-                }
-                if attempt == 3 {
-                    return Err(error).with_context(|| {
-                        format!(
-                            "CI check read on {sha} exhausted 3 attempts; earlier failures: {}",
-                            failures.join("; ")
-                        )
-                    });
-                }
-                let delay = Duration::from_secs(attempt);
-                failures.push(format!("attempt {attempt}: {error:#}"));
+            Err(error) => error,
+        };
+        if !crate::github::check_read_is_transient(&error) {
+            return Err(error);
+        }
+        let delay = Duration::from_secs(attempt.min(2));
+        if let Some(remaining) = recovery_remaining(context) {
+            if !remaining.is_zero() {
+                let delay = delay.min(remaining);
                 let message = format!(
-                    "CI check read on {} failed (attempt {attempt}/3): {error:#}; retrying in {}s",
+                    "CI check read on {} failed after host suspension: {error:#}; retrying in {:.1}s ({:.1}s left for recovery)",
                     short(sha),
-                    delay.as_secs()
+                    delay.as_secs_f64(),
+                    remaining.as_secs_f64(),
                 );
                 pause(context, message, delay)?;
             }
+            if recovery_remaining(context).is_some_and(|left| left.is_zero()) {
+                return Err(error).with_context(|| {
+                    format!("CI check read on {sha} exhausted post-resume recovery")
+                });
+            }
+        } else {
+            if attempt == 3 {
+                return Err(error).with_context(|| {
+                    format!(
+                        "CI check read on {sha} exhausted 3 attempts; earlier failures: {}",
+                        failures.join("; ")
+                    )
+                });
+            }
+            failures.push(format!("attempt {attempt}: {error:#}"));
+            pause(
+                context,
+                format!(
+                    "CI check read on {} failed (attempt {attempt}/3): {error:#}; retrying in {}s",
+                    short(sha),
+                    delay.as_secs()
+                ),
+                delay,
+            )?;
         }
+        attempt += 1;
     }
-    unreachable!("the third attempt returns success or exhaustion")
 }
 
 impl Watch<'_> {
@@ -479,7 +525,7 @@ impl Watch<'_> {
             grace.as_secs()
         ));
         let appeared = within(outside, deadline, |outside| {
-            let observation = self.read_checks(outside, sha)?;
+            let observation = self.read_checks(outside, sha, Some(deadline))?;
             Ok(((!observation.checks.is_empty()).then_some(()), observation))
         })?;
         if appeared.is_none() {
@@ -548,7 +594,7 @@ impl Watch<'_> {
             Some(base)
                 if !cancelled.is_empty() || unsupported.iter().any(|check| !known_own(check)) =>
             {
-                self.read_checks(outside, base)?.checks
+                self.read_checks(outside, base, None)?.checks
             }
             _ => Vec::new(),
         };
@@ -608,7 +654,7 @@ impl Watch<'_> {
     ) -> Result<Vec<Check>> {
         let mut waiting_line = poll::WaitingLine::new();
         until(outside, |outside| {
-            let observation = self.read_checks(outside, sha)?;
+            let observation = self.read_checks(outside, sha, None)?;
             rerun_checks.remember_replacements(&observation.checks);
             rerun_checks.require_replacements(&observation.checks, sha)?;
             let pending = observation
@@ -660,7 +706,7 @@ impl Watch<'_> {
             "{} lost {lost} on {short}; re-running {them}",
             check_names(&failed.own),
         ));
-        let before = self.read_checks(outside, sha)?.checks;
+        let before = self.read_checks(outside, sha, None)?.checks;
         let mut rerun_checks = RerunChecks::observing(failed);
         self.request_reruns(outside, sha, &before, &failed.own, &mut rerun_checks)?;
         if !rerun_checks.all_requested {
@@ -728,7 +774,7 @@ impl Watch<'_> {
     ) -> Result<Option<Ci>> {
         let (grace, deadline) = outside.start_grace();
         let new_attempt = within(outside, deadline, |outside| {
-            let observation = self.read_checks(outside, sha)?;
+            let observation = self.read_checks(outside, sha, Some(deadline))?;
             rerun_checks.require_replacements(&observation.checks, sha)?;
             Ok((
                 rerun_checks
@@ -765,7 +811,7 @@ impl Watch<'_> {
         // else running: they should follow soon after what they need finishes.
         let mut settle = None;
         let checks = until(outside, |outside| {
-            let CheckObservation { head, checks } = self.read_checks(outside, sha)?;
+            let CheckObservation { head, checks } = self.read_checks(outside, sha, settle)?;
             if let Some(rerun) = rerun_checks.as_deref_mut() {
                 if rerun.require_check_identity {
                     rerun.remember_replacements(&checks);
@@ -793,10 +839,7 @@ impl Watch<'_> {
                 settle = None;
             } else if settle.is_none() {
                 settle = Some(outside.start_grace().1);
-            } else if settle
-                .as_ref()
-                .is_some_and(|deadline| outside.passed(deadline))
-            {
+            } else if settle.is_some_and(|deadline| outside.now() >= deadline) {
                 // Old failed attempts now count as failed; an absent job cannot
                 // establish green.
                 ensure!(
@@ -847,7 +890,7 @@ impl Watch<'_> {
         let on_base = match (base_checks_before_repair, base_commit) {
             (Some(checks), _) => checks.to_vec(),
             (None, Some(base_commit)) => self
-                .read_checks(outside, base_commit)
+                .read_checks(outside, base_commit, None)
                 .map(|observation| observation.checks)
                 .with_context(|| format!("CI red on {sha}:\n{}", check_list(&failed)))?,
             (None, None) => Vec::new(),
@@ -1114,7 +1157,8 @@ fn until<O: Outside, T, S: PartialEq>(
         if let Some(answer) = answer {
             return Ok(answer);
         }
-        outside.pause(backoff.observe(state, Instant::now()))?;
+        let delay = backoff.observe(state, outside.now());
+        outside.pause(delay)?;
     }
 }
 
@@ -1122,14 +1166,14 @@ fn until<O: Outside, T, S: PartialEq>(
 /// period's, has passed.
 fn within<O: Outside, T, S: PartialEq>(
     outside: &mut O,
-    deadline: O::Deadline,
+    deadline: Instant,
     mut probe: impl FnMut(&mut O) -> Result<(Option<T>, S)>,
 ) -> Result<Option<T>> {
     until(outside, |outside| {
         let (answer, state) = probe(outside)?;
         let answer = match answer {
             Some(answer) => Some(Some(answer)),
-            None if outside.passed(&deadline) => Some(None),
+            None if outside.now() >= deadline => Some(None),
             None => None,
         };
         Ok((answer, state))
@@ -1456,7 +1500,7 @@ fn is_failed(check: &Check) -> bool {
 #[cfg(test)]
 mod in_memory {
     use std::collections::VecDeque;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use anyhow::{Result, anyhow, bail};
 
@@ -1475,8 +1519,13 @@ mod in_memory {
         read_failures: Vec<(String, usize)>,
         read_errors: Vec<(String, usize, &'static str)>,
         interrupted_on: Option<usize>,
-        grace_pauses: usize,
+        grace: Duration,
         pauses: usize,
+        clock_start: Instant,
+        elapsed: Duration,
+        suspended_seconds: u64,
+        suspension: Option<(usize, Duration)>,
+        unavailable_until: Option<Duration>,
         job_runs: Vec<(u64, JobRun)>,
         failing_job_reads: Vec<u64>,
         head_moved: bool,
@@ -1492,7 +1541,7 @@ mod in_memory {
     }
 
     impl InMemory {
-        /// No checks on any commit, with a grace period of three pauses.
+        /// No checks on any commit, with a grace period of sixty seconds.
         pub fn new() -> Self {
             InMemory {
                 listings: Vec::new(),
@@ -1501,8 +1550,13 @@ mod in_memory {
                 read_failures: Vec::new(),
                 read_errors: Vec::new(),
                 interrupted_on: None,
-                grace_pauses: 3,
+                grace: Duration::from_secs(60),
                 pauses: 0,
+                clock_start: Instant::now(),
+                elapsed: Duration::ZERO,
+                suspended_seconds: 0,
+                suspension: None,
+                unavailable_until: None,
                 job_runs: Vec::new(),
                 failing_job_reads: Vec::new(),
                 head_moved: false,
@@ -1572,6 +1626,17 @@ mod in_memory {
             self
         }
 
+        /// Suspend during a pause, and lose GitHub connectivity on resume.
+        pub fn suspended_on_pause(mut self, pause: usize, outage: Duration) -> Self {
+            self.suspension = Some((pause, outage));
+            self
+        }
+
+        pub fn with_grace_period(mut self, grace: Duration) -> Self {
+            self.grace = grace;
+            self
+        }
+
         /// The reads made of `sha`.
         pub fn reads_of(&self, sha: &str) -> usize {
             self.reads.iter().filter(|read| *read == sha).count()
@@ -1579,12 +1644,17 @@ mod in_memory {
     }
 
     impl Outside for InMemory {
-        /// The number of pauses at which the grace period ends.
-        type Deadline = usize;
-
         fn checks_on(&mut self, sha: &str) -> Result<CheckObservation> {
             let read = self.reads_of(sha);
             self.reads.push(sha.to_string());
+            if self
+                .unavailable_until
+                .is_some_and(|until| self.elapsed < until)
+            {
+                return Err(crate::github::check_read_failure(
+                    "net/http: TLS handshake timeout",
+                ));
+            }
             if let Some((_, _, message)) = self
                 .read_errors
                 .iter()
@@ -1647,10 +1717,17 @@ mod in_memory {
             Ok(())
         }
 
-        fn pause(&mut self, _: Duration) -> Result<()> {
+        fn pause(&mut self, delay: Duration) -> Result<()> {
             self.pauses += 1;
             if self.interrupted_on == Some(self.pauses) {
                 bail!("interrupted");
+            }
+            self.elapsed += delay;
+            if let Some((pause, outage)) = self.suspension
+                && pause == self.pauses
+            {
+                self.suspended_seconds += 120;
+                self.unavailable_until = Some(self.elapsed + outage);
             }
             Ok(())
         }
@@ -1660,12 +1737,16 @@ mod in_memory {
             self.pause(delay)
         }
 
-        fn start_grace(&mut self) -> (Duration, usize) {
-            (Duration::from_secs(60), self.pauses + self.grace_pauses)
+        fn now(&mut self) -> Instant {
+            self.clock_start + self.elapsed
         }
 
-        fn passed(&mut self, deadline: &usize) -> bool {
-            self.pauses >= *deadline
+        fn grace_period(&self) -> Duration {
+            self.grace
+        }
+
+        fn suspended_seconds(&mut self) -> u64 {
+            self.suspended_seconds
         }
 
         fn step(&mut self, line: String) {
@@ -1683,6 +1764,7 @@ mod tests {
     use crate::github::WorkflowRun;
 
     const HEAD: &str = "abcdef0123456789";
+    const FULL_HEAD: &str = "abcdef0123456789abcdef0123456789abcdef01";
     const BASE: &str = "0123456789abcdef";
     const HOLD_CHECK: &str = "Visual sign-off";
     const HOLD_LABEL: &str = "needs-sign-off";
@@ -2883,6 +2965,116 @@ mod tests {
             "{diagnostic}"
         );
         assert!(!github.steps.iter().any(|line| line.contains("passing")));
+    }
+
+    #[test]
+    fn post_resume_check_reads_recover_after_the_ordinary_attempts() {
+        let mut github = InMemory::new()
+            .listing(
+                FULL_HEAD,
+                vec![
+                    vec![pending("test")],
+                    vec![pending("test")],
+                    vec![green("test")],
+                ],
+            )
+            .suspended_on_pause(1, Duration::from_secs(4));
+
+        let ci = watch_without_hold()
+            .assess_through(&mut github, FULL_HEAD, None)
+            .unwrap();
+
+        assert!(matches!(ci, Ci::Passed));
+        assert_eq!(github.reads, [FULL_HEAD; 6]);
+        assert!(github.steps.iter().any(|line| {
+            line.contains("failed after host suspension")
+                && line.contains("60.0s left for recovery")
+        }));
+    }
+
+    #[test]
+    fn a_persistent_outage_exhausts_the_fixed_post_resume_window() {
+        let mut github = InMemory::new()
+            .listing(FULL_HEAD, vec![vec![pending("test")]])
+            .suspended_on_pause(1, Duration::from_secs(600));
+
+        let error = watch_without_hold()
+            .assess_through(&mut github, FULL_HEAD, None)
+            .err()
+            .unwrap();
+
+        assert_eq!(github.reads, [FULL_HEAD; 33]);
+        assert_eq!(
+            github.retry_delays.iter().sum::<Duration>(),
+            Duration::from_secs(60)
+        );
+        assert!(error.to_string().contains("exhausted post-resume recovery"));
+        assert_eq!(
+            error.root_cause().to_string(),
+            "gh api failed: net/http: TLS handshake timeout"
+        );
+    }
+
+    #[test]
+    fn post_resume_check_reads_respect_ci_appearance_and_check_rerun_deadlines() {
+        let old = job(red("test"), 1, 900);
+        for after_repair in [false, true] {
+            let mut watch = watch_without_hold();
+            let mut github = InMemory::new()
+                .with_grace_period(Duration::from_secs(14))
+                .suspended_on_pause(1, Duration::from_secs(600));
+            let expected_reads = if after_repair {
+                github = github.listing(FULL_HEAD, vec![vec![old.clone()]]);
+                watch.after_repair(
+                    FULL_HEAD.to_owned(),
+                    FailedChecks {
+                        own: vec![old.clone()],
+                        inherited: vec![],
+                        on_base: vec![],
+                    },
+                );
+                5
+            } else {
+                4
+            };
+
+            let error = watch
+                .assess_through(&mut github, FULL_HEAD, None)
+                .err()
+                .unwrap();
+
+            assert_eq!(github.reads, vec![FULL_HEAD; expected_reads]);
+            assert_eq!(github.reruns, if after_repair { &[900][..] } else { &[] });
+            assert_eq!(github.retry_delays, [1, 2, 1].map(Duration::from_secs));
+            assert!(
+                github
+                    .steps
+                    .iter()
+                    .any(|line| line.contains("4.0s left for recovery"))
+            );
+            assert!(error.to_string().contains("exhausted post-resume recovery"));
+            assert_eq!(
+                error.root_cause().to_string(),
+                "gh api failed: net/http: TLS handshake timeout"
+            );
+        }
+    }
+
+    #[test]
+    fn interruption_stops_post_resume_check_read_retries() {
+        let mut github = InMemory::new()
+            .listing(FULL_HEAD, vec![vec![pending("test")]])
+            .suspended_on_pause(1, Duration::from_secs(600))
+            .interrupted_on_pause(2);
+
+        let error = watch_without_hold()
+            .assess_through(&mut github, FULL_HEAD, None)
+            .err()
+            .unwrap();
+
+        assert_eq!(error.to_string(), "interrupted");
+        assert_eq!(github.reads, [FULL_HEAD; 3]);
+        assert_eq!(github.retry_delays, [Duration::from_secs(1)]);
     }
 
     #[test]

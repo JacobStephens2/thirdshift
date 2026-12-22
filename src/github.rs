@@ -22,6 +22,16 @@ mod check_read;
 pub(crate) mod evals;
 pub(crate) mod quota;
 pub(crate) use check_read::is_transient as check_read_is_transient;
+
+#[cfg(test)]
+pub(crate) fn check_read_failure(stderr: &str) -> anyhow::Error {
+    check_read::ReadFailure {
+        command: "gh api".into(),
+        stderr: stderr.into(),
+        private_status: None,
+    }
+    .into()
+}
 pub(crate) use quota::{Quota, QuotaWait};
 
 mod advisories;
