@@ -1182,6 +1182,27 @@ exec "$@"
         self.write_gh_state(&gh);
     }
 
+    /// Record the actors who applied the current labels to an issue.
+    pub fn issue_labellings(&self, number: u32, labels: &[(&str, &str)]) {
+        let mut state = self.gh_state();
+        if state["trust_events"].is_null() {
+            state["trust_events"] = json!({});
+        }
+        let events: Vec<_> = labels
+            .iter()
+            .map(|(label, actor)| {
+                json!({
+                    "created_at": "2020-01-01T00:00:00Z",
+                    "event": "labeled",
+                    "label": {"name": label},
+                    "actor": {"login": actor}
+                })
+            })
+            .collect();
+        state["trust_events"][number.to_string()] = json!(events);
+        self.write_gh_state(&state);
+    }
+
     /// Set when issue `number` was created on the fake GitHub, as GitHub
     /// writes a time: `2026-10-01T12:00:00Z`.
     pub fn issue_created(&self, number: u32, time: &str) {

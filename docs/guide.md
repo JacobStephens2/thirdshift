@@ -2593,9 +2593,9 @@ Built-in process files live in the repository's [`processes/`](../processes/)
 folder and are compiled into the binary, like Factory skills (ADR-0001).
 They use the same format and validation as Custom processes. The built-in
 `ticket-run` runs `implement` → `security-review` → `delivery` → `self-merge`,
-inheriting the Command's Harness, Model and Effort, Child asks and Limits.
-Ticket runs execute it by default, including those started by Spec, Architect
-and Security runs. The command and User
+with the Command's child asks and limits. Ticket runs execute it by default,
+including those started by Spec, Architect and Security runs.
+[Spec runs](#spec-runs) resolve a route for each Ticket. The command and User
 config still decide whether the Security review and Self-merge run. The
 Command keeps its Ticket run identity, sessions and progress lines.
 Inspect it with `thirdshift process show ticket-run`, or validate it with
@@ -4092,6 +4092,8 @@ In a [Spec run](#spec-runs), a Ticket run says this on its own stderr, relayed w
 
 A **Spec** is an issue with sub-issues, its **Tickets**. `thirdshift <Issue URL>` on a Spec is a **Spec run**: it works through the Tickets in the order their GitHub "blocked by" links allow, each **Ticket run** Self-merging into the **Spec branch**, then leaves one **Spec PR** from the Spec branch into the Base branch ready for review ([ADR-0006](adr/0006-spec-runs-merge-tickets-into-a-spec-branch.md)). An issue with no sub-issues is an ordinary Ticket run.
 
+Each Ticket run takes its Harness, Model and Effort from the command's flags first, then the Ticket's trusted [Issue route](#pickup-runs), then the Spec's trusted route, then the [User config](#user-config). This also applies when Pickup starts the Spec. thirdshift checks each Ticket's current `route:<name>` label and who applied it when that Ticket starts. If the Ticket's route cannot run, it falls back to the Spec run's route. The Command log names the reason and the Ticket PR's **Built with** line shows the route that ran Implement, as with Plan usage routing.
+
 A Spec run makes the [Claim](#the-claim) on the Spec, as a Ticket run does on its issue: the Spec is labelled `in-progress`, in place of `ready-for-agent`. Its Tickets' runs change no label on their Tickets. The Claim [ends](#when-the-claim-ends) as a Ticket run's does: it is released if the Spec run fails with no Spec branch on `origin` and no Spec PR, except for a failed Security fix, swapped for `agent-failed` if it fails otherwise, handed back with `ready-for-agent` if it is only waiting, except for a Security fix, removed with nothing put back when the Spec PR is ready for review, and removed once a Self-merge of the Spec PR has left the Spec closed. The Spec branch is pushed before the first Ticket starts, so a Failed spec run that got as far as its Tickets is labelled `agent-failed`, unless it is only waiting.
 
 The Spec PR opens as a draft as soon as the first Ticket lands, titled from the Spec, with `Closes #<spec>` and a Tickets checklist: one line per Ticket, ticked once it is done, with its pull request, or saying it is running, failed, blocked or unready. thirdshift rewrites the checklist between its `<!-- thirdshift:tickets -->` markers as each Ticket starts and ends, leaving the rest of the body as it is. Once every Ticket is done, the **Spec review** rewrites the body, and thirdshift puts the checklist back, appending it if the markers are gone, before marking the Spec PR ready.
@@ -4828,7 +4830,7 @@ thirdshift pickup trust-author 'intake[bot]'  # approve this author for one Pass
 Pickup has no Built-in process file. It selects and reserves the Ready issue,
 then starts `ticket-run` or `spec-run` as a command on that Issue URL would.
 
-Apply `route:<name>` to a Ready Ticket or Spec to select a named route from [`harness.issue_routes`](#user-config). Pickup checks who most recently applied each current route label before the Claim. Only a Trusted account's application counts. The chosen route pins Implement, Resume and Repair, and the Security review still uses its configured Security routes. This lookup applies to the issue Pickup takes. Tickets dispatched by a Spec run inherit the Spec run's settings.
+Apply `route:<name>` to a Ready Ticket or Spec to select a named route from [`harness.issue_routes`](#user-config). Pickup checks who most recently applied each current route label before the Claim. Only a Trusted account's application counts. The chosen route pins Implement, Resume and Repair, and the Security review still uses its configured Security routes. [Spec runs](#spec-runs) also check each child Ticket's label when starting it.
 
 The command's `--harness`, `--model` and `--effort` take precedence over the label. A command that chooses a different Harness gets Model and Effort from that Harness's settings unless it gives them explicitly. With no trusted route label, the usual routing applies.
 
