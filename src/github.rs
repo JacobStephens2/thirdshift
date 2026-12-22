@@ -1578,6 +1578,15 @@ impl GitHub {
 
     /// Every item of the `field` list of the GitHub API's `path`, across all its
     /// pages.
+    /// Every comment on issue or pull request `number` in `repo`, an
+    /// `owner/repo`, oldest first, as the REST API answers them.
+    fn issue_comment_items(&self, repo: &str, number: u64) -> Result<Vec<Value>> {
+        self.gh_api_items(
+            &format!("repos/{repo}/issues/{number}/comments?per_page=100"),
+            "",
+        )
+    }
+
     fn gh_api_items(&self, path: &str, field: &str) -> Result<Vec<Value>> {
         self.retry_read(&format!("gh api {path}"), || {
             self.gh_api_items_once(path, field)

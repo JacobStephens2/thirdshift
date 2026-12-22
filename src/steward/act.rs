@@ -9,8 +9,8 @@
 //! applies. An action that fails stops none of the others.
 //!
 //! A tick never publishes text on its own: an issue to file or a comment to
-//! post is always a proposal, with the exact `gh` command for the Day shift,
-//! flagged where it would go outside the fleet. Anything refused stays a
+//! post is always held as a Steward question, with the exact `gh` command for
+//! the Day shift, flagged where it would go outside the fleet. Anything refused stays a
 //! proposal too, with the exact command where one is safe to run.
 //! [`result::finish`] is what the Day shift is shown for each action: the
 //! note, that command, and a retry question. No proposal's command carries
@@ -32,6 +32,7 @@ use crate::logs::Actor;
 use crate::logs::start_notice::EarlyOutcome;
 use crate::logs::status::StewardRow;
 
+mod held;
 mod private;
 mod result;
 pub(crate) mod retries;
@@ -211,7 +212,8 @@ impl<'a> Steward<'a> {
     }
 
     /// Carry out each action in turn, whatever came of the ones before it.
-    /// A failure past its retry limit adds its question to `questions`.
+    /// A failure past its retry limit, and an issue to file or a comment to
+    /// post held with its command, adds its question to `questions`.
     pub fn carry_out(
         &mut self,
         actions: &[Action],
@@ -243,10 +245,21 @@ impl<'a> Steward<'a> {
             if matches!(action, Action::Allowed(_)) {
                 self.record(&one.what, &one.outcome);
             }
-            if let Outcome::Asked(question) = &one.outcome
-                && !questions.iter().any(|asked| asked.id == question.id)
-            {
-                questions.push(question.clone());
+            let asked = match &one.outcome {
+                Outcome::Asked(question) => Some(question),
+                Outcome::Done(_)
+                | Outcome::Skipped(_)
+                | Outcome::Failed(_)
+                | Outcome::Proposed { .. } => one.held(),
+            };
+            // thirdshift's question for a held write replaces one the session
+            // asked under its id, so the row keeps the write's exact command.
+            if let Some(question) = asked {
+                match questions.iter_mut().find(|asked| asked.id == question.id) {
+                    Some(asked) if one.held().is_some() => *asked = question.clone(),
+                    Some(_) => {}
+                    None => questions.push(question.clone()),
+                }
             }
             carried.push(one);
         }
@@ -513,40 +526,47 @@ impl<'a> Steward<'a> {
             .map(|untrusted| format!("it fails the Trusted account rules: {untrusted}")))
     }
 
-    /// The issue the session wants filed, as a proposal: never filed by a
-    /// tick. Its command files it at `needs-triage`, and is flagged where the
-    /// fleet doesn't cover its repository.
+    /// The issue the session wants filed, held for the Day shift: never
+    /// filed by a tick. Its command files it at `needs-triage`, and is
+    /// flagged where the fleet doesn't cover its repository. One whose title
+    /// an open issue has is skipped, flagged or not, so a held write leaves
+    /// once the Day shift runs it; a flagged one whose repository can't be
+    /// read stays flagged.
     fn propose_file(&mut self, repository: &str, title: &str, body: &str) -> Result<Outcome> {
         let repo = super::output::repository_reference(repository)?;
         let command = file_command(&repo, title, body);
-        if let Some(why) = self.uncovered(&repo)? {
-            return Ok(refused(Some(command), why));
+        let flagged = self.uncovered(&repo)?;
+        match self.github.open_issue_titled(&repo.slug(), title) {
+            Ok(Some(url)) => return Ok(Outcome::Skipped(format!("{url} is open with this title"))),
+            Ok(None) => {}
+            Err(error) if flagged.is_none() => return Err(error),
+            Err(_) => {}
         }
-        if let Some(url) = self.github.open_issue_titled(&repo.slug(), title)? {
-            return Ok(Outcome::Skipped(format!("{url} is open with this title")));
-        }
-        Ok(proposed(command))
+        Ok(hold(command, flagged))
     }
 
-    /// The comment the session wants posted, as a proposal: never posted by
-    /// a tick. Its command is flagged where the issue is outside this tick's
-    /// facts or the fleet. A Security finding or fix gets no comment command.
+    /// The comment the session wants posted, held for the Day shift: never
+    /// posted by a tick. Its command is flagged where the issue is outside
+    /// this tick's facts or the fleet. A Security finding or fix gets no
+    /// comment command, and one on a closed issue, or that the issue already
+    /// has, is skipped, flagged or not, so a held write leaves once the Day
+    /// shift runs it; a flagged one whose issue can't be read stays flagged.
     fn propose_comment(&mut self, issue: &str, body: &str) -> Result<Outcome> {
         let issue = super::output::issue_reference(issue)?;
         let command = comment_command(&issue, body);
-        if !self.reach.names_issue(&issue) {
-            return Ok(refused(
-                Some(command),
-                format!(
-                    "{} is not an issue in this tick's fleet check",
-                    reference(&issue)
-                ),
-            ));
-        }
-        if let Some(why) = self.uncovered(&issue.repo())? {
-            return Ok(refused(Some(command), why));
-        }
-        let read = self.github.issue(&issue)?;
+        let flagged = if self.reach.names_issue(&issue) {
+            self.uncovered(&issue.repo())?
+        } else {
+            Some(format!(
+                "{} is not an issue in this tick's fleet check",
+                reference(&issue)
+            ))
+        };
+        let read = match self.github.issue(&issue) {
+            Ok(read) => read,
+            Err(error) if flagged.is_none() => return Err(error),
+            Err(_) => return Ok(hold(command, flagged)),
+        };
         if is_security(&read.labels) {
             return Ok(refused(
                 None,
@@ -556,7 +576,18 @@ impl<'a> Steward<'a> {
         if !read.is_open {
             return Ok(Outcome::Skipped(format!("{} is closed", reference(&issue))));
         }
-        Ok(proposed(command))
+        match self.github.has_comment(&issue, &generated(body)) {
+            Ok(true) => {
+                return Ok(Outcome::Skipped(format!(
+                    "{} already has this comment",
+                    reference(&issue)
+                )));
+            }
+            Ok(false) => {}
+            Err(error) if flagged.is_none() => return Err(error),
+            Err(_) => {}
+        }
+        Ok(hold(command, flagged))
     }
 
     /// Why the fleet doesn't cover `repo`, if it doesn't: its owner must be
@@ -658,10 +689,12 @@ fn thirdshift(words: &[String]) -> String {
     )
 }
 
-fn proposed(command: String) -> Outcome {
+/// A write's `command` held for the Day shift, `flagged` with why where it
+/// would go outside the fleet.
+fn hold(command: String, flagged: Option<String>) -> Outcome {
     Outcome::Proposed {
         command: Some(command),
-        refused: None,
+        refused: flagged,
     }
 }
 

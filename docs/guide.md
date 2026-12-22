@@ -505,10 +505,18 @@ the session's inputs, trace and logs. The session names the owning Fleet entry
 for a peer action. The peer's Console rechecks the action before it runs it.
 
 A tick never publishes text on its own. An issue the session wants filed, at
-`needs-triage`, or a comment with dated evidence, is a proposal: its line
-shows the exact `gh issue create` or `gh issue comment` command for you to
-read and run, on one line, with the body as a Bash `$'…'` string and marked as
-written by AI.
+`needs-triage`, or a comment with dated evidence, is held for you as a
+[Steward question](#steward-questions) carrying the exact `gh issue create` or
+`gh issue comment` command for you to read and run, on one line, with the body
+as a Bash `$'…'` string and marked as written by AI. Its `Proposed:` line
+names the question (`held-file-…` or `held-comment-…`). The question's `id`
+comes from the write: an issue's repository and title, or a comment's issue
+and body. The question says what the write is and any flag on it; the
+session's reason stays on the `Proposed:` line. A later tick that holds the
+same write repeats the question and sends no second email, whatever its
+reason; one that changes an issue's body keeps the question but brings back a
+dismissed row. A question the session asks under a held write's `id` is
+replaced by thirdshift's, so the row keeps the write's command.
 
 Anything else is a proposal too, with its exact command for you to run:
 changes to the User config or a crontab, deletions and ending a process. An action the
@@ -521,11 +529,12 @@ check. `ready-for-agent` goes back only where the issue's last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has `agent-failed` stays in Needs you, and so
 does a Security finding that is still waiting. A
-proposed issue or comment is flagged `not done:` with why when it would go to a
+held issue or comment is flagged `not done:` with why when it would go to a
 repository outside the fleet (one whose owner `steward.owners` doesn't name, or
 that this machine doesn't run and the check doesn't name) or comment on an
-issue outside the check, and skipped when an open issue has its title or the
-issue is closed. No proposal carries anything from a private Security finding
+issue outside the check, and skipped, flagged or not, when an open issue has
+its title, the issue is closed or the issue already has that exact comment.
+A flagged one whose repository or issue thirdshift can't read stays flagged. No proposal carries anything from a private Security finding
 or advisory. A proposal with private material in its command shows `Not done:`
 and why, with the command withheld. If the proposal's reason contains private
 material, thirdshift flags and withholds the reason. The same failure is retried
@@ -546,7 +555,8 @@ question as `Question <id>:`. Its last line counts them.
 
 A question is something only you can decide. Each has an `id` that stays the
 same from tick to tick while it is open, and may carry the exact command the
-tick proposes. Each open question waits in **Needs you** as a `Question` row
+tick proposes. An issue a tick would file or a comment it would post is one,
+carrying its `gh` command, and thirdshift adds its heading to `open.md`. Each open question waits in **Needs you** as a `Question` row
 in `status`, `status --json` (`source` `steward_question`, `needs_you_kind`
 `question`, with `question.id`, `question.text`, `question.command` and
 `answer_in`) and the Console, showing the question and any proposed command,
@@ -574,7 +584,9 @@ A question's row leaves Needs you when:
 - you answer it in `~/.thirdshift/fleet/open.md`, writing text after the
   `Answer:` line under the heading that names its `id`. The next tick reads
   the answer, moves it to `fleet.md` and stops asking;
-- a later tick no longer asks it; or
+- a later tick no longer asks it, as when you ran a held write's command: a
+  tick skips an issue whose title is open and a comment the issue already
+  has; or
 - you dismiss it: `thirdshift dismiss steward-question:<id>`, or **Dismiss** in
   the Console. A dismissed question asked again unchanged stays dismissed; if
   its text or proposed command changes, its row comes back. `--undo` takes the
