@@ -3691,6 +3691,8 @@ test('Command details open folded, keep opened facts through a push and copy a p
     await page.locator('#peek-content').getByText(updated.cause, { exact: true }).waitFor();
     assert.equal(await page.locator('#peek details[data-fact="issue"]').getAttribute('open'), '');
   } finally { await replaceRecord(recordPath, original); }
+  // Copy once the restoring push has replaced the pane.
+  await page.locator('#peek-content').getByText(JSON.parse(original).cause, { exact: true }).waitFor();
   // A path keeps one line and copies whole from its icon.
   const file = page.locator('#peek dd.file').first();
   const path = await file.locator('.tail').getAttribute('title');
@@ -3699,6 +3701,43 @@ test('Command details open folded, keep opened facts through a push and copy a p
   await file.locator('.copy-icon').click();
   await file.locator('.copy-icon[data-copied]').waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), path);
+});
+
+test('a path copy icon keeps its tick when a push replaces Command details', async t => {
+  const page = await pageFor(t);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  // Hold each clipboard write until the test releases it, so a push lands mid-copy.
+  await page.addInitScript(() => {
+    const write = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = text => new Promise(resolve => { window.releaseCopy = () => resolve(write(text)); });
+  });
+  await page.goto(origin);
+  const row = page.locator('[data-group="needs you"] > .commands > .command').filter({
+    has: page.locator('.subject', { hasText: /^acme\/widgets#1$/ })
+  });
+  await showDetails(page, row);
+  const file = page.locator('#peek dd.file').first();
+  const path = await file.locator('.tail').getAttribute('title');
+  const clicked = await file.locator('.copy-icon').elementHandle();
+  await file.locator('.copy-icon').click();
+  await page.waitForFunction(() => typeof window.releaseCopy === 'function');
+  const recordPath = join(home, '.thirdshift/logs/acme/widgets/commands/issue/1-fixture.command.json');
+  const original = await readFile(recordPath, 'utf8');
+  const cause = JSON.parse(original).cause;
+  try {
+    const updated = JSON.parse(original);
+    updated.cause = 'Pushed while a path is copying';
+    await replaceRecord(recordPath, JSON.stringify(updated));
+    await page.locator('#peek-content').getByText(updated.cause, { exact: true }).waitFor();
+    assert.equal(await clicked.evaluate(icon => icon.isConnected), false, 'The push must replace the clicked icon');
+    await page.evaluate(() => window.releaseCopy());
+    await file.locator('.copy-icon[data-copied]').waitFor();
+    assert.equal(await page.evaluate(() => navigator.clipboard.readText()), path);
+    // A later push keeps the tick it already shows.
+    await replaceRecord(recordPath, original);
+    await page.locator('#peek-content').getByText(cause, { exact: true }).waitFor();
+    assert.equal(await file.locator('.copy-icon[data-copied]').getAttribute('aria-label'), 'Copied');
+  } finally { await replaceRecord(recordPath, original); }
 });
 
 test('Command details selects its show command when the clipboard is refused', async t => {

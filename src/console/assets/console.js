@@ -416,9 +416,10 @@ async function refreshPeek() {
   }
 }
 
-// A live refresh replaces the pane; keep each copy's status and its by-hand selection.
+// A live refresh replaces the pane; keep each copy's status, its by-hand selection and each copy icon's tick.
 function keepCopy() {
   const selection = getSelection();
+  const copied = new Set([...content.querySelectorAll('[data-copy-text][data-copied]')].map(icon => icon.dataset.copyText));
   const kept = new Map([...content.querySelectorAll('.peek-cli')].map(line => {
     const code = line.querySelector('code');
     return [code.textContent, {
@@ -433,6 +434,9 @@ function keepCopy() {
       if (!previous) return;
       fresh.querySelector('[role="status"]').textContent = previous.status;
       if (previous.selected) selection.selectAllChildren(code);
+    });
+    content.querySelectorAll('[data-copy-text]').forEach(icon => {
+      if (copied.has(icon.dataset.copyText)) markCopied(icon);
     });
   };
 }
@@ -630,13 +634,19 @@ document.addEventListener('click', async event => {
   }
 });
 // A copy icon copies its one value, such as a log path, and shows a tick when done.
+function markCopied(icon) {
+  icon.dataset.copied = '';
+  icon.setAttribute('aria-label', 'Copied');
+}
 content.addEventListener('click', async event => {
   const copy = event.target.closest('[data-copy-text]');
   if (!copy) return;
+  const text = copy.dataset.copyText;
   try {
-    await navigator.clipboard.writeText(copy.dataset.copyText);
-    copy.dataset.copied = '';
-    copy.setAttribute('aria-label', 'Copied');
+    await navigator.clipboard.writeText(text);
+    // A live refresh may have replaced the icon while the copy was on its way.
+    const icons = copy.isConnected ? [copy] : [...content.querySelectorAll('[data-copy-text]')].filter(icon => icon.dataset.copyText === text);
+    icons.forEach(markCopied);
   } catch {
     getSelection().selectAllChildren(copy.previousElementSibling);
   }
