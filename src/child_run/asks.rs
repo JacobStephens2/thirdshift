@@ -17,6 +17,8 @@ pub struct ChildAsks {
     pub harness: Choice,
     /// Explicit command settings used by the Spec's Ticket scheduler.
     pub harness_flags: Asked,
+    /// Checked Spec route available to a Ticket with its own Issue route.
+    pub ticket_fallback: Option<Choice>,
     /// What a child Run's Security review runs on instead of
     /// [`ChildAsks::harness`], if anything, as the Command's checks settled
     /// it.
@@ -43,6 +45,7 @@ impl ChildAsks {
             self_merge_check: asks.self_merge_check.clone(),
             harness: asks.harness.clone(),
             harness_flags: asks.harness_flags.clone(),
+            ticket_fallback: asks.ticket_fallback.clone(),
             security_review_harness: asks.security_review_harness.clone(),
             security_review_default: asks.security_review_default.clone(),
             security_fix: asks.security_fix,

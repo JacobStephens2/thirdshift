@@ -178,7 +178,15 @@ fn unlabelled_tickets_inherit_the_spec_issue_route_or_config() {
 fn unusable_ticket_routes_fall_back_to_the_spec_route_and_other_tickets_run() {
     let scenario = linear_spec();
     scenario.user_config_is(&format!(
-        "{TICKET_ROUTES}\n+         [harness.issue_routes.uninstalled]\nharness = 'muse'\nmodel = 'missing'\n+         [harness.issue_routes.unknown]\nharness = 'codex'\nmodel = 'bogus-model'\n"
+        "{TICKET_ROUTES}
+[harness.issue_routes.uninstalled]
+harness = 'muse'
+model = 'missing'
+
+[harness.issue_routes.unknown]
+harness = 'codex'
+model = 'bogus-model'
+"
     ));
     // Scenario supplies its own Muse. Remove it from the isolated PATH.
     std::fs::remove_file(scenario.path("bin/muse")).unwrap();
@@ -221,10 +229,28 @@ fn a_ticket_route_held_by_plan_usage_falls_back_to_the_spec_route() {
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert_contains(
         &result.stderr,
-        "#21: route:simulation cannot run: no allowed route has available Plan usage",
+        "#21: route:simulation: no allowed route has available Plan usage",
     );
     assert_ticket_built_with(&scenario, 21, "claude", "· default model · default effort");
     assert_eq!(sessions_by_issue(&scenario), ["21", "22", "20"]);
+}
+
+#[test]
+fn a_ticket_falls_back_when_its_harness_reports_exhaustion_at_session_start() {
+    let scenario = linear_spec();
+    scenario.user_config_is(&format!("[harness]\ndefault = 'codex'\n{TICKET_ROUTES}"));
+    label_routes(&scenario, 21, &["route:canvas"]);
+    scenario.agent_does_for(21, &format!(r#"
+if test -z "${{FAKE_CODEX_ERROR:-}}"; then
+    printf '%s\n' '{{"type":"rate_limit_event","rate_limit_info":{{"status":"rejected","rateLimitType":"five_hour","resetsAt":4000000000,"utilization":1.0}}}}'
+    exit 1
+fi
+{}
+"#, agent_lands(21, "first.txt")));
+    let result = scenario.run(&[&spec_url(&scenario)]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_ticket_built_with(&scenario, 21, "codex", "· default model · default effort");
+    assert_eq!(issues_of(&scenario.codex_calls()), ["21", "22", "20"]);
 }
 
 #[test]
@@ -276,6 +302,45 @@ fn a_ticket_resumes_its_session_on_its_own_route() {
         "{calls:?}"
     );
     assert_ticket_built_with(&scenario, 21, "claude", "· sonnet · high");
+}
+
+#[test]
+fn named_routes_keep_configured_security_reviews_on_their_own_harness() {
+    for labelled in [SPEC, 21] {
+        let scenario = linear_spec();
+        scenario.user_config_is(&format!(
+            "{TICKET_ROUTES}\n[security]\nreview = true\nroutes = ['claude']\n"
+        ));
+        label_routes(&scenario, labelled, &["route:simulation"]);
+        scenario.agent_does_for(
+            SPEC,
+            &format!(
+                "if printf '%s' \"$FAKE_CLAUDE_PROMPT\" | grep -q 'guidance mode'; then\n{}\nfi\n",
+                security_review_script(&[])
+            ),
+        );
+        let result = scenario.run(&[&spec_url(&scenario)]);
+        assert_eq!(result.code, Some(0), "{labelled}: {}", result.stderr);
+        let is_review = |call: &serde_json::Value| {
+            call["prompt"]
+                .as_str()
+                .is_some_and(|prompt| prompt.contains("guidance mode"))
+        };
+        assert!(
+            !scenario.codex_calls().iter().any(is_review),
+            "{labelled}: {}",
+            result.stderr
+        );
+        assert_eq!(
+            claude_sessions(&scenario)
+                .iter()
+                .filter(|call| is_review(call))
+                .count(),
+            3,
+            "{labelled}: {}",
+            result.stderr
+        );
+    }
 }
 
 #[test]
@@ -3815,7 +3880,7 @@ fn recovery_command_preserves_spec_options_and_lets_tickets_resolve_routes_again
     let scenario = linear_spec();
     let model = "team/model's choice; $(touch should-not-exist)";
     scenario.user_config_is(&format!(
-        "[merge]\nalways = true\n[spec]\nparallel = 2\n[base]\nfix = true\n[harness]\ndefault = \"claude\"\n[harness.claude]\nmodel = {model:?}\neffort = \"high\"\n"
+        "[merge]\nalways = true\n[spec]\nparallel = 2\n[base]\nfix = true\n[harness]\ndefault = \"claude\"\n[harness.claude]\nmodel = {model:?}\neffort = \"high\"\n{TICKET_ROUTES}"
     ));
     scenario.agent_does_for(SPEC, "exit 1\n");
     let failed = scenario.run(&[&spec_url(&scenario)]);

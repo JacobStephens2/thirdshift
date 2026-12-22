@@ -2581,9 +2581,9 @@ Built-in process files live in the repository's [`processes/`](../processes/)
 folder and are compiled into the binary, like Factory skills (ADR-0001).
 They use the same format and validation as Custom processes. The built-in
 `ticket-run` runs `implement` → `security-review` → `delivery` → `self-merge`,
-inheriting the Command's Harness, Model and Effort, Child asks and Limits.
-Ticket runs execute it by default, including those started by Spec, Architect
-and Security runs. The command and User
+with the Command's child asks and limits. Ticket runs execute it by default,
+including those started by Spec, Architect and Security runs.
+[Spec runs](#spec-runs) resolve a route for each Ticket. The command and User
 config still decide whether the Security review and Self-merge run. The
 Command keeps its Ticket run identity, sessions and progress lines.
 Inspect it with `thirdshift process show ticket-run`, or validate it with

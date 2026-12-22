@@ -406,22 +406,13 @@ impl Outside for LaunchAndGitHub<'_> {
             Selection::Skip(reason) => return Ok(ReadyRoute::Skip(reason)),
             Selection::Named { label, choice } => (label, choice),
         };
-        if let Some(reason) = exhaustion(&choice) {
-            return Ok(ReadyRoute::Skip(format!("{label}: {reason}")));
-        }
-        let model = choice.model.clone();
-        let security = match Self::check_choice(self.flags, self.config, &mut choice, true) {
-            Ok(security) => security,
-            Err(error) => {
-                interrupt::check()?;
-                return Ok(ReadyRoute::Skip(format!("{label} cannot run: {error:#}")));
-            }
-        };
-        if choice.model != model
-            && let Some(reason) = exhaustion(&choice)
-        {
-            return Ok(ReadyRoute::Skip(format!("{label}: {reason}")));
-        }
+        let security =
+            match crate::issue_route::check_named(self.config, label, &mut choice, |choice| {
+                Self::check_choice(self.flags, self.config, choice, true)
+            })? {
+                Ok(security) => security,
+                Err(reason) => return Ok(ReadyRoute::Skip(reason)),
+            };
         progress::step(format!("#{} uses {label}: {choice}", issue.issue.number));
         *self.harness = choice;
         self.security_review_harness = security;

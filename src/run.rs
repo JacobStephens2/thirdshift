@@ -348,10 +348,10 @@ fn run(
         Some(_) => Vec::new(),
         None => github.tickets(issue)?,
     };
-    if direct {
-        if !tickets.is_empty() {
-            spec_run::select_spec_route(&github, issue, asks)?;
-        }
+    let checked_spec_route = !tickets.is_empty()
+        && !matches!(started_by, StartedBy::Pickup { .. })
+        && spec_run::check_spec_route(&github, issue, asks)?;
+    if direct && !checked_spec_route {
         asks.harness.check_with_security_review(
             &mut asks.security_review_harness,
             asks.security_review_default.as_mut(),
@@ -1153,6 +1153,8 @@ mod tests {
             launch_pull: false,
             harness: Choice::default(),
             harness_flags: Default::default(),
+            has_issue_routes: false,
+            ticket_fallback: None,
         }
     }
 

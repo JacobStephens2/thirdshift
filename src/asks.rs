@@ -82,6 +82,10 @@ pub struct Asks {
     /// The command's explicit settings. A Spec run applies them to each
     /// Ticket before consulting its Issue route.
     pub harness_flags: harness::Asked,
+    /// Whether a Spec Continuation can resolve named routes for its Tickets.
+    pub has_issue_routes: bool,
+    /// The Spec run's route if this Ticket's own route becomes unavailable.
+    pub ticket_fallback: Option<Choice>,
     /// What its Security review, and its child Runs', run on instead of
     /// [`Asks::harness`], if anything: see [`Flags::security_review_harness`].
     pub security_review_harness: Option<Choice>,
@@ -136,6 +140,8 @@ impl Asks {
                 .then(|| Choice::of(&harness::Asked::default(), &config.harness)),
             harness,
             harness_flags: flags.harness.clone(),
+            has_issue_routes: !config.issue_routes.is_empty(),
+            ticket_fallback: None,
         }
     }
 
@@ -172,6 +178,8 @@ impl Asks {
             launch_pull: false,
             harness: given.asks.harness.clone(),
             harness_flags: harness::Asked::default(),
+            has_issue_routes: false,
+            ticket_fallback: given.asks.ticket_fallback.clone(),
             security_review_harness: given.asks.security_review_harness.clone(),
             security_review_default: given.asks.security_review_default.clone(),
         }
@@ -296,25 +304,10 @@ impl Flags {
         if !self.security_review(config) {
             return None;
         }
-        Choice::of_security_review(config.security_harness, &config.harness)
-            .filter(|choice| {
-                !choice.runs_as(harness)
-                    || !config.routing.security_routes.is_empty()
-                    || !config.routing.routes.is_empty()
-            })
-            .or_else(|| {
-                if harness.chosen_by != harness::ChosenBy::IssueLabel {
-                    return None;
-                }
-                config
-                    .routing
-                    .security_routes
-                    .first()
-                    .or_else(|| config.routing.routes.first())
-                    .map(|route| route.choice(&config.harness, harness::ChosenBy::Routes))
-            })
+        security_review_choice(config, harness)
     }
 
+    /// Whether a Security run may fix reproduced findings.
     pub fn security_fix_allowed(&self, config: &UserConfig) -> bool {
         match self.security_fix {
             Some(crate::security::FixAsk::Allow) => true,
@@ -423,6 +416,30 @@ impl Flags {
 pub(crate) fn issue_uses_security_routes(labels: &crate::labels::Labels) -> bool {
     labels.has(crate::security::fixing::SECURITY_FIX)
         || labels.names().any(crate::github::is_security_finding_label)
+}
+
+/// The separate review choice when a Security review is enabled.
+pub(crate) fn security_review_choice(config: &UserConfig, ordinary: &Choice) -> Option<Choice> {
+    Choice::of_security_review(config.security_harness, &config.harness)
+        .filter(|choice| {
+            !choice.runs_as(ordinary)
+                || !config.routing.security_routes.is_empty()
+                || !config.routing.routes.is_empty()
+        })
+        .or_else(|| {
+            if !matches!(
+                ordinary.chosen_by,
+                harness::ChosenBy::IssueLabel | harness::ChosenBy::Ticket
+            ) {
+                return None;
+            }
+            config
+                .routing
+                .security_routes
+                .first()
+                .or_else(|| config.routing.routes.first())
+                .map(|route| route.choice(&config.harness, harness::ChosenBy::Routes))
+        })
 }
 
 /// What a factory Command that `asked` for its Harness, Model and Effort
@@ -591,6 +608,8 @@ mod tests {
                 launch_pull: false,
                 harness: Choice::default(),
                 harness_flags: Default::default(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
     }
@@ -621,6 +640,8 @@ mod tests {
                 launch_pull: true,
                 harness: configured_codex(),
                 harness_flags: Default::default(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
     }
@@ -663,6 +684,8 @@ mod tests {
                 launch_pull: true,
                 harness: sonnet(Some("high")),
                 harness_flags: claude_on_sonnet(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
 
@@ -701,6 +724,8 @@ mod tests {
                 launch_pull: false,
                 harness: sonnet(None),
                 harness_flags: claude_on_sonnet(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
     }
@@ -889,6 +914,8 @@ mod tests {
                 launch_pull: false,
                 harness: sonnet(None),
                 harness_flags: claude_on_sonnet(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
 
@@ -916,6 +943,8 @@ mod tests {
                 launch_pull: true,
                 harness: configured_codex(),
                 harness_flags: Default::default(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
     }
@@ -947,6 +976,8 @@ mod tests {
                 launch_pull: false,
                 harness: sonnet(None),
                 harness_flags: claude_on_sonnet(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
 
@@ -974,6 +1005,8 @@ mod tests {
                 launch_pull: true,
                 harness: configured_codex(),
                 harness_flags: Default::default(),
+                has_issue_routes: false,
+                ticket_fallback: None,
             }
         );
     }

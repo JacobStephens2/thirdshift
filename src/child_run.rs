@@ -168,6 +168,7 @@ const SESSIONS_ROUTED: &str = "--sessions-routed";
 
 /// The hidden argument preserving a child Ticket's pinned Issue route.
 const SESSIONS_TICKET_ROUTE: &str = "--sessions-ticket-route";
+const TICKET_FALLBACK: &str = "--ticket-fallback";
 
 /// The hidden argument carrying the Security fix route policy to a Spec's Ticket.
 const SESSIONS_SECURITY_FIX: &str = "--sessions-security-fix";
@@ -267,6 +268,14 @@ impl Given {
             }
         }
         let mut args: Vec<String> = args.into_iter().map(str::to_string).collect();
+        if matches!(self.kind, Kind::Ticket { .. })
+            && let Some(fallback) = &self.asks.ticket_fallback
+        {
+            args.extend([
+                TICKET_FALLBACK.to_string(),
+                serde_json::to_string(fallback).expect("Ticket fallback serializes"),
+            ]);
+        }
         if let Some(process) = &self.process {
             args.extend([TICKET_PROCESS.to_string(), process.clone()]);
         }
@@ -397,6 +406,7 @@ pub struct Reader {
     suppress_otlp: bool,
     sessions: PendingChoice,
     session_routing: Option<ChosenBy>,
+    ticket_fallback: Option<Choice>,
     review: PendingChoice,
     review_default: PendingChoice,
 }
@@ -477,6 +487,12 @@ impl Reader {
                     SESSIONS_TICKET_ROUTE => ChosenBy::Ticket,
                     _ => ChosenBy::SecurityFix,
                 });
+            }
+            TICKET_FALLBACK => {
+                not_yet_given(&self.ticket_fallback, arg)?;
+                let choice = rest.next().context("missing Ticket fallback route")?;
+                self.ticket_fallback =
+                    Some(serde_json::from_str(choice).context("invalid Ticket fallback route")?);
             }
             SESSIONS_SECURITY_OVERRIDE => {
                 not_yet_given(&self.session_routing, arg)?;
@@ -584,6 +600,12 @@ impl Reader {
             self.named_author.is_none() || matches!(kind, Some(Kind::Ticket { .. })),
             "only a child Ticket run is given {NAMED_TICKET_AUTHOR}"
         );
+        anyhow::ensure!(
+            self.ticket_fallback.is_none()
+                || (matches!(kind, Some(Kind::Ticket { .. }))
+                    && self.session_routing == Some(ChosenBy::Ticket)),
+            "{TICKET_FALLBACK} requires a child Ticket run with {SESSIONS_TICKET_ROUTE}"
+        );
         let Some(kind) = kind else {
             anyhow::ensure!(
                 !self.security_review_routed,
@@ -651,6 +673,7 @@ impl Reader {
                 self_merge_check: self.self_merge_check,
                 harness,
                 harness_flags: Default::default(),
+                ticket_fallback: self.ticket_fallback,
                 security_review_harness,
                 security_review_default,
                 security_fix: self.security_fix,
@@ -1292,6 +1315,7 @@ mod tests {
                         self_merge_check: None,
                         harness: harness.clone(),
                         harness_flags: Default::default(),
+                        ticket_fallback: None,
                         security_review_harness: security_review_harness.clone(),
                         security_review_default: security_review.then(|| Choice {
                             harness: Harness::Codex,

@@ -1413,6 +1413,7 @@ fn run_land_tickets(
         &child_asks,
         config.spec_parallel,
         process,
+        &config,
     ) {
         Ok(tickets) => {
             let url = tickets.pr_url.clone();

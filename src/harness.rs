@@ -44,7 +44,7 @@ pub(crate) const PRIVATE_HOME_XDG: [(&str, &str); 4] = [
 ];
 
 /// The headless agent CLI a Command's sessions run on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Harness {
     Claude,
     Codex,
@@ -161,7 +161,7 @@ pub struct Asked {
 }
 
 /// What chose the Harness, for a failure to name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChosenBy {
     /// The command's `harness` flag, or for a child Run, the command that
     /// started it.
@@ -193,7 +193,7 @@ pub enum ChosenBy {
 }
 
 /// The Harness, Model and Effort a session runs on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
     pub harness: Harness,
     /// The Model, or none to leave it to the Harness.

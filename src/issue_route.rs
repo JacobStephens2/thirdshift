@@ -11,6 +11,36 @@ use crate::harness::{Asked, Choice, ChosenBy, Harness, ModelAndEffort, Settings}
 use crate::issue::IssueUrl;
 use crate::labels::Labels;
 
+/// Check a named route before launch, including Plan usage again if the
+/// Harness resolved its Model name. An interruption must stop the caller.
+pub(crate) fn check_named<T>(
+    config: &crate::config::UserConfig,
+    label: &str,
+    choice: &mut Choice,
+    check: impl FnOnce(&mut Choice) -> Result<T>,
+) -> Result<Result<T, String>> {
+    let exhaustion = |choice: &Choice| crate::plan_usage::pass_exhaustion(config, choice, false);
+    if let Some(reason) = exhaustion(choice) {
+        return Ok(Err(format!("{label}: {reason}")));
+    }
+    let model = choice.model.clone();
+    let checked = match check(choice) {
+        Ok(checked) => checked,
+        Err(error) => {
+            crate::interrupt::check()?;
+            let reason = format!("{error:#}");
+            let reason = reason.split_whitespace().collect::<Vec<_>>().join(" ");
+            return Ok(Err(format!("{label} cannot run: {reason}")));
+        }
+    };
+    if choice.model != model
+        && let Some(reason) = exhaustion(choice)
+    {
+        return Ok(Err(format!("{label}: {reason}")));
+    }
+    Ok(Ok(checked))
+}
+
 pub(crate) const PREFIX: &str = "route:";
 
 /// Whether `name` names an issue route, whatever its case.

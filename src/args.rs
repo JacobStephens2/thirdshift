@@ -357,7 +357,8 @@ pub fn retry_with_base_fix(issue: &IssueUrl, flags: &Flags) -> String {
 }
 
 /// Re-run the original issue with its effective public choices. A Spec run
-/// repeats only explicit route flags so each Ticket can resolve its own route.
+/// with named routes repeats only explicit route flags so its Tickets can
+/// resolve their own routes.
 pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -> String {
     let (harness, model, effort) = match asks.harness.chosen_by {
         // Re-resolve the routing policy from the issue and config on retry.
@@ -381,7 +382,7 @@ pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -
         trust_authors: asks.trust_authors.clone(),
         parallel: is_spec.then_some(asks.tickets_at_once),
         base_fix: Some(asks.base_fix.clone()),
-        harness: if is_spec {
+        harness: if is_spec && asks.has_issue_routes {
             asks.harness_flags.clone()
         } else {
             harness::Asked {
@@ -2212,6 +2213,8 @@ mod tests {
                         security_review: true,
                         launch_pull: false,
                         notification: NotificationAsk::Skip,
+                        has_issue_routes: true,
+                        ticket_fallback: None,
                         harness_flags: harness::Asked {
                             model_and_effort: crate::harness::ModelAndEffort {
                                 effort: Some("high".into()),

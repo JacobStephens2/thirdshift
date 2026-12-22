@@ -334,6 +334,7 @@ impl Delivery<'_> {
                 harness: &self.child_asks.harness,
                 security_review: None,
                 security_review_default: None,
+                ticket_fallback: None,
                 base: self.base,
                 context,
             },
@@ -451,6 +452,7 @@ impl Delivery<'_> {
                 harness: &child_asks.harness,
                 security_review: child_asks.security_review_harness.as_ref(),
                 security_review_default: child_asks.security_review_default.as_ref(),
+                ticket_fallback: child_asks.ticket_fallback.as_ref(),
                 base,
                 context,
             },
@@ -536,6 +538,7 @@ impl Delivery<'_> {
                 harness: &child_asks.harness,
                 security_review: child_asks.security_review_harness.as_ref(),
                 security_review_default: child_asks.security_review_default.as_ref(),
+                ticket_fallback: child_asks.ticket_fallback.as_ref(),
                 base,
                 context,
             },
@@ -630,6 +633,7 @@ struct CheckedRun<'a> {
     harness: &'a Choice,
     security_review: Option<&'a Choice>,
     security_review_default: Option<&'a Choice>,
+    ticket_fallback: Option<&'a Choice>,
     base: &'a str,
 }
 
@@ -650,6 +654,7 @@ fn run_checked<T, S>(
         harness,
         security_review,
         security_review_default,
+        ticket_fallback,
         base,
         context,
     } = checked;
@@ -672,12 +677,15 @@ fn run_checked<T, S>(
             RepairContext::BaseBranch(_) => Ok(()),
         }
     };
-    let (delivered, log) = Sessions::checked_within(
+    let (delivered, log) = Sessions::checked_with_routes(
         logs,
         worktree.path(),
-        harness,
-        security_review,
-        security_review_default,
+        crate::session::Routes {
+            harness,
+            security_review,
+            security_review_default,
+            ticket_fallback,
+        },
         &before_each,
         |sessions| steps(tracker, &worktree, pull_request, sessions),
     );
