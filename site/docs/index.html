@@ -488,10 +488,18 @@ scope. thirdshift uses the saved token for the Console API and keeps it out of
 the session&#39;s inputs, trace and logs. The session names the owning Fleet entry
 for a peer action. The peer&#39;s Console rechecks the action before it runs it.</p>
 <p>A tick never publishes text on its own. An issue the session wants filed, at
-<code>needs-triage</code>, or a comment with dated evidence, is a proposal: its line
-shows the exact <code>gh issue create</code> or <code>gh issue comment</code> command for you to
-read and run, on one line, with the body as a Bash <code>$&#39;…&#39;</code> string and marked as
-written by AI.</p>
+<code>needs-triage</code>, or a comment with dated evidence, is held for you as a
+<a href="#steward-questions">Steward question</a> carrying the exact <code>gh issue create</code> or
+<code>gh issue comment</code> command for you to read and run, on one line, with the body
+as a Bash <code>$&#39;…&#39;</code> string and marked as written by AI. Its <code>Proposed:</code> line
+names the question (<code>held-file-…</code> or <code>held-comment-…</code>). The question&#39;s <code>id</code>
+comes from the write: an issue&#39;s repository and title, or a comment&#39;s issue
+and body. The question says what the write is and any flag on it; the
+session&#39;s reason stays on the <code>Proposed:</code> line. A later tick that holds the
+same write repeats the question and sends no second email, whatever its
+reason; one that changes an issue&#39;s body keeps the question but brings back a
+dismissed row. A question the session asks under a held write&#39;s <code>id</code> is
+replaced by thirdshift&#39;s, so the row keeps the write&#39;s command.</p>
 <p>Anything else is a proposal too, with its exact command for you to run:
 changes to the User config or a crontab, deletions and ending a process. An action the
 tick doesn&#39;t recognise, or whose fields fail its checks, is not done either,
@@ -502,11 +510,12 @@ check. <code>ready-for-agent</code> goes back only where the issue&#39;s last Cl
 off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has <code>agent-failed</code> stays in Needs you, and so
 does a Security finding that is still waiting. A
-proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
+held issue or comment is flagged <code>not done:</code> with why when it would go to a
 repository outside the fleet (one whose owner <code>steward.owners</code> doesn&#39;t name, or
 that this machine doesn&#39;t run and the check doesn&#39;t name) or comment on an
-issue outside the check, and skipped when an open issue has its title or the
-issue is closed. No proposal carries anything from a private Security finding
+issue outside the check, and skipped, flagged or not, when an open issue has
+its title, the issue is closed or the issue already has that exact comment.
+A flagged one whose repository or issue thirdshift can&#39;t read stays flagged. No proposal carries anything from a private Security finding
 or advisory. A proposal with private material in its command shows <code>Not done:</code>
 and why, with the command withheld. If the proposal&#39;s reason contains private
 material, thirdshift flags and withholds the reason. The same failure is retried
@@ -524,7 +533,8 @@ question as <code>Question &lt;id&gt;:</code>. Its last line counts them.</p>
 <div class="manual-content" id="steward-questions">
 <p>A question is something only you can decide. Each has an <code>id</code> that stays the
 same from tick to tick while it is open, and may carry the exact command the
-tick proposes. Each open question waits in <strong>Needs you</strong> as a <code>Question</code> row
+tick proposes. An issue a tick would file or a comment it would post is one,
+carrying its <code>gh</code> command, and thirdshift adds its heading to <code>open.md</code>. Each open question waits in <strong>Needs you</strong> as a <code>Question</code> row
 in <code>status</code>, <code>status --json</code> (<code>source</code> <code>steward_question</code>, <code>needs_you_kind</code>
 <code>question</code>, with <code>question.id</code>, <code>question.text</code>, <code>question.command</code> and
 <code>answer_in</code>) and the Console, showing the question and any proposed command,
@@ -550,7 +560,9 @@ quote the session; the Command log has why.</p>
 <li>you answer it in <code>~/.thirdshift/fleet/open.md</code>, writing text after the
 <code>Answer:</code> line under the heading that names its <code>id</code>. The next tick reads
 the answer, moves it to <code>fleet.md</code> and stops asking;</li>
-<li>a later tick no longer asks it; or</li>
+<li>a later tick no longer asks it, as when you ran a held write&#39;s command: a
+tick skips an issue whose title is open and a comment the issue already
+has; or</li>
 <li>you dismiss it: <code>thirdshift dismiss steward-question:&lt;id&gt;</code>, or <strong>Dismiss</strong> in
 the Console. A dismissed question asked again unchanged stays dismissed; if
 its text or proposed command changes, its row comes back. <code>--undo</code> takes the

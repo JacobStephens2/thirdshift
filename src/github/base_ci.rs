@@ -598,13 +598,7 @@ impl GitHub {
                     return Ok(BaseCiAction::Nothing);
                 }
                 let number = issue["number"].as_u64().context("issue has no number")?;
-                let comments = self.gh_api_items(
-                    &format!(
-                        "repos/{}/issues/{number}/comments?per_page=100",
-                        repo.slug()
-                    ),
-                    "",
-                )?;
+                let comments = self.issue_comment_items(&repo.slug(), number)?;
                 for comment in &comments {
                     if comment["body"].as_str().unwrap_or("").contains(&commit)
                         && self.trusted_report(comment)?
