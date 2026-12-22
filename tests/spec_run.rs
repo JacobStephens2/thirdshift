@@ -272,12 +272,24 @@ fn a_ticket_resumes_its_session_on_its_own_route() {
     scenario.user_config_is(&format!("[harness]\ndefault = 'codex'\n{TICKET_ROUTES}"));
     label_routes(&scenario, 21, &["route:canvas"]);
     scenario.agent_does_for_in_session(21, 1, &leaves_running("Verify simulation balance"));
+    // A Resume's prompt can omit the Issue URL. Complete the work when the
+    // fake runs in the Ticket's checkout, including on that resumed call.
+    scenario.agent_does(&format!(
+        "if test \"$(git branch --show-current)\" = issue-21; then\n{}\nfi\n",
+        agent_lands(21, "first.txt")
+    ));
 
     let result = scenario.run(&[&spec_url(&scenario)]);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     let calls = claude_sessions(&scenario);
-    assert_eq!(issues_of(&calls), ["21", "21"]);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    for call in &calls {
+        assert_eq!(call["branch"], "issue-21");
+        let args = call["argv"].as_array().unwrap();
+        assert!(args.windows(2).any(|pair| pair == ["--model", "sonnet"]));
+        assert!(args.windows(2).any(|pair| pair == ["--effort", "high"]));
+    }
     assert!(
         calls[1]["argv"]
             .as_array()
