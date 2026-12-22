@@ -33,11 +33,11 @@ pub(crate) mod review;
 mod session_issue;
 pub(crate) mod steward;
 mod trust;
-pub(crate) use advisories::is_finding_label as is_security_finding_label;
 pub use advisories::{
     DraftAdvisory, FindingDraft, FindingProvenance, Package, RecordedFinding, SecurityRecord,
     SecurityRecords,
 };
+pub(crate) use advisories::{ReproductionUpdate, is_finding_label as is_security_finding_label};
 
 #[cfg(test)]
 mod execution_tests;

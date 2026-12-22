@@ -4301,33 +4301,113 @@ fn a_private_reproduction_accepts_the_rubrics_informational_severity() {
 }
 
 #[test]
-fn a_finding_triaged_during_reproduction_is_left_unchanged() {
+fn a_finding_triaged_during_reproduction_is_left_unchanged_and_the_queue_continues() {
     let scenario = Scenario::new();
+    scenario.agent_does_in_session(
+        1,
+        &audit_script(&json!([finding("input-size"), finding("storage-bound")]).to_string()),
+    );
+    scenario.agent_does_in_session(2, &format!(r#"
+printf '%s\n' '{{"state":"published","severity":"high","description":"Day shift advisory."}}' | gh api --method PATCH repos/acme/widgets/security-advisories/GHSA-test-test-0001 --input - >/dev/null
+{}
+"#, reproduction_script("reproduced critical single")));
+    scenario.agent_does_in_session(3, &reproduction_script("reproduced low single"));
+    let result = scenario.run(&["secure"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    let first = &state["advisories"][0];
+    assert_eq!(first["state"], "published");
+    assert_eq!(first["severity"], "high");
+    assert_eq!(first["description"], "Day shift advisory.");
+    let second = &state["advisories"][1];
+    assert_eq!(second["severity"], "low");
+    let description = second["description"].as_str().unwrap();
+    assert!(
+        description.contains("Fingerprint: `storage-bound`"),
+        "{description}"
+    );
+    assert!(description.contains("bounded_fixture();"), "{description}");
+    let command = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/secure");
+    assert_eq!(command["security_findings"][0]["severity"], Value::Null);
+    assert_eq!(command["security_findings"][1]["severity"], "low");
+}
+
+#[test]
+fn a_private_finding_triaged_during_reproduction_leaves_no_wait_or_fix_advice() {
+    let scenario = Scenario::new();
+    let mut github = scenario.gh_state();
+    github["private"] = json!(true);
+    scenario.write_gh_state(&github);
     scenario.agent_does_in_session(
         1,
         &audit_script(&json!([finding("input-size")]).to_string()),
     );
     scenario.agent_does_in_session(2, &format!(r#"
-printf '%s\n' '{{"state":"published","severity":"high"}}' | gh api --method PATCH repos/acme/widgets/security-advisories/GHSA-test-test-0001 --input - >/dev/null
+printf '%s\n' '{{"body":"Day shift issue."}}' | gh api --method PATCH repos/acme/widgets/issues/8 --input - >/dev/null || exit 1
+gh api --method DELETE repos/acme/widgets/issues/8/labels/needs-triage || exit 1
 {}
 "#, reproduction_script("reproduced critical single")));
     let result = scenario.run(&["secure"]);
-    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert_eq!(state["bodies"]["8"], "Day shift issue.");
+    assert_eq!(state["issues"]["8"], "OPEN");
+    assert_eq!(state["labels"]["8"], json!(["security-finding"]));
+    let command = scenario.command_record("home/.thirdshift/logs/acme/widgets/commands/secure");
+    assert_eq!(command["security_findings_waiting"], false);
+    assert_eq!(command["security_findings"][0]["severity"], Value::Null);
     assert!(
-        result.stderr.contains("triaged during its reproduction"),
+        !result.stderr.contains("Allow fixing:"),
         "{}",
         result.stderr
     );
-    let state = scenario.gh_state();
-    let record = &state["advisories"][0];
-    assert_eq!(record["state"], "published");
-    assert_eq!(record["severity"], "high");
-    assert!(
-        !record["description"]
-            .as_str()
-            .unwrap()
-            .contains("bounded_fixture();")
-    );
+}
+
+#[test]
+fn private_record_update_errors_still_fail_the_security_run() {
+    let path = "repos/acme/widgets/security-advisories/GHSA-test-test-0001";
+    for (during_reproduction, error) in [
+        (
+            format!("gh fake fails 'api {path}'"),
+            "reading a private Security finding record before its update failed",
+        ),
+        (
+            format!("gh fake fails 'api --method PATCH {path}'"),
+            "updating a private Security finding record failed",
+        ),
+        (
+            format!(
+                "printf '%s\n' '{{\"severity\":42}}' | gh api --method PATCH {path} --input - >/dev/null"
+            ),
+            "invalid advisory severity",
+        ),
+        (
+            format!(
+                "printf '%s\n' '{{\"description\":\"Concurrent edit.\"}}' | gh api --method PATCH {path} --input - >/dev/null"
+            ),
+            "the Security finding changed during its reproduction",
+        ),
+    ] {
+        let scenario = Scenario::new();
+        scenario.agent_does_in_session(
+            1,
+            &audit_script(&json!([finding("input-size"), finding("storage-bound")]).to_string()),
+        );
+        scenario.agent_does_in_session(
+            2,
+            &format!(
+                "{during_reproduction} || exit 1\n{}",
+                reproduction_script("reproduced low single")
+            ),
+        );
+        let result = scenario.run(&["secure"]);
+        assert_eq!(result.code, Some(1), "{}", result.stderr);
+        assert!(result.stderr.contains(error), "{}", result.stderr);
+        assert_eq!(scenario.claude_calls().len(), 2);
+        let state = scenario.gh_state();
+        let description = state["advisories"][0]["description"].as_str().unwrap();
+        assert!(!description.contains("bounded_fixture();"), "{description}");
+    }
 }
 
 #[test]

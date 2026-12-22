@@ -14,7 +14,7 @@
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
 
-use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
+use crate::github::{DraftAdvisory, ReproductionUpdate, SecurityRecord, SecurityRecords};
 use crate::security::reproduction::Reproduction;
 use anyhow::Result;
 
@@ -165,7 +165,7 @@ pub trait Outside {
         record: &SecurityRecord,
         reproduction: &Reproduction,
         unreproduced_trace: Option<&Path>,
-    ) -> Result<bool>;
+    ) -> Result<ReproductionUpdate>;
     /// Publish the fix for `record`, its finding at `url`, and mark it
     /// ready, having reserved it on origin first, as [`Self::reserve`] does.
     fn publish_security_fix(
@@ -437,7 +437,7 @@ impl Outside for LaunchAndGitHub<'_> {
         record: &SecurityRecord,
         reproduction: &Reproduction,
         unreproduced_trace: Option<&Path>,
-    ) -> Result<bool> {
+    ) -> Result<ReproductionUpdate> {
         GitHub::new().save_security_reproduction(
             &self.repo.slug(),
             record,
@@ -1224,9 +1224,9 @@ mod in_memory {
             record: &SecurityRecord,
             _reproduction: &Reproduction,
             _unreproduced_trace: Option<&Path>,
-        ) -> Result<bool> {
+        ) -> Result<ReproductionUpdate> {
             self.calls.push(Call::UpdateSecurityRecord(record.name()));
-            Ok(false)
+            Ok(ReproductionUpdate::Saved)
         }
 
         fn close_unreproduced_security_findings(&self) -> bool {
