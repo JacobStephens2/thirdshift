@@ -95,17 +95,19 @@ impl Reservation {
     }
 
     fn take_ref(launch: &Git, reference: String, subject: &str) -> Result<Option<Self>> {
+        let pid = std::process::id();
+        let identity = crate::logs::process_identity::start(pid)
+            .context("could not read Linux process identity for reservation")?;
         let nonce = tempfile::Builder::new().rand_bytes(32).tempfile()?;
         // A reservation carries no source tree or parent: naming a Base branch
         // permits a Launch directory with unrelated, unpublished local work.
         let tree = launch.run(&["mktree"])?;
         let message = format!(
-            "thirdshift Pickup reservation for {}\n\nToken: {}\nHost: {}\nLaunch: {}\nProcess: {}\nStarted: {}",
+            "thirdshift Pickup reservation for {}\n\nToken: {}\nHost: {}\nLaunch: {}\nProcess: {pid}\nStarted: {}\nProcess identity: {identity}",
             subject,
             nonce.path().display(),
             crate::host::name().unwrap_or_else(|| "unknown".into()),
             launch.dir().display(),
-            std::process::id(),
             chrono::Utc::now(),
         );
         let token = launch.run(&[

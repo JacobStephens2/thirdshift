@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{git::Git, issue::Repo, progress};
+use crate::{git::Git, issue::Repo, logs::process_identity, progress};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) struct Owner {
@@ -11,26 +11,27 @@ pub(crate) struct Owner {
     pub launch: Option<String>,
     pub process: Option<u32>,
     pub started: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    process_identity: Option<String>,
 }
 
 impl Owner {
     fn parse(message: &str) -> Self {
         // Duplicated or malformed fields cannot establish ownership.
         let field = |name: &str| {
-            let prefix = format!("{name}: ");
+            let prefix = format!("{name}:");
             let mut values = message
                 .lines()
                 .filter_map(|line| line.strip_prefix(&prefix));
-            let value = values.next()?.trim();
+            let value = values.next()?.strip_prefix(' ')?.trim();
             (values.next().is_none() && !value.is_empty()).then(|| value.to_owned())
         };
         Self {
             host: field("Host"),
             launch: field("Launch"),
-            process: field("Process")
-                .and_then(|pid| pid.parse().ok())
-                .filter(|pid| *pid > 0 && *pid <= i32::MAX as u32),
+            process: field("Process").and_then(|pid| pid.parse().ok()),
             started: field("Started"),
+            process_identity: field("Process identity"),
         }
     }
 
@@ -47,30 +48,36 @@ impl Owner {
     }
 
     pub(super) fn testable(&self, host: Option<&str>) -> bool {
-        host.is_some_and(|host| host != "unknown" && self.host.as_deref() == Some(host))
-            && self.process.is_some()
-            && self.started().is_some()
+        self.local_pid(host).is_some() && self.identity().is_some()
+    }
+
+    fn local_pid(&self, host: Option<&str>) -> Option<u32> {
+        let host = host.filter(|host| *host != "unknown" && !host.is_empty())?;
+        (self.host.as_deref() == Some(host)).then_some(())?;
+        self.process
+            .filter(|pid| (1..=i32::MAX as u32).contains(pid))
+    }
+
+    fn identity(&self) -> Option<process_identity::Identity> {
+        self.process_identity.as_deref()?.parse().ok()
     }
 
     fn orphaned(&self, processes: &impl Processes) -> bool {
-        if !self.testable(processes.host().as_deref()) {
-            return false;
-        }
-        let Some(started) = self.started() else {
+        let Some(pid) = self.local_pid(processes.host().as_deref()) else {
             return false;
         };
-        // An unreadable boot clock is uncertainty even if the PID is absent.
-        let Ok(booted) = processes.booted() else {
-            return false;
+        let Some(owner) = self.identity() else {
+            return self.started().is_some() && matches!(processes.exists(pid), Ok(false));
         };
-        if booted > started {
+        if matches!(processes.exists(pid), Ok(false)) {
             return true;
         }
-        match processes.started(self.process.unwrap()) {
-            Ok(None) => true,
-            Ok(Some(process_start)) => process_start > started,
-            Err(_) => false,
-        }
+        let Ok(boot_id) = processes.boot_id() else {
+            return false;
+        };
+        boot_id != owner.boot_id
+            || (matches!(processes.start_ticks(pid), Ok(ticks) if ticks != owner.start_ticks)
+                && matches!(processes.same_time_namespace(pid), Ok(true)))
     }
 }
 
@@ -237,19 +244,27 @@ pub(super) fn blocked(git: &Git, reference: &str, sha: &str) {
 
 trait Processes {
     fn host(&self) -> Option<String>;
-    fn booted(&self) -> Result<DateTime<Utc>>;
-    fn started(&self, pid: u32) -> Result<Option<DateTime<Utc>>>;
+    fn exists(&self, pid: u32) -> Result<bool>;
+    fn boot_id(&self) -> Result<String>;
+    fn start_ticks(&self, pid: u32) -> Result<u64>;
+    fn same_time_namespace(&self, pid: u32) -> Result<bool>;
 }
 
 struct Native;
 
 /// The same conservative local proof used to release origin reservations.
-pub(crate) fn owner_is_dead(host: Option<String>, process: u32, started: String) -> bool {
+pub(crate) fn owner_is_dead(
+    host: Option<String>,
+    process: u32,
+    started: String,
+    process_identity: Option<String>,
+) -> bool {
     Owner {
         host,
         launch: None,
         process: Some(process),
         started: Some(started),
+        process_identity,
     }
     .orphaned(&Native)
 }
@@ -259,140 +274,113 @@ impl Processes for Native {
         crate::host::name()
     }
 
-    #[cfg(target_os = "linux")]
-    fn booted(&self) -> Result<DateTime<Utc>> {
-        crate::host::booted()
-    }
-
-    #[cfg(target_os = "macos")]
-    fn booted(&self) -> Result<DateTime<Utc>> {
-        let mut boot = std::mem::MaybeUninit::<libc::timeval>::uninit();
-        let mut size = std::mem::size_of::<libc::timeval>();
-        let mut mib = [libc::CTL_KERN, libc::KERN_BOOTTIME];
-        // SAFETY: sysctl receives a correctly sized output buffer and no input.
-        let result = unsafe {
-            libc::sysctl(
-                mib.as_mut_ptr(),
-                2,
-                boot.as_mut_ptr().cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        ensure!(
-            result == 0 && size == std::mem::size_of::<libc::timeval>(),
-            "unreadable boot time"
-        );
-        // SAFETY: the successful call initialized the complete timeval.
-        let boot = unsafe { boot.assume_init() };
-        DateTime::from_timestamp(boot.tv_sec, (boot.tv_usec as u32) * 1000)
-            .filter(|_| boot.tv_sec > 0)
-            .context("invalid boot time")
-    }
-
-    fn started(&self, pid: u32) -> Result<Option<DateTime<Utc>>> {
+    fn exists(&self, pid: u32) -> Result<bool> {
+        // A hidden /proc entry can look absent. Only ESRCH establishes absence.
         // SAFETY: signal zero checks one positive PID without sending a signal.
-        if unsafe { libc::kill(pid as i32, 0) } != 0 {
-            let error = std::io::Error::last_os_error();
-            return if error.raw_os_error() == Some(libc::ESRCH) {
-                Ok(None)
-            } else {
-                Err(error.into())
-            };
+        if unsafe { libc::kill(pid as i32, 0) } == 0 {
+            return Ok(true);
         }
-        native_start(pid).map(Some)
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ESRCH) {
+            Ok(false)
+        } else {
+            Err(error.into())
+        }
     }
-}
 
-#[cfg(target_os = "linux")]
-fn native_start(pid: u32) -> Result<DateTime<Utc>> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
-    let fields = stat.rsplit_once(") ").context("invalid process stat")?.1;
-    let ticks: i64 = fields
-        .split_whitespace()
-        .nth(19)
-        .context("missing start time")?
-        .parse()?;
-    // SAFETY: sysconf reads the native clock frequency and takes no pointer.
-    let hz = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-    ensure!(hz > 0 && ticks >= 0, "invalid process clock");
-    // btime has second precision. Only a start provably beyond that uncertainty
-    // can establish reuse; rounding must never condemn a live owner.
-    Ok(Native.booted()? + chrono::Duration::seconds(ticks / hz))
-}
+    fn boot_id(&self) -> Result<String> {
+        process_identity::boot_id()
+    }
 
-#[cfg(target_os = "macos")]
-fn native_start(pid: u32) -> Result<DateTime<Utc>> {
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>();
-    // SAFETY: proc_pidinfo receives the correctly sized native output buffer.
-    let read = unsafe {
-        libc::proc_pidinfo(
-            pid as i32,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size as i32,
-        )
-    };
-    ensure!(read == size as i32, "unreadable process start time");
-    // SAFETY: the successful call initialized the entire struct.
-    let info = unsafe { info.assume_init() };
-    DateTime::from_timestamp(
-        info.pbi_start_tvsec as i64,
-        (info.pbi_start_tvusec as u32) * 1000,
-    )
-    .context("invalid process start time")
+    fn start_ticks(&self, pid: u32) -> Result<u64> {
+        process_identity::start_ticks(pid)
+    }
+
+    fn same_time_namespace(&self, pid: u32) -> Result<bool> {
+        // Linux adds the reader's time namespace offset to the reported ticks.
+        let reader = std::fs::read_link("/proc/self/ns/time")?;
+        let owner = std::fs::read_link(format!("/proc/{pid}/ns/time"))?;
+        Ok(reader == owner)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    struct Probe {
-        boot: Option<i64>,
-        process: Result<Option<i64>, ()>,
-    }
+    const BOOT: &str = "9265d3ff-46ed-4d31-905c-3ebc43048758";
+    const OTHER_BOOT: &str = "33b2e274-622e-44cd-b96c-94890dbe77b5";
+    const LEGACY: &str = "Host: local\nProcess: 42\nStarted: 2026-11-17 12:00:00 UTC";
 
-    fn time(seconds: i64) -> DateTime<Utc> {
-        DateTime::from_timestamp(seconds, 0).unwrap()
+    struct Probe {
+        exists: Option<bool>,
+        boot: Option<&'static str>,
+        ticks: Option<u64>,
+        same_time_namespace: Option<bool>,
     }
 
     impl Processes for Probe {
         fn host(&self) -> Option<String> {
             Some("local".into())
         }
-        fn booted(&self) -> Result<DateTime<Utc>> {
-            self.boot.map(time).context("unreadable boot")
+        fn exists(&self, _: u32) -> Result<bool> {
+            self.exists.context("failed PID probe")
         }
-        fn started(&self, _: u32) -> Result<Option<DateTime<Utc>>> {
-            self.process
-                .map(|value| value.map(time))
-                .map_err(|_| anyhow::anyhow!("unreadable process"))
+        fn boot_id(&self) -> Result<String> {
+            self.boot.map(str::to_owned).context("unreadable boot ID")
+        }
+        fn start_ticks(&self, _: u32) -> Result<u64> {
+            self.ticks.context("unreadable process stat")
+        }
+        fn same_time_namespace(&self, _: u32) -> Result<bool> {
+            self.same_time_namespace
+                .context("unreadable time namespace")
         }
     }
 
     #[test]
     fn only_local_proof_of_death_allows_recovery() {
-        let owner = Owner::parse("Host: local\nProcess: 42\nStarted: 2026-11-17 12:00:00 UTC");
-        let start = owner.started().unwrap().timestamp();
-        for (boot, process, orphaned) in [
-            (Some(start - 100), Ok(None), true),
-            (Some(start - 100), Ok(Some(start + 10)), true),
-            (Some(start + 10), Ok(Some(start - 20)), true),
-            (Some(start - 100), Ok(Some(start - 20)), false),
-            (Some(start - 100), Ok(Some(start)), false),
-            (Some(start - 100), Err(()), false),
-            (None, Ok(None), false),
-            (None, Ok(Some(start + 10)), false),
+        let owner = Owner::parse(&format!("{LEGACY}\nProcess identity: {BOOT}:120"));
+        for (exists, boot, ticks, orphaned) in [
+            (Some(true), Some(BOOT), Some(120), false),
+            (Some(true), Some(BOOT), Some(130), true),
+            (Some(true), Some(OTHER_BOOT), None, true),
+            (Some(false), None, None, true),
+            (None, None, None, false),
+            (Some(true), None, Some(130), false),
+            (Some(true), Some(BOOT), None, false),
         ] {
             assert_eq!(
-                owner.orphaned(&Probe { boot, process }),
+                owner.orphaned(&Probe {
+                    exists,
+                    boot,
+                    ticks,
+                    same_time_namespace: Some(true),
+                }),
                 orphaned,
-                "boot {boot:?}, process {process:?}"
+                "exists {exists:?}, boot {boot:?}, ticks {ticks:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_legacy_owner_requires_a_positively_missing_pid() {
+        let owner = Owner::parse(LEGACY);
+        for (exists, orphaned) in [(Some(false), true), (Some(true), false), (None, false)] {
+            assert_eq!(
+                owner.orphaned(&Probe {
+                    exists,
+                    boot: Some(OTHER_BOOT),
+                    ticks: Some(130),
+                    same_time_namespace: Some(true),
+                }),
+                orphaned
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_owner_fields_cannot_establish_death() {
         for message in [
             "Process: 42\nStarted: 2026-11-17T12:00:00Z",
             "Host: remote\nProcess: 42\nStarted: 2026-11-17T12:00:00Z",
@@ -400,13 +388,67 @@ mod tests {
             "Host: local\nProcess: 42\nStarted: malformed",
             "Host: local\nHost: remote\nProcess: 42\nStarted: 2026-11-17T12:00:00Z",
             "Host: local\nProcess: 0\nStarted: 2026-11-17T12:00:00Z",
+            "Host: local\nProcess: 4294967295\nStarted: 2026-11-17T12:00:00Z",
         ] {
             assert!(
                 !Owner::parse(message).orphaned(&Probe {
-                    boot: Some(start - 100),
-                    process: Ok(None)
+                    exists: Some(false),
+                    boot: Some(OTHER_BOOT),
+                    ticks: None,
+                    same_time_namespace: Some(true),
                 }),
                 "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_or_duplicated_identities_cannot_establish_pid_reuse_or_reboot() {
+        for identity in [
+            "invalid:120".to_owned(),
+            format!("{BOOT}:invalid"),
+            format!("{BOOT}:120\nProcess identity: {BOOT}:120"),
+        ] {
+            let owner = Owner::parse(&format!("{LEGACY}\nProcess identity: {identity}"));
+            assert!(
+                !owner.orphaned(&Probe {
+                    exists: Some(true),
+                    boot: Some(OTHER_BOOT),
+                    ticks: Some(130),
+                    same_time_namespace: Some(true),
+                }),
+                "{identity}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_duplicate_identity_is_not_proof_of_death() {
+        let owner = Owner::parse(&format!(
+            "{LEGACY}\nProcess identity: {BOOT}:120\nProcess identity:"
+        ));
+        assert!(!owner.orphaned(&Probe {
+            exists: Some(true),
+            boot: Some(OTHER_BOOT),
+            ticks: Some(130),
+            same_time_namespace: Some(true),
+        }));
+    }
+
+    #[test]
+    fn different_or_unknown_time_namespaces_cannot_prove_pid_reuse() {
+        let owner = Owner::parse(&format!("{LEGACY}\nProcess identity: {BOOT}:120"));
+        for same_time_namespace in [Some(false), None] {
+            let probe = Probe {
+                exists: Some(true),
+                boot: Some(BOOT),
+                ticks: Some(130),
+                same_time_namespace,
+            };
+            assert!(
+                !owner.orphaned(&probe),
+                "namespace match: {:?}",
+                probe.same_time_namespace
             );
         }
     }
@@ -416,9 +458,8 @@ mod tests {
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let pid = child.id();
         child.wait().unwrap();
-        assert!(Native.started(pid).unwrap().is_none());
-        let started = Native.started(std::process::id()).unwrap().unwrap();
-        assert!(started <= Utc::now());
-        assert!(Native.booted().unwrap() <= started);
+        assert!(!Native.exists(pid).unwrap());
+        assert!(Native.exists(std::process::id()).unwrap());
+        assert!(Native.start_ticks(std::process::id()).is_ok());
     }
 }
