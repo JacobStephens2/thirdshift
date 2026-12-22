@@ -175,8 +175,10 @@ fn a_peer_retry_limit_question_names_its_owning_machine() {
     assert!(stored["questions"][0]["command"].is_null(), "{stored}");
 }
 
-#[test]
-fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
+/// Pair the waiting row's Console with a steward that can read and act on it.
+fn paired_steward_for_waiting_row(
+    peer: &support::Scenario,
+) -> (support::Scenario, Console, String, String) {
     let caller = support::Scenario::new();
     caller.user_config_is("[steward]\nowners = [\"acme\"]\n");
     caller.use_forwarding_triage_sandbox();
@@ -184,14 +186,8 @@ fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
     let fleet = home.join(".thirdshift/fleet");
     fs::create_dir_all(&fleet).unwrap();
     fs::write(fleet.join("fleet.md"), "# Fleet\n").unwrap();
-    let peer = support::Scenario::new();
     peer.user_config_is("[console]\nport = 0\n");
-    peer.issue_is(7, "OPEN");
-    peer.issue_labelled(7, &["agent-failed"]);
     let peer_home = peer.path("home");
-    let mut fixture = record(&peer_home, 7, Some("failed"), 0);
-    fixture["name"] = json!("acme/widgets#7");
-    write_record(&peer_home, 7, &fixture);
     let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
     let token = tokens::create(&peer_home, "origin", &["--scopes", "read,act"]);
     assert!(
@@ -202,9 +198,24 @@ fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
     let check = caller.run(&["steward", "--check", "--json"]);
     assert_eq!(check.code, Some(0), "{}", check.stderr);
     let document: Value = serde_json::from_str(&check.stdout).unwrap();
-    let row = document["machines"][0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
+    let selector = document["machines"][0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
         .as_str()
-        .unwrap();
+        .unwrap()
+        .to_owned();
+    (caller, console, token, selector)
+}
+
+#[test]
+fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
+    let peer = support::Scenario::new();
+    peer.issue_is(7, "OPEN");
+    peer.issue_labelled(7, &["agent-failed"]);
+    let peer_home = peer.path("home");
+    let mut fixture = record(&peer_home, 7, Some("failed"), 0);
+    fixture["name"] = json!("acme/widgets#7");
+    write_record(&peer_home, 7, &fixture);
+    let (caller, _console, _token, row) = paired_steward_for_waiting_row(&peer);
+    let row = row.as_str();
     let output = json!({"note":"Checked east.", "open":"# Open", "fleet":null,
         "actions":[{"do":"dismiss", "machine":"east", "row":row, "reason":"Resolved."}],
         "questions":[]});
@@ -220,7 +231,7 @@ fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
         tick.stderr
     );
     let stored: Value = serde_json::from_slice(
-        &fs::read(home.join(".thirdshift/logs/_machine/steward-questions.json")).unwrap(),
+        &fs::read(caller.path("home/.thirdshift/logs/_machine/steward-questions.json")).unwrap(),
     )
     .unwrap();
     assert!(
@@ -253,16 +264,7 @@ fn a_refused_peer_dismissal_has_no_unqualified_local_command() {
 
 #[test]
 fn a_paired_tick_leaves_waiting_triage_for_the_day_shift() {
-    let caller = support::Scenario::new();
-    caller.user_config_is("[steward]\nowners = [\"acme\"]\n");
-    caller.use_forwarding_triage_sandbox();
-    let home = caller.path("home");
-    let fleet = home.join(".thirdshift/fleet");
-    fs::create_dir_all(&fleet).unwrap();
-    fs::write(fleet.join("fleet.md"), "# Fleet\n").unwrap();
-
     let peer = support::Scenario::new();
-    peer.user_config_is("[console]\nport = 0\n");
     peer.issue_is(7, "OPEN");
     peer.issue_labelled(7, &["needs-triage"]);
     let peer_home = peer.path("home");
@@ -274,24 +276,12 @@ fn a_paired_tick_leaves_waiting_triage_for_the_day_shift() {
         r#"{"who":"jacob","requeue":false}"#,
     )
     .unwrap();
-    let console = Console::start_command(peer.command(&["console", "--no-sign-in"]));
-    let token = tokens::create(&peer_home, "origin", &["--scopes", "read,act"]);
-    assert!(
-        super::fleet::add(&home, "east", &console.address, &token)
-            .status
-            .success()
-    );
+    let (caller, console, token, row) = paired_steward_for_waiting_row(&peer);
     let owner_row = || api::json(console.get("/api/v1/status?all=true"))["commands"][0].clone();
     let before = owner_row();
     assert_eq!(before["group"], "needs you", "{before}");
     assert_eq!(before["needs_you_kind"], "triage", "{before}");
 
-    let check = caller.run(&["steward", "--check", "--json"]);
-    assert_eq!(check.code, Some(0), "{}", check.stderr);
-    let check: Value = serde_json::from_str(&check.stdout).unwrap();
-    let row = check["machines"][0]["facts"]["needs_you"]["facts"]["rows"][0]["selector"]
-        .as_str()
-        .unwrap();
     let output = json!({"note":"Checked east.", "open":"# Open\n", "fleet":null,
         "actions":[{"do":"dismiss", "machine":"east", "row":row, "reason":"Resolved."}],
         "questions":[]});

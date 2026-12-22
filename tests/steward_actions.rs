@@ -1026,6 +1026,58 @@ fn a_local_tick_leaves_waiting_triage_for_the_day_shift() {
 }
 
 #[test]
+fn a_steward_tick_leaves_dispatched_triage_for_the_day_shift() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["needs-triage"]);
+    let mut dispatched = ticket_record(&scenario, 8);
+    dispatched["name"] = json!("acme/widgets#8");
+    dispatched["outcome"] = json!("interrupted");
+    dispatched["cause"] = Value::Null;
+    let name = "architect-20261222T120000-0500";
+    let mut record = dispatched.clone();
+    record["kind"] = json!("Architect run");
+    record["name"] = json!(name);
+    record["issue"] = Value::Null;
+    record["dispatched"] = json!([dispatched]);
+    let path = format!("home/.thirdshift/logs/acme/widgets/commands/architect/{name}");
+    write(
+        &scenario,
+        &format!("{path}.command.json"),
+        &record.to_string(),
+    );
+    write(
+        &scenario,
+        &format!("{path}.command.stop.json"),
+        r#"{"who":"jacob","requeue":false}"#,
+    );
+    let before = command(&scenario, name);
+    assert_eq!(before["group"], "needs you", "{before}");
+    assert_eq!(before["needs_you_kind"], "triage", "{before}");
+    let row = needs_you_row(&scenario);
+    session_returns(
+        &scenario,
+        json!([{"do": "dismiss", "row": row, "reason": "It is resolved."}]),
+    );
+
+    let tick = scenario.run(&["steward"]);
+
+    assert_eq!(tick.code, Some(0), "{}", all(&tick));
+    assert_eq!(
+        command(&scenario, name)["group"],
+        "needs you",
+        "{}",
+        all(&tick)
+    );
+    assert!(
+        tick.stderr
+            .contains("0 done, 0 skipped, 0 failed, 1 proposal"),
+        "{}",
+        all(&tick)
+    );
+}
+
+#[test]
 fn a_dismissal_checks_each_failure_in_a_collapsed_row() {
     let scenario = scenario();
     scenario.issue_is(8, "OPEN");

@@ -520,9 +520,9 @@ off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has `agent-failed` stays in Needs you, and so
 does a Security finding that is still waiting.
 
-After a Stop without requeue, a Triage row stays in Needs you while its issue
-is open and labelled `needs-triage`. A tick's request to dismiss it becomes a
-proposal. The owning machine checks this for local and paired ticks. You can
+A tick's request to dismiss a Triage row from a Stop without requeue becomes a
+proposal while its issue is open and labelled `needs-triage`. The row stays in
+Needs you. The owning machine checks this for local and paired ticks. You can
 still dismiss the row from the CLI or Console.
 
 A proposed issue or comment is flagged `not done:` with why when it would go to a
