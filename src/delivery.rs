@@ -61,7 +61,7 @@ use crate::recovery::{self, Preservation, Recovery};
 use crate::run::{Goal, Reached, Resolution};
 use crate::run_ending::Cause;
 use crate::security::review::{Hold as SecurityHold, Outcome as SecurityOutcome, step};
-use crate::session::{Kind, Logs, Sessions};
+use crate::session::{Kind, Logs, Routes, Sessions};
 use crate::skills;
 use crate::trust::{self, IssueAuthor, IssueText};
 use crate::worktree::{ForeignCommits, Merge, PendingMerge, Preserved, Worktree};
@@ -331,10 +331,12 @@ impl Delivery<'_> {
         run_checked(
             CheckedRun {
                 logs: self.logs,
-                harness: &self.child_asks.harness,
-                security_review: None,
-                security_review_default: None,
-                ticket_fallback: None,
+                routes: Routes {
+                    harness: &self.child_asks.harness,
+                    security_review: None,
+                    security_review_default: None,
+                    ticket_fallback: None,
+                },
                 base: self.base,
                 context,
             },
@@ -449,10 +451,7 @@ impl Delivery<'_> {
         let mut reached = run_checked(
             CheckedRun {
                 logs,
-                harness: &child_asks.harness,
-                security_review: child_asks.security_review_harness.as_ref(),
-                security_review_default: child_asks.security_review_default.as_ref(),
-                ticket_fallback: child_asks.ticket_fallback.as_ref(),
+                routes: Routes::for_child(child_asks),
                 base,
                 context,
             },
@@ -535,10 +534,7 @@ impl Delivery<'_> {
         run_checked(
             CheckedRun {
                 logs,
-                harness: &child_asks.harness,
-                security_review: child_asks.security_review_harness.as_ref(),
-                security_review_default: child_asks.security_review_default.as_ref(),
-                ticket_fallback: child_asks.ticket_fallback.as_ref(),
+                routes: Routes::for_child(child_asks),
                 base,
                 context,
             },
@@ -630,10 +626,7 @@ impl IssueGuard<'_> {
 struct CheckedRun<'a> {
     context: RepairContext<'a>,
     logs: &'a Logs,
-    harness: &'a Choice,
-    security_review: Option<&'a Choice>,
-    security_review_default: Option<&'a Choice>,
-    ticket_fallback: Option<&'a Choice>,
+    routes: Routes<'a>,
     base: &'a str,
 }
 
@@ -651,10 +644,7 @@ fn run_checked<T, S>(
 ) -> Result<S, FailedRun> {
     let CheckedRun {
         logs,
-        harness,
-        security_review,
-        security_review_default,
-        ticket_fallback,
+        routes,
         base,
         context,
     } = checked;
@@ -677,18 +667,10 @@ fn run_checked<T, S>(
             RepairContext::BaseBranch(_) => Ok(()),
         }
     };
-    let (delivered, log) = Sessions::checked_with_routes(
-        logs,
-        worktree.path(),
-        crate::session::Routes {
-            harness,
-            security_review,
-            security_review_default,
-            ticket_fallback,
-        },
-        &before_each,
-        |sessions| steps(tracker, &worktree, pull_request, sessions),
-    );
+    let (delivered, log) =
+        Sessions::checked_with_routes(logs, worktree.path(), routes, &before_each, |sessions| {
+            steps(tracker, &worktree, pull_request, sessions)
+        });
     let result = match delivered {
         Ok(value) => Ok(on_ok(value, log)),
         Err(error) => {

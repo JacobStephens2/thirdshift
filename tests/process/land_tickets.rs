@@ -62,9 +62,7 @@ fn land_tickets_preserves_the_custom_process_route() {
     scenario
         .user_config_is("[harness.issue_routes.ticket]\nharness='codex'\nmodel='gpt-6.1-sol'\n");
     scenario.issue_labelled(8, &["route:ticket"]);
-    let mut state = scenario.gh_state();
-    state["trust_events"] = serde_json::json!({"8": [{"created_at": "2020-01-01T00:00:00Z", "event": "labeled", "label": {"name": "route:ticket"}, "actor": {"login": "acme"}}]});
-    scenario.write_gh_state(&state);
+    scenario.issue_labellings(8, &[("route:ticket", "acme")]);
     let result = scenario.run(&[
         "process",
         "gather",

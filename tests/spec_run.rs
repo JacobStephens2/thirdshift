@@ -61,24 +61,8 @@ effort = 'high'
 
 fn label_routes(scenario: &Scenario, issue: u32, labels: &[&str]) {
     scenario.issue_labelled(issue, labels);
-    let mut state = scenario.gh_state();
-    if state["trust_events"].is_null() {
-        state["trust_events"] = serde_json::json!({});
-    }
-    state["trust_events"][issue.to_string()] = serde_json::json!(
-        labels
-            .iter()
-            .map(|label| {
-                serde_json::json!({
-                    "created_at": "2020-01-01T00:00:00Z",
-                    "event": "labeled",
-                    "label": {"name": label},
-                    "actor": {"login": "acme"}
-                })
-            })
-            .collect::<Vec<_>>()
-    );
-    scenario.write_gh_state(&state);
+    let labellings: Vec<_> = labels.iter().map(|&label| (label, "acme")).collect();
+    scenario.issue_labellings(issue, &labellings);
 }
 
 fn assert_ticket_built_with(scenario: &Scenario, ticket: u32, harness: &str, model_effort: &str) {
@@ -269,10 +253,11 @@ fn a_ticket_reads_the_current_trusted_route_at_launch() {
     );
     let spec = spec_url(&scenario);
     let running = scenario.run_until(&[&spec], &[], "started");
-    label_routes(&scenario, 22, &["route:simulation", "route:canvas"]);
-    let mut state = scenario.gh_state();
-    state["trust_events"]["22"][1]["actor"]["login"] = "visitor".into();
-    scenario.write_gh_state(&state);
+    scenario.issue_labelled(22, &["route:simulation", "route:canvas"]);
+    scenario.issue_labellings(
+        22,
+        &[("route:simulation", "acme"), ("route:canvas", "visitor")],
+    );
     std::fs::write(scenario.path("release"), "").unwrap();
     let result = running.finish();
 

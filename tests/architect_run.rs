@@ -140,14 +140,7 @@ fn an_architect_specs_unlabelled_tickets_use_its_named_route() {
             "--label needs-triage,route:implementation)",
         ),
     );
-    let mut state = scenario.gh_state();
-    state["trust_events"] = serde_json::json!({"8": [{
-        "created_at": "2020-01-01T00:00:00Z",
-        "event": "labeled",
-        "label": {"name": "route:implementation"},
-        "actor": {"login": "acme"}
-    }]});
-    scenario.write_gh_state(&state);
+    scenario.issue_labellings(8, &[("route:implementation", "acme")]);
 
     let result = scenario.run(&["architect", "parallel", "1"]);
 

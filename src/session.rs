@@ -415,19 +415,14 @@ impl<'a> Sessions<'a> {
         before_each: &'a dyn Fn() -> Result<()>,
         steps: impl FnOnce(&Self) -> Result<T>,
     ) -> (Result<T>, Option<PathBuf>) {
+        let router = router(&routes);
         let Routes {
             harness,
             security_review,
             security_review_default,
-            ticket_fallback,
+            ..
         } = routes;
         let adapter = harness.harness.adapter();
-        let router = router(
-            harness,
-            security_review,
-            security_review_default,
-            ticket_fallback,
-        );
         let security_review =
             security_review.map(|choice| (choice.clone(), choice.harness.adapter()));
         // Every route's Factory skills, so a Step that switches Harnesses
@@ -1050,22 +1045,36 @@ pub(crate) struct Routes<'a> {
     pub ticket_fallback: Option<&'a Choice>,
 }
 
-fn router(
-    harness: &Choice,
-    security_review: Option<&Choice>,
-    security_review_default: Option<&Choice>,
-    ticket_fallback: Option<&Choice>,
-) -> Router {
+impl<'a> Routes<'a> {
+    pub(crate) fn for_child(asks: &'a crate::child_run::ChildAsks) -> Self {
+        Self {
+            harness: &asks.harness,
+            security_review: asks.security_review_harness.as_ref(),
+            security_review_default: asks.security_review_default.as_ref(),
+            ticket_fallback: asks.ticket_fallback.as_ref(),
+        }
+    }
+}
+
+fn router(routes: &Routes<'_>) -> Router {
     if cfg!(test) {
         return Router::pinned();
     }
     match crate::config::UserConfig::load() {
         Ok(config) => {
-            let router = Router::of(&config, harness, security_review, security_review_default);
-            match ticket_fallback {
-                Some(spec) => {
-                    router.with_ticket_fallback(&config, harness, spec, security_review.is_none())
-                }
+            let router = Router::of(
+                &config,
+                routes.harness,
+                routes.security_review,
+                routes.security_review_default,
+            );
+            match routes.ticket_fallback {
+                Some(spec) => router.with_ticket_fallback(
+                    &config,
+                    routes.harness,
+                    spec,
+                    routes.security_review.is_none(),
+                ),
                 None => router,
             }
         }
