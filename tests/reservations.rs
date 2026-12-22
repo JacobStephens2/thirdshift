@@ -1,6 +1,7 @@
 //! Origin reservation recovery through scheduled Passes and the shared Inbox.
 mod support;
 
+use std::process::{Command, Output};
 use support::Scenario;
 
 const REFERENCES: [&str; 4] = [
@@ -43,17 +44,10 @@ fn reserve_with_owner(scenario: &Scenario, reference: &str, owner: &str) -> Stri
 
 fn linux_identity(pid: u32) -> (String, u64) {
     let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap();
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let ticks = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
-    (boot_id.trim().to_owned(), ticks)
+    (
+        boot_id.trim().to_owned(),
+        support::linux_process_start_ticks(pid),
+    )
 }
 
 fn reserve_local(
@@ -72,6 +66,22 @@ fn reserve_local(
             hostname()
         ),
     )
+}
+
+fn pickup_through(scenario: &Scenario, wrapper: &mut Command) -> Output {
+    let pickup = scenario.command(&["pickup"]);
+    wrapper
+        .arg(pickup.get_program())
+        .args(pickup.get_args())
+        .current_dir(pickup.get_current_dir().unwrap())
+        .env_clear()
+        .envs(
+            pickup
+                .get_envs()
+                .filter_map(|(key, value)| value.map(|value| (key, value))),
+        )
+        .output()
+        .unwrap()
 }
 
 #[test]
@@ -98,6 +108,62 @@ fn a_pickup_reservation_records_its_commands_linux_process_identity() {
 
     std::fs::write(scenario.path("release"), "").unwrap();
     held.finish();
+}
+
+#[test]
+fn pickup_rejects_unreadable_identity_before_publication() {
+    let scenario = Scenario::new();
+    scenario.issue_is(7, "OPEN");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    scenario.agent_does("exit 3\n");
+    let capture = scenario.path("reservation-commit");
+    scenario.repo_has_hook(
+        &scenario.origin_dir(),
+        "pre-receive",
+        &format!(
+            r#"#!/bin/sh
+while read -r old new ref; do
+    if [ "$ref" = refs/heads/thirdshift/pickup/7 ] && [ "$new" != 0000000000000000000000000000000000000000 ]; then
+        git show -s --format=%B "$new" > '{}'
+    fi
+done
+exit 0
+"#,
+            capture.display()
+        ),
+    );
+
+    let empty_boot_id = scenario.path("empty-boot-id");
+    std::fs::write(&empty_boot_id, "").unwrap();
+    let result = pickup_through(
+        &scenario,
+        Command::new("bwrap").args([
+            "--bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--ro-bind",
+            empty_boot_id.to_str().unwrap(),
+            "/proc/sys/kernel/random/boot_id",
+            "--",
+        ]),
+    );
+    let stderr = String::from_utf8_lossy(&result.stderr);
+
+    assert!(
+        !capture.exists(),
+        "published reservation without a boot ID: {stderr}"
+    );
+    assert!(
+        scenario.claude_calls().is_empty(),
+        "Pickup dispatched an agent"
+    );
+    assert!(!result.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("could not read Linux process identity for reservation"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -134,6 +200,32 @@ fn a_clock_step_cannot_release_a_matching_live_linux_owner() {
         format!("{sha}\t{reference}"),
         "clock step released the live reservation: {}",
         result.stderr
+    );
+}
+
+#[test]
+#[ignore = "requires permission to configure a Linux time namespace"]
+fn a_pass_keeps_a_live_owner_in_another_time_namespace() {
+    let scenario = Scenario::new();
+    let pid = std::process::id();
+    let (boot_id, ticks) = linux_identity(pid);
+    let started = chrono::Utc::now().to_rfc3339();
+    let reference = REFERENCES[0];
+    let sha = reserve_local(&scenario, reference, pid, &started, &boot_id, ticks);
+    let result = pickup_through(
+        &scenario,
+        Command::new("unshare").args(["--time", "--fork", "--boottime", "60", "--"]),
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        scenario
+            .launch_git(&["ls-remote", "origin", reference])
+            .trim(),
+        format!("{sha}\t{reference}")
     );
 }
 

@@ -5,9 +5,11 @@ An orphaned CI reservation stopped Base branch repair across the fleet twice,
 for eleven days and five days. Scheduled Pickup, Fix, Review, Triage, Architect,
 Security and Release Passes inspect origin reservations before choosing work.
 The owning Linux host may release a reservation when it confirms that the PID
-is absent, the boot ID changed, or the PID's start ticks differ on the same boot.
-Reservations record the same Linux process identity as Command records. Host
-means the same OS hostname recorded in the reservation. This contract assumes
+is absent, the boot ID changed, or the PID's start ticks differ on the same boot
+and in the same Linux time namespace. Linux reports ticks with the reader's
+time namespace offset.
+New reservations require the same Linux process identity as Command records.
+Host means the same OS hostname recorded in the reservation. This contract assumes
 distinct hostnames and a shared PID namespace between that host's Commands.
 Matching identities survive wall-clock steps and suspension. Failed probes and
 malformed identities supply no proof of a reboot or PID reuse. `Started` gives

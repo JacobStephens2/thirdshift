@@ -99,16 +99,7 @@ fn startup_reaps_reused_pid_scratch_only_after_its_lease_unlocks() {
     held.kill();
 
     let pid = std::process::id();
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
-    let ticks: u64 = stat
-        .rsplit_once(") ")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .nth(19)
-        .unwrap()
-        .parse()
-        .unwrap();
+    let ticks = support::linux_process_start_ticks(pid);
     let owner_start = owner["process_identity"].as_str().unwrap();
     let (boot_id, _) = owner_start.split_once(':').unwrap();
     owner["process_identity"] = serde_json::json!(format!("{boot_id}:{}", ticks + 1));

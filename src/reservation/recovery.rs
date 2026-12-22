@@ -19,11 +19,11 @@ impl Owner {
     fn parse(message: &str) -> Self {
         // Duplicated or malformed fields cannot establish ownership.
         let field = |name: &str| {
-            let prefix = format!("{name}: ");
+            let prefix = format!("{name}:");
             let mut values = message
                 .lines()
                 .filter_map(|line| line.strip_prefix(&prefix));
-            let value = values.next()?.trim();
+            let value = values.next()?.strip_prefix(' ')?.trim();
             (values.next().is_none() && !value.is_empty()).then(|| value.to_owned())
         };
         Self {
@@ -76,7 +76,8 @@ impl Owner {
             return false;
         };
         boot_id != owner.boot_id
-            || matches!(processes.start_ticks(pid), Ok(ticks) if ticks != owner.start_ticks)
+            || (matches!(processes.start_ticks(pid), Ok(ticks) if ticks != owner.start_ticks)
+                && matches!(processes.same_time_namespace(pid), Ok(true)))
     }
 }
 
@@ -246,6 +247,7 @@ trait Processes {
     fn exists(&self, pid: u32) -> Result<bool>;
     fn boot_id(&self) -> Result<String>;
     fn start_ticks(&self, pid: u32) -> Result<u64>;
+    fn same_time_namespace(&self, pid: u32) -> Result<bool>;
 }
 
 struct Native;
@@ -293,6 +295,13 @@ impl Processes for Native {
     fn start_ticks(&self, pid: u32) -> Result<u64> {
         process_identity::start_ticks(pid)
     }
+
+    fn same_time_namespace(&self, pid: u32) -> Result<bool> {
+        // Linux adds the reader's time namespace offset to the reported ticks.
+        let reader = std::fs::read_link("/proc/self/ns/time")?;
+        let owner = std::fs::read_link(format!("/proc/{pid}/ns/time"))?;
+        Ok(reader == owner)
+    }
 }
 
 #[cfg(test)]
@@ -307,6 +316,7 @@ mod tests {
         exists: Option<bool>,
         boot: Option<&'static str>,
         ticks: Option<u64>,
+        same_time_namespace: Option<bool>,
     }
 
     impl Processes for Probe {
@@ -321,6 +331,10 @@ mod tests {
         }
         fn start_ticks(&self, _: u32) -> Result<u64> {
             self.ticks.context("unreadable process stat")
+        }
+        fn same_time_namespace(&self, _: u32) -> Result<bool> {
+            self.same_time_namespace
+                .context("unreadable time namespace")
         }
     }
 
@@ -340,7 +354,8 @@ mod tests {
                 owner.orphaned(&Probe {
                     exists,
                     boot,
-                    ticks
+                    ticks,
+                    same_time_namespace: Some(true),
                 }),
                 orphaned,
                 "exists {exists:?}, boot {boot:?}, ticks {ticks:?}"
@@ -357,6 +372,7 @@ mod tests {
                     exists,
                     boot: Some(OTHER_BOOT),
                     ticks: Some(130),
+                    same_time_namespace: Some(true),
                 }),
                 orphaned
             );
@@ -379,6 +395,7 @@ mod tests {
                     exists: Some(false),
                     boot: Some(OTHER_BOOT),
                     ticks: None,
+                    same_time_namespace: Some(true),
                 }),
                 "{message}"
             );
@@ -398,8 +415,40 @@ mod tests {
                     exists: Some(true),
                     boot: Some(OTHER_BOOT),
                     ticks: Some(130),
+                    same_time_namespace: Some(true),
                 }),
                 "{identity}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_duplicate_identity_is_not_proof_of_death() {
+        let owner = Owner::parse(&format!(
+            "{LEGACY}\nProcess identity: {BOOT}:120\nProcess identity:"
+        ));
+        assert!(!owner.orphaned(&Probe {
+            exists: Some(true),
+            boot: Some(OTHER_BOOT),
+            ticks: Some(130),
+            same_time_namespace: Some(true),
+        }));
+    }
+
+    #[test]
+    fn different_or_unknown_time_namespaces_cannot_prove_pid_reuse() {
+        let owner = Owner::parse(&format!("{LEGACY}\nProcess identity: {BOOT}:120"));
+        for same_time_namespace in [Some(false), None] {
+            let probe = Probe {
+                exists: Some(true),
+                boot: Some(BOOT),
+                ticks: Some(130),
+                same_time_namespace,
+            };
+            assert!(
+                !owner.orphaned(&probe),
+                "namespace match: {:?}",
+                probe.same_time_namespace
             );
         }
     }
