@@ -28,7 +28,7 @@ pub(crate) mod github;
 pub mod metrics;
 pub(crate) mod owner;
 pub(crate) mod pass_starts;
-mod process_identity;
+pub(crate) mod process_identity;
 mod reading;
 pub(crate) use reading::Framing;
 pub(crate) use reading::SelfMergeCheckHolds;
@@ -1028,4 +1028,11 @@ fn record() -> MutexGuard<'static, Record<OnMachine>> {
 /// under the recorder's lock also samples the clocks at a Trial's endpoints.
 pub(crate) fn suspended_seconds() -> u64 {
     record().suspended_seconds()
+}
+
+/// Cumulative Suspended time and the monotonic age of the last recorded
+/// resume, sampled together so CI watch can date its recovery cutoff.
+pub(crate) fn suspension() -> (u64, Option<std::time::Duration>) {
+    let record = record();
+    (record.suspended_seconds(), record.time_since_resume())
 }

@@ -1,8 +1,56 @@
 //! Classification for GitHub read-only recovery policies. Unknown
 //! failures remain causal errors, never successful empty observations.
 
+use std::cell::Cell;
 use std::fmt;
 use std::process::ExitStatus;
+use std::time::Instant;
+
+thread_local! {
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Bound the GitHub reads of one CI observation, including its PR gate.
+/// Each nested read shares the same cutoff, including reads that use their
+/// own GitHub instance.
+pub(crate) fn before<T>(
+    cutoff: Instant,
+    observe: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEADLINE.set(self.0);
+        }
+    }
+    let _restore =
+        Restore(DEADLINE.replace(Some(deadline().map_or(cutoff, |outer| outer.min(cutoff)))));
+    check_deadline()?;
+    let result = observe()?;
+    check_deadline()?;
+    Ok(result)
+}
+
+pub(super) fn deadline() -> Option<Instant> {
+    DEADLINE.get()
+}
+
+pub(super) fn check_deadline() -> anyhow::Result<()> {
+    crate::process::Interruption::Ordinary.check()?;
+    if deadline_passed() {
+        return Err(crate::process::TimedOut.into());
+    }
+    Ok(())
+}
+
+pub(super) fn deadline_passed() -> bool {
+    deadline().is_some_and(|cutoff| Instant::now() >= cutoff)
+}
+
+/// An actual quota wait hands timing to the Command's quota policy.
+pub(super) fn defer_to_quota_policy() {
+    DEADLINE.set(None);
+}
 
 /// A non-success API response, retaining gh's original diagnostics. This
 /// carries evidence only: the caller owns whether and when to retry it.

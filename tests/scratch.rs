@@ -85,6 +85,46 @@ fn startup_reaps_a_killed_commands_scratch_but_never_a_live_commands() {
 }
 
 #[test]
+fn startup_reaps_reused_pid_scratch_only_after_its_lease_unlocks() {
+    let scenario = Scenario::new();
+    scenario.agent_does(&format!(
+        "{}touch '{}'\nwhile :; do sleep 1; done\n",
+        capture(&scenario),
+        scenario.path("started").display(),
+    ));
+    let mut held = scenario.run_until(&[&scenario.issue_url(7)], &[], "started");
+    let owner_path = saved_tmp(&scenario).with_file_name("owner.json");
+    let mut owner: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(owner_path).unwrap()).unwrap();
+    held.kill();
+
+    let pid = std::process::id();
+    let ticks = support::linux_process_start_ticks(pid);
+    let owner_start = owner["process_identity"].as_str().unwrap();
+    let (boot_id, _) = owner_start.split_once(':').unwrap();
+    owner["process_identity"] = serde_json::json!(format!("{boot_id}:{}", ticks + 1));
+    owner["process"] = serde_json::json!(pid);
+
+    let directory = scenario.path("home/.thirdshift/scratch/command-reused-pid");
+    std::fs::create_dir(&directory).unwrap();
+    std::fs::write(
+        directory.join("owner.json"),
+        serde_json::to_vec(&owner).unwrap(),
+    )
+    .unwrap();
+    let lease = std::fs::File::create(directory.join("lease")).unwrap();
+    lease.lock().unwrap();
+    let blocked = scenario.run(&["pickup"]);
+    assert_eq!(blocked.code, Some(0), "{}", blocked.stderr);
+    assert!(directory.is_dir());
+
+    drop(lease);
+    let next = scenario.run(&["pickup"]);
+    assert_eq!(next.code, Some(0), "{}", next.stderr);
+    assert!(!directory.exists(), "{}", next.stderr);
+}
+
+#[test]
 fn recovery_keeps_scratch_until_a_successful_continuation_or_dismissal() {
     for dismiss in [false, true] {
         let scenario = Scenario::new();

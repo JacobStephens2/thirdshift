@@ -1800,6 +1800,101 @@ fn check_reads_classify_transport_and_api_failures_without_hiding_diagnostics() 
 }
 
 #[test]
+fn a_recovery_cutoff_stops_an_in_flight_pull_request_read() {
+    with_recorded_signal(
+        "github::execution_tests::a_recovery_cutoff_stops_an_in_flight_pull_request_read",
+        |_| {
+            let fixture = Fixture::new("");
+            fixture.script("exec sleep 30");
+            let error = check_read_before(Instant::now() + Duration::from_secs(3), || {
+                GitHub::new().pr_view(&issue(), "7", "state")
+            })
+            .unwrap_err();
+            assert!(error.is::<process::TimedOut>(), "{error:#}");
+            assert!(!is_alive(fixture.pid().unwrap()));
+            fixture.script(r#"echo '{"state":"OPEN"}'"#);
+            assert_eq!(
+                GitHub::new().pr_view(&issue(), "7", "state").unwrap()["state"],
+                "OPEN"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_slow_process_listing_does_not_extend_a_ci_recovery_cutoff() {
+    with_recorded_signal(
+        "github::execution_tests::a_slow_process_listing_does_not_extend_a_ci_recovery_cutoff",
+        |_| {
+            let fixture = Fixture::new("exec /bin/sleep 30");
+            let process_listing_started = fixture.path("ps-started");
+            crate::test_support::write_executable(
+                &fixture.path("ps"),
+                &format!(
+                    "#!/bin/sh\n: > '{}'\nexec /bin/sleep 8\n",
+                    process_listing_started.display()
+                ),
+            );
+            let started = Instant::now();
+            let error = check_read_before(started + Duration::from_secs(3), || {
+                GitHub::new().pr_view(&issue(), "7", "state")
+            })
+            .unwrap_err();
+            assert!(error.is::<process::TimedOut>(), "{error:#}");
+            assert!(!is_alive(fixture.pid().unwrap()));
+            assert!(!process_listing_started.exists());
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "3-second recovery took {:?}",
+                started.elapsed()
+            );
+        },
+    );
+}
+
+#[test]
+fn a_stale_quota_report_cannot_disable_the_recovery_cutoff() {
+    with_recorded_signal(
+        "github::execution_tests::a_stale_quota_report_cannot_disable_the_recovery_cutoff",
+        |_| {
+            let fixture = Fixture::new("");
+            quota::command::begin();
+            fixture.script(&format!(r#"
+case "$1 $2" in
+  'pr view')
+    if [ ! -f '{rejected}' ]; then
+      touch '{rejected}'
+      echo 'API rate limit exceeded for user ID 123. (HTTP 403)' >&2
+      exit 1
+    fi
+    echo '{{"state":"OPEN"}}' ;;
+  'api rate_limit') echo '{{"resources":{{"core":{{"remaining":5000,"reset":4102444800}}}}}}' ;;
+  'api user') echo '{{"login":"octocat"}}' ;;
+  'api --paginate')
+    case "$*" in
+      *'/check-runs?'*) sleep 5; echo '{{"name":"test","status":"completed","conclusion":"success"}}' ;;
+      *'/status?'*) : ;;
+      *) exit 2 ;;
+    esac ;;
+  *) exit 2 ;;
+esac
+"#, rejected = fixture.path("quota-rejected").display()));
+            let result = check_read_before(Instant::now() + Duration::from_secs(3), || {
+                assert_eq!(
+                    GitHub::new().pr_view(&issue(), "7", "state")?["state"],
+                    "OPEN"
+                );
+                GitHub::new().checks_on(&issue(), "abcdef0123456789abcdef0123456789abcdef01")
+            });
+            let error = result
+                .err()
+                .expect("a slow check read must still hit the recovery cutoff");
+            assert!(error.is::<process::TimedOut>(), "{error:#}");
+        },
+    );
+}
+
+#[test]
 fn cancellation_during_a_ci_check_read_starts_no_further_request() {
     with_recorded_signal(
         "github::execution_tests::cancellation_during_a_ci_check_read_starts_no_further_request",

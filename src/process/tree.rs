@@ -65,6 +65,13 @@ pub(crate) fn stop(child: &mut Child, signals: &[libc::c_int]) {
     let _ = child.wait();
 }
 
+/// End a deadline-bound read without launching helper processes or waiting
+/// for a graceful exit.
+pub(crate) fn kill_owned_group(child: &mut Child) {
+    OwnedGroup::new(child).kill(child);
+    let _ = child.wait();
+}
+
 /// Track the owned group and descendants seen during a bounded execution,
 /// even if a process changes groups and outlives its original parent.
 pub(super) struct OwnedGroup {
