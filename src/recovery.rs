@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use chrono::{DateTime, SecondsFormat, Utc};
+
 use crate::harness::Harness;
 use crate::harness::interpretation::SessionFailure;
 
@@ -129,6 +131,9 @@ pub struct Recovery {
     fix_run: bool,
     /// The host ran out of disk space, which retrying needs freed first.
     out_of_disk: bool,
+    /// The head origin's Issue branch was last confirmed to match the local
+    /// work at during the Command, and when, for work kept only locally.
+    origin_match: Option<(String, DateTime<Utc>)>,
 }
 
 impl Recovery {
@@ -144,6 +149,7 @@ impl Recovery {
             spec_pr_changed: false,
             fix_run: false,
             out_of_disk: false,
+            origin_match: None,
         }
     }
 
@@ -172,6 +178,7 @@ impl Recovery {
         if self.preservation == Preservation::None && on_origin {
             self.preservation = Preservation::Remote;
         }
+        self.origin_match = crate::git::last_origin_match(&context.branch);
         self.continuation = Some(context);
     }
 
@@ -230,12 +237,13 @@ impl Recovery {
         lines.push(match self.preservation {
             Preservation::Remote => format!("{PRESERVED}remotely on {}", context.branch),
             Preservation::Local => format!(
-                "{PRESERVED}{LOCAL_WORK}{} at {}; push was not confirmed",
+                "{PRESERVED}{LOCAL_WORK}{} at {}; push was not confirmed{}",
                 context.branch,
                 self.worktree
                     .as_deref()
                     .unwrap_or(&context.launch)
-                    .display()
+                    .display(),
+                self.last_match()
             ),
             Preservation::None => format!("{PRESERVED}no work preserved"),
         });
@@ -276,6 +284,21 @@ impl Recovery {
         lines
     }
 
+    /// When the published head on origin was last confirmed to match the
+    /// local work, as a clause after the unconfirmed push, if it ever was.
+    fn last_match(&self) -> String {
+        self.origin_match
+            .as_ref()
+            .map(|(head, at)| {
+                format!(
+                    "; origin last matched the local work at {} ({})",
+                    at.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    &head[..head.len().min(12)]
+                )
+            })
+            .unwrap_or_default()
+    }
+
     /// Read only factory-owned retention facts, including those passed through
     /// a Ticket from its Base fix. Agent output never enters this protocol.
     pub fn local_work(line: &str) -> Option<&str> {
@@ -302,7 +325,8 @@ impl Recovery {
         let mut preserved = match (self.preservation, branch) {
             (Preservation::Remote, Some(branch)) => format!("Issue branch `{branch}` on origin"),
             (Preservation::Local, Some(branch)) => format!(
-                "Issue branch `{branch}` may exist only locally on {on}; its push was not confirmed"
+                "Issue branch `{branch}` may exist only locally on {on}; its push was not confirmed{}",
+                self.last_match()
             ),
             (Preservation::None, Some(_)) | (_, None) => "no work".to_string(),
         };
@@ -562,6 +586,39 @@ mod tests {
             "Preserved: work may exist only locally on issue-21 at /worktrees/issue-21; push was not confirmed"
         );
         assert!(has(&recovery, BEFORE_RETRYING));
+    }
+
+    #[test]
+    fn local_preservation_says_when_origin_last_matched_the_local_work() {
+        let head = "0123456789abcdef0123456789abcdef01234567";
+        crate::git::origin_matched("issue-2606-matched", head);
+        let (_, at) = crate::git::last_origin_match("issue-2606-matched").unwrap();
+        let mut recovery = Recovery::new(Stage::Ci, Preservation::Local);
+        recovery.add_command_context(
+            Continuation {
+                branch: "issue-2606-matched".into(),
+                ..context()
+            },
+            true,
+        );
+        let at = at.to_rfc3339_opts(SecondsFormat::Secs, true);
+        assert_eq!(
+            preserved(&recovery),
+            format!(
+                "Preserved: work may exist only locally on issue-2606-matched at /launch; push \
+                 was not confirmed; origin last matched the local work at {at} (0123456789ab)"
+            )
+        );
+        assert!(
+            recovery
+                .comment("GitHub could not be reached", None, Some("night-host"))
+                .contains(&format!(
+                    "its push was not confirmed; origin last matched the local work at {at} \
+                     (0123456789ab)"
+                )),
+            "{}",
+            recovery.comment("GitHub could not be reached", None, Some("night-host"))
+        );
     }
 
     #[test]

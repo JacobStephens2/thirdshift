@@ -359,6 +359,7 @@ pub fn begin(begin: Begin) {
     #[cfg(not(test))]
     let child = matches!(begin, Begin::ChildRun(..));
     crate::github::quota::command::begin();
+    crate::connection::begin();
     static SAMPLER: Once = Once::new();
     SAMPLER.call_once(|| {
         std::thread::spawn(|| {

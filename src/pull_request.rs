@@ -872,84 +872,104 @@ impl<A: Adapter> PullRequest<A> {
         // handle so the gate can re-observe the captured PR before a retry.
         let mut transport = self.adapter.clone();
         let mut first_attempt = true;
-        let mut stopped = None;
-        let error = match transport.merge(&issue, number, watched, &mut || {
-            let mut gate = || -> Result<bool> {
-                self.check_merge_label()?;
-                // Label reads can wait or retry. Reobserve the PR and Base
-                // after them before sending the guarded merge request.
-                if label_gated || !std::mem::take(&mut first_attempt) {
-                    self.ensure_ready_and_mergeable()?;
-                    self.check_merge_policy(number)?;
-                }
-                let current = base_current()?;
-                if current {
-                    // That reobservation is its own wait. A removal or an
-                    // untrusted edit during it still cancels the request.
+        let started = std::time::Instant::now();
+        loop {
+            let mut stopped = None;
+            let error = match transport.merge(&issue, number, watched, &mut || {
+                let mut gate = || -> Result<bool> {
                     self.check_merge_label()?;
-                }
-                if current && let Some((check, git)) = check {
-                    let snapshot = self.mergeable_snapshot()?;
-                    if snapshot.head_commit != watched {
-                        stopped = Some(MergeAttempt::Refused(anyhow::anyhow!(
-                            "the PR head changed before the Self-merge check"
-                        )));
-                        return Ok(false);
+                    // Label reads can wait or retry. Reobserve the PR and Base
+                    // after them before sending the guarded merge request.
+                    if label_gated || !std::mem::take(&mut first_attempt) {
+                        self.ensure_ready_and_mergeable()?;
+                        self.check_merge_policy(number)?;
                     }
-                    let Some(Some(start_body)) = self.start_bodies.get(&number) else {
-                        stopped =
-                            Some(MergeAttempt::Held("PR body at start is unavailable".into()));
-                        return Ok(false);
-                    };
-                    if let Some(reason) = check.run(
-                        git,
-                        &issue.repo_slug(),
-                        &self.base,
-                        &snapshot.pr,
-                        start_body,
-                    )? {
-                        stopped = Some(MergeAttempt::Held(reason));
-                        return Ok(false);
+                    let current = base_current()?;
+                    if current {
+                        // That reobservation is its own wait. A removal or an
+                        // untrusted edit during it still cancels the request.
+                        self.check_merge_label()?;
                     }
-                    self.check_merge_label()?;
-                    self.check_merge_policy(number)?;
-                    if !base_current()? {
-                        return Ok(false);
+                    if current && let Some((check, git)) = check {
+                        let snapshot = self.mergeable_snapshot()?;
+                        if snapshot.head_commit != watched {
+                            stopped = Some(MergeAttempt::Refused(anyhow::anyhow!(
+                                "the PR head changed before the Self-merge check"
+                            )));
+                            return Ok(false);
+                        }
+                        let Some(Some(start_body)) = self.start_bodies.get(&number) else {
+                            stopped =
+                                Some(MergeAttempt::Held("PR body at start is unavailable".into()));
+                            return Ok(false);
+                        };
+                        if let Some(reason) = check.run(
+                            git,
+                            &issue.repo_slug(),
+                            &self.base,
+                            &snapshot.pr,
+                            start_body,
+                        )? {
+                            stopped = Some(MergeAttempt::Held(reason));
+                            return Ok(false);
+                        }
+                        self.check_merge_label()?;
+                        self.check_merge_policy(number)?;
+                        if !base_current()? {
+                            return Ok(false);
+                        }
+                        self.check_merge_label()?;
+                        let rechecked = self.mergeable_snapshot()?;
+                        if rechecked.head_commit != watched {
+                            stopped = Some(MergeAttempt::Refused(anyhow::anyhow!(
+                                "the PR head changed during the Self-merge check"
+                            )));
+                            return Ok(false);
+                        }
+                        if rechecked.pr.body != snapshot.pr.body {
+                            stopped = Some(MergeAttempt::Held(
+                                "PR body changed during the Self-merge check".into(),
+                            ));
+                            return Ok(false);
+                        }
                     }
-                    self.check_merge_label()?;
-                    let rechecked = self.mergeable_snapshot()?;
-                    if rechecked.head_commit != watched {
-                        stopped = Some(MergeAttempt::Refused(anyhow::anyhow!(
-                            "the PR head changed during the Self-merge check"
-                        )));
-                        return Ok(false);
-                    }
-                    if rechecked.pr.body != snapshot.pr.body {
-                        stopped = Some(MergeAttempt::Held(
-                            "PR body changed during the Self-merge check".into(),
-                        ));
-                        return Ok(false);
-                    }
-                }
-                Ok(current)
+                    Ok(current)
+                };
+                gate().context(SelfMergeGate)
+            }) {
+                Ok(true) => return Ok(self.confirm_self_merge()),
+                Ok(false) => return Ok(stopped.unwrap_or(MergeAttempt::BaseMoved)),
+                Err(error) if error.is::<SelfMergeGate>() => return Err(error),
+                Err(error) => error,
             };
-            gate().context(SelfMergeGate)
-        }) {
-            Ok(true) => return Ok(self.confirm_self_merge()),
-            Ok(false) => return Ok(stopped.unwrap_or(MergeAttempt::BaseMoved)),
-            Err(error) if error.is::<SelfMergeGate>() => return Err(error),
-            Err(error) => error,
-        };
-        // Completion never clears or changes the recorded interruption. Only
-        // this PR, merged at the watched head and expected branches, counts.
-        if let Ok(Some(snapshot)) = self.observe(true)
-            && snapshot.pr.state == PrState::Merged
-            && snapshot.pr.base == self.base
-            && snapshot.head_commit == watched
-        {
-            return Ok(self.confirm_self_merge());
+            // Completion never clears or changes the recorded interruption. Only
+            // this PR, merged at the watched head and expected branches, counts.
+            let observed = self.observe(true);
+            if let Ok(Some(snapshot)) = &observed
+                && snapshot.pr.state == PrState::Merged
+                && snapshot.pr.base == self.base
+                && snapshot.head_commit == watched
+            {
+                return Ok(self.confirm_self_merge());
+            }
+            // A request the connection lost the answer to, on a pull request
+            // the read shows still open at the watched head, did not take
+            // effect: send it again, after its gate, within the Connection wait.
+            if let Some(lost) = crate::github::connection_failure(&error)
+                && let Ok(Some(snapshot)) = &observed
+                && snapshot.pr.is_open()
+                && snapshot.head_commit == watched
+                && crate::connection::wait(
+                    started,
+                    &format!("gh pr merge: {}", lost.cause),
+                    crate::process::Interruption::Ordinary,
+                )?
+            {
+                first_attempt = false;
+                continue;
+            }
+            return Ok(MergeAttempt::Refused(error));
         }
-        Ok(MergeAttempt::Refused(error))
     }
 
     fn confirm_self_merge(&mut self) -> MergeAttempt {
