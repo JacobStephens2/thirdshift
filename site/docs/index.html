@@ -488,10 +488,18 @@ scope. thirdshift uses the saved token for the Console API and keeps it out of
 the session&#39;s inputs, trace and logs. The session names the owning Fleet entry
 for a peer action. The peer&#39;s Console rechecks the action before it runs it.</p>
 <p>A tick never publishes text on its own. An issue the session wants filed, at
-<code>needs-triage</code>, or a comment with dated evidence, is a proposal: its line
-shows the exact <code>gh issue create</code> or <code>gh issue comment</code> command for you to
-read and run, on one line, with the body as a Bash <code>$&#39;…&#39;</code> string and marked as
-written by AI.</p>
+<code>needs-triage</code>, or a comment with dated evidence, is held for you as a
+<a href="#steward-questions">Steward question</a> carrying the exact <code>gh issue create</code> or
+<code>gh issue comment</code> command for you to read and run, on one line, with the body
+as a Bash <code>$&#39;…&#39;</code> string and marked as written by AI. Its <code>Proposed:</code> line
+names the question (<code>held-file-…</code> or <code>held-comment-…</code>). The question&#39;s <code>id</code>
+comes from the write: an issue&#39;s repository and title, or a comment&#39;s issue
+and body. The question says what the write is and any flag on it; the
+session&#39;s reason stays on the <code>Proposed:</code> line. A later tick that holds the
+same write repeats the question and sends no second email, whatever its
+reason; one that changes an issue&#39;s body keeps the question but brings back a
+dismissed row. A question the session asks under a held write&#39;s <code>id</code> is
+replaced by thirdshift&#39;s, so the row keeps the write&#39;s command.</p>
 <p>Anything else is a proposal too, with its exact command for you to run:
 changes to the User config or a crontab, deletions and ending a process. An action the
 tick doesn&#39;t recognise, or whose fields fail its checks, is not done either,
@@ -502,11 +510,12 @@ check. <code>ready-for-agent</code> goes back only where the issue&#39;s last Cl
 off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has <code>agent-failed</code> stays in Needs you, and so
 does a Security finding that is still waiting. A
-proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
+held issue or comment is flagged <code>not done:</code> with why when it would go to a
 repository outside the fleet (one whose owner <code>steward.owners</code> doesn&#39;t name, or
 that this machine doesn&#39;t run and the check doesn&#39;t name) or comment on an
-issue outside the check, and skipped when an open issue has its title or the
-issue is closed. No proposal carries anything from a private Security finding
+issue outside the check, and skipped, flagged or not, when an open issue has
+its title, the issue is closed or the issue already has that exact comment.
+A flagged one whose repository or issue thirdshift can&#39;t read stays flagged. No proposal carries anything from a private Security finding
 or advisory. A proposal with private material in its command shows <code>Not done:</code>
 and why, with the command withheld. If the proposal&#39;s reason contains private
 material, thirdshift flags and withholds the reason. The same failure is retried
@@ -524,37 +533,43 @@ question as <code>Question &lt;id&gt;:</code>. Its last line counts them.</p>
 <div class="manual-content" id="steward-questions">
 <p>A question is something only you can decide. Each has an <code>id</code> that stays the
 same from tick to tick while it is open, and may carry the exact command the
-tick proposes. Each open question waits in <strong>Needs you</strong> as a <code>Question</code> row
+tick proposes. An issue a tick would file or a comment it would post is one,
+carrying its <code>gh</code> command, and thirdshift adds its heading to <code>open.md</code>. Each open question waits in <strong>Needs you</strong> as a <code>Question</code> row
 in <code>status</code>, <code>status --json</code> (<code>source</code> <code>steward_question</code>, <code>needs_you_kind</code>
 <code>question</code>, with <code>question.id</code>, <code>question.text</code>, <code>question.command</code> and
 <code>answer_in</code>) and the Console, showing the question and any proposed command,
 which the Console can copy.</p>
 <p>A tick sends one Run notification when it leaves a new question, proposes
 a new command or reports an action failure the last completed tick did not
-report. The email holds each new question and its proposed command, names
-questions still open, and lists proposals and action failures with new ones
-first. A tick that repeats the same questions, proposals and action failures
-sends no email. A quiet tick sends nothing. The email goes to <code>email.to</code>, from
+report. The email passes through Resend, a third party, so it holds no text
+the session wrote: only how many questions, proposals and action failures are
+new and how many were seen before, a pointer to Needs you and <code>open.md</code> for the
+questions, and the Command log, where each proposal&#39;s command and reason and
+each action failure are. A tick that repeats the same questions, proposals and
+action failures sends no email. A quiet tick sends nothing. The email goes to <code>email.to</code>, from
 <code>email.from</code>, with the Resend key <code>email-test</code> uses. With no address
 configured, no email is sent and the rows still appear; where Resend can&#39;t be
 used, the tick warns in its Command log and runs on without emailing. A tick that
 fails waits in Needs you like any failed Command, and is emailed only when
 <code>email.always</code> or <code>email.unless_merged</code> asks for every Command&#39;s
-notification; it leaves the open questions as they were.</p>
+notification; it leaves the open questions as they were. When thirdshift
+refused the session&#39;s output, that email&#39;s cause says only so, since why can
+quote the session; the Command log has why.</p>
 <p>A question&#39;s row leaves Needs you when:</p>
 <ul>
 <li>you answer it in <code>~/.thirdshift/fleet/open.md</code>, writing text after the
 <code>Answer:</code> line under the heading that names its <code>id</code>. The next tick reads
 the answer, moves it to <code>fleet.md</code> and stops asking;</li>
-<li>a later tick no longer asks it; or</li>
+<li>a later tick no longer asks it, as when you ran a held write&#39;s command: a
+tick skips an issue whose title is open and a comment the issue already
+has; or</li>
 <li>you dismiss it: <code>thirdshift dismiss steward-question:&lt;id&gt;</code>, or <strong>Dismiss</strong> in
 the Console. A dismissed question asked again unchanged stays dismissed; if
 its text or proposed command changes, its row comes back. <code>--undo</code> takes the
 dismissal back.</li>
 </ul>
-<p>Question text and commands are the session&#39;s own words: the email indents
-them under their labels and shows control characters, and the Console and
-<code>status</code> escape them.</p>
+<p>Question text and commands are the session&#39;s own words: the Console and
+<code>status</code> escape them, and the email leaves them out.</p>
 <p>The fleet&#39;s memory is in <code>~/.thirdshift/fleet/</code>:</p>
 <ul>
 <li><code>fleet.md</code>: standing facts and your decisions that can&#39;t be looked up. A
@@ -2588,9 +2603,9 @@ Built-in process files live in the repository&#39;s <a href="https://github.com/
 folder and are compiled into the binary, like Factory skills (ADR-0001).
 They use the same format and validation as Custom processes. The built-in
 <code>ticket-run</code> runs <code>implement</code> → <code>security-review</code> → <code>delivery</code> → <code>self-merge</code>,
-inheriting the Command&#39;s Harness, Model and Effort, Child asks and Limits.
-Ticket runs execute it by default, including those started by Spec, Architect
-and Security runs. The command and User
+with the Command&#39;s child asks and limits. Ticket runs execute it by default,
+including those started by Spec, Architect and Security runs.
+<a href="#spec-runs">Spec runs</a> resolve a route for each Ticket. The command and User
 config still decide whether the Security review and Self-merge run. The
 Command keeps its Ticket run identity, sessions and progress lines.
 Inspect it with <code>thirdshift process show ticket-run</code>, or validate it with
@@ -3869,6 +3884,7 @@ thirdshift: 03:12:40 command log: ~/.thirdshift/logs/acme/widgets/commands/issue
 <details class="fold"><summary><h2>Spec runs</h2></summary>
 <div class="manual-content" id="spec-runs">
 <p>A <strong>Spec</strong> is an issue with sub-issues, its <strong>Tickets</strong>. <code>thirdshift &lt;Issue URL&gt;</code> on a Spec is a <strong>Spec run</strong>: it works through the Tickets in the order their GitHub &quot;blocked by&quot; links allow, each <strong>Ticket run</strong> Self-merging into the <strong>Spec branch</strong>, then leaves one <strong>Spec PR</strong> from the Spec branch into the Base branch ready for review (<a href="https://github.com/JacobStephens2/thirdshift/blob/main/docs/adr/0006-spec-runs-merge-tickets-into-a-spec-branch.md">ADR-0006</a>). An issue with no sub-issues is an ordinary Ticket run.</p>
+<p>Each Ticket run takes its Harness, Model and Effort from the command&#39;s flags first, then the Ticket&#39;s trusted <a href="#pickup-runs">Issue route</a>, then the Spec&#39;s trusted route, then the <a href="#user-config">User config</a>. This also applies when Pickup starts the Spec. thirdshift checks each Ticket&#39;s current <code>route:&lt;name&gt;</code> label and who applied it when that Ticket starts. If the Ticket&#39;s route cannot run, it falls back to the Spec run&#39;s route. The Command log names the reason and the Ticket PR&#39;s <strong>Built with</strong> line shows the route that ran Implement, as with Plan usage routing.</p>
 <p>A Spec run makes the <a href="#the-claim">Claim</a> on the Spec, as a Ticket run does on its issue: the Spec is labelled <code>in-progress</code>, in place of <code>ready-for-agent</code>. Its Tickets&#39; runs change no label on their Tickets. The Claim <a href="#when-the-claim-ends">ends</a> as a Ticket run&#39;s does: it is released if the Spec run fails with no Spec branch on <code>origin</code> and no Spec PR, except for a failed Security fix, swapped for <code>agent-failed</code> if it fails otherwise, handed back with <code>ready-for-agent</code> if it is only waiting, except for a Security fix, removed with nothing put back when the Spec PR is ready for review, and removed once a Self-merge of the Spec PR has left the Spec closed. The Spec branch is pushed before the first Ticket starts, so a Failed spec run that got as far as its Tickets is labelled <code>agent-failed</code>, unless it is only waiting.</p>
 <p>The Spec PR opens as a draft as soon as the first Ticket lands, titled from the Spec, with <code>Closes #&lt;spec&gt;</code> and a Tickets checklist: one line per Ticket, ticked once it is done, with its pull request, or saying it is running, failed, blocked or unready. thirdshift rewrites the checklist between its <code>&lt;!-- thirdshift:tickets --&gt;</code> markers as each Ticket starts and ends, leaving the rest of the body as it is. Once every Ticket is done, the <strong>Spec review</strong> rewrites the body, and thirdshift puts the checklist back, appending it if the markers are gone, before marking the Spec PR ready.</p>
 <p>An Unready Ticket&#39;s checklist and Command log line also name its open blockers, marking those outside the Spec and those labelled <code>ready-for-agent</code>. For example: <code>#24 unready: labelled ready-for-human; blocked by #99 (outside the Spec; ready-for-agent)</code>. The Spec run reports outside blockers but never starts them. Its Command record retains the Ticket and open blocker titles read with the graph, visible in <code>thirdshift show &lt;command&gt; --json</code>. Titles are best effort: <code>null</code> means no title was captured, including in older records; <code>show</code> does not fetch missing titles from GitHub.</p>
@@ -4477,7 +4493,7 @@ thirdshift pickup trust-author &#39;intake[bot]&#39;  # approve this author for 
 </code></pre>
 <p>Pickup has no Built-in process file. It selects and reserves the Ready issue,
 then starts <code>ticket-run</code> or <code>spec-run</code> as a command on that Issue URL would.</p>
-<p>Apply <code>route:&lt;name&gt;</code> to a Ready Ticket or Spec to select a named route from <a href="#user-config"><code>harness.issue_routes</code></a>. Pickup checks who most recently applied each current route label before the Claim. Only a Trusted account&#39;s application counts. The chosen route pins Implement, Resume and Repair, and the Security review still uses its configured Security routes. This lookup applies to the issue Pickup takes. Tickets dispatched by a Spec run inherit the Spec run&#39;s settings.</p>
+<p>Apply <code>route:&lt;name&gt;</code> to a Ready Ticket or Spec to select a named route from <a href="#user-config"><code>harness.issue_routes</code></a>. Pickup checks who most recently applied each current route label before the Claim. Only a Trusted account&#39;s application counts. The chosen route pins Implement, Resume and Repair, and the Security review still uses its configured Security routes. <a href="#spec-runs">Spec runs</a> also check each child Ticket&#39;s label when starting it.</p>
 <p>The command&#39;s <code>--harness</code>, <code>--model</code> and <code>--effort</code> take precedence over the label. A command that chooses a different Harness gets Model and Effort from that Harness&#39;s settings unless it gives them explicitly. With no trusted route label, the usual routing applies.</p>
 <p>Pickup logs why it passed over an issue when two trusted route labels apply, the route name is unknown, or the chosen Harness, Model or Effort cannot run. The issue stays Ready without a Claim and Pickup takes the next eligible issue. With named routes configured, Pickup can select an issue whose route has Plan usage when the Pass&#39;s default route is at its limit.</p>
 <p>Pickup passes over an open pull request whose latest run on this machine ended at a Self-merge check hold, even if the issue has been handed back. It prints the hold reason and looks for the next Ready issue.</p>

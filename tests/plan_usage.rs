@@ -369,6 +369,52 @@ JSON
 }
 
 #[test]
+fn agy_plan_usage_keeps_windows_without_reset_times() {
+    for (case, reset_time, expected_error) in [
+        ("Unix epoch", Some(json!("1970-01-01T00:00:00Z")), None),
+        (
+            "malformed",
+            Some(json!("not a timestamp")),
+            Some("agy /usage returned an invalid reset time"),
+        ),
+        ("missing", None, None),
+        ("null", Some(Value::Null), None),
+    ] {
+        let scenario = Scenario::new();
+        scenario.user_config_is("[harness]\nroutes = ['agy']\n");
+        let reset = "2096-10-02T07:06:40Z";
+        let mut unused = json!({"window":"5h","remaining_fraction":1.0});
+        if let Some(reset_time) = reset_time {
+            unused["reset_time"] = reset_time;
+        }
+        let answer =
+            json!({"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
+                {"name":"Gemini Models","buckets":[
+                    {"window":"weekly","remaining_fraction":0.75,"reset_time":reset}, unused
+                ]}
+            ]}}})
+            .to_string();
+        let result = scenario.run_with_env(
+            &["plan-usage", "--json"],
+            &[("FAKE_AGY_PLAN_USAGE", &answer)],
+        );
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        let view = serde_json::from_str(&result.stdout).unwrap();
+        let agy = row(&view, "agy");
+        assert_eq!(agy["read_error"], json!(expected_error), "{case}: {agy:#}");
+        if expected_error.is_some() {
+            assert_eq!(agy["windows"], Value::Null);
+        } else {
+            assert_eq!(agy["windows"].as_array().unwrap().len(), 2, "{case}");
+            assert_eq!(window(agy, "weekly")["resets_at"], reset, "{case}");
+            let unused = window(agy, "5h");
+            assert_eq!(unused["used_percent"], 0.0, "{case}");
+            assert_eq!(unused["resets_at"], Value::Null, "{case}");
+        }
+    }
+}
+
+#[test]
 fn claude_reads_session_and_weekly_windows_with_model_scope_and_reset_times() {
     use chrono::{TimeDelta, Utc};
 
@@ -570,22 +616,24 @@ fn malformed_and_billed_plan_usage_reads_keep_windows_and_billed_reads_stay_disa
 }
 
 #[test]
-fn routing_refreshes_agy_and_only_judges_the_resolved_models_group() {
+fn pickup_routes_using_agy_windows_even_when_a_reset_is_missing() {
     for (remaining, expected) in [(0.56, "agy"), (0.55, "grok")] {
         let scenario = Scenario::new();
         scenario.user_config_is(
             "[harness]\nroutes = [{ harness = 'agy', max_utilization = 45 }, 'grok']\n\
              [harness.agy]\nmodel = 'Gemini 3.8 Flash (Low)'\n",
         );
+        scenario.issue_is(7, "OPEN");
+        scenario.issue_labelled(7, &["ready-for-agent"]);
         scenario.agent_does(OPENS_PR);
         let answer = json!({"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
-            {"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":remaining,"reset_time":"2096-10-02T07:06:40Z"}]},
+            {"name":"Gemini Models","buckets":[
+                {"window":"weekly","remaining_fraction":remaining,"reset_time":"2096-10-02T07:06:40Z"},
+                {"window":"5h","remaining_fraction":1.0}
+            ]},
             {"name":"Claude and GPT models","buckets":[{"window":"weekly","remaining_fraction":0,"reset_time":"2096-10-03T07:06:40Z"}]}
         ]}}}).to_string();
-        let result = scenario.run_with_env(
-            &[&scenario.issue_url(7)],
-            &[("FAKE_AGY_PLAN_USAGE", &answer)],
-        );
+        let result = scenario.run_with_env(&["pickup"], &[("FAKE_AGY_PLAN_USAGE", &answer)]);
         assert_eq!(result.code, Some(0), "{}", result.stderr);
         assert_eq!(
             scenario

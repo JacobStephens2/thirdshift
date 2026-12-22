@@ -148,10 +148,13 @@ fn agy_windows(answer: &Value) -> Result<Vec<Window>> {
                 .as_f64()
                 .filter(|remaining| (0.0..=1.0).contains(remaining))
                 .context("agy /usage returned invalid remaining utilization")?;
-            let reset = seconds(&bucket["reset_time"])
-                .context("agy /usage returned an invalid reset time")?;
-            // An unused bucket reports the Unix epoch before it has a reset.
-            window.resets_at = (reset != DateTime::UNIX_EPOCH).then_some(reset);
+            // A missing or null reset time and the Unix epoch all mean no reset yet.
+            let reset_time = &bucket["reset_time"];
+            if !reset_time.is_null() {
+                let reset =
+                    seconds(reset_time).context("agy /usage returned an invalid reset time")?;
+                window.resets_at = (reset != DateTime::UNIX_EPOCH).then_some(reset);
+            }
             let used = 100.0 - remaining * 100.0;
             let whole = used.round();
             // Undo floating point error at the integer ceilings the User config accepts.

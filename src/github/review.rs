@@ -275,14 +275,7 @@ impl GitHub {
         // A GitHub App's installation token cannot read `/user` (#2553), so
         // the actor may be GraphQL's `<app>` while comments name `<app>[bot]`.
         let actor = self.authenticated_login()?;
-        let comments = self.gh_api_items(
-            &format!(
-                "repos/{}/issues/{}/comments?per_page=100",
-                pr.issue.repo_slug(),
-                pr.issue.number
-            ),
-            "",
-        )?;
+        let comments = self.issue_comment_items(&pr.issue.repo_slug(), pr.issue.number)?;
         let mut markers = Vec::new();
         for comment in comments {
             if comment["user"]["login"]

@@ -54,6 +54,30 @@ fn a_spec_branch_lands_dependent_tickets_and_leaves_the_spec_pr_draft() {
 }
 
 #[test]
+fn land_tickets_preserves_the_custom_process_route() {
+    let scenario = Scenario::new();
+    write_process(&scenario, "gather", LAND_TICKETS);
+    scenario.spec_has_tickets(7, &[(8, &[])]);
+    scenario.agent_does_for(8, &agent_lands_ticket(8, "issue-7"));
+    scenario
+        .user_config_is("[harness.issue_routes.ticket]\nharness='codex'\nmodel='gpt-6.1-sol'\n");
+    scenario.issue_labelled(8, &["route:ticket"]);
+    scenario.issue_labellings(8, &[("route:ticket", "acme")]);
+    let result = scenario.run(&[
+        "process",
+        "gather",
+        "issue",
+        "7",
+        "--harness",
+        "claude",
+        "--model",
+        "sonnet",
+    ]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.codex_calls().is_empty(), "{}", result.stderr);
+}
+
+#[test]
 fn every_ticket_runs_the_selected_custom_process() {
     let scenario = Scenario::new();
     write_process(

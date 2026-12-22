@@ -2,8 +2,10 @@
 //!
 //! [`finish`] takes the decision from this machine or the owning machine.
 //! It renders the proposal command from the action the tick checked,
-//! withholds private Security text from that command and its reason, and
-//! keeps the retry question's id. The note line is this result's own line.
+//! withholds private Security text from that command and its reason,
+//! keeps the retry question's id, and holds an issue to file or a comment to
+//! post as a Steward question carrying what is left of its command. The note
+//! line is this result's own line.
 //! The tick counts and records the result. It does not patch the command
 //! afterwards, and it does not read a question id back out of the sentence.
 
@@ -11,8 +13,8 @@ use std::borrow::Cow;
 use std::path::Path;
 
 use super::retries::{self, OpenRetry};
-use super::{OWNER_WITHHELD_COMMAND, Outcome, private};
-use crate::steward::output::{Action, Allowed, Proposal};
+use super::{OWNER_WITHHELD_COMMAND, Outcome, held, private};
+use crate::steward::output::{Action, Allowed, Proposal, Question};
 
 #[cfg(test)]
 mod tests;
@@ -30,6 +32,8 @@ pub(crate) struct Carried {
     pub(super) what: String,
     reason: String,
     pub outcome: Outcome,
+    /// The Steward question that holds a write's command for the Day shift.
+    held: Option<Question>,
 }
 
 impl Carried {
@@ -54,8 +58,18 @@ impl Carried {
         }
     }
 
+    /// The Steward question that holds this write's exact command, if the
+    /// action was an issue to file or a comment to post with one.
+    pub fn held(&self) -> Option<&Question> {
+        self.held.as_ref()
+    }
+
     /// A proposal the Day shift can run, with the same reason as the notes.
+    /// A held write's command is its question's, not a proposal of its own.
     pub fn proposal(&self) -> Option<Proposal> {
+        if self.held.is_some() {
+            return None;
+        }
         let Outcome::Proposed {
             command: Some(command),
             refused,
@@ -75,7 +89,11 @@ impl Carried {
             what,
             reason,
             outcome,
+            held,
         } = self;
+        let asks = held.as_ref().map_or_else(String::new, |question| {
+            format!("; question {} holds it for the Day shift", question.id)
+        });
         match outcome {
             Outcome::Done(done) => format!("Done: {what}: {done} ({reason})"),
             Outcome::Skipped(why) => format!("Skipped: {what}: {why} ({reason})"),
@@ -84,7 +102,7 @@ impl Carried {
                 command: Some(command),
                 refused,
             } => format!(
-                "Proposed: {command} ({})",
+                "Proposed: {command} ({}){asks}",
                 self.proposal_reason(refused.as_deref())
             ),
             Outcome::Proposed {
@@ -106,7 +124,8 @@ impl Carried {
 /// Finish `action` from the outcome `decide` produces. The original text of
 /// a local File or Comment is checked before its eligibility reads, so a
 /// private proposal never reaches those reads. `open` holds the ids and texts
-/// of the questions already open.
+/// of the questions already open. A File or Comment whose command survives
+/// the private-text checks is held as a Steward question carrying it.
 pub(super) fn finish(
     action: &Action,
     decide: impl FnOnce() -> Outcome,
@@ -143,10 +162,21 @@ pub(super) fn finish(
         };
         retries::identify(question, machine, open);
     }
+    let held = if let Action::Allowed(allowed) = action
+        && let Outcome::Proposed {
+            command: Some(command),
+            refused,
+        } = &outcome
+    {
+        held::question(allowed, command, refused.as_deref())
+    } else {
+        None
+    };
     Carried {
         what,
         reason,
         outcome,
+        held,
     }
 }
 

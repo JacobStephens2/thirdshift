@@ -19,15 +19,17 @@ Put every action you want in `actions` with its reason. Follow the
 action and carries it out on the owning machine when permitted. For a
 paired machine it calls that machine's Console API under the token's scopes.
 
-A tick never publishes text. To have an issue filed or a comment posted, ask with one of these, and thirdshift turns it into a proposal: the exact `gh` command, for the Day shift to read and run.
+A tick never publishes text. To have an issue filed or a comment posted, ask with one of these, and thirdshift holds it as a Steward question carrying the exact `gh` command, for the Day shift to read and run.
 
 - `file`: an issue to file, which starts at `needs-triage`;
 - `comment`: a comment on an issue, with dated evidence.
 
+thirdshift writes the question, its id and its heading in `open.md` itself, so don't ask it again in `questions`. Its id comes from the write: an issue's repository and title, or a comment's issue and body. To keep it open, return the same `file` or `comment` again with the same title or body; a repeat sends no second email, even with a reworded reason. Leave it out once the Day shift answers it under its heading or the issue is filed. thirdshift drops it by itself once an open issue has that title or the issue has that exact comment.
+
 Anything else, such as a change to the User config or a crontab, a deletion or ending a process, is a proposal: the exact command that does it, for the Day shift to run. Never try to work around the read-only sandbox: an action it blocks is a proposal.
 
 thirdshift shows a refused action as a proposal when it has a safe command
-to share. It flags proposed issues and comments that would go outside the
+to share. It flags held issues and comments that would go outside the
 fleet, and withholds commands containing private Security findings or
 advisory text. The tick's notes show what came of each action. Read them
 before proposing the same thing again.
@@ -75,7 +77,7 @@ new for email if its id was absent after the last scheduled tick. A dismissed
 question comes back when its text or command changes. When the answer you
 expect is a command to run, give it as the question's `command`.
 
-The Day shift is emailed about each new question, and about each proposal whose command the last tick didn't propose. Keep a proposal's command the same while it still applies, so a repeated proposal sends nothing.
+The Day shift is emailed about each new question, and about each proposal whose command the last tick didn't propose. The email holds only counts and points to Needs you and the Command log, so write each question and reason for the Day shift reading it there. Keep a proposal's command the same while it still applies, so a repeated proposal sends nothing.
 
 Filing an issue or a comment that describes a pattern needs dated evidence from at least two occurrences.
 

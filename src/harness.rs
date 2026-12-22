@@ -44,7 +44,7 @@ pub(crate) const PRIVATE_HOME_XDG: [(&str, &str); 4] = [
 ];
 
 /// The headless agent CLI a Command's sessions run on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Harness {
     Claude,
     Codex,
@@ -161,7 +161,7 @@ pub struct Asked {
 }
 
 /// What chose the Harness, for a failure to name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChosenBy {
     /// The command's `harness` flag, or for a child Run, the command that
     /// started it.
@@ -173,6 +173,8 @@ pub enum ChosenBy {
     Routes,
     /// A Trusted account selected the issue's route in the User config.
     IssueLabel,
+    /// A Spec run selected the Ticket's trusted Issue route.
+    Ticket,
     /// The User config's `security.harness`.
     SecurityConfig,
     /// The User config's Security routes for a fix run's ordinary sessions.
@@ -191,7 +193,7 @@ pub enum ChosenBy {
 }
 
 /// The Harness, Model and Effort a session runs on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Choice {
     pub harness: Harness,
     /// The Model, or none to leave it to the Harness.
@@ -423,6 +425,7 @@ impl fmt::Display for ChosenBy {
             ChosenBy::UserConfig => "harness.default in the User config",
             ChosenBy::Routes => "harness.routes in the User config",
             ChosenBy::IssueLabel => "the issue's route label",
+            ChosenBy::Ticket => "the Ticket's route label",
             ChosenBy::SecurityConfig => "security.harness in the User config",
             ChosenBy::SecurityFix => "the Security fix routing settings in the User config",
             ChosenBy::SecurityFixOverride { .. } => {
