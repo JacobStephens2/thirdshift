@@ -612,7 +612,7 @@ impl Cli {
     pub fn state(&self) -> &str {
         match self {
             Self::Record(record) => &record.view.state,
-            Self::History(_) => "unknown",
+            Self::History(_) => crate::logs::reading::LISTED_HISTORY_STATE,
             Self::Reservation(_) => "held",
             Self::Question(_) => "open",
             Self::MissedTicks(_) => "missed",

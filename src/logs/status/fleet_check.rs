@@ -162,11 +162,7 @@ impl Read {
             .iter()
             .map(|item| {
                 let command = item.command;
-                // A legacy History row has no liveness of its own.
-                let state = match command {
-                    Observation::Record(record) => record.state,
-                    Observation::History(_) => "unknown",
-                };
+                let state = command.listed_state();
                 let word = item
                     .group
                     .state_word(item.needs_you_kind, item.stopping, state);

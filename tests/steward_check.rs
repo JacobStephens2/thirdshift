@@ -414,6 +414,145 @@ fn a_record_path_status_json_cannot_encode_still_lists_by_its_encoded_selector()
     );
 }
 
+/// A Pickup reservation of issue 7 by a retired host, over a day old, that
+/// two Pickup runs have found blocking their work.
+fn blocking_reservation(scenario: &Scenario) {
+    scenario.issue_is(7, "OPEN");
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    let started = (chrono::Utc::now() - chrono::Duration::hours(25)).to_rfc3339();
+    let tree = scenario.launch_git(&["mktree"]);
+    let message = format!(
+        "thirdshift Pickup reservation for test\n\nHost: retired-host\nLaunch: /old/checkout\nProcess: 1\nStarted: {started}"
+    );
+    let sha = scenario.launch_git(&["commit-tree", tree.trim(), "-m", &message]);
+    scenario.launch_git(&[
+        "push",
+        "-q",
+        "origin",
+        &format!("{}:refs/heads/thirdshift/pickup/7", sha.trim()),
+    ]);
+    for _ in 0..2 {
+        let pickup = scenario.run(&["pickup"]);
+        assert_eq!(pickup.code, Some(0), "{}", pickup.stderr);
+    }
+}
+
+#[test]
+fn needs_you_and_running_list_every_kind_of_row_as_status_does() {
+    let scenario = configured();
+    blocking_reservation(&scenario);
+    // Live, and silent for half an hour.
+    record(&scenario, 20, "Quiet work", None);
+    let path = scenario.path(&format!("{RECORDS}/20-fixture.command.json"));
+    let mut quiet: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let began = (chrono::Local::now() - chrono::Duration::minutes(30)).to_rfc3339();
+    quiet["started_at"] = json!(began);
+    quiet["stages"] = json!([{"name": "implement", "began_at": began, "session_log": null}]);
+    fs::write(&path, quiet.to_string()).unwrap();
+    // Two failures with one cause collapse into one row.
+    record(&scenario, 21, "First failure", Some("failed"));
+    record(&scenario, 22, "Second failure", Some("failed"));
+    let hour_ago = chrono::Local::now() - chrono::Duration::hours(1);
+    write(
+        &scenario,
+        ACTIVITY,
+        &format!(
+            "{at} Run #23 started: commands/issue/23-{stamp}.log, on claude\n\
+             {at} Run #23 ended: failed: legacy boom\n",
+            at = hour_ago.format("%Y-%m-%d %H:%M:%S"),
+            stamp = hour_ago.format("%Y%m%dT%H%M%S%z"),
+        ),
+    );
+    write(
+        &scenario,
+        "home/.thirdshift/logs/_machine/steward-questions.json",
+        &json!({"questions": [{
+            "id": "pause-crons", "question": "Pause the crons?", "command": null,
+            "asked_at": (chrono::Local::now() - chrono::Duration::hours(2)).to_rfc3339(),
+        }]})
+        .to_string(),
+    );
+
+    let json = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(json.code, Some(0), "{}\n{}", json.stdout, json.stderr);
+    let check: Value = serde_json::from_str(&json.stdout).unwrap();
+    let listed = |rows: &Value| -> Vec<(String, String)> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["selector"].as_str().unwrap().to_owned(),
+                    row["line"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let needs_you = listed(&check["needs_you"]["facts"]["rows"]);
+    let running = listed(&check["running"]["facts"]);
+
+    let status = scenario.run(&["status", "--local", "--json"]);
+    assert_eq!(status.code, Some(0), "{}", status.stderr);
+    let status: Value = serde_json::from_str(&status.stdout).unwrap();
+    let selectors = |group: &str| -> Vec<String> {
+        status["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["group"] == group || (group == "live" && row["state"] == "live"))
+            .map(|row| {
+                row["selector"].as_str().map_or_else(
+                    || {
+                        let path = row["record_path"].as_str().or(row["command_log"].as_str());
+                        match (path, row["name"].as_str().filter(|name| !name.is_empty())) {
+                            (Some(path), Some(name)) => format!("{path}::{name}"),
+                            (Some(path), None) => path.to_owned(),
+                            (None, _) => String::new(),
+                        }
+                    },
+                    str::to_owned,
+                )
+            })
+            .collect()
+    };
+    let listed_selectors = |rows: &[(String, String)]| {
+        rows.iter()
+            .map(|(selector, _)| selector.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        listed_selectors(&needs_you),
+        selectors("needs you"),
+        "{check:#}"
+    );
+    assert_eq!(listed_selectors(&running), selectors("live"), "{check:#}");
+
+    let lines: Vec<_> = needs_you.iter().map(|(_, line)| line.as_str()).collect();
+    assert_eq!(lines.len(), 5, "{lines:#?}");
+    assert!(lines[0].contains("Quiet work · Silent · "), "{lines:#?}");
+    assert!(
+        lines[1].contains("Second failure · Failed · "),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("First failure")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines[2].starts_with("acme/widgets#23 Ticket run · "),
+        "{lines:#?}"
+    );
+    assert!(lines[2].ends_with(" · failed: legacy boom"), "{lines:#?}");
+    assert!(
+        lines[3].starts_with("acme/widgets · Reservation · refs/heads/thirdshift/pickup/7"),
+        "{lines:#?}"
+    );
+    assert_eq!(lines[4], "Steward question · Question · pause-crons");
+    assert_eq!(needs_you[4].0, "steward-question:pause-crons");
+    assert_eq!(running.len(), 1, "{running:#?}");
+    assert_eq!(running[0], needs_you[0]);
+}
+
 #[test]
 fn an_unreadable_activity_log_directory_leaves_the_activity_section_unread() {
     use std::os::unix::fs::PermissionsExt as _;

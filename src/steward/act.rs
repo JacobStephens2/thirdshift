@@ -313,13 +313,13 @@ impl<'a> Steward<'a> {
             Ok(row) => row,
             Err(skipped) => return Ok(skipped),
         };
-        let Recovery {
+        let Restart {
             repository,
             issue,
             args,
             command,
-        } = match recovery(row, harness)? {
-            Ok(recovery) => recovery,
+        } = match restart(row, harness)? {
+            Ok(restart) => restart,
             Err(refused) => return Ok(refused),
         };
         if now.running.iter().any(|running| {
@@ -715,9 +715,9 @@ fn current_row<'a>(selector: &str, rows: &'a [StewardRow]) -> Result<&'a Steward
         .ok_or_else(|| Outcome::Skipped(format!("{selector} is no longer in Needs you")))
 }
 
-/// What starting a Needs you row's Recovery runs: with a `harness`, its
-/// issue on that Harness instead.
-struct Recovery<'a> {
+/// What starting a failed Needs you row again runs: its Recovery command,
+/// or with a `harness`, its issue on that Harness.
+struct Restart<'a> {
     repository: &'a str,
     issue: Option<IssueUrl>,
     args: Vec<String>,
@@ -725,13 +725,10 @@ struct Recovery<'a> {
     command: String,
 }
 
-/// The Recovery `row` may start, or why it is refused, from the row's own
-/// facts alone: a failed Command of this account's own record, in a
+/// What starting `row` again runs, or why it is refused, from the row's
+/// own facts alone: a failed Command of this account's own record, in a
 /// repository, whose Recovery or issue gives the command to run.
-fn recovery<'a>(
-    row: &'a StewardRow,
-    harness: Option<&str>,
-) -> Result<Result<Recovery<'a>, Outcome>> {
+fn restart<'a>(row: &'a StewardRow, harness: Option<&str>) -> Result<Result<Restart<'a>, Outcome>> {
     let facts = &row.facts;
     if !facts.own_record {
         return Ok(Err(refused(
@@ -788,7 +785,7 @@ fn recovery<'a>(
     if !row.failed {
         return Ok(Err(refused(Some(command), "it is not a failed Command")));
     }
-    Ok(Ok(Recovery {
+    Ok(Ok(Restart {
         repository,
         issue,
         args,
@@ -945,7 +942,7 @@ mod tests {
     #[test]
     fn only_a_failure_of_this_accounts_own_record_may_start_its_recovery() {
         let own = failed_row(true);
-        let Ok(retry) = recovery(&own, None).unwrap() else {
+        let Ok(retry) = restart(&own, None).unwrap() else {
             panic!("this account's failure has a Recovery");
         };
         assert_eq!(retry.repository, "acme/widgets");
@@ -953,7 +950,7 @@ mod tests {
             retry.command,
             "thirdshift https://github.com/acme/widgets/issues/12"
         );
-        let Ok(rerun) = recovery(&own, Some("claude")).unwrap() else {
+        let Ok(rerun) = restart(&own, Some("claude")).unwrap() else {
             panic!("this account's failure can run on another Harness");
         };
         assert!(
@@ -964,7 +961,7 @@ mod tests {
 
         let other = failed_row(false);
         for harness in [None, Some("claude")] {
-            let Err(Outcome::Proposed { command, refused }) = recovery(&other, harness).unwrap()
+            let Err(Outcome::Proposed { command, refused }) = restart(&other, harness).unwrap()
             else {
                 panic!("an Other-account failure is refused");
             };
