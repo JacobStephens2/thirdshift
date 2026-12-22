@@ -18,7 +18,7 @@ mod pipe;
 pub(crate) mod session;
 mod tree;
 mod working_line;
-pub(crate) use tree::{is_alive, signal, stop};
+pub(crate) use tree::{is_alive, kill_owned_group, signal, stop};
 pub(crate) use working_line::{Silenced, WorkingLogs};
 
 #[cfg(test)]

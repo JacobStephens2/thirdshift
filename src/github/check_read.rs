@@ -47,8 +47,7 @@ pub(super) fn deadline_passed() -> bool {
     deadline().is_some_and(|cutoff| Instant::now() >= cutoff)
 }
 
-/// An explicit quota response ends transport recovery and resumes the
-/// Command's quota policy.
+/// An actual quota wait hands timing to the Command's quota policy.
 pub(super) fn defer_to_quota_policy() {
     DEADLINE.set(None);
 }

@@ -1029,3 +1029,10 @@ fn record() -> MutexGuard<'static, Record<OnMachine>> {
 pub(crate) fn suspended_seconds() -> u64 {
     record().suspended_seconds()
 }
+
+/// Cumulative Suspended time and the monotonic age of the last recorded
+/// resume, sampled together so CI watch can date its recovery cutoff.
+pub(crate) fn suspension() -> (u64, Option<std::time::Duration>) {
+    let record = record();
+    (record.suspended_seconds(), record.time_since_resume())
+}

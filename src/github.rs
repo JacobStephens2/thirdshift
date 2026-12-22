@@ -1617,11 +1617,7 @@ impl GitHub {
             if output.status.success() {
                 return Ok(Some(output));
             }
-            let limit = quota::Limit::of(args, &output.stderr);
-            if limit.is_some() {
-                check_read::defer_to_quota_policy();
-            }
-            match limit {
+            match quota::Limit::of(args, &output.stderr) {
                 Some(quota::Limit::Primary(resource)) => {
                     let scoring_graphql = self.quota_policy == quota::Policy::Scoring
                         && resource == quota::Resource::Graphql;
@@ -1632,7 +1628,7 @@ impl GitHub {
                     ) {
                         Some(reset) if self.quota_policy.can_wait() => {
                             match quota::command::wait(reset, resource, self.interruption) {
-                                Ok(true) => {}
+                                Ok(true) => check_read::defer_to_quota_policy(),
                                 Ok(false) => return Ok(Some(output)),
                                 Err(error)
                                     if !scoring_graphql
@@ -1665,6 +1661,7 @@ impl GitHub {
                         "GitHub secondary limit; retry {secondary_retries}/5 in 60s"
                     ));
                     self.interruption.pause(quota::wait::minute())?;
+                    check_read::defer_to_quota_policy();
                 }
                 _ => return Ok(Some(output)),
             }
@@ -1678,12 +1675,11 @@ impl GitHub {
             name: "gh",
             interruption: self.interruption,
             stop: &|child| {
-                let signals: &[_] = if check_read::deadline_passed() {
-                    &[]
+                if check_read::deadline_passed() {
+                    process::kill_owned_group(child);
                 } else {
-                    &[libc::SIGTERM]
-                };
-                process::stop(child, signals);
+                    process::stop(child, &[libc::SIGTERM]);
+                }
             },
         };
         let output = match check_read::deadline() {

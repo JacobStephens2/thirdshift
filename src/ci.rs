@@ -160,7 +160,7 @@ impl<'a> Watch<'a> {
         head: &str,
         base_commit: Option<&str>,
     ) -> Result<Ci> {
-        self.recovery_baseline_seconds = outside.suspended_seconds();
+        self.recovery_baseline_seconds = outside.suspension().0;
         self.resume_cutoff = None;
         if let Some((observed_head, _)) = &self.observed_hold
             && observed_head != head
@@ -332,10 +332,12 @@ impl<'a> Watch<'a> {
         Ok(observation)
     }
     fn sample_resume(&mut self, outside: &mut impl Outside) {
-        let suspended = outside.suspended_seconds();
+        let now = outside.now();
+        let (suspended, since_resume) = outside.suspension();
         if suspended > self.recovery_baseline_seconds {
             self.recovery_baseline_seconds = suspended;
-            self.resume_cutoff = Some(outside.start_grace().1);
+            self.resume_cutoff =
+                since_resume.map(|age| now + outside.grace_period().saturating_sub(age));
         }
     }
 }
@@ -372,8 +374,8 @@ trait Outside {
     fn retry_pause(&mut self, delay: Duration) -> Result<()>;
     fn now(&mut self) -> Instant;
     fn grace_period(&self) -> Duration;
-    /// Sample the Command's cumulative Suspended time.
-    fn suspended_seconds(&mut self) -> u64;
+    /// Sample cumulative Suspended time and the age of the most recent resume.
+    fn suspension(&mut self) -> (u64, Option<Duration>);
     fn start_grace(&mut self) -> (Duration, Instant) {
         let grace = self.grace_period();
         (grace, self.now() + grace)
@@ -438,8 +440,8 @@ impl Outside for OnGitHub<'_> {
         poll::grace_period()
     }
 
-    fn suspended_seconds(&mut self) -> u64 {
-        crate::logs::suspended_seconds()
+    fn suspension(&mut self) -> (u64, Option<Duration>) {
+        crate::logs::suspension()
     }
 
     fn step(&mut self, line: String) {
@@ -1555,6 +1557,7 @@ mod in_memory {
         elapsed: Duration,
         suspended_seconds: u64,
         suspension: Option<(usize, Duration)>,
+        resumed_at: Option<Duration>,
         unavailable_until: Option<Duration>,
         delayed_read: Option<(usize, Duration)>,
         job_runs: Vec<(u64, JobRun)>,
@@ -1587,6 +1590,7 @@ mod in_memory {
                 elapsed: Duration::ZERO,
                 suspended_seconds: 0,
                 suspension: None,
+                resumed_at: None,
                 unavailable_until: None,
                 delayed_read: None,
                 job_runs: Vec::new(),
@@ -1774,6 +1778,7 @@ mod in_memory {
                 && pause == self.pauses
             {
                 self.suspended_seconds += 120;
+                self.resumed_at = Some(self.elapsed);
                 self.unavailable_until = Some(self.elapsed + outage);
             }
             Ok(())
@@ -1792,8 +1797,11 @@ mod in_memory {
             self.grace
         }
 
-        fn suspended_seconds(&mut self) -> u64 {
-            self.suspended_seconds
+        fn suspension(&mut self) -> (u64, Option<Duration>) {
+            (
+                self.suspended_seconds,
+                self.resumed_at.map(|then| self.elapsed - then),
+            )
         }
 
         fn step(&mut self, line: String) {
@@ -3246,6 +3254,27 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("50.0s left for recovery"))
         );
+    }
+
+    #[test]
+    fn slow_healthy_read_does_not_reset_the_post_resume_window() {
+        let mut listings = vec![vec![pending("test")]; 6];
+        listings.push(vec![green("test")]);
+        let mut github = InMemory::new()
+            .listing(FULL_HEAD, listings)
+            .suspended_on_pause(1, Duration::ZERO)
+            .delayed_on_read(3, Duration::from_secs(120))
+            .truncated_on(FULL_HEAD, 4)
+            .truncated_on(FULL_HEAD, 5)
+            .truncated_on(FULL_HEAD, 6);
+
+        let error = watch_without_hold()
+            .assess_through(&mut github, FULL_HEAD, None)
+            .err()
+            .expect("an outage long after resume should exhaust the ordinary attempts");
+
+        assert!(error.to_string().contains("exhausted 3 attempts"));
+        assert_eq!(github.reads, [FULL_HEAD; 6]);
     }
 
     #[test]
