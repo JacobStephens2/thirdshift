@@ -108,6 +108,8 @@ pub struct UserConfig {
     /// `harness.routes`, `harness.max_utilization` and `security.routes`:
     /// the ordered routes Plan usage chooses among, and their ceilings.
     pub routing: crate::plan_usage::Routing,
+    /// `harness.issue_routes`: the routes a Trusted account can select on an issue.
+    pub(crate) issue_routes: crate::issue_route::IssueRoutes,
     /// `security.fix`: off by default; None leaves the decision unmade.
     pub security_fix: Option<bool>,
     /// `security.close`: on by default; None leaves the decision unmade.
@@ -347,6 +349,7 @@ impl UserConfig {
             harness: harness::Settings::default(),
             security_harness: None,
             routing: crate::plan_usage::Routing::default(),
+            issue_routes: crate::issue_route::IssueRoutes::default(),
             security_fix: None,
             security_close: None,
             security_close_unreproduced: false,
@@ -659,6 +662,10 @@ impl UserConfig {
                     ("harness", "routes", value) => {
                         config.routing.routes =
                             crate::plan_usage::route::parse_routes(value, "harness.routes", &file)?;
+                    }
+                    ("harness", "issue_routes", value) => {
+                        config.issue_routes = crate::issue_route::IssueRoutes::parse(value)
+                            .with_context(|| format!("invalid harness.issue_routes in {file}"))?;
                     }
                     ("harness", "max_utilization", value) => {
                         config.routing.max_utilization =
@@ -1513,6 +1520,7 @@ order = "lowest-first"   # which Ready issue a Pickup run takes, lowest-first or
 [harness]
 default = "claude"   # the Harness every Ticket run's sessions run on, claude, codex, agy, grok, muse, opencode or kimi; default claude
 routes = []   # ordered routes Plan usage chooses among: Harness names, or { harness, model, effort, max_utilization, allow_credits } tables; default [], harness.default alone
+issue_routes = {}   # Harness, Model and optional Effort keyed by the name in a trusted route:<name> issue label; default empty
 max_utilization = 100   # the Plan window utilization percentage, 1 to 100, at which a route gives way to the next; default 100, only when used up
 
 [harness.claude]
@@ -1921,6 +1929,7 @@ mod tests {
                 "pickup.order",
                 "harness.default",
                 "harness.routes",
+                "harness.issue_routes",
                 "harness.max_utilization",
                 "harness.claude.model",
                 "harness.claude.effort",

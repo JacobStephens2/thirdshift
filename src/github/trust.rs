@@ -37,17 +37,9 @@ impl GitHub {
             return Ok(None);
         }
         let events = self.issue_events(issue)?;
-        let Some(event) = events.iter().rev().find(|event| {
-            matches!(event["event"].as_str(), Some("labeled" | "unlabeled"))
-                && event["label"]["name"]
-                    .as_str()
-                    .is_some_and(|name| MERGE.is_named(name))
-        }) else {
+        let Some(event) = current_labelling(&events, MERGE.name()) else {
             return Ok(None);
         };
-        if event["event"] != "labeled" {
-            return Ok(None);
-        }
         let Action { actor, at } = action(event, "created_at")?;
         let Some(actor) = actor else {
             return Ok(None);
@@ -56,6 +48,31 @@ impl GitHub {
             .as_u64()
             .context("merge labelling has no event ID")?;
         Ok(Some(MergeLabel { id, actor, at }))
+    }
+
+    /// Which of the issue's current labels were last applied by a Trusted
+    /// account. Read the whole event history once for all named labels.
+    pub(crate) fn trusted_labellings<'a>(
+        &self,
+        issue: &IssueUrl,
+        labels: &[&'a str],
+    ) -> Result<Vec<&'a str>> {
+        if labels.is_empty() {
+            return Ok(Vec::new());
+        }
+        let events = self.issue_events(issue)?;
+        let repo = issue.repo();
+        let mut trusted = Vec::new();
+        for &label in labels {
+            let actor = current_labelling(&events, label)
+                .and_then(|event| event["actor"]["login"].as_str());
+            if let Some(actor) = actor
+                && self.trusted_login(&repo, actor)?
+            {
+                trusted.push(label);
+            }
+        }
+        Ok(trusted)
     }
 
     /// Whether the latest Claim matches the last removal of `ready-for-agent`
@@ -100,6 +117,20 @@ impl GitHub {
             "",
         )
     }
+}
+
+/// Use timeline order, including removals, to identify the current application.
+fn current_labelling<'a>(events: &'a [Value], label: &str) -> Option<&'a Value> {
+    events
+        .iter()
+        .rev()
+        .find(|event| {
+            matches!(event["event"].as_str(), Some("labeled" | "unlabeled"))
+                && event["label"]["name"]
+                    .as_str()
+                    .is_some_and(|name| label.eq_ignore_ascii_case(name))
+        })
+        .filter(|event| event["event"] == "labeled")
 }
 
 impl Reads for GitHub {

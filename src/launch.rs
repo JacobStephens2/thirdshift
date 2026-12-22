@@ -359,6 +359,29 @@ pub fn start(
     sharing: Sharing,
     harness: &crate::harness::Choice,
 ) -> Result<Start> {
+    start_with_plan_usage(base, limit, sharing, Some(harness))
+}
+
+/// With named issue routes configured, Pickup admits by each issue's route.
+pub(crate) fn start_pickup(
+    base: Option<&str>,
+    config: &crate::config::UserConfig,
+    harness: &crate::harness::Choice,
+) -> Result<Start> {
+    start_with_plan_usage(
+        base,
+        config.command_limit,
+        Sharing::UpToTheLimit,
+        config.issue_routes.is_empty().then_some(harness),
+    )
+}
+
+fn start_with_plan_usage(
+    base: Option<&str>,
+    limit: NonZeroUsize,
+    sharing: Sharing,
+    harness: Option<&crate::harness::Choice>,
+) -> Result<Start> {
     let directory = LaunchDirectory::open(current_dir()?, Opening::Pass)?;
     let repo = directory.repo()?;
     crate::logs::pass_fired(&repo);
@@ -366,7 +389,9 @@ pub fn start(
         sharing,
         Sharing::OneOfAKind(crate::command_limit::PassKind::Security)
     );
-    if let Some(skipped) = command_limit::early_skip(&repo, limit, harness, security) {
+    if let Some(skipped) =
+        command_limit::early_skip_with_plan_usage(&repo, limit, harness, security)
+    {
         return Ok(Start::NotAdmitted(skipped));
     }
     directory.check_identity()?;

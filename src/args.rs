@@ -368,6 +368,7 @@ pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -
             effort,
         } => (harness, model, effort),
         harness::ChosenBy::Command
+        | harness::ChosenBy::IssueLabel
         | harness::ChosenBy::UserConfig
         | harness::ChosenBy::SecurityConfig
         | harness::ChosenBy::Default

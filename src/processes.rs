@@ -404,6 +404,7 @@ fn source_from(chosen_by: ChosenBy) -> Source {
         ChosenBy::Command | ChosenBy::SecurityFixOverride { .. } => Source::Command,
         ChosenBy::UserConfig
         | ChosenBy::Routes
+        | ChosenBy::IssueLabel
         | ChosenBy::SecurityConfig
         | ChosenBy::SecurityFix => Source::UserConfig,
         ChosenBy::Default => Source::Default,

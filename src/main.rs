@@ -59,6 +59,8 @@ mod interrupt;
 #[cfg(target_os = "linux")]
 mod issue;
 #[cfg(target_os = "linux")]
+mod issue_route;
+#[cfg(target_os = "linux")]
 mod labels;
 #[cfg(target_os = "linux")]
 mod launch;

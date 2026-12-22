@@ -140,6 +140,7 @@ const ALLOW_BASE_FIX: &str = "--allow-base-fix";
 /// The hidden arguments that give a child Run [`ChildAsks::security_review`]
 /// and [`ChildAsks::security_fix`].
 const SECURITY_REVIEW: &str = "--run-security-review";
+const SECURITY_REVIEW_ROUTED: &str = "--security-review-routed";
 const SECURITY_REVIEW_DEFAULT: &str = "--security-review-default";
 const SECURITY_REVIEW_DEFAULT_MODEL: &str = "--security-review-default-model";
 const SECURITY_REVIEW_DEFAULT_EFFORT: &str = "--security-review-default-effort";
@@ -247,6 +248,7 @@ impl Given {
                 args.extend([SESSIONS_SECURITY_OVERRIDE, explicit.as_str()]);
             }
             ChosenBy::Command
+            | ChosenBy::IssueLabel
             | ChosenBy::UserConfig
             | ChosenBy::SecurityConfig
             | ChosenBy::SecurityFix
@@ -256,6 +258,9 @@ impl Given {
         }
         if let Some(security) = &self.asks.security_review_harness {
             append_choice(&mut args, security, REVIEW_FLAGS);
+            if security.chosen_by == ChosenBy::Routes {
+                args.push(SECURITY_REVIEW_ROUTED);
+            }
         }
         let mut args: Vec<String> = args.into_iter().map(str::to_string).collect();
         if let Some(process) = &self.process {
@@ -382,6 +387,7 @@ pub struct Reader {
     command: Option<logs::CommandKind>,
     base_fix: Option<BaseFixAsk>,
     security_review: bool,
+    security_review_routed: bool,
     security_fix: bool,
     security_close: bool,
     suppress_otlp: bool,
@@ -441,6 +447,12 @@ impl Reader {
                     bail!("repeated argument: {arg}");
                 }
                 self.security_review = true;
+            }
+            SECURITY_REVIEW_ROUTED => {
+                if self.security_review_routed {
+                    bail!("repeated argument: {arg}");
+                }
+                self.security_review_routed = true;
             }
             ALLOW_SECURITY_FIX => {
                 if self.security_fix {
@@ -569,6 +581,10 @@ impl Reader {
             "only a child Ticket run is given {NAMED_TICKET_AUTHOR}"
         );
         let Some(kind) = kind else {
+            anyhow::ensure!(
+                !self.security_review_routed,
+                "only a child Ticket run is given {SECURITY_REVIEW_ROUTED}"
+            );
             if self.process.is_some()
                 || self.command.is_some()
                 || self.delivery_limits.is_some()
@@ -595,7 +611,15 @@ impl Reader {
             }
             return Ok(None);
         };
-        let security_review_harness = self.review.finish(REVIEW_FLAGS, ChosenBy::SecurityConfig)?;
+        let review_source = if self.security_review_routed {
+            ChosenBy::Routes
+        } else {
+            ChosenBy::SecurityConfig
+        };
+        let security_review_harness = self.review.finish(REVIEW_FLAGS, review_source)?;
+        if self.security_review_routed && security_review_harness.is_none() {
+            bail!("{SECURITY_REVIEW_ROUTED} requires {SECURITY_REVIEW_HARNESS}");
+        }
         let security_review_default = self
             .review_default
             .finish(DEFAULT_FLAGS, ChosenBy::UserConfig)?;

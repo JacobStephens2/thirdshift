@@ -600,11 +600,9 @@ impl<'a> Sessions<'a> {
             }
             let plan_usage = failure.is_some_and(|failure| failure.plan_usage_exhausted);
             let harness_error = is_routable_harness_error(&error, configured_routes);
-            // Steps using the Security route chain can fall back if its
-            // primary could not start.
+            // A Security route that could not start gives the next route a turn.
             let started = failure.is_none_or(|failure| !failure.before_first_turn);
             let unstarted_security = routes[current].chosen_by == ChosenBy::SecurityConfig
-                && current == 0
                 && !started
                 && failure
                     .and_then(|failure| failure.diagnostic.as_deref())
@@ -713,7 +711,8 @@ impl<'a> Sessions<'a> {
                 return Ok(Some(0));
             };
             let choice = &routes[index];
-            if let Err(error) = self.outside.borrow_mut().switch(purpose, choice) {
+            let switched = self.outside.borrow_mut().switch(purpose, choice);
+            if let Err(error) = switched {
                 crate::interrupt::check()?;
                 let reason = format!("{error:#}")
                     .split_whitespace()

@@ -111,6 +111,7 @@ impl Router {
                 Self::security_candidates(config, security_primary.as_ref(), &routes, &default)
             }
             ChosenBy::Command
+            | ChosenBy::IssueLabel
             | ChosenBy::UserConfig
             | ChosenBy::SecurityConfig
             | ChosenBy::SecurityFixOverride { .. }
@@ -129,6 +130,7 @@ impl Router {
             // Pinned: a Security review keeps only its own fallback to
             // `harness.default` when it can't start.
             ChosenBy::Command
+            | ChosenBy::IssueLabel
             | ChosenBy::SecurityFixOverride { .. }
             | ChosenBy::UserConfig
             | ChosenBy::Default
