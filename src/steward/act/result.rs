@@ -168,7 +168,7 @@ pub(super) fn finish(
             refused,
         } = &outcome
     {
-        held::question(allowed, command, &reason, refused.as_deref())
+        held::question(allowed, command, refused.as_deref())
     } else {
         None
     };

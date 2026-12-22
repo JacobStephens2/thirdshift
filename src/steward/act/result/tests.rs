@@ -1,6 +1,6 @@
 use chrono::{Local, TimeDelta, TimeZone};
 
-use super::super::{comment_command, dismiss_command, proposed, refused};
+use super::super::{comment_command, dismiss_command, hold, refused};
 use super::*;
 use crate::issue::IssueUrl;
 use crate::steward::output::{Question, Unrecognised};
@@ -352,7 +352,7 @@ fn finished_comment_withholds_a_recorded_finding_across_a_line_break() {
     });
     let carried = finish(
         &action,
-        || proposed(comment_command(&issue, body)),
+        || hold(comment_command(&issue, body), None),
         logs.path(),
         &[],
     );
@@ -644,7 +644,7 @@ fn a_held_write_shows_no_private_text_in_its_question() {
             body: format!("see {marker}"),
             reason: "Evidence.".into(),
         }),
-        proposed(comment_command(&issue, &format!("see {marker}"))),
+        hold(comment_command(&issue, &format!("see {marker}")), None),
     );
     assert!(private_body.held().is_none(), "{}", private_body.line());
     assert!(

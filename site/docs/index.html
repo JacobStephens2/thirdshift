@@ -494,9 +494,12 @@ for a peer action. The peer&#39;s Console rechecks the action before it runs it.
 as a Bash <code>$&#39;…&#39;</code> string and marked as written by AI. Its <code>Proposed:</code> line
 names the question (<code>held-file-…</code> or <code>held-comment-…</code>). The question&#39;s <code>id</code>
 comes from the write: an issue&#39;s repository and title, or a comment&#39;s issue
-and body. A later tick that holds the same write repeats the question and
-sends no second email; one that changes an issue&#39;s body keeps the question but
-brings back a dismissed row.</p>
+and body. The question says what the write is and any flag on it; the
+session&#39;s reason stays on the <code>Proposed:</code> line. A later tick that holds the
+same write repeats the question and sends no second email, whatever its
+reason; one that changes an issue&#39;s body keeps the question but brings back a
+dismissed row. A question the session asks under a held write&#39;s <code>id</code> is
+replaced by thirdshift&#39;s, so the row keeps the write&#39;s command.</p>
 <p>Anything else is a proposal too, with its exact command for you to run:
 changes to the User config or a crontab, deletions and ending a process. An action the
 tick doesn&#39;t recognise, or whose fields fail its checks, is not done either,
@@ -507,11 +510,12 @@ check. <code>ready-for-agent</code> goes back only where the issue&#39;s last Cl
 off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has <code>agent-failed</code> stays in Needs you, and so
 does a Security finding that is still waiting. A
-proposed issue or comment is flagged <code>not done:</code> with why when it would go to a
+held issue or comment is flagged <code>not done:</code> with why when it would go to a
 repository outside the fleet (one whose owner <code>steward.owners</code> doesn&#39;t name, or
 that this machine doesn&#39;t run and the check doesn&#39;t name) or comment on an
-issue outside the check, and skipped when an open issue has its title, the
-issue is closed or the issue already has that exact comment. No proposal carries anything from a private Security finding
+issue outside the check, and skipped, flagged or not, when an open issue has
+its title, the issue is closed or the issue already has that exact comment.
+A flagged one whose repository or issue thirdshift can&#39;t read stays flagged. No proposal carries anything from a private Security finding
 or advisory. A proposal with private material in its command shows <code>Not done:</code>
 and why, with the command withheld. If the proposal&#39;s reason contains private
 material, thirdshift flags and withholds the reason. The same failure is retried

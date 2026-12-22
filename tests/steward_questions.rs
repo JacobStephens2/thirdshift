@@ -722,3 +722,62 @@ fn a_held_comment_becomes_one_question_until_it_is_posted() {
     );
     assert_eq!(held(&scenario), rows[1..]);
 }
+
+#[test]
+fn a_flagged_held_file_stops_being_asked_once_its_issue_is_filed() {
+    let scenario = scenario("");
+    let mut output = quiet();
+    output["actions"] = json!([{
+        "do": "file", "repository": "acme/widgets", "title": "Quota floors every hour",
+        "body": "Seen.", "reason": "A pattern."
+    }]);
+    tick(&scenario, None, &output);
+    assert_eq!(
+        held(&scenario).len(),
+        1,
+        "flagged: the fleet doesn't cover acme/widgets"
+    );
+    scenario.issue_is(30, "OPEN");
+    scenario.issue_titled(30, "Quota floors every hour");
+    tick(&scenario, None, &output);
+    assert_eq!(held(&scenario), Vec::new());
+}
+
+#[test]
+fn review_a_flagged_held_file_leaves_once_its_issue_is_filed() {
+    let scenario = scenario("");
+    // The fake GitHub answers for globex/widgets, a repository outside
+    // steward.owners, so the issue filed below is in that repository.
+    let mut state = scenario.gh_state();
+    state["repo"] = json!("globex/widgets");
+    scenario.write_gh_state(&state);
+    let mut output = quiet();
+    output["actions"] = json!([{
+        "do": "file", "repository": "globex/widgets", "title": "Quota floors every hour",
+        "body": "Seen.", "reason": "A pattern."
+    }]);
+    tick(&scenario, None, &output);
+    assert_eq!(held(&scenario).len(), 1, "flagged, still held");
+    scenario.issue_is(30, "OPEN");
+    scenario.issue_titled(30, "Quota floors every hour");
+    tick(&scenario, None, &output);
+    assert_eq!(held(&scenario), Vec::new());
+}
+
+#[test]
+fn review_a_session_question_under_a_held_id_does_not_replace_the_held_command() {
+    let scenario = scenario("");
+    covers_widgets(&scenario);
+    let mut output = quiet();
+    output["actions"] = json!([{
+        "do": "file", "repository": "acme/widgets", "title": "Quota floors every hour",
+        "body": "Seen.", "reason": "A pattern."
+    }]);
+    tick(&scenario, None, &output);
+    let rows = held(&scenario);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (id, command) = rows[0].clone();
+    output["questions"] = json!([{"id": id, "question": "Still want this filed?"}]);
+    tick(&scenario, None, &output);
+    assert_eq!(held(&scenario), vec![(id, command)]);
+}

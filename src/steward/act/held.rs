@@ -3,26 +3,28 @@
 //! command. The question's id comes from the write itself, so a later tick
 //! that holds the same write asks the same question: an issue by its
 //! repository and title, the way a tick already knows one filed, and a
-//! comment by its issue and body.
+//! comment by its issue and body. Its text holds only what thirdshift says
+//! of the write, never the session's reason, which stays on the action's
+//! `Proposed:` line: a reworded reason is the same question, and a
+//! Dismissal of it still holds.
 
 use sha2::{Digest, Sha256};
 
 use crate::steward::output::{Allowed, Question, issue_reference, repository_reference};
 
 /// What a held issue's question id starts with.
-pub(crate) const FILE_PREFIX: &str = "held-file-";
+const FILE_PREFIX: &str = "held-file-";
 /// What a held comment's question id starts with.
-pub(crate) const COMMENT_PREFIX: &str = "held-comment-";
+const COMMENT_PREFIX: &str = "held-comment-";
 /// How many hex digits of the write's digest the id keeps.
 const DIGITS: usize = 32;
 
 /// The question that holds `allowed`'s `command` for the Day shift, when
-/// `allowed` is a write. `reason` is the reason as the Day shift may see it
-/// and `flagged` why the write would go outside the fleet, if it would.
+/// `allowed` is a write. `flagged` is why the write would go outside the
+/// fleet, if it would, as the Day shift may see it.
 pub(super) fn question(
     allowed: &Allowed,
     command: &str,
-    reason: &str,
     flagged: Option<&str>,
 ) -> Option<Question> {
     let (id, what, verb) = match allowed {
@@ -43,7 +45,7 @@ pub(super) fn question(
         | Allowed::Dismiss { .. }
         | Allowed::Label { .. } => return None,
     };
-    let mut text = format!("The steward would {what}\nWhy: {reason}\n");
+    let mut text = format!("The steward would {what}\n");
     if let Some(flagged) = flagged {
         text += &format!("Flagged: {flagged}\n");
     }
@@ -103,7 +105,7 @@ mod tests {
     }
 
     fn id_of(allowed: &Allowed) -> String {
-        question(allowed, "gh issue", "Why.", None).unwrap().id
+        question(allowed, "gh issue", None).unwrap().id
     }
 
     #[test]
@@ -148,11 +150,24 @@ mod tests {
     }
 
     #[test]
+    fn a_reworded_reason_asks_the_same_question() {
+        let quota = |reason: &str| Allowed::File {
+            repository: "acme/widgets".into(),
+            title: "Quota floors".into(),
+            body: "Body.".into(),
+            reason: reason.into(),
+        };
+        assert_eq!(
+            question(&quota("A pattern."), "gh issue create", None),
+            question(&quota("Seen a third time."), "gh issue create", None)
+        );
+    }
+
+    #[test]
     fn a_held_write_is_a_valid_question_carrying_its_command() {
         let held = question(
             &file("acme/widgets", "Quota floors", "Body."),
             "gh issue create --repo acme/widgets",
-            "A pattern.",
             Some("the fleet doesn't cover acme/widgets"),
         )
         .unwrap();
@@ -168,11 +183,6 @@ mod tests {
         );
         assert!(held.question.contains("Quota floors"), "{}", held.question);
         assert!(
-            held.question.contains("Why: A pattern."),
-            "{}",
-            held.question
-        );
-        assert!(
             held.question
                 .contains("Flagged: the fleet doesn't cover acme/widgets"),
             "{}",
@@ -182,6 +192,6 @@ mod tests {
             row: "acme/widgets#8".into(),
             reason: "Why.".into(),
         };
-        assert_eq!(question(&retry, "thirdshift retry", "Why.", None), None);
+        assert_eq!(question(&retry, "thirdshift retry", None), None);
     }
 }

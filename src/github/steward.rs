@@ -144,14 +144,7 @@ impl GitHub {
     /// Whether `issue` already has a comment whose body is exactly `body`:
     /// the Day shift has posted a comment a tick held for it.
     pub(crate) fn has_comment(&self, issue: &IssueUrl, body: &str) -> Result<bool> {
-        let comments = self.gh_api_items(
-            &format!(
-                "repos/{}/issues/{}/comments?per_page=100",
-                issue.repo_slug(),
-                issue.number
-            ),
-            "",
-        )?;
+        let comments = self.issue_comment_items(&issue.repo_slug(), issue.number)?;
         Ok(comments
             .iter()
             .any(|comment| comment["body"].as_str().map(str::trim) == Some(body.trim())))

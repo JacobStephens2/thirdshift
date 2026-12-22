@@ -509,9 +509,12 @@ A tick never publishes text on its own. An issue the session wants filed, at
 as a Bash `$'…'` string and marked as written by AI. Its `Proposed:` line
 names the question (`held-file-…` or `held-comment-…`). The question's `id`
 comes from the write: an issue's repository and title, or a comment's issue
-and body. A later tick that holds the same write repeats the question and
-sends no second email; one that changes an issue's body keeps the question but
-brings back a dismissed row.
+and body. The question says what the write is and any flag on it; the
+session's reason stays on the `Proposed:` line. A later tick that holds the
+same write repeats the question and sends no second email, whatever its
+reason; one that changes an issue's body keeps the question but brings back a
+dismissed row. A question the session asks under a held write's `id` is
+replaced by thirdshift's, so the row keeps the write's command.
 
 Anything else is a proposal too, with its exact command for you to run:
 changes to the User config or a crontab, deletions and ending a process. An action the
@@ -524,11 +527,12 @@ check. `ready-for-agent` goes back only where the issue's last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has `agent-failed` stays in Needs you, and so
 does a Security finding that is still waiting. A
-proposed issue or comment is flagged `not done:` with why when it would go to a
+held issue or comment is flagged `not done:` with why when it would go to a
 repository outside the fleet (one whose owner `steward.owners` doesn't name, or
 that this machine doesn't run and the check doesn't name) or comment on an
-issue outside the check, and skipped when an open issue has its title, the
-issue is closed or the issue already has that exact comment. No proposal carries anything from a private Security finding
+issue outside the check, and skipped, flagged or not, when an open issue has
+its title, the issue is closed or the issue already has that exact comment.
+A flagged one whose repository or issue thirdshift can't read stays flagged. No proposal carries anything from a private Security finding
 or advisory. A proposal with private material in its command shows `Not done:`
 and why, with the command withheld. If the proposal's reason contains private
 material, thirdshift flags and withholds the reason. The same failure is retried
