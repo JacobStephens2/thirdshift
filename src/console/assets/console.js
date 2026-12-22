@@ -416,7 +416,11 @@ async function refreshPeek() {
   }
 }
 
-// A live refresh replaces the pane; keep each copy's status, its by-hand selection and each copy icon's tick.
+// The Command whose details the pane shows, as an absolute URL.
+let shownCommand = null;
+
+// A live refresh replaces the pane; keep each copy's status, its by-hand
+// selection and each copy icon's tick.
 function keepCopy() {
   const selection = getSelection();
   const copied = new Set([...content.querySelectorAll('[data-copy-text][data-copied]')].map(icon => icon.dataset.copyText));
@@ -435,20 +439,15 @@ function keepCopy() {
       fresh.querySelector('[role="status"]').textContent = previous.status;
       if (previous.selected) selection.selectAllChildren(code);
     });
-    content.querySelectorAll('[data-copy-text]').forEach(icon => {
-      if (copied.has(icon.dataset.copyText)) markCopied(icon);
-    });
+    for (const text of copied) copyIcons(text).forEach(markCopied);
   };
 }
 
 // Command details open folded; a refresh of the same Command keeps what was opened.
-let foldsCommand = null;
-function keepFolds(url) {
-  const command = new URL(url, location.href).href;
-  const open = command === foldsCommand
+function keepFolds(sameCommand) {
+  const open = sameCommand
     ? new Set([...content.querySelectorAll('details[data-fact][open]')].map(fold => fold.dataset.fact))
     : new Set();
-  foldsCommand = command;
   return () => {
     for (const fold of content.querySelectorAll('details[data-fact]')) if (open.has(fold.dataset.fact)) fold.open = true;
   };
@@ -470,8 +469,11 @@ async function loadPeek(url) {
     if (!response.ok && !response.headers.get('content-type')?.startsWith('text/html')) throw new Error('Details unavailable');
     const html = await response.text();
     if (request.signal.aborted) return;
+    const command = new URL(url, location.href).href;
+    const sameCommand = command === shownCommand;
+    shownCommand = command;
     const restoreCopy = keepCopy();
-    const restoreFolds = keepFolds(url);
+    const restoreFolds = keepFolds(sameCommand);
     // The server's template escapes facts and the plain-text Command output.
     content.replaceChildren(document.createRange().createContextualFragment(html));
     const output = content.querySelector('.peek-output pre');
@@ -633,22 +635,29 @@ document.addEventListener('click', async event => {
     status.textContent = selection.toString() === cli ? selectedCopyMessage : 'Clipboard unavailable.';
   }
 });
-// A copy icon copies its one value, such as a log path, and shows a tick when done.
+// The copy icons in the pane that copy this value; a path may show more than once.
+function copyIcons(text) {
+  return [...content.querySelectorAll('[data-copy-text]')].filter(icon => icon.dataset.copyText === text);
+}
 function markCopied(icon) {
   icon.dataset.copied = '';
   icon.setAttribute('aria-label', 'Copied');
 }
+// A copy icon copies its one value, such as a log path, and ticks every icon
+// with that value when done. A live refresh may replace the pane while the copy
+// is on its way, so the result lands on the same Command's fresh icons.
 content.addEventListener('click', async event => {
   const copy = event.target.closest('[data-copy-text]');
   if (!copy) return;
   const text = copy.dataset.copyText;
+  const command = shownCommand;
+  const index = copyIcons(text).indexOf(copy);
   try {
     await navigator.clipboard.writeText(text);
-    // A live refresh may have replaced the icon while the copy was on its way.
-    const icons = copy.isConnected ? [copy] : [...content.querySelectorAll('[data-copy-text]')].filter(icon => icon.dataset.copyText === text);
-    icons.forEach(markCopied);
+    if (shownCommand === command) copyIcons(text).forEach(markCopied);
   } catch {
-    getSelection().selectAllChildren(copy.previousElementSibling);
+    const icon = copy.isConnected ? copy : shownCommand === command ? copyIcons(text)[index] : null;
+    if (icon) getSelection().selectAllChildren(icon.previousElementSibling);
   }
 });
 
