@@ -11,6 +11,12 @@ use crate::harness::{Asked, Choice, ChosenBy, Harness, ModelAndEffort, Settings}
 
 pub(crate) const PREFIX: &str = "route:";
 
+/// Whether `name` names an issue route, whatever its case.
+pub(crate) fn is_label(name: &str) -> bool {
+    name.get(..PREFIX.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(PREFIX))
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct IssueRoutes(BTreeMap<String, Choice>);
 

@@ -666,6 +666,7 @@ pub(super) fn is_factory_label(name: &str) -> bool {
         || crate::security::fixing::SECURITY_FIX.is_named(name)
         || crate::architect::is_mark(name)
         || crate::github::is_security_finding_label(name)
+        || crate::issue_route::is_label(name)
 }
 
 /// The repository's own spelling of a recommended category, matched case-insensitively.

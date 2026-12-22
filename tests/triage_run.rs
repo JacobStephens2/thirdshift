@@ -1947,6 +1947,78 @@ fn triage_filing_cannot_apply_a_factory_control_label() {
 }
 
 #[test]
+fn triage_filing_cannot_put_a_filed_issue_on_an_issue_route() {
+    let scenario = Scenario::new();
+    scenario.repo_has_labels(&["bug", "Route:Fast"]);
+    scenario.user_config_is(
+        "[harness.issue_routes.fast]\nharness = 'codex'\nmodel = 'gpt-6.1-sol'\neffort = 'high'\n",
+    );
+    let recommendation = serde_json::json!({
+        "category": "route:fast",
+        "state": "ready-for-agent",
+        "issues": [{
+            "title": "Handle an empty cache",
+            "body": "Reproduce with an empty cache."
+        }],
+        "investigation": "The cache read assumes an entry exists.",
+    });
+    scenario.agent_does(&recommendation_script(&recommendation.to_string()));
+    let filed = scenario.run_with_input(&["triage", "--allow-ready-for-agent"], REPORT);
+    // GitHub would record a label thirdshift files an issue with as
+    // applied by the account its credentials act as, here the owner.
+    let mut state = scenario.gh_state();
+    if state["trust_events"].is_null() {
+        state["trust_events"] = serde_json::json!({});
+    }
+    state["trust_events"]["8"] = serde_json::json!([
+        {
+            "created_at": "2020-01-01T00:00:00Z",
+            "event": "labeled",
+            "label": {"name": "ready-for-agent"},
+            "actor": {"login": "acme"}
+        },
+        {
+            "created_at": "2020-01-01T00:00:00Z",
+            "event": "labeled",
+            "label": {"name": "Route:Fast"},
+            "actor": {"login": "acme"}
+        }
+    ]);
+    if state["created"].is_null() {
+        state["created"] = serde_json::json!({});
+    }
+    state["created"]["8"] = serde_json::json!("2020-01-01T00:00:00Z");
+    if state["timeline"].is_null() {
+        state["timeline"] = serde_json::json!({});
+    }
+    state["timeline"]["8"] = serde_json::json!([{
+        "event": "labeled",
+        "label": "ready-for-agent",
+        "at": "2020-01-01T00:00:00Z"
+    }]);
+    scenario.write_gh_state(&state);
+    scenario.agent_does_for(
+        8,
+        r#"
+echo "8" > issue-8.txt
+git add issue-8.txt
+git commit -q -m "Work on 8"
+gh pr create --base main --head issue-8 --title "Work on 8" --body "Closes #8"
+"#,
+    );
+    let pickup = scenario.run(&["pickup"]);
+    assert!(
+        scenario.codex_calls().is_empty(),
+        "a Triage category put the filed issue on the codex issue route; \
+         triage exit {:?} stderr {}; pickup stderr {}; filed labels {:?}",
+        filed.code,
+        filed.stderr,
+        pickup.stderr,
+        scenario.issue_labels(8)
+    );
+}
+
+#[test]
 fn email_sends_a_readable_summary_to_the_requested_recipient() {
     let scenario = Scenario::new();
     scenario.repo_has_labels(&["bug"]);
