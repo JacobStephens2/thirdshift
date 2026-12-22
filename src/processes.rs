@@ -405,6 +405,7 @@ fn source_from(chosen_by: ChosenBy) -> Source {
         ChosenBy::UserConfig
         | ChosenBy::Routes
         | ChosenBy::IssueLabel
+        | ChosenBy::Ticket
         | ChosenBy::SecurityConfig
         | ChosenBy::SecurityFix => Source::UserConfig,
         ChosenBy::Default => Source::Default,
@@ -1412,6 +1413,7 @@ fn run_land_tickets(
         &child_asks,
         config.spec_parallel,
         process,
+        &config,
     ) {
         Ok(tickets) => {
             let url = tickets.pr_url.clone();

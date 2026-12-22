@@ -394,8 +394,35 @@ impl<'a> Sessions<'a> {
         before_each: &'a dyn Fn() -> Result<()>,
         steps: impl FnOnce(&Self) -> Result<T>,
     ) -> (Result<T>, Option<PathBuf>) {
+        Self::checked_with_routes(
+            logs,
+            worktree,
+            Routes {
+                harness,
+                security_review,
+                security_review_default,
+                ticket_fallback: None,
+            },
+            before_each,
+            steps,
+        )
+    }
+
+    pub(crate) fn checked_with_routes<T>(
+        logs: &'a Logs,
+        worktree: &'a Path,
+        routes: Routes<'a>,
+        before_each: &'a dyn Fn() -> Result<()>,
+        steps: impl FnOnce(&Self) -> Result<T>,
+    ) -> (Result<T>, Option<PathBuf>) {
+        let router = router(&routes);
+        let Routes {
+            harness,
+            security_review,
+            security_review_default,
+            ..
+        } = routes;
         let adapter = harness.harness.adapter();
-        let router = router(harness, security_review, security_review_default);
         let security_review =
             security_review.map(|choice| (choice.clone(), choice.harness.adapter()));
         // Every route's Factory skills, so a Step that switches Harnesses
@@ -609,7 +636,14 @@ impl<'a> Sessions<'a> {
                     .is_some_and(|text| !text.trim().is_empty());
             let refused = failure.is_some_and(|failure| failure.safeguard_refused)
                 || error.is::<SafeguardRefusal>();
-            if !refused && !(plan_usage || harness_error || unstarted_security) {
+            let ticket_route = routes[current].chosen_by == ChosenBy::Ticket;
+            let unstarted_ticket =
+                ticket_route && !started && failure.is_some_and(SessionFailure::is_harness_error);
+            if ticket_route && (refused || !(plan_usage || unstarted_ticket)) {
+                return Err(error);
+            }
+            if !refused && !(plan_usage || harness_error || unstarted_security || unstarted_ticket)
+            {
                 return Err(error);
             }
             let refusal = refusal_name(&error);
@@ -1004,16 +1038,46 @@ struct AtStart {
 
 /// The routes the Command's sessions may take, as the User config sets
 /// them: none in unit tests, which never read the machine's User config.
-fn router(
-    harness: &Choice,
-    security_review: Option<&Choice>,
-    security_review_default: Option<&Choice>,
-) -> Router {
+pub(crate) struct Routes<'a> {
+    pub harness: &'a Choice,
+    pub security_review: Option<&'a Choice>,
+    pub security_review_default: Option<&'a Choice>,
+    pub ticket_fallback: Option<&'a Choice>,
+}
+
+impl<'a> Routes<'a> {
+    pub(crate) fn for_child(asks: &'a crate::child_run::ChildAsks) -> Self {
+        Self {
+            harness: &asks.harness,
+            security_review: asks.security_review_harness.as_ref(),
+            security_review_default: asks.security_review_default.as_ref(),
+            ticket_fallback: asks.ticket_fallback.as_ref(),
+        }
+    }
+}
+
+fn router(routes: &Routes<'_>) -> Router {
     if cfg!(test) {
         return Router::pinned();
     }
     match crate::config::UserConfig::load() {
-        Ok(config) => Router::of(&config, harness, security_review, security_review_default),
+        Ok(config) => {
+            let router = Router::of(
+                &config,
+                routes.harness,
+                routes.security_review,
+                routes.security_review_default,
+            );
+            match routes.ticket_fallback {
+                Some(spec) => router.with_ticket_fallback(
+                    &config,
+                    routes.harness,
+                    spec,
+                    routes.security_review.is_none(),
+                ),
+                None => router,
+            }
+        }
         Err(_) => Router::pinned(),
     }
 }

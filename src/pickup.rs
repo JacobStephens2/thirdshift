@@ -462,7 +462,8 @@ fn sweep_routed_handbacks(outside: &mut LaunchAndGitHub<'_>) -> Result<()> {
         listed.labels = current.labels;
         if let Selection::Named { choice, .. } = outside.config.issue_routes.select(
             &github,
-            &listed,
+            &listed.issue,
+            &listed.labels,
             &outside.flags.harness,
             &outside.config.harness,
         )? && choice.harness.installed()
