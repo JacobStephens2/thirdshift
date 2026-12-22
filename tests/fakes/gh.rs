@@ -42,6 +42,8 @@
 //!  "rate_limits"?: {"core": {"remaining", "reset"}, "graphql": {"remaining", "reset"}},
 //!  "inbox_rate_limit"?: {"remaining", "resetAt"},
 //!  "fail_next"?: {"call": "<command prefix>", "times": <count>, "error": "<stderr>"},
+//!  "offline"?: {"times": <count>, "error": "<stderr>"},
+//!  "lose_merge_answer"?: {"times": <count>, "error": "<stderr>"},
 //!  "advisory_create_fails_after"?: <number of records>,
 //!  "user_email"?: "<address>" | null,
 //!  "sub_issues"?: {"<number>": [<number>, ...]},
@@ -164,6 +166,11 @@
 //! rate-limited reads with gh's actual diagnostics and a nonzero exit.
 //! `fail_next` can match an exact `with_arg` and install new `rate_limits` and
 //! `next_rate_limits` when it injects a failure.
+//! `offline` fails the next `times` calls, whatever they are, other than
+//! `gh fake` and `gh --version`, with `error`, as a dropped connection does.
+//! `lose_merge_answer` lets the next `times` merges take effect, then fails
+//! each with `error`, before any `after_merge`, as a connection that loses
+//! the answer does.
 //! Issues answer `state`, `closedAt` from `issue_closed_at` and label nodes
 //! from `labels`, with the same null/scoped error for an unknown issue.
 //!
@@ -793,6 +800,15 @@ fn pr_merge(state: &mut Json, positional: &[String], flags: &Flags) {
     pr.set("headRefOid", string(head_sha));
     pr.set("mergeCommit", string(&merge_commit));
     save(state);
+    if let Some(lost) = state.get("lose_merge_answer")
+        && lost.at("times").as_i64().unwrap() > 0
+    {
+        let left = lost.at("times").as_i64().unwrap() - 1;
+        let error = lost.at("error").str().to_owned();
+        state.at_mut("lose_merge_answer").set("times", number(left));
+        save(state);
+        die(&error, 1);
+    }
     if let Some(script) = state.get("after_merge") {
         unlock();
         let env = [
@@ -3329,6 +3345,14 @@ fn fake_command(state: &mut Json, args: &[&str]) {
             object([("times", times(n)), ("error", string(*error))]),
         ),
         ["after-merge", script] => state.set("after_merge", string(*script)),
+        ["offline", n, error] => state.set(
+            "offline",
+            object([("times", times(n)), ("error", string(*error))]),
+        ),
+        ["lose-merge-answer", n, error] => state.set(
+            "lose_merge_answer",
+            object([("times", times(n)), ("error", string(*error))]),
+        ),
         ["issue", n, issue_state] => state.at_mut("issues").set(n, string(*issue_state)),
         ["labels", n, labels] => state.entry("labels", object([])).set(n, parse_json(labels)),
         ["created", n, time] => state.entry("created", object([])).set(n, string(*time)),
@@ -3403,6 +3427,18 @@ pub fn main(args: Vec<String>) {
             state.set("next_rate_limits", quota);
         }
         state.at_mut("fail_next").set("times", number(left));
+        save(&state);
+        die(&error, 1);
+    }
+    if !matches!(
+        args.first().map(String::as_str),
+        Some("fake" | "--version") | None
+    ) && let Some(offline) = state.get("offline")
+        && offline.at("times").as_i64().unwrap() > 0
+    {
+        let left = offline.at("times").as_i64().unwrap() - 1;
+        let error = offline.at("error").str().to_owned();
+        state.at_mut("offline").set("times", number(left));
         save(&state);
         die(&error, 1);
     }

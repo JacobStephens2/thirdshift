@@ -80,7 +80,7 @@ impl ReadFailure {
     }
 }
 
-pub(super) fn http_status(stderr: &str) -> Option<u16> {
+pub(crate) fn http_status(stderr: &str) -> Option<u16> {
     stderr
         .split("HTTP ")
         .skip(1)

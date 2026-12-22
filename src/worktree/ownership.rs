@@ -720,6 +720,7 @@ impl<'a> Operation<'a> {
         let remote_head = remote.split_whitespace().next();
         actionable()?;
         if remote_head == Some(head.as_str()) {
+            crate::git::origin_matched(branch, &head);
             return Ok(());
         }
         // The lease supplies an atomic expected-ref check, not authority to
