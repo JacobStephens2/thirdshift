@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Accept only the owner's tag of an exact Cargo bump of shipped main content."""
+"""Accept only a trusted actor's tag of an exact Cargo bump of shipped main content."""
 import os
 from pathlib import Path
 import re
@@ -11,6 +11,9 @@ if sys.version_info < (3, 11):
     sys.exit("Python 3.11 or later is required; found Python "
              f"{'.'.join(map(str, sys.version_info[:3]))} at {sys.executable}")
 import tomllib
+
+# Keep in step with the actor check in generate-release.py.
+ACTORS = ("JacobStephens2", "thirdshift-fleet[bot]")
 
 
 def git(*args, data=None, env=None):
@@ -58,8 +61,8 @@ def expected_tree(base, version, index):
 
 
 def main():
-    if os.environ.get("GITHUB_ACTOR") != "JacobStephens2":
-        sys.exit("release tag refused: github.actor must be JacobStephens2")
+    if os.environ.get("GITHUB_ACTOR") not in ACTORS:
+        sys.exit(f"release tag refused: github.actor must be {' or '.join(ACTORS)}")
     tag = os.environ.get("GITHUB_REF_NAME", "")
     if not re.fullmatch(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag):
         sys.exit("release tag refused: expected vX.Y.Z")
