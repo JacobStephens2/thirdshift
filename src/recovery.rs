@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::SecondsFormat;
 
 use crate::harness::Harness;
 use crate::harness::interpretation::SessionFailure;
@@ -133,7 +133,7 @@ pub struct Recovery {
     out_of_disk: bool,
     /// The head origin's Issue branch was last confirmed to match the local
     /// work at during the Command, and when, for work kept only locally.
-    origin_match: Option<(String, DateTime<Utc>)>,
+    origin_match: Option<crate::git::OriginMatch>,
 }
 
 impl Recovery {
@@ -289,11 +289,11 @@ impl Recovery {
     fn last_match(&self) -> String {
         self.origin_match
             .as_ref()
-            .map(|(head, at)| {
+            .map(|matched| {
                 format!(
                     "; origin last matched the local work at {} ({})",
-                    at.to_rfc3339_opts(SecondsFormat::Secs, true),
-                    &head[..head.len().min(12)]
+                    matched.at.to_rfc3339_opts(SecondsFormat::Secs, true),
+                    crate::ci::short(&matched.head)
                 )
             })
             .unwrap_or_default()
@@ -592,7 +592,9 @@ mod tests {
     fn local_preservation_says_when_origin_last_matched_the_local_work() {
         let head = "0123456789abcdef0123456789abcdef01234567";
         crate::git::origin_matched("issue-2606-matched", head);
-        let (_, at) = crate::git::last_origin_match("issue-2606-matched").unwrap();
+        let at = crate::git::last_origin_match("issue-2606-matched")
+            .unwrap()
+            .at;
         let mut recovery = Recovery::new(Stage::Ci, Preservation::Local);
         recovery.add_command_context(
             Continuation {
@@ -606,7 +608,7 @@ mod tests {
             preserved(&recovery),
             format!(
                 "Preserved: work may exist only locally on issue-2606-matched at /launch; push \
-                 was not confirmed; origin last matched the local work at {at} (0123456789ab)"
+                 was not confirmed; origin last matched the local work at {at} (0123456)"
             )
         );
         assert!(
@@ -614,7 +616,7 @@ mod tests {
                 .comment("GitHub could not be reached", None, Some("night-host"))
                 .contains(&format!(
                     "its push was not confirmed; origin last matched the local work at {at} \
-                     (0123456789ab)"
+                     (0123456)"
                 )),
             "{}",
             recovery.comment("GitHub could not be reached", None, Some("night-host"))

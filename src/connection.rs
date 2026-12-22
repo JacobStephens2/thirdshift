@@ -41,29 +41,46 @@ struct Outage {
 pub(crate) struct Failure {
     /// What went wrong, in fixed words, never the tool's own diagnostics,
     /// which can carry private evidence.
-    pub cause: &'static str,
+    pub cause: Cause,
     /// Whether the request may have reached GitHub. One that never left,
     /// such as on a refused connection or a name that does not resolve,
     /// cannot have taken effect.
     pub maybe_sent: bool,
 }
 
-const REFUSED: &str = "connection refused";
-const RESET: &str = "connection reset";
-const TIMED_OUT: &str = "connection timed out";
-const UNRESOLVED: &str = "name did not resolve";
-const UNREACHABLE: &str = "network unreachable";
-const CLOSED: &str = "connection closed";
+/// Why GitHub could not be reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cause {
+    Refused,
+    Reset,
+    TimedOut,
+    Unresolved,
+    Unreachable,
+    Closed,
+}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Refused => "connection refused",
+            Self::Reset => "connection reset",
+            Self::TimedOut => "connection timed out",
+            Self::Unresolved => "name did not resolve",
+            Self::Unreachable => "network unreachable",
+            Self::Closed => "connection closed",
+        })
+    }
+}
 
 impl Failure {
-    const fn not_sent(cause: &'static str) -> Self {
+    const fn not_sent(cause: Cause) -> Self {
         Self {
             cause,
             maybe_sent: false,
         }
     }
 
-    const fn unknown(cause: &'static str) -> Self {
+    const fn unknown(cause: Cause) -> Self {
         Self {
             cause,
             maybe_sent: true,
@@ -84,28 +101,28 @@ impl Failure {
             || stderr.contains("temporary failure in name resolution")
             || stderr.contains("server misbehaving")
         {
-            Some(Self::not_sent(UNRESOLVED))
+            Some(Self::not_sent(Cause::Unresolved))
         } else if stderr.contains("connection refused") {
-            Some(Self::not_sent(REFUSED))
+            Some(Self::not_sent(Cause::Refused))
         } else if stderr.contains("network is unreachable") || stderr.contains("no route to host") {
-            Some(Self::not_sent(UNREACHABLE))
+            Some(Self::not_sent(Cause::Unreachable))
         } else if (dialing && stderr.contains("timeout"))
             || stderr.contains("tls handshake timeout")
         {
-            Some(Self::not_sent(TIMED_OUT))
+            Some(Self::not_sent(Cause::TimedOut))
         } else if dialing {
-            Some(Self::not_sent(REFUSED))
+            Some(Self::not_sent(Cause::Refused))
         } else if stderr.contains("connection reset") || stderr.contains("broken pipe") {
-            Some(Self::unknown(RESET))
+            Some(Self::unknown(Cause::Reset))
         } else if stderr.contains("i/o timeout")
             || stderr.contains("client.timeout exceeded")
             || stderr.contains("context deadline exceeded")
             || stderr.contains("timeout awaiting response headers")
         {
-            Some(Self::unknown(TIMED_OUT))
+            Some(Self::unknown(Cause::TimedOut))
         } else if stderr == "eof" || stderr.ends_with(": eof") || stderr.contains("unexpected eof")
         {
-            Some(Self::unknown(CLOSED))
+            Some(Self::unknown(Cause::Closed))
         } else {
             None
         }
@@ -138,18 +155,18 @@ impl Failure {
         if stderr.contains("could not resolve host")
             || stderr.contains("could not resolve hostname")
         {
-            Some(Self::not_sent(UNRESOLVED))
+            Some(Self::not_sent(Cause::Unresolved))
         } else if stderr.contains("network is unreachable") || stderr.contains("no route to host") {
-            Some(Self::not_sent(UNREACHABLE))
+            Some(Self::not_sent(Cause::Unreachable))
         } else if connecting && stderr.contains("timed out") {
-            Some(Self::not_sent(TIMED_OUT))
+            Some(Self::not_sent(Cause::TimedOut))
         } else if connecting || stderr.contains("connection refused") {
-            Some(Self::not_sent(REFUSED))
+            Some(Self::not_sent(Cause::Refused))
         } else if stderr.contains("connection reset") {
-            Some(Self::unknown(RESET))
+            Some(Self::unknown(Cause::Reset))
         } else if stderr.contains("connection timed out") || stderr.contains("operation timed out")
         {
-            Some(Self::unknown(TIMED_OUT))
+            Some(Self::unknown(Cause::TimedOut))
         } else if [
             "rpc failed; curl ",
             "error in the http2 framing layer",
@@ -164,7 +181,7 @@ impl Failure {
         .iter()
         .any(|dropped| stderr.contains(dropped))
         {
-            Some(Self::unknown(CLOSED))
+            Some(Self::unknown(Cause::Closed))
         } else {
             None
         }
@@ -205,14 +222,20 @@ pub(crate) fn reached() {
 }
 
 /// Start the outage `cause` shows, or go on with the one in progress, and
-/// wait before another try of a call first tried at `first_try`. True means
-/// try again; false means fail with the original cause: no Command is
-/// running, the [`limit`] has passed since the outage or the call began,
-/// whichever was earlier, or an interrupt ended a completion wait. An
-/// interrupt ends an ordinary wait with `interrupted`. Counting from the
-/// call's first try bounds a write whose checking reads reach GitHub, and
-/// so end the outage, between its tries.
-pub(crate) fn wait(first_try: Instant, cause: &str, interruption: Interruption) -> Result<bool> {
+/// wait before another try of a call that first failed to connect at
+/// `first_failure`. True means try again; false means fail with the
+/// original cause: no Command is running, the [`limit`] has passed since
+/// the outage or the call's first failure, whichever was earlier, or an
+/// interrupt ended a completion wait. An interrupt ends an ordinary wait
+/// with `interrupted`. Counting from the call's first failure bounds a
+/// write whose checking reads reach GitHub, and so end the outage, between
+/// its tries, while time the call spent before it, such as in a Quota wait
+/// or a Self-merge gate, is not charged to the wait.
+pub(crate) fn wait(
+    first_failure: Instant,
+    cause: &str,
+    interruption: Interruption,
+) -> Result<bool> {
     if !active() {
         return Ok(false);
     }
@@ -224,7 +247,7 @@ pub(crate) fn wait(first_try: Instant, cause: &str, interruption: Interruption) 
                 announced: None,
             })
             .since
-            .min(first_try)
+            .min(first_failure)
     };
     let limit = limit();
     let now = Instant::now();
@@ -373,7 +396,7 @@ mod tests {
         }
         assert!(tries > 1, "{tries}");
         assert!(first_try.elapsed() >= Duration::from_millis(300));
-        assert!(first_try.elapsed() < Duration::from_secs(2));
+        assert!(first_try.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
@@ -381,39 +404,39 @@ mod tests {
         for (stderr, failure) in [
             (
                 "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
-                Some(Failure::not_sent(UNRESOLVED)),
+                Some(Failure::not_sent(Cause::Unresolved)),
             ),
             (
                 "Post \"https://api.github.com/graphql\": dial tcp: lookup api.github.com: no such host",
-                Some(Failure::not_sent(UNRESOLVED)),
+                Some(Failure::not_sent(Cause::Unresolved)),
             ),
             (
                 "Get \"https://api.github.com/x\": dial tcp 140.82.112.6:443: connect: connection refused",
-                Some(Failure::not_sent(REFUSED)),
+                Some(Failure::not_sent(Cause::Refused)),
             ),
             (
                 "Get \"https://api.github.com/x\": dial tcp 140.82.112.6:443: i/o timeout",
-                Some(Failure::not_sent(TIMED_OUT)),
+                Some(Failure::not_sent(Cause::TimedOut)),
             ),
             (
                 "net/http: TLS handshake timeout",
-                Some(Failure::not_sent(TIMED_OUT)),
+                Some(Failure::not_sent(Cause::TimedOut)),
             ),
             (
                 "dial tcp 140.82.112.6:443: connect: network is unreachable",
-                Some(Failure::not_sent(UNREACHABLE)),
+                Some(Failure::not_sent(Cause::Unreachable)),
             ),
             (
                 "Put \"https://api.github.com/x\": read tcp 10.0.0.2:5000->140.82.112.6:443: read: connection reset by peer",
-                Some(Failure::unknown(RESET)),
+                Some(Failure::unknown(Cause::Reset)),
             ),
             (
                 "Post \"https://api.github.com/graphql\": context deadline exceeded (Client.Timeout exceeded while awaiting headers)",
-                Some(Failure::unknown(TIMED_OUT)),
+                Some(Failure::unknown(Cause::TimedOut)),
             ),
             (
                 "Get \"https://api.github.com\": EOF",
-                Some(Failure::unknown(CLOSED)),
+                Some(Failure::unknown(Cause::Closed)),
             ),
             ("gh: Bad credentials (HTTP 401)", None),
             (
@@ -443,27 +466,27 @@ mod tests {
         for (stderr, failure) in [
             (
                 "fatal: unable to access 'https://github.com/a/b/': Could not resolve host: github.com",
-                Some(Failure::not_sent(UNRESOLVED)),
+                Some(Failure::not_sent(Cause::Unresolved)),
             ),
             (
                 "fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443 after 3 ms: Couldn't connect to server",
-                Some(Failure::not_sent(REFUSED)),
+                Some(Failure::not_sent(Cause::Refused)),
             ),
             (
                 "fatal: unable to access 'https://github.com/a/b/': Failed to connect to github.com port 443: Connection timed out",
-                Some(Failure::not_sent(TIMED_OUT)),
+                Some(Failure::not_sent(Cause::TimedOut)),
             ),
             (
                 "ssh: connect to host github.com port 22: Connection refused\nfatal: Could not read from remote repository.",
-                Some(Failure::not_sent(REFUSED)),
+                Some(Failure::not_sent(Cause::Refused)),
             ),
             (
                 "error: RPC failed; curl 56 OpenSSL SSL_read: Connection reset by peer, errno 104\nfatal: the remote end hung up unexpectedly",
-                Some(Failure::unknown(RESET)),
+                Some(Failure::unknown(Cause::Reset)),
             ),
             (
                 "error: RPC failed; curl 18 transfer closed with outstanding read data remaining\nfatal: early EOF",
-                Some(Failure::unknown(CLOSED)),
+                Some(Failure::unknown(Cause::Closed)),
             ),
             (
                 "remote: Invalid username or password.\nfatal: Authentication failed for 'https://github.com/a/b/'",

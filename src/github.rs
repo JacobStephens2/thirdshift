@@ -234,10 +234,10 @@ impl GitHub {
 
     /// Run the write `gh <args>`. When the connection lost its answer, ask
     /// `took_effect`, a read, and send it again only if it did not, within
-    /// the Connection wait counted from the first attempt. A write that never
-    /// left was already tried again by `output_if`.
+    /// the Connection wait counted from its first lost answer. A write that
+    /// never left was already tried again by `output_if`.
     fn write_confirmed(&self, args: &[&str], took_effect: impl Fn() -> Result<bool>) -> Result<()> {
-        let started = std::time::Instant::now();
+        let mut first_failure = None;
         loop {
             let output = self.output(args)?;
             if output.status.success() {
@@ -249,6 +249,7 @@ impl GitHub {
             else {
                 return Err(failure);
             };
+            let first_failure = *first_failure.get_or_insert_with(std::time::Instant::now);
             match took_effect() {
                 Ok(true) => {
                     crate::progress::step(format!(
@@ -261,7 +262,7 @@ impl GitHub {
                 Err(_) => return Err(failure),
             }
             if !crate::connection::wait(
-                started,
+                first_failure,
                 &format!("{}: {}", command_name(args), lost.cause),
                 self.interruption,
             )? {
@@ -1662,7 +1663,7 @@ impl GitHub {
     ) -> Result<Option<Output>> {
         let mut secondary_retries = 0;
         let mut reset_retried = false;
-        let first_try = std::time::Instant::now();
+        let mut first_failure = None;
         loop {
             if !before_attempt()? {
                 return Ok(None);
@@ -1686,7 +1687,7 @@ impl GitHub {
                 if check_read::deadline().is_none()
                     && (!failure.maybe_sent || reads_only(args))
                     && crate::connection::wait(
-                        first_try,
+                        *first_failure.get_or_insert_with(std::time::Instant::now),
                         &format!("{}: {}", command_name(args), failure.cause),
                         self.interruption,
                     )?

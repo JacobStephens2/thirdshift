@@ -164,7 +164,7 @@ impl Git {
         // dropped connection failed is tried again after one then two
         // seconds. Other mutations never are.
         let mut tried = 1;
-        let first_try = Instant::now();
+        let mut first_failure = None;
         loop {
             let output = attempt()?;
             if output.status.success() {
@@ -175,7 +175,7 @@ impl Git {
                 && crate::connection::active()
             {
                 if crate::connection::wait(
-                    first_try,
+                    *first_failure.get_or_insert_with(Instant::now),
                     &format!("{}: {}", command_name(args), failure.cause),
                     self.interruption,
                 )? {
@@ -202,7 +202,7 @@ impl Git {
     /// Push as `attempt` does. When it cannot connect while a Command runs,
     /// whether or not the request left, read origin's ref: a push that took
     /// effect succeeded, one origin shows not taken is sent again within the
-    /// Connection wait counted from the first attempt, and anything else
+    /// Connection wait counted from its first failure, and anything else
     /// keeps the failure for the caller.
     fn push_confirmed(
         &self,
@@ -210,7 +210,7 @@ impl Git {
         attempt: &dyn Fn() -> Result<Output>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Output> {
-        let started = Instant::now();
+        let mut first_failure = None;
         loop {
             let output = attempt()?;
             let Some(failure) = crate::connection::Failure::of_git(&output.stderr)
@@ -219,6 +219,7 @@ impl Git {
                 crate::connection::reached();
                 return Ok(output);
             };
+            let first_failure = *first_failure.get_or_insert_with(Instant::now);
             let Ok(remote) = self.remote_ref(&push.reference, check) else {
                 return Ok(output);
             };
@@ -235,7 +236,7 @@ impl Git {
             }
             if !push.expected.allows(remote.as_deref())
                 || !crate::connection::wait(
-                    started,
+                    first_failure,
                     &format!("git push to {}: {}", push.reference, failure.cause),
                     self.interruption,
                 )?
@@ -452,22 +453,32 @@ fn command_result(args: &[&str], output: &Output) -> Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
-/// When this Command last saw each branch on origin at the local work's
-/// head, and that head.
-static ORIGIN_MATCHED: std::sync::Mutex<BTreeMap<String, (String, DateTime<Utc>)>> =
+/// When origin's branch was last confirmed to match the local work, during
+/// this Command, and at which head.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OriginMatch {
+    pub head: String,
+    pub at: DateTime<Utc>,
+}
+
+/// The last [`OriginMatch`] of each branch, by branch name.
+static ORIGIN_MATCHED: std::sync::Mutex<BTreeMap<String, OriginMatch>> =
     std::sync::Mutex::new(BTreeMap::new());
 
 /// Origin's `branch` was just confirmed to be the local work's `head`.
 pub(crate) fn origin_matched(branch: &str, head: &str) {
-    ORIGIN_MATCHED
-        .lock()
-        .unwrap()
-        .insert(branch.to_string(), (head.to_string(), Utc::now()));
+    ORIGIN_MATCHED.lock().unwrap().insert(
+        branch.to_string(),
+        OriginMatch {
+            head: head.to_string(),
+            at: Utc::now(),
+        },
+    );
 }
 
-/// The head origin's `branch` was last confirmed to match the local work
-/// at, during this Command, and when.
-pub(crate) fn last_origin_match(branch: &str) -> Option<(String, DateTime<Utc>)> {
+/// When origin's `branch` was last confirmed to match the local work during
+/// this Command, if it was.
+pub(crate) fn last_origin_match(branch: &str) -> Option<OriginMatch> {
     ORIGIN_MATCHED.lock().unwrap().get(branch).cloned()
 }
 
@@ -1026,7 +1037,9 @@ mod tests {
     }
 
     fn in_a_command(command: &mut std::process::Command) {
-        command.env("THIRDSHIFT_CONNECTION_WAIT_MS", "3000");
+        command
+            .env("THIRDSHIFT_CONNECTION_WAIT_MS", "60000")
+            .env("THIRDSHIFT_CONNECTION_RETRY_MS", "20");
     }
 
     #[test]
@@ -1044,7 +1057,7 @@ mod tests {
         git.push_checked("main", &head, None, || Ok(())).unwrap();
 
         assert_eq!(connections(&count), 1, "the push was sent again");
-        assert_eq!(last_origin_match("main").unwrap().0, head);
+        assert_eq!(last_origin_match("main").unwrap().head, head);
     }
 
     #[test]

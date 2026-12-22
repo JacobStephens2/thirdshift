@@ -872,7 +872,7 @@ impl<A: Adapter> PullRequest<A> {
         // handle so the gate can re-observe the captured PR before a retry.
         let mut transport = self.adapter.clone();
         let mut first_attempt = true;
-        let started = std::time::Instant::now();
+        let mut first_failure = None;
         loop {
             let mut stopped = None;
             let error = match transport.merge(&issue, number, watched, &mut || {
@@ -944,6 +944,10 @@ impl<A: Adapter> PullRequest<A> {
             };
             // Completion never clears or changes the recorded interruption. Only
             // this PR, merged at the watched head and expected branches, counts.
+            // Count the Connection wait from the first lost answer, before
+            // the read that settles it, which can wait itself.
+            let lost = crate::github::connection_failure(&error);
+            let first_failure = *first_failure.get_or_insert_with(std::time::Instant::now);
             let observed = self.observe(true);
             if let Ok(Some(snapshot)) = &observed
                 && snapshot.pr.state == PrState::Merged
@@ -955,12 +959,12 @@ impl<A: Adapter> PullRequest<A> {
             // A request the connection lost the answer to, on a pull request
             // the read shows still open at the watched head, did not take
             // effect: send it again, after its gate, within the Connection wait.
-            if let Some(lost) = crate::github::connection_failure(&error)
+            if let Some(lost) = lost
                 && let Ok(Some(snapshot)) = &observed
                 && snapshot.pr.is_open()
                 && snapshot.head_commit == watched
                 && crate::connection::wait(
-                    started,
+                    first_failure,
                     &format!("gh pr merge: {}", lost.cause),
                     crate::process::Interruption::Ordinary,
                 )?

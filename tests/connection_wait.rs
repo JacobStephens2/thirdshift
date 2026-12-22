@@ -177,11 +177,45 @@ gh fake lose-merge-answer 1 '{RESET}'
         result.stderr
     );
     assert!(
-        result
-            .stderr
-            .contains("GitHub could not be reached (gh pr merge: connection refused); trying again"),
+        result.stderr.contains(
+            "GitHub could not be reached (gh pr merge: connection refused); trying again"
+        ),
         "{}",
         result.stderr
+    );
+}
+
+#[test]
+fn a_self_merge_whose_lost_answer_did_not_take_effect_is_sent_again_once() {
+    let scenario = Scenario::new();
+    // Two merge requests lose their answer without merging: each time a
+    // read shows the pull request still open before it is sent again.
+    scenario.agent_does(&format!(
+        r#"{COMMIT}{PR}gh fake checks "$(git rev-parse HEAD)" '[{{"name":"test","conclusion":"success"}}]'
+{fail}"#,
+        fail = fail_next("pr merge", 2, RESET),
+    ));
+
+    let result = scenario.run_with_env(&["merge", &scenario.issue_url(7)], &QUICK_TRIES);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["state"],
+        "MERGED",
+        "{}",
+        result.stderr
+    );
+    assert_eq!(
+        scenario.gh_calls_of("pr", "merge").len(),
+        3,
+        "{}",
+        result.stderr
+    );
+    assert_eq!(
+        scenario
+            .origin_git(&["rev-list", "--merges", "--count", "main"])
+            .trim(),
+        "1"
     );
 }
 
@@ -274,7 +308,7 @@ gh fake on-ci-read 1 'gh fake offline 100000 "{REFUSED}"; echo 100000 > {offline
         result
             .stderr
             .contains("push was not confirmed; origin last matched the local work at ")
-            && result.stderr.contains(&format!("({})", &pushed[..12])),
+            && result.stderr.contains(&format!("({})", &pushed[..7])),
         "{}",
         result.stderr
     );
