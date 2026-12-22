@@ -4372,10 +4372,6 @@ fn private_record_update_errors_still_fail_the_security_run() {
             "reading a private Security finding record before its update failed",
         ),
         (
-            format!("gh fake fails 'api --method PATCH {path}'"),
-            "updating a private Security finding record failed",
-        ),
-        (
             format!(
                 "printf '%s\n' '{{\"severity\":42}}' | gh api --method PATCH {path} --input - >/dev/null"
             ),
@@ -4440,36 +4436,48 @@ gh api --method DELETE repos/acme/widgets/issues/8/labels/needs-triage
 }
 
 #[test]
+fn a_rejected_reproduction_patch_fails_the_security_run() {
+    assert_reproduction_patch_failure(
+        "exit 1",
+        "updating a private Security finding record failed",
+    );
+}
+
+#[test]
 fn malformed_successful_patch_response_fails_the_security_run() {
+    assert_reproduction_patch_failure(
+        "printf '%s\\n' 'malformed response'\nexit 0",
+        "updating a private Security finding record returned invalid JSON",
+    );
+}
+
+fn assert_reproduction_patch_failure(response: &str, error: &str) {
     let scenario = Scenario::new();
     fs::create_dir(scenario.path("bin/real")).unwrap();
     fs::rename(scenario.path("bin/gh"), scenario.path("bin/real/gh")).unwrap();
+    // Drain the request so the caller can observe the mock's exit status.
     write_executable(
         &scenario.path("bin/gh"),
-        r#"#!/bin/sh
+        &format!(
+            r#"#!/bin/sh
 if [ "$*" = 'api --method PATCH repos/acme/widgets/security-advisories/GHSA-test-test-0001 --input -' ]; then
     cat >/dev/null
-    printf '%s\n' 'malformed response'
-    exit 0
+    {response}
 fi
 exec "$(dirname "$0")/real/gh" "$@"
-"#,
+"#
+        ),
     );
     scenario.agent_does_in_session(
         1,
-        &audit_script(&json!([finding("input-size")]).to_string()),
+        &audit_script(&json!([finding("input-size"), finding("storage-bound")]).to_string()),
     );
     scenario.agent_does_in_session(2, &reproduction_script("reproduced low single"));
 
     let result = scenario.run(&["secure"]);
     assert_eq!(result.code, Some(1), "{}", result.stderr);
-    assert!(
-        result
-            .stderr
-            .contains("updating a private Security finding record returned invalid JSON"),
-        "{}",
-        result.stderr
-    );
+    assert!(result.stderr.contains(error), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 2);
 }
 
 #[test]
