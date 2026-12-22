@@ -247,6 +247,7 @@ impl Given {
                 args.extend([SESSIONS_SECURITY_OVERRIDE, explicit.as_str()]);
             }
             ChosenBy::Command
+            | ChosenBy::IssueLabel
             | ChosenBy::UserConfig
             | ChosenBy::SecurityConfig
             | ChosenBy::SecurityFix

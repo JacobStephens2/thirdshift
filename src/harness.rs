@@ -171,6 +171,8 @@ pub enum ChosenBy {
     /// The User config's `harness.routes`: Plan usage may move each of the
     /// Command's session Steps to another route.
     Routes,
+    /// A Trusted account selected the issue's route in the User config.
+    IssueLabel,
     /// The User config's `security.harness`.
     SecurityConfig,
     /// The User config's Security routes for a fix run's ordinary sessions.
@@ -420,6 +422,7 @@ impl fmt::Display for ChosenBy {
             ChosenBy::Command => "the harness flag",
             ChosenBy::UserConfig => "harness.default in the User config",
             ChosenBy::Routes => "harness.routes in the User config",
+            ChosenBy::IssueLabel => "the issue's route label",
             ChosenBy::SecurityConfig => "security.harness in the User config",
             ChosenBy::SecurityFix => "the Security fix routing settings in the User config",
             ChosenBy::SecurityFixOverride { .. } => {

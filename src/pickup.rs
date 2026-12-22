@@ -20,7 +20,7 @@ use anyhow::Result;
 use crate::asks::Flags;
 use crate::branch::FirstPrBodies;
 use crate::claim;
-use crate::command_limit::{NotAdmitted, Sharing};
+use crate::command_limit::NotAdmitted;
 use crate::config::UserConfig;
 use crate::github::{GitHub, ListedIssue};
 use crate::harness::Choice;
@@ -29,7 +29,7 @@ use crate::labels::{self, Edit, Label, READY_FOR_AGENT};
 use crate::launch::{self, Launch, Start};
 use crate::logs::failure_limit::FailureCount;
 use crate::logs::{self, Pass, Work};
-use crate::pass::{Dispatch, LaunchAndGitHub, Outside};
+use crate::pass::{Dispatch, LaunchAndGitHub, Outside, ReadyRoute};
 use crate::ready::{PickupOrder, ReadyIssue};
 use crate::reservation::{self, Reservation};
 use crate::run::Ended;
@@ -75,6 +75,12 @@ pub enum Skipped {
     /// another run or ceased to be Ready once reserved, and none is
     /// left past them.
     NoneReservable { repo: Repo, tried: Vec<u64> },
+    /// Every remaining Ready issue was either unreservable or had no usable
+    /// route. Keep the route diagnostics even when quiet skips hide stderr.
+    NoRunnableIssue {
+        repo: Repo,
+        route_skips: Vec<String>,
+    },
 }
 
 impl fmt::Display for Skipped {
@@ -96,6 +102,14 @@ impl fmt::Display for Skipped {
                 )
             }
             Self::NoReadyIssue(repo) => write!(f, "no Ready issue on {}", repo.slug()),
+            Self::NoRunnableIssue { repo, route_skips } => {
+                write!(
+                    f,
+                    "no runnable Ready issue on {}: {}",
+                    repo.slug(),
+                    route_skips.join("; ")
+                )
+            }
             Self::NoneReservable { repo, tried } => {
                 write!(f, "no Ready issue on {} it can reserve, past ", repo.slug())?;
                 crate::issue::write_numbers(f, tried)?;
@@ -159,7 +173,7 @@ pub fn run(
         directory,
         repo,
         base,
-    } = match launch::start(base, config.command_limit, Sharing::UpToTheLimit, harness)? {
+    } = match launch::start_pickup(base, config, harness)? {
         Start::Clear(launch) => launch,
         Start::NotAdmitted(running) => {
             logs::skipped(Pass::Pickup, &running.repo, &running);
@@ -228,9 +242,10 @@ fn handle_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) -> Result<()> 
 /// branch `base` and the Failure limit `limit`, through `outside`: its
 /// [`gates`], then `reserve` acquiring cross-machine ownership and refreshing
 /// the selection. An issue either refuses gets a line saying so, and the
-/// search goes on past it in `order`, with a skip recorded once no Ready
-/// issue is left. Then the line naming the issue taken; then the check of
-/// its Harness, failing before any work if it can't run; then the record
+/// search goes on past it in `order`. The issue's named route is checked
+/// under reservation too; if it can't run, selection continues. With no
+/// named route, the usual Harness check follows the line naming the issue
+/// taken and fails before any work if it can't run. Then comes the record
 /// that it started work on the issue, which keeps its Command log; then the
 /// issue dispatched, a Spec run on a Spec and a Run otherwise, on `base`.
 fn run_through<R>(
@@ -250,6 +265,7 @@ fn run_through<R>(
         }
     };
     let mut tried = Vec::new();
+    let mut route_skips = Vec::new();
     // A reservation spans dispatch, including Claim ending and Failed run
     // preservation. No start is recorded and no Claim made by a losing host.
     // One refused is released before the next issue is tried.
@@ -260,19 +276,36 @@ fn run_through<R>(
             claim_generation,
         },
         _reservation,
+        checked,
     ) = loop {
         let number = ready.listed.issue.number;
-        if let Some(taken) = reserve(ready, &mut first_pr_bodies)? {
-            break taken;
+        if let Some((refreshed, reservation)) = reserve(ready, &mut first_pr_bodies)? {
+            match outside.check_ready_route(&refreshed.listed)? {
+                ReadyRoute::Normal => break (refreshed, reservation, false),
+                ReadyRoute::Checked => break (refreshed, reservation, true),
+                ReadyRoute::Skip(reason) => {
+                    let line = format!("#{number} passed over: {reason}");
+                    outside.step(line.clone());
+                    route_skips.push(line);
+                }
+            }
+        } else {
+            outside.step(unreservable(number));
+            tried.push(number);
         }
-        outside.step(unreservable(number));
-        tried.push(number);
         match outside.ready_issue(order, Some(number), &mut first_pr_bodies)? {
             Some(next) => ready = next,
             None => {
-                let skipped = Skipped::NoneReservable {
-                    repo: repo.clone(),
-                    tried,
+                let skipped = if route_skips.is_empty() {
+                    Skipped::NoneReservable {
+                        repo: repo.clone(),
+                        tried,
+                    }
+                } else {
+                    Skipped::NoRunnableIssue {
+                        repo: repo.clone(),
+                        route_skips,
+                    }
                 };
                 outside.skipped(Pass::Pickup, &skipped);
                 return Ok(Outcome::Skipped(skipped));
@@ -283,7 +316,9 @@ fn run_through<R>(
         "taking Ready issue #{} \"{}\", as thirdshift {} would",
         listed.issue.number, listed.title, listed.issue.url
     ));
-    outside.check_harness(true)?;
+    if !checked {
+        outside.check_harness(true)?;
+    }
     outside.started(Work::PickupRun(&listed));
     let ended = outside.dispatch(Dispatch::ReadyIssue {
         issue: &listed.issue,

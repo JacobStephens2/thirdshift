@@ -2522,7 +2522,7 @@ The pull request's and Run notification's `Built with` line keeps one tuple, so 
 
 When every route a Command may take is in a cooldown or at its ceiling, nothing sleeps until a Plan window resets: windows and spend caps span hours to weeks ([ADR 0031](adr/0031-plan-usage-routes-steps-and-pauses-without-failing-the-issue.md)).
 
-- A scheduled **Pass** skips before any other GitHub work, writing its reason to the Activity log only when it changes, and `thirdshift status` and the Inbox show a banner naming the held routes and the earliest reset (see **no route has Plan usage** under [Architect runs every few minutes](#architect-runs-every-few-minutes), which every Pass follows).
+- A scheduled **Pass** normally skips before any other GitHub work, writing its reason to the Activity log only when it changes. With named issue routes configured, Pickup checks each reserved Ready issue's route before the Claim. `thirdshift status` and the Inbox show a banner naming the held default routes and the earliest reset (see **no route has Plan usage** under [Architect runs every few minutes](#architect-runs-every-few-minutes)).
 - A live Command ends as a **Paused Command**, outcome `paused`, exit `75`, keeping what it pushed and recording the stopping Harness, Plan window, utilization, reset and the command that continues it. A Spec run whose Ticket pauses starts no queued Ticket while running ones finish or salvage their work. Its **Claim** comes off without `agent-failed`, so the [Failure limit](#the-failure-limit) never counts it (see [When the Claim ends](#when-the-claim-ends)). When it put `ready-for-agent` back, the row goes to Done and its Run notification is saved without an email under `email.unless_merged`, since a later Pickup run continues it once a window resets; every other Paused Command, such as an Experiment, a Scoring run, a Review or Fix run, a Security fix, or one left `needs-triage` by an untrusted edit, waits in **Needs you** as Paused and is emailed when Run notifications are on. See [Inbox](#inbox) for its record.
 
 ### Standalone skills
@@ -3180,6 +3180,15 @@ skipped. While the repository is at its [Command limit](#the-command-limit), a P
 
 A **User config** at `~/.thirdshift/config.toml` sets this machine's defaults for every Ticket run. It is optional: with no file, or one that says nothing about a setting, a Ticket run does only what its command asks for.
 
+Define a named [Issue route](#pickup-runs) in `harness.issue_routes` on each Pickup host that should run it. Each entry requires a `harness` and a `model`. The optional `effort` defaults to the chosen Harness's configured Effort, then the Harness's own default. Label names and route names match without regard to case.
+
+```toml
+[harness.issue_routes.fast]
+harness = "codex"
+model = "gpt-6.1-sol"
+effort = "high"
+```
+
 To let particular GitHub logins request Self-merge with an issue's `merge`
 label, add them to the existing `[merge]` section, keyed by quoted
 `owner/repo`. Set it on every host that runs Pickup for that repository.
@@ -3455,6 +3464,7 @@ order = "lowest-first"   # which Ready issue a Pickup run takes, lowest-first or
 [harness]
 default = "claude"   # the Harness every Ticket run's sessions run on, claude, codex, agy, grok, muse, opencode or kimi; default claude
 routes = []   # ordered routes Plan usage chooses among: Harness names, or { harness, model, effort, max_utilization, allow_credits } tables; default [], harness.default alone
+issue_routes = {}   # Harness, Model and optional Effort keyed by the name in a trusted route:<name> issue label; default empty
 max_utilization = 100   # the Plan window utilization percentage, 1 to 100, at which a route gives way to the next; default 100, only when used up
 
 [harness.claude]
@@ -4805,6 +4815,12 @@ thirdshift pickup trust-author 'intake[bot]'  # approve this author for one Pass
 
 Pickup has no Built-in process file. It selects and reserves the Ready issue,
 then starts `ticket-run` or `spec-run` as a command on that Issue URL would.
+
+Apply `route:<name>` to a Ready Ticket or Spec to select a named route from [`harness.issue_routes`](#user-config). Pickup checks who most recently applied each current route label before the Claim. Only a Trusted account's application counts. The chosen route pins Implement, Resume and Repair, and the Security review still uses its configured Security routes. This lookup applies to the issue Pickup takes. Tickets dispatched by a Spec run inherit the Spec run's settings.
+
+The command's `--harness`, `--model` and `--effort` take precedence over the label. A command that chooses a different Harness gets Model and Effort from that Harness's settings unless it gives them explicitly. With no trusted route label, the usual routing applies.
+
+Pickup logs why it passed over an issue when two trusted route labels apply, the route name is unknown, or the chosen Harness, Model or Effort cannot run. The issue stays Ready without a Claim and Pickup takes the next eligible issue. With named routes configured, Pickup can select an issue whose route has Plan usage when the Pass's default route is at its limit.
 
 Pickup passes over an open pull request whose latest run on this machine ended at a Self-merge check hold, even if the issue has been handed back. It prints the hold reason and looks for the next Ready issue.
 

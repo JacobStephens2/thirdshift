@@ -58,6 +58,7 @@ mod implement;
 mod interrupt;
 #[cfg(target_os = "linux")]
 mod issue;
+mod issue_route;
 #[cfg(target_os = "linux")]
 mod labels;
 #[cfg(target_os = "linux")]

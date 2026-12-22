@@ -3957,6 +3957,279 @@ fn the_model_reaches_the_dispatched_run_once_the_pass_has_checked_it() {
     );
 }
 
+/// Give a Ready issue the supplied current labels and their GitHub actors.
+fn ready_issue_with_routes(scenario: &Scenario, number: u32, routes: &[(&str, &str)]) {
+    let labels: Vec<_> = routes.iter().map(|(label, _)| *label).collect();
+    ready_issue(scenario, number, &labels);
+    let mut state = scenario.gh_state();
+    let events: Vec<_> = std::iter::once((READY_FOR_AGENT, "acme"))
+        .chain(routes.iter().copied())
+        .map(|(label, actor)| {
+            serde_json::json!({
+                "created_at": "2020-01-01T00:00:00Z",
+                "event": "labeled",
+                "label": {"name": label},
+                "actor": {"login": actor}
+            })
+        })
+        .collect();
+    if state["trust_events"].is_null() {
+        state["trust_events"] = serde_json::json!({});
+    }
+    state["trust_events"][number.to_string()] = events.into();
+    scenario.write_gh_state(&state);
+}
+
+const FAST_ISSUE_ROUTE: &str =
+    "[harness.issue_routes.fast]\nharness = 'codex'\nmodel = 'gpt-6.1-sol'\neffort = 'high'\n";
+
+#[test]
+fn a_trusted_route_label_can_run_when_pickups_default_is_at_its_limit() {
+    let scenario = ready_ticket();
+    ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
+    scenario.plan_usage_is(serde_json::json!({"claude": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+    scenario.user_config_is(FAST_ISSUE_ROUTE);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
+    let calls = scenario.codex_calls();
+    assert!(
+        calls.iter().any(|call| {
+            let args = call["argv"].as_array().unwrap();
+            args.windows(2).any(|pair| pair == ["-m", "gpt-6.1-sol"])
+                && args
+                    .iter()
+                    .any(|arg| arg == "model_reasoning_effort=\"high\"")
+        }),
+        "{calls:#?}"
+    );
+    assert!(sessions_and_test_calls(&scenario).0.is_empty());
+}
+
+#[test]
+fn pickup_passes_over_bad_issue_routes_without_making_a_claim() {
+    let scenario = ready_ticket();
+    scenario.user_config_is(&format!(
+        "[harness]\ndefault = 'codex'\n{FAST_ISSUE_ROUTE}\n\
+         [harness.issue_routes.held]\nharness = 'claude'\nmodel = 'opus'\n\
+         [harness.issue_routes.unknown-model]\nharness = 'codex'\nmodel = 'bogus-model'\n"
+    ));
+    ready_issue_with_routes(&scenario, 1, &[("route:held", "acme")]);
+    ready_issue_with_routes(&scenario, 2, &[("route:missing", "acme")]);
+    ready_issue_with_routes(
+        &scenario,
+        3,
+        &[("route:fast", "acme"), ("route:other", "acme")],
+    );
+    ready_issue_with_routes(&scenario, 4, &[("route:unknown-model", "acme")]);
+    scenario.plan_usage_is(serde_json::json!({"claude": {
+        "observed_at": chrono::Utc::now().to_rfc3339(),
+        "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
+    }}));
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
+    for diagnostic in [
+        "#1 passed over: route:held:",
+        "#2 passed over: route:missing has no entry",
+        "#3 passed over: conflicting route labels",
+        "#4 passed over: route:unknown-model cannot run:",
+    ] {
+        assert!(result.stderr.contains(diagnostic), "{}", result.stderr);
+    }
+    for (number, labels) in [
+        (1, vec!["route:held"]),
+        (2, vec!["route:missing"]),
+        (3, vec!["route:fast", "route:other"]),
+        (4, vec!["route:unknown-model"]),
+    ] {
+        assert_eq!(
+            scenario.issue_labels(number),
+            [&[READY_FOR_AGENT], labels.as_slice()].concat()
+        );
+    }
+    assert_eq!(
+        scenario.origin_git(&["for-each-ref", "refs/heads/thirdshift/pickup"]),
+        ""
+    );
+    assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.codex_calls().len(), 1);
+}
+
+#[test]
+fn an_untrusted_issue_route_reapplication_leaves_pickup_on_its_default() {
+    let scenario = ready_ticket();
+    scenario.user_config_is(FAST_ISSUE_ROUTE);
+    ready_issue_with_routes(
+        &scenario,
+        7,
+        &[("route:fast", "visitor"), ("route:unknown", "visitor")],
+    );
+    let mut state = scenario.gh_state();
+    let events = state["trust_events"]["7"].as_array_mut().unwrap();
+    let mut prior = events[1].clone();
+    prior["actor"]["login"] = "acme".into();
+    events.insert(1, prior.clone());
+    prior["event"] = "unlabeled".into();
+    events.insert(2, prior);
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
+    assert!(scenario.codex_calls().is_empty());
+    assert_eq!(sessions_and_test_calls(&scenario).0.len(), 1);
+}
+
+#[test]
+fn command_choices_override_the_named_issue_route() {
+    for (args, expected_model, expected_effort) in [
+        (["--model", "gpt-6-luna"], "gpt-6-luna", "high"),
+        (["--effort", "max"], "gpt-6.1-sol", "max"),
+        (["--harness", "claude"], "sonnet", "medium"),
+    ] {
+        let scenario = ready_ticket();
+        scenario.user_config_is(&format!(
+            "{FAST_ISSUE_ROUTE}\n[harness.claude]\nmodel = 'sonnet'\neffort = 'medium'\n"
+        ));
+        ready_issue_with_routes(&scenario, 7, &[("Route:FAST", "acme")]);
+
+        let result = scenario.run(&["pickup", args[0], args[1]]);
+
+        assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
+        if args[0] == "--harness" {
+            assert!(scenario.codex_calls().is_empty());
+            let (sessions, _) = sessions_and_test_calls(&scenario);
+            assert_eq!(sessions.len(), 1);
+            assert!(
+                sessions[0]
+                    .windows(2)
+                    .any(|pair| pair == ["--model", expected_model])
+            );
+            assert!(
+                sessions[0]
+                    .windows(2)
+                    .any(|pair| pair == ["--effort", expected_effort])
+            );
+        } else {
+            assert!(sessions_and_test_calls(&scenario).0.is_empty());
+            let calls = scenario.codex_calls();
+            assert_eq!(calls.len(), 1);
+            let argv = calls[0]["argv"].as_array().unwrap();
+            assert!(argv.windows(2).any(|pair| pair == ["-m", expected_model]));
+            assert!(
+                argv.iter()
+                    .any(|arg| arg == &format!("model_reasoning_effort=\"{expected_effort}\""))
+            );
+        }
+    }
+}
+
+#[test]
+fn pickup_takes_a_specs_issue_route_without_looking_up_its_tickets_routes() {
+    let scenario = ready_spec("");
+    scenario.user_config_is(FAST_ISSUE_ROUTE);
+    ready_issue_with_routes(&scenario, 7, &[("route:fast", "acme")]);
+    scenario.spec_has_tickets(7, &[(8, &["route:unknown"]), (9, &[])]);
+
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
+    assert!(sessions_and_test_calls(&scenario).0.is_empty());
+    let calls = scenario.codex_calls();
+    for issue in [7, 8, 9] {
+        assert!(
+            calls.iter().any(|call| {
+                call["prompt"]
+                    .as_str()
+                    .is_some_and(|prompt| prompt.contains(&scenario.issue_url(issue)))
+                    && call["argv"]
+                        .as_array()
+                        .unwrap()
+                        .windows(2)
+                        .any(|pair| pair == ["-m", "gpt-6.1-sol"])
+            }),
+            "no mapped Codex session for #{issue}: {}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
+fn the_issue_route_stays_on_implement_resume_and_repair_with_a_separate_security_route() {
+    let scenario = Scenario::new();
+    ready_issue_with_routes(&scenario, 7, &[("route:careful", "acme")]);
+    scenario.user_config_is(
+        "[harness.issue_routes.careful]\nharness = 'claude'\nmodel = 'opus'\neffort = 'high'\n\
+         [security]\nreview = true\nroutes = [{ harness = 'codex', model = 'gpt-6-luna', effort = 'medium' }]\n",
+    );
+    let security_review = r#"
+if [ -n "${FAKE_CODEX_ERROR:-}" ]; then
+    report=$(printf '%s' "$FAKE_CLAUDE_PROMPT" | sed -n 's/^Private report file: `\(.*\)`\.$/\1/p')
+    printf '%s\n' '[]' > "$report"
+    printf '%s\n' 'Security review: {"unaddressed_count":0,"findings":[],"pre_existing_count":0}' > "$FAKE_CLAUDE_FINAL_MESSAGE"
+    exit 0
+fi
+"#;
+    scenario.agent_does(security_review);
+    // Claude's Model probe is its first call, before Implement and Resume.
+    scenario.agent_does_in_session(2, &support::leaves_running("cargo test"));
+    scenario.agent_does_in_session(
+        3,
+        &format!(
+            "{}\ngh fake checks \"$(git rev-parse HEAD)\" '[{{\"name\":\"test\",\"conclusion\":\"failure\"}}]'\n",
+            agent_opens_pr(7, "main")
+        ),
+    );
+    scenario.agent_does_in_session(
+        4,
+        r#"
+echo fix > fix.txt
+git add fix.txt
+git commit -qm 'Fix CI'
+gh fake checks "$(git rev-parse HEAD)" '[{"name":"test","conclusion":"success"}]'
+"#,
+    );
+    let result = scenario.run(&["pickup"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_ended_with_pr(&result, &pr_from(&scenario, "issue-7"), "ready for review");
+    let (sessions, _) = sessions_and_test_calls(&scenario);
+    assert_eq!(sessions.len(), 3, "{sessions:?}\n{}", result.stderr);
+    for argv in &sessions {
+        assert!(argv.windows(2).any(|pair| pair == ["--model", "opus"]));
+        assert!(argv.windows(2).any(|pair| pair == ["--effort", "high"]));
+    }
+    assert!(sessions[1].iter().any(|arg| arg == "--resume"));
+    assert!(
+        result.stderr.contains("repair-1: session"),
+        "{}",
+        result.stderr
+    );
+    let review = scenario.codex_calls();
+    assert_eq!(review.len(), 1, "{review:#?}");
+    assert!(
+        review[0]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("guidance mode")
+    );
+    let argv = review[0]["argv"].as_array().unwrap();
+    assert!(argv.windows(2).any(|pair| pair == ["-m", "gpt-6-luna"]));
+    assert!(
+        argv.iter()
+            .any(|arg| arg == "model_reasoning_effort=\"medium\"")
+    );
+}
+
 #[test]
 fn a_model_claude_refuses_fails_the_pass_once_it_has_taken_an_issue_before_any_work() {
     let scenario = ready_ticket();

@@ -292,11 +292,23 @@ impl Flags {
         if !self.security_review(config) {
             return None;
         }
-        Choice::of_security_review(config.security_harness, &config.harness).filter(|choice| {
-            !choice.runs_as(harness)
-                || !config.routing.security_routes.is_empty()
-                || !config.routing.routes.is_empty()
-        })
+        Choice::of_security_review(config.security_harness, &config.harness)
+            .filter(|choice| {
+                !choice.runs_as(harness)
+                    || !config.routing.security_routes.is_empty()
+                    || !config.routing.routes.is_empty()
+            })
+            .or_else(|| {
+                if harness.chosen_by != harness::ChosenBy::IssueLabel {
+                    return None;
+                }
+                config
+                    .routing
+                    .security_routes
+                    .first()
+                    .or_else(|| config.routing.routes.first())
+                    .map(|route| route.choice(&config.harness, harness::ChosenBy::Routes))
+            })
     }
 
     pub fn security_fix_allowed(&self, config: &UserConfig) -> bool {
