@@ -541,16 +541,20 @@ in <code>status</code>, <code>status --json</code> (<code>source</code> <code>st
 which the Console can copy.</p>
 <p>A tick sends one Run notification when it leaves a new question, proposes
 a new command or reports an action failure the last completed tick did not
-report. The email holds each new question and its proposed command, names
-questions still open, and lists proposals and action failures with new ones
-first. A tick that repeats the same questions, proposals and action failures
-sends no email. A quiet tick sends nothing. The email goes to <code>email.to</code>, from
+report. The email passes through Resend, a third party, so it holds no text
+the session wrote: only how many questions, proposals and action failures are
+new and how many were seen before, a pointer to Needs you and <code>open.md</code> for the
+questions, and the Command log, where each proposal&#39;s command and reason and
+each action failure are. A tick that repeats the same questions, proposals and
+action failures sends no email. A quiet tick sends nothing. The email goes to <code>email.to</code>, from
 <code>email.from</code>, with the Resend key <code>email-test</code> uses. With no address
 configured, no email is sent and the rows still appear; where Resend can&#39;t be
 used, the tick warns in its Command log and runs on without emailing. A tick that
 fails waits in Needs you like any failed Command, and is emailed only when
 <code>email.always</code> or <code>email.unless_merged</code> asks for every Command&#39;s
-notification; it leaves the open questions as they were.</p>
+notification; it leaves the open questions as they were. When thirdshift
+refused the session&#39;s output, that email&#39;s cause says only so, since why can
+quote the session; the Command log has why.</p>
 <p>A question&#39;s row leaves Needs you when:</p>
 <ul>
 <li>you answer it in <code>~/.thirdshift/fleet/open.md</code>, writing text after the
@@ -564,9 +568,8 @@ the Console. A dismissed question asked again unchanged stays dismissed; if
 its text or proposed command changes, its row comes back. <code>--undo</code> takes the
 dismissal back.</li>
 </ul>
-<p>Question text and commands are the session&#39;s own words: the email indents
-them under their labels and shows control characters, and the Console and
-<code>status</code> escape them.</p>
+<p>Question text and commands are the session&#39;s own words: the Console and
+<code>status</code> escape them, and the email leaves them out.</p>
 <p>The fleet&#39;s memory is in <code>~/.thirdshift/fleet/</code>:</p>
 <ul>
 <li><code>fleet.md</code>: standing facts and your decisions that can&#39;t be looked up. A
