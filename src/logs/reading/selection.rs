@@ -222,6 +222,19 @@ impl<'a> Observation<'a> {
         Some(recorded_selector(path_selector(path), name))
     }
 
+    /// What `status` lists for this row as its selector: a record's durable
+    /// selector, or a legacy History row's Command log, empty without one.
+    pub(in crate::logs) fn listed_selector(self) -> String {
+        match self {
+            Self::Record(_) => self.selector().unwrap_or_default(),
+            Self::History(command) => command
+                .command_log
+                .as_deref()
+                .map(|log| path_selector(log).into_owned())
+                .unwrap_or_default(),
+        }
+    }
+
     /// GitHub facts share a machine-wide file. Encode even an actual U+FFFD
     /// in a path so its key cannot be a lossy spelling of another Command.
     pub(in crate::logs) fn github_selector(self) -> Option<String> {

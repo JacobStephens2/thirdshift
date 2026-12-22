@@ -376,6 +376,44 @@ fn an_unread_section_is_reported_while_the_others_print_and_the_check_fails() {
     assert_eq!(check["needs_you"]["state"], "read");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_record_path_status_json_cannot_encode_still_lists_by_its_encoded_selector() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let scenario = configured();
+    fleet(&scenario);
+    let original = scenario.path(&format!("{RECORDS}/8-fixture.command.json"));
+    let renamed = original.with_file_name(OsStr::from_bytes(b"8-\xff.command.json"));
+    fs::rename(&original, &renamed).unwrap();
+
+    let json = scenario.run(&["steward", "--check", "--json"]);
+    assert_eq!(json.code, Some(0), "{}\n{}", json.stdout, json.stderr);
+    let check: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(check["running"]["state"], "read", "{check:#}");
+    assert_eq!(check["needs_you"]["state"], "read", "{check:#}");
+    let rows = check["needs_you"]["facts"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{check:#}");
+    assert!(
+        rows[0]["line"]
+            .as_str()
+            .unwrap()
+            .contains("Widgets fail to render"),
+        "{check:#}"
+    );
+    let selector = rows[0]["selector"].as_str().unwrap();
+    assert!(selector.starts_with("path-bytes:"), "{selector}");
+
+    let shown = scenario.run(&["show", selector]);
+    assert_eq!(shown.code, Some(0), "{}", shown.stderr);
+    assert!(
+        shown.stdout.contains("Widgets fail to render"),
+        "{}",
+        shown.stdout
+    );
+}
+
 #[test]
 fn an_unreadable_activity_log_directory_leaves_the_activity_section_unread() {
     use std::os::unix::fs::PermissionsExt as _;
