@@ -635,3 +635,43 @@ fn a_steward_ticks_email_holds_counts_and_a_pointer_to_needs_you_and_no_session_
         assert!(transcript.contains(part), "{part:?} in:\n{transcript}");
     }
 }
+
+#[test]
+fn a_failed_ticks_email_carries_no_text_the_session_wrote() {
+    let scenario = scenario("[email]\nto = \"day@example.com\"\nalways = true\n");
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    let mut output = asking(&[pause()]);
+    output["questions"][0]["id"] = json!("Private Finding Title");
+    scenario.agent_does(&format!(
+        "cat > steward-tick.json <<'JSON'\n{output}\nJSON\n"
+    ));
+
+    let failed = scenario.run_with_env(
+        &["steward"],
+        &[
+            ("RESEND_API_KEY", "re_test_123"),
+            ("THIRDSHIFT_RESEND_URL", resend.url()),
+        ],
+    );
+
+    assert_eq!(failed.code, Some(1), "{}", failed.stderr);
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    let body = text(&requests[0]);
+    assert!(!body.contains("Private Finding Title"), "{body}");
+    assert!(
+        body.contains("Cause:        thirdshift refused the steward session's output; why is in the Command log\n"),
+        "{body}"
+    );
+    // The Command log keeps why.
+    let logs: String = fs::read_dir(scenario.path(MACHINE))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "log"))
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
+    assert!(
+        logs.contains("question id \"Private Finding Title\""),
+        "{logs}"
+    );
+}

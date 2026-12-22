@@ -103,16 +103,12 @@ impl Ended {
 
     /// The Run notification's subject: what is new.
     pub fn subject(&self, host: &str) -> String {
-        let new = [
-            (self.new.questions.len(), "new question"),
-            (self.new.proposals.len(), "new proposal"),
-            (self.new.failures.len(), "new action failure"),
-        ]
-        .into_iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, word)| plural(n, word))
-        .collect::<Vec<_>>()
-        .join(", ");
+        let new = tally(
+            "new ",
+            self.new.questions.len(),
+            self.new.proposals.len(),
+            self.new.failures.len(),
+        );
         format!(
             "[thirdshift] Steward tick on {}: {new}",
             crate::notification::notification_field(host),
@@ -126,38 +122,22 @@ impl Ended {
     /// id: each question waits in Needs you, and each proposal and action
     /// failure is in the Command log.
     pub fn notification(&self) -> String {
-        let new_questions = self.new.questions.len();
-        let new_proposals = self
-            .proposals
-            .iter()
-            .filter(|proposal| self.new.proposals.contains(proposal))
-            .count();
-        let new_failures = self
-            .failures
-            .keys()
-            .filter(|action| self.new.failures.contains(action))
-            .count();
-        let counts = |questions: usize, proposals: usize, failures: usize| {
-            [
-                (questions, "question"),
-                (proposals, "proposal"),
-                (failures, "action failure"),
-            ]
-            .into_iter()
-            .filter(|(n, _)| *n > 0)
-            .map(|(n, word)| plural(n, word))
-            .collect::<Vec<_>>()
-            .join(", ")
-        };
+        let (questions, proposals, failures) = (
+            self.new.questions.len(),
+            self.new.proposals.len(),
+            self.new.failures.len(),
+        );
         let mut text = String::new();
-        let fresh = counts(new_questions, new_proposals, new_failures);
+        let fresh = tally("", questions, proposals, failures);
         if !fresh.is_empty() {
             text += &format!("New:          {fresh}\n");
         }
-        let again = counts(
-            self.questions.len().saturating_sub(new_questions),
-            self.proposals.len() - new_proposals,
-            self.failures.len() - new_failures,
+        // What is new is a part of what the tick left.
+        let again = tally(
+            "",
+            self.questions.len().saturating_sub(questions),
+            self.proposals.len().saturating_sub(proposals),
+            self.failures.len().saturating_sub(failures),
         );
         if !again.is_empty() {
             text += &format!("Seen before:  {again}\n");
@@ -180,6 +160,22 @@ impl Ended {
         }
         text
     }
+}
+
+/// How many `questions`, `proposals` and `failures`, each noun after
+/// `prefix`, leaving out those there are none of: "2 new questions, 1 new
+/// proposal".
+fn tally(prefix: &str, questions: usize, proposals: usize, failures: usize) -> String {
+    [
+        (questions, "question"),
+        (proposals, "proposal"),
+        (failures, "action failure"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, word)| plural(n, &format!("{prefix}{word}")))
+    .collect::<Vec<_>>()
+    .join(", ")
 }
 
 fn plural(n: usize, word: &str) -> String {

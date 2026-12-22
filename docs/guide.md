@@ -556,14 +556,16 @@ report. The email passes through Resend, a third party, so it holds no text
 the session wrote: only how many questions, proposals and action failures are
 new and how many were seen before, a pointer to Needs you and `open.md` for the
 questions, and the Command log, where each proposal's command and reason and
-each action failure are. A tick that repeats the same questions, proposals and action failures
-sends no email. A quiet tick sends nothing. The email goes to `email.to`, from
+each action failure are. A tick that repeats the same questions, proposals and
+action failures sends no email. A quiet tick sends nothing. The email goes to `email.to`, from
 `email.from`, with the Resend key `email-test` uses. With no address
 configured, no email is sent and the rows still appear; where Resend can't be
 used, the tick warns in its Command log and runs on without emailing. A tick that
 fails waits in Needs you like any failed Command, and is emailed only when
 `email.always` or `email.unless_merged` asks for every Command's
-notification; it leaves the open questions as they were.
+notification; it leaves the open questions as they were. When thirdshift
+refused the session's output, that email's cause says only so, since why can
+quote the session; the Command log has why.
 
 A question's row leaves Needs you when:
 
