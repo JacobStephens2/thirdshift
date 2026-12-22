@@ -7845,10 +7845,12 @@ Put every action you want in `actions` with its reason. Follow the
 action and carries it out on the owning machine when permitted. For a
 paired machine it calls that machine's Console API under the token's scopes.
 
-A tick never publishes text. To have an issue filed or a comment posted, ask with one of these, and thirdshift turns it into a proposal: the exact `gh` command, for the Day shift to read and run.
+A tick never publishes text. To have an issue filed or a comment posted, ask with one of these, and thirdshift holds it as a Steward question carrying the exact `gh` command, for the Day shift to read and run.
 
 - `file`: an issue to file, which starts at `needs-triage`;
 - `comment`: a comment on an issue, with dated evidence.
+
+thirdshift writes the question, its id and its heading in `open.md` itself, so don't ask it again in `questions`. Its id comes from the write: an issue's repository and title, or a comment's issue and body. To keep it open, return the same `file` or `comment` again with the same title or body; a repeat sends no second email. Leave it out once the Day shift answers it under its heading or the issue is filed. thirdshift drops it by itself once an open issue has that title or the issue has that exact comment.
 
 Anything else, such as a change to the User config or a crontab, a deletion or ending a process, is a proposal: the exact command that does it, for the Day shift to run. Never try to work around the read-only sandbox: an action it blocks is a proposal.
 
@@ -7964,7 +7966,8 @@ identified by its issue or otherwise its Command, gets at most two retries
 in seven days. After that ask the Day shift. On a paired Console use `read`
 plus `run` for retry or rerun, and `read` plus `act` for dismiss or label.
 Keep anything outside these rules as a proposal. Filing or commenting
-always needs a person to approve the exact command. Withhold anything that
+always needs a person to approve the exact command: an unattended tick's
+is held as a Steward question carrying it. Withhold anything that
 would carry private Security text.
 
 An unattended session asks thirdshift to check its actions and records

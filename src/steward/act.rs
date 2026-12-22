@@ -9,8 +9,8 @@
 //! applies. An action that fails stops none of the others.
 //!
 //! A tick never publishes text on its own: an issue to file or a comment to
-//! post is always a proposal, with the exact `gh` command for the Day shift,
-//! flagged where it would go outside the fleet. Anything refused stays a
+//! post is always held as a Steward question, with the exact `gh` command for
+//! the Day shift, flagged where it would go outside the fleet. Anything refused stays a
 //! proposal too, with the exact command where one is safe to run.
 //! [`result::finish`] is what the Day shift is shown for each action: the
 //! note, that command, and a retry question. No proposal's command carries
@@ -32,6 +32,7 @@ use crate::logs::Actor;
 use crate::logs::start_notice::EarlyOutcome;
 use crate::logs::status::StewardRow;
 
+mod held;
 mod private;
 mod result;
 pub(crate) mod retries;
@@ -211,7 +212,8 @@ impl<'a> Steward<'a> {
     }
 
     /// Carry out each action in turn, whatever came of the ones before it.
-    /// A failure past its retry limit adds its question to `questions`.
+    /// A failure past its retry limit, and an issue to file or a comment to
+    /// post held with its command, adds its question to `questions`.
     pub fn carry_out(
         &mut self,
         actions: &[Action],
@@ -243,7 +245,14 @@ impl<'a> Steward<'a> {
             if matches!(action, Action::Allowed(_)) {
                 self.record(&one.what, &one.outcome);
             }
-            if let Outcome::Asked(question) = &one.outcome
+            let asked = match &one.outcome {
+                Outcome::Asked(question) => Some(question),
+                Outcome::Done(_)
+                | Outcome::Skipped(_)
+                | Outcome::Failed(_)
+                | Outcome::Proposed { .. } => one.held(),
+            };
+            if let Some(question) = asked
                 && !questions.iter().any(|asked| asked.id == question.id)
             {
                 questions.push(question.clone());
@@ -530,7 +539,8 @@ impl<'a> Steward<'a> {
 
     /// The comment the session wants posted, as a proposal: never posted by
     /// a tick. Its command is flagged where the issue is outside this tick's
-    /// facts or the fleet. A Security finding or fix gets no comment command.
+    /// facts or the fleet. A Security finding or fix gets no comment command,
+    /// and one the issue already has is skipped.
     fn propose_comment(&mut self, issue: &str, body: &str) -> Result<Outcome> {
         let issue = super::output::issue_reference(issue)?;
         let command = comment_command(&issue, body);
@@ -555,6 +565,12 @@ impl<'a> Steward<'a> {
         }
         if !read.is_open {
             return Ok(Outcome::Skipped(format!("{} is closed", reference(&issue))));
+        }
+        if self.github.has_comment(&issue, &generated(body))? {
+            return Ok(Outcome::Skipped(format!(
+                "{} already has this comment",
+                reference(&issue)
+            )));
         }
         Ok(proposed(command))
     }

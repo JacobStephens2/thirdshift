@@ -11,6 +11,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::GitHub;
+use crate::issue::IssueUrl;
 
 /// GitHub's search answers at most this many results for one query.
 const SEARCH_LIMIT: u64 = 1000;
@@ -138,6 +139,22 @@ impl GitHub {
             .find(|issue| issue["title"].as_str() == Some(title))
             .and_then(|issue| issue["url"].as_str())
             .map(str::to_owned))
+    }
+
+    /// Whether `issue` already has a comment whose body is exactly `body`:
+    /// the Day shift has posted a comment a tick held for it.
+    pub(crate) fn has_comment(&self, issue: &IssueUrl, body: &str) -> Result<bool> {
+        let comments = self.gh_api_items(
+            &format!(
+                "repos/{}/issues/{}/comments?per_page=100",
+                issue.repo_slug(),
+                issue.number
+            ),
+            "",
+        )?;
+        Ok(comments
+            .iter()
+            .any(|comment| comment["body"].as_str().map(str::trim) == Some(body.trim())))
     }
 
     fn steward_json(&self, args: &[&str]) -> Result<Value> {
