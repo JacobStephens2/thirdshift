@@ -120,6 +120,37 @@ printf 'Architecture review plan: %s\n' "$spec" > "$FAKE_CLAUDE_FINAL_MESSAGE"
     scenario
 }
 
+#[test]
+fn an_architect_specs_unlabelled_tickets_use_its_named_route() {
+    let scenario = spec_plan("");
+    scenario.repo_has_labels(&[
+        "needs-triage",
+        "ready-for-agent",
+        "architecture",
+        "route:implementation",
+    ]);
+    scenario.user_config_is(
+        "[harness.issue_routes.implementation]\nharness='codex'\nmodel='gpt-6.1-sol'\n",
+    );
+    let publication = fs::read_to_string(scenario.path("claude-script.sh.1")).unwrap();
+    scenario.agent_does_in_session(
+        1,
+        &publication.replace(
+            "--label needs-triage)",
+            "--label needs-triage,route:implementation)",
+        ),
+    );
+    scenario.issue_labellings(8, &[("route:implementation", "acme")]);
+
+    let result = scenario.run(&["architect", "parallel", "1"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    for ticket in [9, 10] {
+        let pr = pr_from(&scenario, &format!("issue-{ticket}"));
+        assert!(pr["body"].as_str().unwrap().contains("Built with codex "));
+    }
+}
+
 /// The newest pull request from `head` on the fake GitHub.
 fn pr_from(scenario: &Scenario, head: &str) -> serde_json::Value {
     let prs = scenario.gh_state()["prs"].clone();
