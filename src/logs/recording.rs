@@ -51,6 +51,7 @@ pub(super) struct Record<O: Outside> {
     record_warned: bool,
     unaddressed_findings: Option<crate::pull_request::UnaddressedFindings>,
     clocks: Option<Clocks>,
+    resumed_at_monotonic: Option<Duration>,
 }
 
 struct Clocks {
@@ -117,6 +118,15 @@ impl<O: Outside> Record<O> {
         })
     }
 
+    pub(super) fn time_since_resume(&self) -> Option<Duration> {
+        Some(
+            self.clocks
+                .as_ref()?
+                .monotonic
+                .saturating_sub(self.resumed_at_monotonic?),
+        )
+    }
+
     /// Called by the periodic sampler and before transitions. Each reading
     /// replaces the baseline, so smaller clock corrections never accumulate.
     pub(super) fn check_suspension(&mut self) {
@@ -141,6 +151,7 @@ impl<O: Outside> Record<O> {
         if tree.command.outcome.is_some() {
             return;
         }
+        self.resumed_at_monotonic = Some(current.monotonic);
         for facts in std::iter::once(&mut tree.command).chain(&mut tree.dispatched) {
             if facts.outcome.is_none()
                 && let Some(stage) = facts.stages.last_mut()
@@ -192,6 +203,7 @@ impl<O: Outside> Record<O> {
             record_warned: false,
             unaddressed_findings: None,
             clocks: None,
+            resumed_at_monotonic: None,
         }
     }
 
@@ -515,6 +527,7 @@ impl<O: Outside> Record<O> {
             },
         ));
         self.clocks = None;
+        self.resumed_at_monotonic = None;
         self.check_suspension();
         if let Some(stage) = work.initial_stage() {
             self.stage(stage, None);
