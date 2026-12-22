@@ -3684,23 +3684,36 @@ test('Command details open folded, keep opened facts through a push and copy a p
   await issue.locator('> summary').click();
   const recordPath = join(home, '.thirdshift/logs/acme/widgets/commands/issue/1-fixture.command.json');
   const original = await readFile(recordPath, 'utf8');
+  const updated = JSON.parse(original);
+  const originalCause = updated.cause;
+  const details = page.locator('#peek-content');
+  const file = page.locator('#peek dd.file').first();
+  let path;
   try {
-    const updated = JSON.parse(original);
     updated.cause = 'Pushed while a fact is open';
     await replaceRecord(recordPath, JSON.stringify(updated));
-    await page.locator('#peek-content').getByText(updated.cause, { exact: true }).waitFor();
+    await details.getByText(updated.cause, { exact: true }).waitFor();
     assert.equal(await page.locator('#peek details[data-fact="issue"]').getAttribute('open'), '');
+
+    path = await file.locator('.tail').getAttribute('title');
+    const box = await file.boundingBox();
+    assert.ok(box.height < 2 * 18, JSON.stringify(box));
+    // Exercise a pane refresh while the clipboard write is pending.
+    await page.exposeFunction('waitForRestoredDetails', () =>
+      details.getByText(originalCause, { exact: true }).waitFor());
+    await page.evaluate(async () => {
+      const writeText = navigator.clipboard.writeText.bind(navigator.clipboard);
+      await writeText('');
+      navigator.clipboard.writeText = async text => {
+        await window.waitForRestoredDetails();
+        await writeText(text);
+      };
+    });
+    await file.locator('.copy-icon').click();
   } finally { await replaceRecord(recordPath, original); }
-  // Copy once the restoring push has replaced the pane.
-  await page.locator('#peek-content').getByText(JSON.parse(original).cause, { exact: true }).waitFor();
-  // A path keeps one line and copies whole from its icon.
-  const file = page.locator('#peek dd.file').first();
-  const path = await file.locator('.tail').getAttribute('title');
-  const box = await file.boundingBox();
-  assert.ok(box.height < 2 * 18, JSON.stringify(box));
-  await file.locator('.copy-icon').click();
+  // The copy finishes after the restoring push replaced its icon, and ticks the fresh one.
   await file.locator('.copy-icon[data-copied]').waitFor();
-  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), path);
+  await page.waitForFunction(async expected => (await navigator.clipboard.readText()) === expected, path);
 });
 
 test('a path copy icon keeps its tick when a push replaces Command details', async t => {
