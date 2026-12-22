@@ -1800,6 +1800,28 @@ fn check_reads_classify_transport_and_api_failures_without_hiding_diagnostics() 
 }
 
 #[test]
+fn a_recovery_cutoff_stops_an_in_flight_pull_request_read() {
+    with_recorded_signal(
+        "github::execution_tests::a_recovery_cutoff_stops_an_in_flight_pull_request_read",
+        |_| {
+            let fixture = Fixture::new("");
+            fixture.script("exec sleep 30");
+            let error = check_read_before(Instant::now() + Duration::from_secs(3), || {
+                GitHub::new().pr_view(&issue(), "7", "state")
+            })
+            .unwrap_err();
+            assert!(error.is::<process::TimedOut>(), "{error:#}");
+            assert!(!is_alive(fixture.pid().unwrap()));
+            fixture.script(r#"echo '{"state":"OPEN"}'"#);
+            assert_eq!(
+                GitHub::new().pr_view(&issue(), "7", "state").unwrap()["state"],
+                "OPEN"
+            );
+        },
+    );
+}
+
+#[test]
 fn cancellation_during_a_ci_check_read_starts_no_further_request() {
     with_recorded_signal(
         "github::execution_tests::cancellation_during_a_ci_check_read_starts_no_further_request",
