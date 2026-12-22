@@ -603,7 +603,7 @@ mod in_memory {
     use anyhow::{Result, anyhow, bail};
 
     use super::{Dispatch, FirstPrBodies, Outside};
-    use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
+    use crate::github::{DraftAdvisory, ReproductionUpdate, SecurityRecord, SecurityRecords};
     use crate::github::{Issue, ListedIssue};
     use crate::issue::{IssueUrl, Repo};
     use crate::labels::{Edit, Label, Labels};
