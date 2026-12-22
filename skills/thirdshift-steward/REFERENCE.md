@@ -22,7 +22,8 @@ identified by its issue or otherwise its Command, gets at most two retries
 in seven days. After that ask the Day shift. On a paired Console use `read`
 plus `run` for retry or rerun, and `read` plus `act` for dismiss or label.
 Keep anything outside these rules as a proposal. Filing or commenting
-always needs a person to approve the exact command. Withhold anything that
+always needs a person to approve the exact command: an unattended tick's
+is held as a Steward question carrying it. Withhold anything that
 would carry private Security text.
 
 An unattended session asks thirdshift to check its actions and records
