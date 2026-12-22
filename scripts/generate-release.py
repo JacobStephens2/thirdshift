@@ -56,7 +56,7 @@ def fence_tag_pushes(generated):
         if: ${{ github.event_name == 'push' }}
         env:
           RELEASE_ACTOR: ${{ github.actor }}
-        run: test "$RELEASE_ACTOR" = JacobStephens2
+        run: test "$RELEASE_ACTOR" = JacobStephens2 || test "$RELEASE_ACTOR" = 'thirdshift-fleet[bot]'
       - uses: actions/checkout@v6
         if: ${{ github.event_name == 'push' }}
         with:

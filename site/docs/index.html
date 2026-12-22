@@ -4995,6 +4995,7 @@ release bump pull requests targeting <code>main</code> (see <a href="#fix-runs">
 Session destructive-command signals flag <code>thirdshift release</code> and tag pushes
 using <code>git push --tags</code> or <code>refs/tags/</code> refspecs.</p>
 <p>On tag pushes, the release workflow checks <code>github.actor</code> is <code>JacobStephens2</code>
+or the <code>thirdshift-fleet[bot]</code> GitHub App, which the release host&#39;s Pass runs as (#1993),
 and the tagged Git tree is exactly a commit reachable on <code>origin/main</code> with
 only the root Cargo manifest and lockfile bumped to the tag&#39;s version.
 This gate precedes planning, artifact builds/hosting and crates.io publication.
