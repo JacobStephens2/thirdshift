@@ -196,9 +196,17 @@ class ReleaseTagGuard(unittest.TestCase):
         self.assertIn("exact Cargo version bump", result.stdout)
         self.assertEqual(self.git("status", "--porcelain"), "")
 
+    def test_accepts_the_owner_and_the_release_hosts_app(self):
+        for actor in ["JacobStephens2", "thirdshift-fleet[bot]"]:
+            with self.subTest(actor=actor):
+                result = self.guard(actor)
+                self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_refuses_other_actors_and_non_release_tags(self):
         for actor, tag, reason in [
             ("colleague", "v0.3.0", "github.actor"),
+            ("thirdshift-fleet", "v0.3.0", "github.actor"),
+            ("thirdshift-eta-fleet[bot]", "v0.3.0", "github.actor"),
             ("JacobStephens2", "thirdshift/0.3.0", "expected vX.Y.Z"),
             ("JacobStephens2", "v0.03.0", "expected vX.Y.Z"),
         ]:
