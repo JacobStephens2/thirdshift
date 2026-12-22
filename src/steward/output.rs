@@ -324,6 +324,19 @@ fn body_text(name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// Context on why thirdshift refused a tick's output. The reasons beneath it
+/// can quote what the session wrote, so a Run notification, which passes
+/// through a third party, names the refusal without them; the Command log
+/// keeps the whole cause.
+#[derive(Debug)]
+pub(crate) struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("thirdshift refused the steward session's output")
+    }
+}
+
 /// One question for the Day shift. Its `id` stays the same while the
 /// question is open, so a later tick can tell it has asked it already.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -341,7 +354,13 @@ impl Output {
     /// Read and check the output file in `workspace`. `first_tick` when
     /// there was no `fleet.md`: then the output must write one and ask the
     /// Day shift to confirm it.
+    /// Its error carries [`Refused`], since why it was refused can quote
+    /// what the session wrote.
     pub fn read(workspace: &Path, first_tick: bool) -> Result<Self> {
+        Self::read_and_check(workspace, first_tick).context(Refused)
+    }
+
+    fn read_and_check(workspace: &Path, first_tick: bool) -> Result<Self> {
         let path = workspace.join(FILE);
         // Never follow a symlink the session left to some other file.
         ensure!(

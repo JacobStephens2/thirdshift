@@ -361,6 +361,9 @@ pub struct Cause {
     out_of_disk: bool,
     /// Structured Plan-usage facts paused it: no route had Plan usage.
     plan_usage_paused: bool,
+    /// thirdshift refused a Steward tick's output, for reasons that can
+    /// quote what its session wrote.
+    steward_output_refused: bool,
 }
 
 impl Cause {
@@ -395,6 +398,9 @@ impl Cause {
             trusted_triage_author,
             out_of_disk: crate::failed_run::out_of_disk(error),
             plan_usage_paused: crate::session::limits::plan_usage_paused(error).is_some(),
+            steward_output_refused: error
+                .downcast_ref::<crate::steward::output::Refused>()
+                .is_some(),
         }
     }
 
@@ -417,6 +423,11 @@ impl Cause {
 
     pub fn private_triage_notification(&self) -> Option<&str> {
         self.private_triage_notification.as_deref()
+    }
+
+    /// Whether thirdshift refused a Steward tick's output.
+    pub fn steward_output_refused(&self) -> bool {
+        self.steward_output_refused
     }
 
     pub fn trusted_triage_author(&self) -> Option<&str> {

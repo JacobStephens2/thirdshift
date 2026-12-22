@@ -638,11 +638,15 @@ fn body(
     }
     // Security failure causes can quote private verifier work or Harness
     // diagnostics. Only fixed operational and safeguard categories are safe to send.
+    // Why a Steward tick's output was refused can quote what its session
+    // wrote, which stays out of the message (#2551).
     if let Err(cause) = &account.ended
         && !account.interrupted
     {
         let cause = if cause.private_triage_notification().is_some() {
             Some("Private Security finding triage failed; details retained locally")
+        } else if cause.steward_output_refused() {
+            Some("thirdshift refused the steward session's output; why is in the Command log")
         } else if account.security_findings.is_some() {
             account
                 .pre_audit_failure
