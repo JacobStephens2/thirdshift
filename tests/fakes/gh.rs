@@ -94,8 +94,8 @@
 //! another owner's search finds none.
 //!
 //! `gh api user` answers with the signed-in user's profile, whose public
-//! `email` is `user_email`, else null. `gh fake fails 'api user'` makes it
-//! fail.
+//! `email` is `user_email`, else null. `FAKE_GH_LOGIN` overrides the default
+//! login, `runner`. `gh fake fails 'api user'` makes the request fail.
 //!
 //! `gh api repos/<repo>/releases/generate-notes` answers with GitHub's
 //! generated notes: a line for each merged PR whose merge commit is reachable
@@ -1779,10 +1779,8 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
     }
     if path == "user" && flags.keys().all(|flag| flag == "hostname") {
         let email = state.get("user_email").cloned().unwrap_or(Null);
-        println!(
-            "{}",
-            object([("login", string("runner")), ("email", email)])
-        );
+        let login = std::env::var("FAKE_GH_LOGIN").unwrap_or_else(|_| "runner".into());
+        println!("{}", object([("login", string(login)), ("email", email)]));
         return;
     }
     if let Some((repo, rest)) = repo_prefix(path)

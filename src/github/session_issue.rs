@@ -4,7 +4,7 @@
 use anyhow::{Context, Result};
 use serde_json::Value;
 
-use super::{CommandFailure, GitHub};
+use super::{CommandFailure, GitHub, trust::actor_login};
 use crate::issue::IssueUrl;
 
 /// What stands in for each comment by an account that is not a Trusted
@@ -38,13 +38,13 @@ impl GitHub {
             issue,
             &json["data"]["repository"]["issue"],
             &comments,
-            |association, login| {
-                if login.is_some_and(|login| {
+            |association, actor| {
+                if actor["login"].as_str().is_some_and(|login| {
                     named_author.is_some_and(|author| author.eq_ignore_ascii_case(login))
                 }) {
                     return Ok(true);
                 }
-                self.trusted_commenter(association, login)
+                self.trusted_commenter(association, actor_login(actor).as_deref())
             },
         )
     }
@@ -57,7 +57,7 @@ fn issue_markdown(
     issue: &IssueUrl,
     node: &Value,
     comments: &[Value],
-    trusted: impl Fn(&str, Option<&str>) -> Result<bool>,
+    trusted: impl Fn(&str, &Value) -> Result<bool>,
 ) -> Result<SessionIssue> {
     let mut trusted_bodies = vec![text(node, "body")?.to_string()];
     let mut markdown = format!(
@@ -71,7 +71,7 @@ fn issue_markdown(
         let association = text(comment, "authorAssociation")?;
         // A deleted account has no author; its association is not trusted.
         match comment["author"]["login"].as_str() {
-            Some(login) if trusted(association, Some(login))? => {
+            Some(login) if trusted(association, &comment["author"])? => {
                 trusted_bodies.push(text(comment, "body")?.to_string());
                 markdown.push_str(&format!(
                     "Comment by @{login}, {at}:\n\n{body}\n",
@@ -105,7 +105,7 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
       body
       comments(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { author { login } authorAssociation createdAt body }
+        nodes { author { __typename login } authorAssociation createdAt body }
       }
     }
   }
@@ -118,7 +118,7 @@ mod tests {
     use super::*;
     use crate::trust::trusted_association;
 
-    fn by_association(association: &str, _login: Option<&str>) -> Result<bool> {
+    fn by_association(association: &str, _actor: &Value) -> Result<bool> {
         Ok(trusted_association(association))
     }
 

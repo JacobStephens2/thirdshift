@@ -45,6 +45,7 @@ pub(crate) mod review;
 mod session_issue;
 pub(crate) mod steward;
 mod trust;
+pub(crate) mod trusted_apps;
 pub use advisories::{
     DraftAdvisory, FindingDraft, FindingProvenance, Package, RecordedFinding, SecurityRecord,
     SecurityRecords,
@@ -1686,6 +1687,7 @@ impl GitHub {
             if output.status.success() {
                 if reaches_github {
                     crate::connection::reached();
+                    quota::record_app_use(args);
                 }
                 return Ok(Some(output));
             }

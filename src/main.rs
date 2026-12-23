@@ -223,6 +223,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
        thirdshift resources [--json] | plan-usage [[--fleet | --machine <name> | --local] [--json] | --clear [<harness>] [--json] | --push [<destination>]]  Show host limits, or subscription Plan usage across the Fleet; --clear forgets this machine's cooldowns, --push reports them
        thirdshift start <owner/repo> <issue> [options] [--machine <name>]  Start detached work on a known repository
        thirdshift config [<key> [<value>]] [--json] [--machine <name>]  Read or change User config
+       thirdshift trusted-apps [list | remove <login>]  List or forget GitHub Apps remembered on this hostname
        thirdshift console [--no-sign-in]              Serve this machine's Console on localhost
        thirdshift console install [--output <file>]   Print, or save, a service and proxy install script for sudo
        thirdshift console password [--email <address>]  Set a Console password privately
@@ -237,8 +238,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
        thirdshift metrics [<command>] [--fleet | --machine <name> | --push [<destination>]] [--window <7d|30d|12w|all>] [<filters>] [--json]  Show Run metrics here or across the Fleet; --push sends them to a report destination
        thirdshift stop <command> [--machine <name>] [--requeue] [--json]  Stop a live Command and wait for cleanup
        thirdshift dismiss <command> [--machine <name>] [--undo] [--json]  Dismiss an Inbox row, or take it back
-       thirdshift logs [--command <id>] [--json]      List this machine's logs
-       thirdshift logs --file <id> [--follow | --json]  Read a log
+       thirdshift logs [--command <id>] [--json] | thirdshift logs --file <id> [--follow | --json]  List this machine's logs or read a log by ID
        thirdshift logs <command> [--session <kind>] [--tail] [--follow | --json] [--machine <name>]  Read a log; --tail reads its last 4 KiB; remote reads return JSON; --export <dir> writes its whole Trace
        thirdshift update [--check] [--json] [--machine <name>]  Update, or check the latest version
        thirdshift version                             Print the version
@@ -333,6 +333,7 @@ fn main() -> ExitCode {
         Ok(Command::StewardCheck { json }) => return steward_check(json),
         Ok(Command::StewardTick { harness }) => return steward_tick(&harness),
         Ok(Command::PlanUsage(action)) => return printed(plan_usage::execute(action)),
+        Ok(Command::TrustedApps(action)) => return printed(action.run()),
         Ok(Command::Config { key, value, json }) => {
             return printed(console::config(key.as_deref(), value.as_deref(), json));
         }

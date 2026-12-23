@@ -17,6 +17,23 @@ pub(crate) use store::QuotaWait;
 use store::Store;
 pub(crate) use store::{lock_exclusive, try_lock_exclusive};
 
+pub(super) fn default_host() -> String {
+    identity::host(&[])
+}
+
+/// An ordinary successful call can refresh a remembered App's last use.
+/// It takes a separate identity response from GitHub to add an App.
+pub(super) fn record_app_use(args: &[&str]) {
+    let host = identity::host(args);
+    let lookup = Store::machine().and_then(|store| identity::cached(&store, &host));
+    if let Ok(Some(identity)) = lookup
+        && let Some(login) = identity.app_login
+        && let Err(error) = super::trusted_apps::used(&host, &login)
+    {
+        crate::progress::step(format_args!("warning: {error:#}"));
+    }
+}
+
 /// Passes and Commands leave this much of each resource for the Day shift.
 const RESERVE: u64 = 500;
 
@@ -182,7 +199,7 @@ impl GitHub {
     /// Read-only access for the Inbox and later GitHub callers. With a known
     /// identity this makes no GitHub calls, even across process restarts.
     pub(crate) fn quota_waits(&self) -> Result<Vec<QuotaWait>> {
-        let host = identity::host(&[]);
+        let host = default_host();
         self.quota_waits_for(&host)
     }
 
@@ -190,7 +207,7 @@ impl GitHub {
         let store = Store::machine()?;
         let host = host.to_ascii_lowercase();
         match identity::cached(&store, &host)? {
-            Some(account) => store.waiting(&account, Utc::now()),
+            Some(identity) => store.waiting(&identity.account, Utc::now()),
             None => Ok(Vec::new()),
         }
     }
@@ -200,15 +217,17 @@ impl GitHub {
     /// Quota wait's identity, so a known credential costs no GitHub call.
     pub(crate) fn authenticated_login(&self) -> Result<String> {
         let store = Store::machine()?;
-        let host = identity::host(&[]);
-        let account = identity::resolve(self, &store, &host, || {
+        let host = default_host();
+        let identity = identity::resolve(self, &store, &host, || {
             self.quota_policy.allows_viewer_without_probe()
         })?;
-        Ok(account.login().to_string())
+        Ok(identity
+            .app_login
+            .unwrap_or_else(|| identity.account.login().to_owned()))
     }
 
     pub(super) fn observe_quota(&self, resource: Resource, quota: Quota) -> Result<()> {
-        let host = identity::host(&[]);
+        let host = default_host();
         self.observe_quota_on(&host, resource, quota, || {
             self.quota_policy.allows_viewer_without_probe()
         })
@@ -222,8 +241,8 @@ impl GitHub {
         allow_viewer: impl FnOnce() -> bool,
     ) -> Result<()> {
         let store = Store::machine()?;
-        let account = identity::resolve(self, &store, host, allow_viewer)?;
-        store.observe(&account, resource, quota, Utc::now())
+        let identity = identity::resolve(self, &store, host, allow_viewer)?;
+        store.observe(&identity.account, resource, quota, Utc::now())
     }
 
     /// Each Scoring GraphQL read checks the account's reserve. Use the shared

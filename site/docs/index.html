@@ -1611,7 +1611,7 @@ directories in the clone. Supported origins are <code>https://github.com/owner/r
 Zero, overflow and malformed numbers are rejected. A missing or non-GitHub
 <code>origin</code>, or starting outside a clone, stops shorthand resolution before any
 session or tracker change. All Ticket run options work with either form.</p>
-<p>An Issue URL run requires an author who is a <strong>Trusted account</strong> or listed
+<p>An Issue URL run requires an author who is a <a href="#trusted-accounts"><strong>Trusted account</strong></a> or listed
 in <a href="#named-triage-authors"><code>trust.authors</code></a> for that repository. Add
 <code>--trust-author &lt;login&gt;</code> for one run. Match the full login, including
 <code>[bot]</code>, without regard to case. You can repeat the option. An explicit
@@ -1690,6 +1690,8 @@ thirdshift bug-origins &lt;issue&gt; --correct &lt;pull request&gt; # confirm a 
 thirdshift bug-origins &lt;issue&gt; --none      # reject the origin
 thirdshift email-test [&lt;address&gt;]   # send a test email through Resend (see Email)
 thirdshift setup                    # choose your defaults and write the User config with every setting (see User config)
+thirdshift trusted-apps             # list GitHub Apps remembered for this hostname
+thirdshift trusted-apps remove &lt;login&gt; # forget one remembered App
 thirdshift evals list               # list private Eval suites and approved/proposed Eval tasks
 thirdshift evals approve &lt;suite&gt; &lt;task&gt; [--json]  # approve a proposed Eval task in its suite
 thirdshift evals import-replays     # import #429&#39;s private manifests and grading files once
@@ -1712,6 +1714,22 @@ thirdshift version                  # print thirdshift &lt;version&gt;
 thirdshift help                     # print a compact command and option reference
 </code></pre>
 <p><code>help</code> lists commands and shared options, with a link to this manual for workflow details, settings, Harness setup, email, logs and scheduling.</p>
+<details class="fold"><summary><h3>Trusted accounts</h3></summary>
+<div class="manual-content" id="trusted-accounts">
+<p>The repository owner, organization members, collaborators and the account
+thirdshift&#39;s <code>gh</code> credentials currently act as are Trusted accounts. So are
+GitHub Apps whose bot login GitHub previously confirmed for thirdshift&#39;s own
+credentials on this machine. Commands and the Console share those remembered
+Apps even when <code>GH_CONFIG_DIR</code> differs. Trust is scoped to the GitHub hostname.
+A personal login stops qualifying as soon as it is no longer the current login
+and has no qualifying repository role.</p>
+<p>Run <code>thirdshift trusted-apps</code> to list the remembered Apps for <code>GH_HOST</code> (default
+<code>github.com</code>), with the first and last times thirdshift used each App login. Run
+<code>thirdshift trusted-apps remove &#39;fleet[bot]&#39;</code> to forget one. A later GitHub
+confirmation of that App&#39;s credentials can add it again. The list stores no
+credentials. When thirdshift cannot read it, it warns and uses the current
+login and repository roles only.</p>
+</div></details>
 <details class="fold"><summary><h3>Eval tasks</h3></summary>
 <div class="manual-content" id="eval-tasks">
 <p>Eval suites live privately under <code>~/.thirdshift/evals/suites/&lt;suite&gt;/</code>. Their

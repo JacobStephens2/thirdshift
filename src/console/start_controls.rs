@@ -361,6 +361,7 @@ fn pass_choices<'a>(
             | args::Command::StewardCheck { .. }
             | args::Command::StewardTick { .. }
             | args::Command::PlanUsage(_)
+            | args::Command::TrustedApps(_)
             | args::Command::Console { .. }
             | args::Command::ConsoleInstall { .. }
             | args::Command::ConsolePassword(_)

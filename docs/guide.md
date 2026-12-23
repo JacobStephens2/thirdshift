@@ -1533,7 +1533,7 @@ Zero, overflow and malformed numbers are rejected. A missing or non-GitHub
 `origin`, or starting outside a clone, stops shorthand resolution before any
 session or tracker change. All Ticket run options work with either form.
 
-An Issue URL run requires an author who is a **Trusted account** or listed
+An Issue URL run requires an author who is a [**Trusted account**](#trusted-accounts) or listed
 in [`trust.authors`](#named-triage-authors) for that repository. Add
 `--trust-author <login>` for one run. Match the full login, including
 `[bot]`, without regard to case. You can repeat the option. An explicit
@@ -1630,6 +1630,8 @@ thirdshift bug-origins <issue> --correct <pull request> # confirm a different pu
 thirdshift bug-origins <issue> --none      # reject the origin
 thirdshift email-test [<address>]   # send a test email through Resend (see Email)
 thirdshift setup                    # choose your defaults and write the User config with every setting (see User config)
+thirdshift trusted-apps             # list GitHub Apps remembered for this hostname
+thirdshift trusted-apps remove <login> # forget one remembered App
 thirdshift evals list               # list private Eval suites and approved/proposed Eval tasks
 thirdshift evals approve <suite> <task> [--json]  # approve a proposed Eval task in its suite
 thirdshift evals import-replays     # import #429's private manifests and grading files once
@@ -1653,6 +1655,23 @@ thirdshift help                     # print a compact command and option referen
 ```
 
 `help` lists commands and shared options, with a link to this manual for workflow details, settings, Harness setup, email, logs and scheduling.
+
+### Trusted accounts
+
+The repository owner, organization members, collaborators and the account
+thirdshift's `gh` credentials currently act as are Trusted accounts. So are
+GitHub Apps whose bot login GitHub previously confirmed for thirdshift's own
+credentials on this machine. Commands and the Console share those remembered
+Apps even when `GH_CONFIG_DIR` differs. Trust is scoped to the GitHub hostname.
+A personal login stops qualifying as soon as it is no longer the current login
+and has no qualifying repository role.
+
+Run `thirdshift trusted-apps` to list the remembered Apps for `GH_HOST` (default
+`github.com`), with the first and last times thirdshift used each App login. Run
+`thirdshift trusted-apps remove 'fleet[bot]'` to forget one. A later GitHub
+confirmation of that App's credentials can add it again. The list stores no
+credentials. When thirdshift cannot read it, it warns and uses the current
+login and repository roles only.
 
 ### Eval tasks
 

@@ -196,6 +196,293 @@ esac"#,
 }
 
 #[test]
+fn a_confirmed_app_stays_trusted_when_another_gh_profile_is_used() {
+    with_recorded_signal(
+        "github::execution_tests::a_confirmed_app_stays_trusted_when_another_gh_profile_is_used",
+        |_| {
+            let fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user')
+    case "$GH_CONFIG_DIR" in
+      */app) echo '{"login":"fleet-runner[bot]"}' ;;
+      *) echo '{"login":"operator"}' ;;
+    esac ;;
+  'api graphql') cat <<'JSON'
+{"data":{"repository":{"issue":{"title":"App work","body":"Issue body","comments":{"pageInfo":{"hasNextPage":false},"nodes":[
+  {"author":{"__typename":"Bot","login":"fleet-runner"},"authorAssociation":"NONE","body":"App comment","createdAt":"2026-10-01T12:00:00Z"},
+  {"author":{"__typename":"User","login":"fleet-runner"},"authorAssociation":"NONE","body":"Person comment","createdAt":"2026-10-01T12:00:00Z"}
+]}}}}}
+JSON
+    ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            // SAFETY: this test runs in an isolated process.
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("app")) };
+            assert!(
+                GitHub::new()
+                    .trusted_commenter("NONE", Some("fleet-runner[bot]"))
+                    .unwrap()
+            );
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("person")) };
+            let github = GitHub::new();
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("fleet-runner[bot]"))
+                    .unwrap()
+            );
+            assert!(
+                !github
+                    .trusted_commenter("NONE", Some("fleet-runner"))
+                    .unwrap()
+            );
+            assert!(
+                !github
+                    .trusted_commenter("NONE", Some("other[bot]"))
+                    .unwrap()
+            );
+            let input = github.issue_for_session(&issue()).unwrap();
+            assert!(input.contains("App comment"), "{input}");
+            assert!(!input.contains("Person comment"), "{input}");
+
+            unsafe { std::env::set_var("GH_HOST", "git.example.com") };
+            assert!(
+                !github
+                    .trusted_commenter("NONE", Some("fleet-runner[bot]"))
+                    .unwrap()
+            );
+
+            unsafe { std::env::remove_var("GH_HOST") };
+            fs::write(
+                fixture.path(".thirdshift/github-trusted-apps.json"),
+                "invalid JSON",
+            )
+            .unwrap();
+            assert!(
+                !github
+                    .trusted_commenter("NONE", Some("fleet-runner[bot]"))
+                    .unwrap()
+            );
+            assert!(github.trusted_commenter("NONE", Some("operator")).unwrap());
+        },
+    );
+}
+
+#[test]
+fn an_app_with_a_bare_graphql_viewer_is_trusted_and_remembered() {
+    with_recorded_signal(
+        "github::execution_tests::an_app_with_a_bare_graphql_viewer_is_trusted_and_remembered",
+        |_| {
+            let fixture = Fixture::new(
+                r#"case "$1 $2:$GH_CONFIG_DIR" in
+  'api user:'*/app)
+    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+    exit 1 ;;
+  'api user:'*/person) echo '{"login":"operator"}' ;;
+  'api graphql:'*/app)
+    case "$*" in
+      *node*) echo '{"data":{"node":{"__typename":"Bot","id":"B_example","login":"example-app"}}}' ;;
+      *) echo '{"data":{"viewer":{"__typename":"User","id":"B_example","login":"example-app"}}}' ;;
+    esac ;;
+  'api users/example-app%5Bbot%5D:'*|'api users/example-app%5bbot%5d:'*|'api users/example-app[bot]:'*)
+    [ -f "$HOME/bot-api-available" ] || exit 1
+    echo '{"login":"example-app[bot]","type":"Bot","node_id":"B_example"}' ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            // SAFETY: this test runs in an isolated process.
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("app")) };
+            let github = GitHub::new();
+            let _ = github
+                .trusted_commenter("NONE", Some("example-app[bot]"))
+                .unwrap();
+            fs::write(fixture.path("bot-api-available"), "ready").unwrap();
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("example-app[bot]"))
+                    .unwrap()
+            );
+            assert!(
+                !github
+                    .trusted_commenter("NONE", Some("example-app"))
+                    .unwrap()
+            );
+            let listing = crate::github::trusted_apps::Action::List.run().unwrap();
+            assert!(listing.contains("example-app[bot]"), "{listing}");
+
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("person")) };
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("example-app[bot]"))
+                    .unwrap()
+            );
+            assert!(
+                !github
+                    .trusted_commenter("NONE", Some("example-app"))
+                    .unwrap()
+            );
+        },
+    );
+}
+
+#[test]
+fn using_a_cached_app_advances_its_last_used_time() {
+    with_recorded_signal(
+        "github::execution_tests::using_a_cached_app_advances_its_last_used_time",
+        |_| {
+            let fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user') echo '{"login":"repeat-app[bot]"}' ;;
+  'issue view') echo '{"title":"App work"}' ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            const LOGIN: &str = "repeat-app[bot]";
+            const EARLIER: &str = "2020-01-01T00:00:00Z";
+            assert!(
+                GitHub::new()
+                    .trusted_commenter("NONE", Some(LOGIN))
+                    .unwrap()
+            );
+            let path = fixture.path(".thirdshift/github-trusted-apps.json");
+            let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record["github.com"][LOGIN]["first_seen"] = Value::String(EARLIER.into());
+            record["github.com"][LOGIN]["last_seen"] = Value::String(EARLIER.into());
+            fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+            let github = GitHub::new();
+            assert_eq!(github.issue_title(&issue()).unwrap(), "App work");
+            let listing = crate::github::trusted_apps::Action::List.run().unwrap();
+            let row = listing
+                .lines()
+                .find(|line| line.starts_with(LOGIN))
+                .unwrap();
+            let columns: Vec<_> = row.split('\t').collect();
+            assert_eq!(columns[1], EARLIER, "{listing}");
+            assert!(columns[2] > EARLIER, "{listing}");
+        },
+    );
+}
+
+#[test]
+fn a_legacy_quota_identity_is_reconfirmed_as_an_app() {
+    with_recorded_signal(
+        "github::execution_tests::a_legacy_quota_identity_is_reconfirmed_as_an_app",
+        |_| {
+            let fixture = Fixture::new(
+                r#"case "$1 $2:$GH_CONFIG_DIR" in
+ 'api user:'*/app) exit 1 ;;
+ 'api graphql:'*/app) echo '{"data":{"viewer":{"login":"legacy-app","id":"B_legacy"}}}' ;;
+ 'api users/legacy-app%5Bbot%5D:'*/app) echo '{"login":"legacy-app[bot]","type":"Bot","node_id":"B_legacy"}' ;;
+ 'api user:'*/person) echo '{"login":"operator"}' ;;
+ *) exit 1 ;;
+esac"#,
+            );
+            // SAFETY: this test runs in an isolated process.
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("app")) };
+            GitHub::new().authenticated_login().unwrap();
+
+            let path = fixture.path(".thirdshift/github-quota.json");
+            let mut quota: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let identity = quota["identities"][0].as_object_mut().unwrap();
+            assert_eq!(identity["account"]["login"], "legacy-app");
+            identity.remove("app_login");
+            fs::write(&path, serde_json::to_vec(&quota).unwrap()).unwrap();
+            fs::remove_file(fixture.path(".thirdshift/github-trusted-apps.json")).unwrap();
+
+            assert!(
+                GitHub::new()
+                    .trusted_commenter("NONE", Some("legacy-app[bot]"))
+                    .unwrap()
+            );
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("person")) };
+            assert!(
+                GitHub::new()
+                    .trusted_commenter("NONE", Some("legacy-app[bot]"))
+                    .unwrap()
+            );
+        },
+    );
+}
+
+#[test]
+fn an_app_is_remembered_after_its_record_becomes_writable() {
+    with_recorded_signal(
+        "github::execution_tests::an_app_is_remembered_after_its_record_becomes_writable",
+        |_| {
+            let fixture = Fixture::new(
+                r#"case "$1 $2:$GH_CONFIG_DIR" in
+  'api user:'*/app) echo '{"login":"fleet-runner[bot]"}' ;;
+  'api user:'*/person) echo '{"login":"operator"}' ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            let record = fixture.path(".thirdshift/github-trusted-apps.json");
+            fs::create_dir_all(&record).unwrap();
+            // SAFETY: this test runs in an isolated process.
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("app")) };
+            let github = GitHub::new();
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("fleet-runner[bot]"))
+                    .unwrap()
+            );
+            fs::remove_dir(&record).unwrap();
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("fleet-runner[bot]"))
+                    .unwrap()
+            );
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("person")) };
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("fleet-runner[bot]"))
+                    .unwrap()
+            );
+        },
+    );
+}
+
+#[test]
+fn only_api_confirmed_apps_survive_a_profile_switch() {
+    with_recorded_signal(
+        "github::execution_tests::only_api_confirmed_apps_survive_a_profile_switch",
+        |_| {
+            let fixture = Fixture::new(
+                r#"case "$1 $2:$GH_CONFIG_DIR" in
+  'api user:'*/person) echo '{"login":"former-operator"}' ;;
+  'api user:'*/current) echo '{"login":"reported"}' ;;
+  'api graphql:'*/graphql) echo '{"data":{"viewer":{"login":"verified[bot]"}}}' ;;
+  'api graphql:'*/same-name) echo '{"data":{"viewer":{"id":"U_reader","login":"reader"}}}' ;;
+  'api users/reader%5Bbot%5D:'*/same-name) echo '{"login":"reader[bot]","type":"Bot","node_id":"B_reader"}' ;;
+  'auth status:'*/reported) echo '{"hosts":{"github.com":[{"active":true,"login":"reported[bot]"}]}}' ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            let github = GitHub::new();
+            // SAFETY: this test runs in an isolated process.
+            for (profile, login) in [
+                ("person", "former-operator"),
+                ("reported", "reported[bot]"),
+                ("graphql", "verified[bot]"),
+                ("same-name", "reader"),
+            ] {
+                unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path(profile)) };
+                assert!(github.trusted_commenter("NONE", Some(login)).unwrap());
+            }
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("current")) };
+            for login in ["former-operator", "reported[bot]", "reader[bot]"] {
+                assert!(!github.trusted_commenter("NONE", Some(login)).unwrap());
+            }
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("verified[bot]"))
+                    .unwrap()
+            );
+        },
+    );
+}
+
+#[test]
 fn quota_failure_does_not_treat_a_close_comment_as_a_host_selector() {
     with_recorded_signal(
         "github::execution_tests::quota_failure_does_not_treat_a_close_comment_as_a_host_selector",

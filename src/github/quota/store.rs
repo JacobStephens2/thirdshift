@@ -38,10 +38,18 @@ pub(crate) struct QuotaWait {
     pub quota: Quota,
 }
 
-#[derive(Serialize, Deserialize)]
-struct Identity {
-    credential: String,
-    account: Account,
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Identity {
+    pub credential: String,
+    pub account: Account,
+    /// The App login as confirmed by GitHub. Keep quota keyed by the raw
+    /// account login even when GitHub's viewer uses the bare App name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_login: Option<String>,
+    /// Older cache entries and incomplete API reads need confirmation on a
+    /// later use. A confirmed person can use the ordinary cache fast path.
+    #[serde(default)]
+    pub confirmed_person: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -100,27 +108,24 @@ impl Store {
         })
     }
 
-    pub fn account(&self, host: &str, credential: &str) -> Result<Option<Account>> {
+    pub(super) fn identity(&self, host: &str, credential: &str) -> Result<Option<Identity>> {
         Ok(self
             .read()?
             .identities
             .into_iter()
-            .find(|identity| identity.account.host == host && identity.credential == credential)
-            .map(|identity| identity.account))
+            .find(|identity| identity.account.host == host && identity.credential == credential))
     }
 
     /// A credential replaces any earlier one for the same account, so a
     /// GitHub App's hourly installation tokens keep one record, not one each.
-    pub fn remember(&self, account: Account, credential: String) -> Result<()> {
+    pub(super) fn remember(&self, observed: Identity) -> Result<()> {
         self.update(|record| {
             record.identities.retain(|identity| {
-                identity.account.host != account.host
-                    || (identity.credential != credential && identity.account != account)
+                identity.account.host != observed.account.host
+                    || (identity.credential != observed.credential
+                        && identity.account != observed.account)
             });
-            record.identities.push(Identity {
-                account,
-                credential,
-            });
+            record.identities.push(observed);
         })
     }
 

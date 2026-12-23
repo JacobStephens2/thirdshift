@@ -482,6 +482,71 @@ fn release_start_accepts_versionless_and_pinned_passes_with_admin_scope() {
 }
 
 #[test]
+fn console_fix_trusts_an_app_confirmed_by_a_pickup_profile() {
+    let scenario = fixture();
+    scenario.issue_is(7, "CLOSED");
+    scenario.origin_has_branch("app-work", "main", &["App feature"]);
+    let pr = scenario.github_has_pr("app-work", "main", "OPEN");
+    let mut state = scenario.gh_state();
+    state["prs"][0]["author"] = json!("fleet-runner[bot]");
+    state["prs"][0]["authorAssociation"] = json!("NONE");
+    scenario.write_gh_state(&state);
+
+    let console = server(&scenario);
+    let token = tokens::create(&scenario.path("home"), "runner", &["--scopes", "run"]);
+    let request = json!({"command":"fix", "repository":"acme/widgets", "pull_request":pr});
+    let cron_log = scenario.path("home/.thirdshift/logs/cron.log");
+    let assert_refused = || {
+        let before = fs::read_to_string(&cron_log).unwrap_or_default();
+        let refused = post(&console, &token, &request);
+        let status = refused.status();
+        let body = refused.text().unwrap();
+        assert_eq!(status, 422, "{body}");
+        let log = fs::read_to_string(&cron_log).unwrap();
+        let refusal = log.strip_prefix(&before).unwrap();
+        assert!(
+            refusal.contains("author is not a Trusted account"),
+            "{refusal}"
+        );
+    };
+    assert_refused();
+
+    let app_profile = scenario.path("app-profile");
+    let pickup = scenario.run_with_env(
+        &["pickup"],
+        &[
+            ("GH_CONFIG_DIR", app_profile.to_str().unwrap()),
+            ("FAKE_GH_LOGIN", "fleet-runner[bot]"),
+        ],
+    );
+    assert_eq!(pickup.code, Some(0), "{}", pickup.stderr);
+    let listed = scenario.run(&["trusted-apps"]);
+    assert_eq!(listed.code, Some(0), "{}", listed.stderr);
+    assert!(listed.stdout.contains("fleet-runner[bot]"));
+    assert!(listed.stdout.contains("First seen (UTC)\tLast seen (UTC)"));
+
+    let removed = scenario.run(&["trusted-apps", "remove", "FLEET-RUNNER[BOT]"]);
+    assert_eq!(removed.code, Some(0), "{}", removed.stderr);
+    assert_refused();
+
+    let pickup = scenario.run_with_env(
+        &["pickup"],
+        &[
+            ("GH_CONFIG_DIR", app_profile.to_str().unwrap()),
+            ("FAKE_GH_LOGIN", "fleet-runner[bot]"),
+        ],
+    );
+    assert_eq!(pickup.code, Some(0), "{}", pickup.stderr);
+    let response = post(&console, &token, &request);
+    let status = response.status();
+    let body = response.text().unwrap();
+    assert_eq!(status, 200, "{body}");
+    let started: Value = serde_json::from_str(&body).unwrap();
+    let name = started["name"].as_str().expect("started Fix Command");
+    let _ = scenario.run(&["stop", name, "--json"]);
+}
+
+#[test]
 fn targeted_fix_keeps_run_scope_csrf_and_launch_directory_checks() {
     let scenario = fixture();
     let console = server(&scenario);

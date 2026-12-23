@@ -1,11 +1,11 @@
 //! Cache the authenticated login without keeping credentials. A changed
 //! environment token or gh account configuration requires a new observation.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::store::{Account, Store};
-use crate::github::GitHub;
+use super::store::{Account, Identity, Store};
+use crate::github::{GitHub, trusted_apps};
 
 pub(super) fn host(args: &[&str]) -> String {
     let mut hostname = None;
@@ -89,8 +89,8 @@ fn credential() -> Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-pub(super) fn cached(store: &Store, host: &str) -> Result<Option<Account>> {
-    store.account(host, &credential()?)
+pub(super) fn cached(store: &Store, host: &str) -> Result<Option<Identity>> {
+    store.identity(host, &credential()?)
 }
 
 pub(super) fn resolve(
@@ -98,33 +98,74 @@ pub(super) fn resolve(
     store: &Store,
     host: &str,
     allow_viewer: impl FnOnce() -> bool,
-) -> Result<Account> {
+) -> Result<Identity> {
     let credential = credential()?;
-    if let Some(account) = store.account(host, &credential)? {
-        return Ok(account);
+    let cached = store.identity(host, &credential)?;
+    if let Some(identity) = &cached {
+        if identity.confirmed_person {
+            return Ok(identity.clone());
+        }
+        if let Some(app_login) = &identity.app_login {
+            // After removal or a failed write, only a new GitHub
+            // confirmation can insert the App.
+            match trusted_apps::used(host, app_login) {
+                Ok(true) => return Ok(identity.clone()),
+                Ok(false) => {}
+                Err(error) => {
+                    crate::progress::step(format_args!("warning: {error:#}"));
+                    return Ok(identity.clone());
+                }
+            }
+        }
     }
     // Try both quota resources: a depleted REST quota can still leave GraphQL
     // available. gh's auth report can also retain a configured active login.
-    let login = github
+    let user = github
         .quota_json(&["api", "user", "--hostname", host])
         .ok()
-        .and_then(|json| json["login"].as_str().map(str::to_owned))
-        .or_else(|| {
-            if !allow_viewer() {
-                return None;
-            }
-            github
-                .quota_json(&[
-                    "api",
-                    "graphql",
-                    "--hostname",
-                    host,
-                    "-f",
-                    "query={viewer{login}}",
-                ])
-                .ok()
-                .and_then(|json| json["data"]["viewer"]["login"].as_str().map(str::to_owned))
-        })
+        .and_then(|json| json["login"].as_str().map(str::to_owned));
+    let viewer = if user.is_none() && allow_viewer() {
+        github
+            .quota_json(&[
+                "api",
+                "graphql",
+                "--hostname",
+                host,
+                "-f",
+                "query={viewer{login id}}",
+            ])
+            .ok()
+    } else {
+        None
+    };
+    let viewer = viewer.as_ref().map(|json| &json["data"]["viewer"]);
+    let viewer_login = viewer.and_then(|viewer| viewer["login"].as_str());
+    let confirmed = user.as_deref().or(viewer_login);
+    let (app_login, confirmed_person) = match (confirmed.map(str::to_ascii_lowercase), viewer) {
+        (Some(login), _) if trusted_apps::is_app_login(&login) => (Some(login), false),
+        (Some(login), Some(viewer)) => match confirmed_app_alias(github, host, &login, viewer) {
+            Ok(Some(app_login)) => (Some(app_login), false),
+            Ok(None) => (None, true),
+            Err(_) => (None, false),
+        },
+        (Some(_), None) => (None, true),
+        (None, _) => (None, false),
+    };
+    if let Some(login) = &app_login
+        && let Err(error) = trusted_apps::observe(host, login)
+    {
+        crate::progress::step(format_args!(
+            "warning: could not remember GitHub App: {error:#}"
+        ));
+    }
+    if app_login.is_none()
+        && !confirmed_person
+        && let Some(identity) = cached
+    {
+        return Ok(identity);
+    }
+    let login = confirmed
+        .map(str::to_owned)
         .or_else(|| {
             let json = github
                 .quota_json(&[
@@ -145,7 +186,48 @@ pub(super) fn resolve(
         })
         .filter(|login| !login.is_empty())
         .context("could not identify the authenticated GitHub user for Quota wait")?;
-    let account = Account::new(host, &login);
-    store.remember(account.clone(), credential)?;
-    Ok(account)
+    let identity = Identity {
+        account: Account::new(host, &login),
+        credential,
+        app_login,
+        confirmed_person,
+    };
+    store.remember(identity.clone())?;
+    Ok(identity)
+}
+
+/// Some GraphQL viewers use the bare name. Verify that the authenticated
+/// viewer and the REST Bot have the same global node ID before adding a suffix.
+fn confirmed_app_alias(
+    github: &GitHub,
+    host: &str,
+    login: &str,
+    viewer: &Value,
+) -> Result<Option<String>> {
+    let app_login = format!("{login}[bot]");
+    if !trusted_apps::is_app_login(&app_login) {
+        return Ok(None);
+    }
+    let viewer_id = node_id(viewer, "id")?;
+    let bot = github.quota_json(&[
+        "api",
+        &format!("users/{login}%5Bbot%5D"),
+        "--hostname",
+        host,
+    ])?;
+    ensure!(
+        bot["type"] == "Bot"
+            && bot["login"]
+                .as_str()
+                .is_some_and(|login| login.eq_ignore_ascii_case(&app_login)),
+        "unexpected response from GitHub's Bot lookup"
+    );
+    Ok((node_id(&bot, "node_id")? == viewer_id).then_some(app_login))
+}
+
+fn node_id<'a>(actor: &'a Value, field: &str) -> Result<&'a str> {
+    actor[field]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .context("GitHub identity has no global node ID")
 }
