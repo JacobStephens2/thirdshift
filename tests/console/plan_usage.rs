@@ -176,12 +176,13 @@ fn muse_read_failures_are_visible_in_the_summary_details_cli_and_api() {
     let console = start_console(home.path());
 
     let html = console.get("/plan-usage?local=true").text().unwrap();
-    let escaped = "usage read failed: muse serve refused &#60;login&#62; &#38; usage";
-    assert!(harness_summary(&html).contains(escaped), "{html}");
+    let expected = "usage read failed: muse serve diagnostic details unavailable";
+    assert!(harness_summary(&html).contains(expected), "{html}");
     let detail = html.split("class=\"plan-usage-login\"").nth(1).unwrap();
-    assert!(detail.contains(escaped), "{detail}");
+    assert!(detail.contains(expected), "{detail}");
     assert!(!detail.contains("nothing observed yet"), "{detail}");
     assert!(!html.contains("<login>"), "{html}");
+    assert!(!html.contains("&#60;login&#62;"), "{html}");
     parity(
         &console,
         home.path(),
@@ -189,10 +190,9 @@ fn muse_read_failures_are_visible_in_the_summary_details_cli_and_api() {
         &["plan-usage", "--local", "--json"],
     );
     let text = thirdshift(home.path(), &["plan-usage", "--local"]);
-    assert!(
-        String::from_utf8_lossy(&text.stdout)
-            .contains("usage read failed: muse serve refused <login> & usage")
-    );
+    let text = String::from_utf8_lossy(&text.stdout);
+    assert!(text.contains(expected), "{text}");
+    assert!(!text.contains("<login>"), "{text}");
 }
 
 #[test]
@@ -218,7 +218,7 @@ fn muse_summary_shows_the_age_of_saved_windows_after_a_failed_read() {
         .unwrap();
     assert!(muse.contains("30% used"), "{muse}");
     assert!(
-        muse.contains("usage read failed: temporary read failure"),
+        muse.contains("usage read failed: muse serve diagnostic details unavailable"),
         "{muse}"
     );
     assert!(muse.contains("Observed <time"), "{muse}");
@@ -255,7 +255,7 @@ fn fleet_plan_usage_keeps_the_latest_muse_read_error_for_a_shared_login() {
             "windows": [{"name": "window", "used_percent": 30.0}]
         }}),
     );
-    let expected = "usage read failed: muse fixture read refused";
+    let expected = "usage read failed: muse serve diagnostic details unavailable";
     let one_machine = local.get("/plan-usage?local=true").text().unwrap();
     assert!(one_machine.contains(expected), "{one_machine}");
     let fleet = local.get("/plan-usage").text().unwrap();

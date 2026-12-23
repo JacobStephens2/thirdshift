@@ -999,6 +999,28 @@ fn local_plan_usage_with_fixture_path(scenario: &Scenario) -> Value {
 }
 
 #[test]
+fn muse_saved_read_error_hides_provider_details_without_a_refresh() {
+    let scenario = Scenario::new();
+    scenario.user_config_is("[harness]\ndefault = \"muse\"\n");
+    for harness in ["claude", "codex", "agy", "muse"] {
+        uninstalled(&scenario, harness);
+    }
+    scenario.plan_usage_is(json!({"muse": {
+        "observed_at": "2026-01-01T00:00:00Z",
+        "windows": [{"name": "weekly", "used_percent": 100}],
+        "read_error": "usage denied for fixture-private-account"
+    }}));
+    let view = local_plan_usage_with_fixture_path(&scenario);
+    let muse = row(&view, "muse");
+    assert_eq!(
+        muse["read_error"],
+        "muse serve diagnostic details unavailable"
+    );
+    assert_eq!(window(muse, "weekly")["used_percent"], json!(100.0));
+    assert_eq!(muse["observed_at"], "2026-01-01T00:00:00Z");
+}
+
+#[test]
 fn muse_records_a_read_with_only_one_usable_window() {
     let scenario = scenario_with_muse_usage_reply(json!({"result": {"usage": {
         "observedAtMs": 1_700_000_000_000_i64,

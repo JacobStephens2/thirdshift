@@ -112,10 +112,28 @@ pub struct Row {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View {
     pub version: u8,
+    #[serde(deserialize_with = "deserialize_view_rows")]
     pub harnesses: Vec<Row>,
     /// When availability was judged, so the text agrees with it.
     #[serde(skip, default = "Utc::now")]
     pub now: DateTime<Utc>,
+}
+
+fn deserialize_view_rows<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Row>, D::Error> {
+    Vec::deserialize(deserializer).map(with_safe_read_errors)
+}
+
+fn with_safe_read_errors(mut rows: Vec<Row>) -> Vec<Row> {
+    for row in &mut rows {
+        if row.harness == Harness::Muse
+            && let Some(error) = &row.state.read_error
+        {
+            row.state.read_error = Some(super::read::muse_display_error(error).to_owned());
+        }
+    }
+    rows
 }
 
 /// A row's Harness, read from another machine's view: only a subscription
@@ -333,7 +351,7 @@ impl View {
         }
         View {
             version: 1,
-            harnesses: rows,
+            harnesses: with_safe_read_errors(rows),
             now,
         }
     }
@@ -625,8 +643,8 @@ mod tests {
         let error = state.read_error.as_deref().expect("the read error is kept");
         assert!(!separates_a_line(error), "{error:?}");
         let view = View::of(
-            &config("[harness]\ndefault = \"muse\"\n"),
-            BTreeMap::from([("muse".into(), state)]),
+            &config("[harness]\ndefault = \"claude\"\n"),
+            BTreeMap::from([("claude".into(), state)]),
             |_| true,
             now,
         );
@@ -645,6 +663,22 @@ mod tests {
             error_lines,
             ["  usage read failed: peer\u{240A}forged: available"],
             "{text:?}"
+        );
+    }
+
+    #[test]
+    fn a_reported_muse_read_error_hides_legacy_provider_details() {
+        let view: View = serde_json::from_value(json!({
+            "version": 1,
+            "harnesses": [{
+                "harness": "muse", "installed": false, "active": false, "routes": [],
+                "read_error": "muse serve returned no usable percentage for windows (fixture-private-account)"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(
+            view.harnesses[0].state.read_error.as_deref(),
+            Some("muse serve diagnostic details unavailable")
         );
     }
 
