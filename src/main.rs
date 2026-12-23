@@ -238,8 +238,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
        thirdshift metrics [<command>] [--fleet | --machine <name> | --push [<destination>]] [--window <7d|30d|12w|all>] [<filters>] [--json]  Show Run metrics here or across the Fleet; --push sends them to a report destination
        thirdshift stop <command> [--machine <name>] [--requeue] [--json]  Stop a live Command and wait for cleanup
        thirdshift dismiss <command> [--machine <name>] [--undo] [--json]  Dismiss an Inbox row, or take it back
-       thirdshift logs [--command <id>] [--json]      List this machine's logs
-       thirdshift logs --file <id> [--follow | --json]  Read a log
+       thirdshift logs [--command <id>] [--json] | thirdshift logs --file <id> [--follow | --json]  List this machine's logs or read a log by ID
        thirdshift logs <command> [--session <kind>] [--tail] [--follow | --json] [--machine <name>]  Read a log; --tail reads its last 4 KiB; remote reads return JSON; --export <dir> writes its whole Trace
        thirdshift update [--check] [--json] [--machine <name>]  Update, or check the latest version
        thirdshift version                             Print the version
