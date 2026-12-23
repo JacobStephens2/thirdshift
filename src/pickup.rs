@@ -232,6 +232,9 @@ fn report_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) {
 
 fn handle_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) -> Result<()> {
     let github = GitHub::new();
+    if github.base_ci_evidence(repo, base)?.is_none() {
+        return Ok(());
+    }
     let Some(_reservation) = Reservation::ci_red(git)? else {
         return Ok(());
     };

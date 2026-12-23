@@ -7,6 +7,7 @@ use super::*;
 use crate::ci;
 use crate::github::TipCi;
 use crate::issue::IssueUrl;
+use crate::reservation::Reservation;
 use crate::run::{Goal, Resolution};
 
 pub(super) enum Outcome {
@@ -25,30 +26,27 @@ pub(super) fn run(
     let repo = &launch.repo;
     let base = launch.base.name();
     let tip = launch.base.origin_commit();
-    // Share Pickup's CI reservation so overlapping hosts cannot re-run or
-    // publish the same Base branch repair concurrently.
-    let Some(_held) = crate::reservation::Reservation::ci_red(launch.directory.git())? else {
-        return Ok(Outcome::Skipped(
-            "Base branch CI is reserved on origin".into(),
-        ));
-    };
+    let git = launch.directory.git();
     // A local ref retains the unchanged attempt across Passes, without an
     // empty branch on origin. Hash the Base branch so slash-containing names
     // and long names cannot collide with the commit segment or ref limits.
-    // Consult it before observing CI, which may request a Check re-run.
+    // Consult it before considering another re-run or repair.
     let unchanged = format!(
         "refs/thirdshift/base-ci-unchanged/{:x}/{tip}",
         Sha256::digest(base.as_bytes())
     );
-    if !launch
-        .directory
-        .git()
-        .run(&["for-each-ref", "--format=%(refname)", &unchanged])?
-        .is_empty()
-    {
-        return Ok(Outcome::Skipped(format!(
-            "CI-fix already found nothing to change on {base} at {tip}"
-        )));
+    let unchanged_attempt = || -> Result<Option<Outcome>> {
+        Ok((!git
+            .run(&["for-each-ref", "--format=%(refname)", &unchanged])?
+            .is_empty())
+        .then(|| {
+            Outcome::Skipped(format!(
+                "CI-fix already found nothing to change on {base} at {tip}"
+            ))
+        }))
+    };
+    if let Some(skipped) = unchanged_attempt()? {
+        return Ok(skipped);
     }
     let github = GitHub::new();
     // Delivery's repository-scoped adapters take an IssueUrl. No issue exists
@@ -59,20 +57,48 @@ pub(super) fn run(
         repo: repo.name.clone(),
         number: 0,
     };
-    let checks = match github.fix_base_tip(&repository, base, tip)? {
-        TipCi::Waiting => {
-            return Ok(Outcome::Skipped(format!(
-                "CI on {base} is pending or re-running"
-            )));
-        }
-        TipCi::Checks(checks) => checks,
+    let pending = || Outcome::Skipped(format!("CI on {base} is pending or re-running"));
+    let reserved = || Outcome::Skipped("Base branch CI is reserved on origin".into());
+    let reported = |run| {
+        Outcome::Skipped(format!(
+            "CI run {run} on {base} already has a report or repair"
+        ))
     };
-    if !ci::needs_repair(&checks) {
-        return Ok(Outcome::Clear);
+    match github.base_tip_ci(&repository, base, tip) {
+        Ok(TipCi::Waiting) => return Ok(pending()),
+        Ok(TipCi::Clear) => return Ok(Outcome::Clear),
+        Ok(TipCi::Reported(run)) => return Ok(reported(run)),
+        Ok(TipCi::Failed { .. }) => {}
+        Err(_) if Reservation::ci_red_is_held(git).unwrap_or(false) => return Ok(reserved()),
+        Err(error) => return Err(error),
     }
-    let failed = ci::base_failures(checks);
+    // Share Pickup's reservation and discard the preliminary CI reading.
+    let Some(_held) = Reservation::ci_red(git)? else {
+        return Ok(reserved());
+    };
+    if let Some(skipped) = unchanged_attempt()? {
+        return Ok(skipped);
+    }
+    let (failed, rerun) = match github.base_tip_ci(&repository, base, tip)? {
+        TipCi::Waiting => return Ok(pending()),
+        TipCi::Clear => return Ok(Outcome::Clear),
+        TipCi::Reported(run) => return Ok(reported(run)),
+        TipCi::Failed { checks, rerun } => (checks, rerun),
+    };
+    if let Some(run) = rerun {
+        match github.rerun_failed_jobs(&repository, run) {
+            Ok(()) => {
+                crate::progress::step(format!("re-running failed jobs of run {run} on {base}"));
+                return Ok(pending());
+            }
+            Err(error) => crate::progress::warn(
+                &error,
+                format_args!("could not re-run CI on {base}; checking failures for repair"),
+            ),
+        }
+    }
     let branch = format!("fix-{base}-{}", ci::short(tip));
-    if github.base_fix_pr_exists(repo, &branch)? || launch.directory.git().on_origin(&branch)? {
+    if github.base_fix_pr_exists(repo, &branch)? || git.on_origin(&branch)? {
         return Ok(Outcome::Skipped(format!(
             "a repair branch or pull request from {branch} already exists"
         )));
