@@ -25,7 +25,12 @@ pub(crate) enum BaseCiAction {
 
 pub(crate) enum TipCi {
     Waiting,
-    Checks(Vec<Check>),
+    Clear,
+    Reported(u64),
+    Failed {
+        checks: Vec<Check>,
+        rerun: Option<u64>,
+    },
 }
 
 impl BaseCiEvidence {
@@ -188,9 +193,9 @@ impl GitHub {
             .transpose()
     }
 
-    /// Fix Passes re-run only the first failed push attempt on the sampled
-    /// origin tip. Unlike Pickup evidence, this has no filing grace period.
-    pub(crate) fn fix_base_tip(
+    /// Read CI on the sampled origin tip and identify any failed first push
+    /// attempt eligible for a re-run. The caller owns any subsequent action.
+    pub(crate) fn base_tip_ci(
         &self,
         repository: &IssueUrl,
         base: &str,
@@ -203,33 +208,12 @@ impl GitHub {
         if run.as_ref().is_some_and(|run| run.status != "completed") {
             return Ok(TipCi::Waiting);
         }
-        if let Some(run) = &run
-            && run.conclusion.as_deref() == Some("failure")
-            && run.run_attempt == 1
-            && !self.failed_push_jobs(&repo, run)?.is_empty()
-        {
-            match self.rerun_failed_jobs(repository, run.id) {
-                Ok(()) => {
-                    crate::progress::step(format!(
-                        "re-running failed jobs of run {} on {base}",
-                        run.id
-                    ));
-                    return Ok(TipCi::Waiting);
-                }
-                Err(error) => {
-                    crate::progress::warn(
-                        &error,
-                        format_args!("could not re-run CI on {base}; checking failures for repair"),
-                    );
-                }
-            }
-        }
         let mut checks = self.checks_on(repository, tip)?;
         if crate::ci::has_pending(&checks) {
             return Ok(TipCi::Waiting);
         }
-        if let Some(run) = run
-            && run.conclusion.as_deref() == Some("failure")
+        let failed_run = run.filter(|run| run.conclusion.as_deref() == Some("failure"));
+        if let Some(run) = &failed_run
             && !checks.iter().any(|check| {
                 let workflow = check
                     .workflow_run
@@ -241,17 +225,36 @@ impl GitHub {
             checks.push(Check {
                 name: "push workflow".into(),
                 conclusion: Conclusion::Failure,
-                url: Some(run.html_url),
+                url: Some(run.html_url.clone()),
                 job: None,
                 workflow_run: None,
             });
         }
-        Ok(TipCi::Checks(checks))
+        let checks = crate::ci::base_failures(checks);
+        if checks.is_empty() {
+            return Ok(TipCi::Clear);
+        }
+        let rerun = match failed_run {
+            Some(run)
+                if run.run_attempt == 1 && !self.failed_push_jobs(&repo, &run)?.is_empty() =>
+            {
+                if self.base_ci_rerun_reported(&repo, base, &run)? {
+                    return Ok(TipCi::Reported(run.id));
+                }
+                Some(run.id)
+            }
+            _ => None,
+        };
+        Ok(TipCi::Failed { checks, rerun })
     }
 
     /// Exact head matching across all states also suppresses retries of drafts
     /// left by a failed attempt. Forks with the same branch name do not cover it.
     pub(crate) fn base_fix_pr_exists(&self, repo: &Repo, branch: &str) -> Result<bool> {
+        Ok(!self.base_fix_prs(repo, branch)?.is_empty())
+    }
+
+    fn base_fix_prs(&self, repo: &Repo, branch: &str) -> Result<Vec<Value>> {
         let listed = self.gh_json(&[
             "pr",
             "list",
@@ -264,13 +267,84 @@ impl GitHub {
             "--limit",
             "1000",
             "--json",
-            "isCrossRepository",
+            "isCrossRepository,body",
         ])?;
         Ok(listed
             .as_array()
             .context("PR listing is not an array")?
             .iter()
-            .any(|pr| pr["isCrossRepository"] == false))
+            .filter(|pr| pr["isCrossRepository"] == false)
+            .cloned()
+            .collect())
+    }
+
+    /// Either kind of Pass can leave a fallback after a refused re-run.
+    /// Match the workflow run's link in that evidence so a distinct workflow
+    /// failing on the same commit can still receive its first re-run.
+    fn base_ci_rerun_reported(&self, repo: &Repo, base: &str, run: &PushRun) -> Result<bool> {
+        let run_url = run.html_url.as_str();
+        let job_url = format!("{run_url}/job/");
+        let branch = format!("fix-{base}-{}", crate::ci::short(&run.head_sha));
+        if self.base_fix_prs(repo, &branch)?.iter().any(|pr| {
+            pr["body"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.strip_prefix("- ")?.split_ascii_whitespace().last())
+                .any(|url| url == run_url || url.starts_with(&job_url))
+        }) {
+            return Ok(true);
+        }
+
+        let report_line = format!("Run: {run_url}");
+        let has_run = |item: &Value| {
+            item["body"]
+                .as_str()
+                .is_some_and(|body| body.lines().any(|line| line == report_line))
+        };
+        let issues = match self.base_ci_reports(repo, "open") {
+            Err(_) if !self.has_issues(&repo.slug()).unwrap_or(true) => return Ok(false),
+            result => result?,
+        };
+        for issue in issues {
+            if issue.get("pull_request").is_some()
+                || !issue["title"]
+                    .as_str()
+                    .is_some_and(|title| title.starts_with(TITLE_PREFIX))
+                || issue["labels"]
+                    .as_array()
+                    .context("issue has no labels")?
+                    .iter()
+                    .any(|label| {
+                        label["name"]
+                            .as_str()
+                            .is_some_and(|name| NEEDS_INFO.is_named(name))
+                    })
+                || !self.trusted_report(&issue)?
+            {
+                continue;
+            }
+            if has_run(&issue) {
+                return Ok(true);
+            }
+            let number = issue["number"].as_u64().context("issue has no number")?;
+            for comment in self.issue_comment_items(&repo.slug(), number)? {
+                if has_run(&comment) && self.trusted_report(&comment)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn base_ci_reports(&self, repo: &Repo, state: &str) -> Result<Vec<Value>> {
+        self.gh_api_items(
+            &format!(
+                "repos/{}/issues?state={state}&sort=created&direction=desc&per_page=100",
+                repo.slug()
+            ),
+            "",
+        )
     }
 
     pub(crate) fn close_base_ci_issues(&self, repo: &Repo, base: &str, pr: &str) -> Result<()> {
@@ -349,6 +423,12 @@ impl GitHub {
                 &run
             },
         )?;
+        if run.run_attempt == 1
+            && !failed.is_empty()
+            && self.base_ci_rerun_reported(repo, base, &run)?
+        {
+            return Ok(None);
+        }
         Ok(Some(BaseCiEvidence {
             base: base.to_string(),
             run,
@@ -547,13 +627,7 @@ impl GitHub {
         }
         let report = self.ci_report(repo, &failure)?;
         let state = if failure.flaky() { "all" } else { "open" };
-        let issues = self.gh_api_items(
-            &format!(
-                "repos/{}/issues?state={state}&sort=created&direction=desc&per_page=100",
-                repo.slug()
-            ),
-            "",
-        )?;
+        let issues = self.base_ci_reports(repo, state)?;
         // A title match on an outsider's issue still blocks a second CI-red
         // Ticket, as it did before evidence comments existed. It is not a
         // place to post that comment, and it is not a Flaky-test report.

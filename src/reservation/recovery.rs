@@ -113,7 +113,7 @@ impl Observation {
 
     pub(super) fn blocking(&self, repo: &str) -> String {
         match self.reference.as_str() {
-            "refs/heads/thirdshift/pickup/ci-red" => format!(
+            super::CI_RED_REF => format!(
                 "Fix run Passes on {repo} skip their Base branch CI step; Pickup cannot file CI-red Tickets"
             ),
             "refs/thirdshift/reservations/release" => format!("Release run Passes on {repo} skip"),
