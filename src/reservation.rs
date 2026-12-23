@@ -16,6 +16,8 @@ pub(crate) use recovery::Observation;
 pub(crate) use recovery::owner_is_dead;
 pub(crate) use recovery::recover;
 
+const CI_RED_REF: &str = "refs/heads/thirdshift/pickup/ci-red";
+
 pub struct Reservation {
     launch: Git,
     reference: String,
@@ -85,13 +87,18 @@ impl Reservation {
         })
     }
 
-    /// Serialize CI-red Ticket publication across all Base branches and hosts.
+    /// Serialize Base branch CI actions across all Base branches and hosts.
     pub fn ci_red(launch: &Git) -> Result<Option<Self>> {
-        Self::take_ref(
-            launch,
-            "refs/heads/thirdshift/pickup/ci-red".into(),
-            "CI-red Ticket filing",
-        )
+        Self::take_ref(launch, CI_RED_REF.into(), "CI-red Ticket filing")
+    }
+
+    /// Observe a CI-red owner without attempting a reservation push.
+    pub(crate) fn ci_red_is_held(launch: &Git) -> Result<bool> {
+        let held = launch.run(&["ls-remote", "--refs", "origin", CI_RED_REF])?;
+        if let Some((sha, _)) = held.split_once('\t') {
+            recovery::blocked(launch, CI_RED_REF, sha);
+        }
+        Ok(!held.is_empty())
     }
 
     fn take_ref(launch: &Git, reference: String, subject: &str) -> Result<Option<Self>> {

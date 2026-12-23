@@ -503,43 +503,6 @@ impl GitHub {
         repo: &Repo,
         failure: BaseCiEvidence,
     ) -> Result<BaseCiAction> {
-        if failure.run.run_attempt == 1 {
-            if failure.failed.is_empty() {
-                crate::progress::step(format!(
-                    "warning: run {} has no failed jobs to re-run; falling back to CI-red filing",
-                    failure.run.id
-                ));
-            } else {
-                match self.gh(&[
-                    "run",
-                    "rerun",
-                    &failure.run.id.to_string(),
-                    "--failed",
-                    "--repo",
-                    &repo.slug(),
-                ]) {
-                    Ok(()) => {
-                        crate::progress::step(format!(
-                            "re-running failed jobs of run {}: {}",
-                            failure.run.id,
-                            failure
-                                .failed
-                                .iter()
-                                .map(|job| job.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                        return Ok(BaseCiAction::RerunRequested);
-                    }
-                    Err(error) => crate::progress::warn(
-                        &error,
-                        format_args!(
-                            "could not re-run Base branch CI; falling back to CI-red filing"
-                        ),
-                    ),
-                }
-            }
-        }
         let report = self.ci_report(repo, &failure)?;
         let state = if failure.flaky() { "all" } else { "open" };
         let issues = self.gh_api_items(
@@ -553,6 +516,7 @@ impl GitHub {
         // Ticket, as it did before evidence comments existed. It is not a
         // place to post that comment, and it is not a Flaky-test report.
         let mut untrusted_ci_red = false;
+        let mut comment_on = None;
         for issue in issues {
             if issue.get("pull_request").is_some() {
                 continue;
@@ -601,11 +565,53 @@ impl GitHub {
                         return Ok(BaseCiAction::Nothing);
                     }
                 }
-                let issue =
-                    IssueUrl::parse(issue["html_url"].as_str().context("issue has no URL")?)?;
-                self.comment_issue(&issue, &report.body)?;
-                return Ok(BaseCiAction::Commented(issue));
+                comment_on = Some(IssueUrl::parse(
+                    issue["html_url"].as_str().context("issue has no URL")?,
+                )?);
+                break;
             }
+        }
+        // A prior pass can have reported this failure after a refused re-run.
+        if failure.run.run_attempt == 1 {
+            if failure.failed.is_empty() {
+                crate::progress::step(format!(
+                    "warning: run {} has no failed jobs to re-run; falling back to CI-red filing",
+                    failure.run.id
+                ));
+            } else {
+                match self.gh(&[
+                    "run",
+                    "rerun",
+                    &failure.run.id.to_string(),
+                    "--failed",
+                    "--repo",
+                    &repo.slug(),
+                ]) {
+                    Ok(()) => {
+                        crate::progress::step(format!(
+                            "re-running failed jobs of run {}: {}",
+                            failure.run.id,
+                            failure
+                                .failed
+                                .iter()
+                                .map(|job| job.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                        return Ok(BaseCiAction::RerunRequested);
+                    }
+                    Err(error) => crate::progress::warn(
+                        &error,
+                        format_args!(
+                            "could not re-run Base branch CI; falling back to CI-red filing"
+                        ),
+                    ),
+                }
+            }
+        }
+        if let Some(issue) = comment_on {
+            self.comment_issue(&issue, &report.body)?;
+            return Ok(BaseCiAction::Commented(issue));
         }
         if untrusted_ci_red {
             return Ok(BaseCiAction::Nothing);

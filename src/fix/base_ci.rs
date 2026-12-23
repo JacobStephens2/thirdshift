@@ -7,6 +7,7 @@ use super::*;
 use crate::ci;
 use crate::github::TipCi;
 use crate::issue::IssueUrl;
+use crate::reservation::Reservation;
 use crate::run::{Goal, Resolution};
 
 pub(super) enum Outcome {
@@ -57,16 +58,17 @@ pub(super) fn run(
         number: 0,
     };
     let pending = || Outcome::Skipped(format!("CI on {base} is pending or re-running"));
-    match github.base_tip_ci(&repository, base, tip)? {
-        TipCi::Waiting => return Ok(pending()),
-        TipCi::Clear => return Ok(Outcome::Clear),
-        TipCi::Failed { .. } => {}
+    let reserved = || Outcome::Skipped("Base branch CI is reserved on origin".into());
+    match github.base_tip_ci(&repository, base, tip) {
+        Ok(TipCi::Waiting) => return Ok(pending()),
+        Ok(TipCi::Clear) => return Ok(Outcome::Clear),
+        Ok(TipCi::Failed { .. }) => {}
+        Err(_) if Reservation::ci_red_is_held(git).unwrap_or(false) => return Ok(reserved()),
+        Err(error) => return Err(error),
     }
     // Share Pickup's reservation and discard the preliminary CI reading.
-    let Some(_held) = crate::reservation::Reservation::ci_red(git)? else {
-        return Ok(Outcome::Skipped(
-            "Base branch CI is reserved on origin".into(),
-        ));
+    let Some(_held) = Reservation::ci_red(git)? else {
+        return Ok(reserved());
     };
     if let Some(skipped) = unchanged_attempt()? {
         return Ok(skipped);
@@ -76,6 +78,12 @@ pub(super) fn run(
         TipCi::Clear => return Ok(Outcome::Clear),
         TipCi::Failed { checks, rerun } => (checks, rerun),
     };
+    let branch = format!("fix-{base}-{}", ci::short(tip));
+    if github.base_fix_pr_exists(repo, &branch)? || git.on_origin(&branch)? {
+        return Ok(Outcome::Skipped(format!(
+            "a repair branch or pull request from {branch} already exists"
+        )));
+    }
     if let Some(run) = rerun {
         match github.rerun_failed_jobs(&repository, run) {
             Ok(()) => {
@@ -87,12 +95,6 @@ pub(super) fn run(
                 format_args!("could not re-run CI on {base}; checking failures for repair"),
             ),
         }
-    }
-    let branch = format!("fix-{base}-{}", ci::short(tip));
-    if github.base_fix_pr_exists(repo, &branch)? || git.on_origin(&branch)? {
-        return Ok(Outcome::Skipped(format!(
-            "a repair branch or pull request from {branch} already exists"
-        )));
     }
     harness.check()?;
     logs::started(Work::FixRun(repo), harness);

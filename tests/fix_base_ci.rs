@@ -105,6 +105,24 @@ fn held_ci_reservation_still_repairs_a_conflicting_pr() {
 }
 
 #[test]
+fn held_ci_reservation_skips_unreadable_base_step_and_repairs_pr() {
+    let scenario = Scenario::new();
+    let url = conflicting_pr(&scenario);
+    failed_base(&scenario, 1);
+    let owner = scenario.origin_git(&["rev-parse", "main"]);
+    scenario.origin_git(&["update-ref", CI_RESERVATION, owner.trim()]);
+    scenario.gh_fails(&format!("api {BASE_PUSH_RUNS}"));
+    let reservation_updates = scenario.record_ci_reservation_updates();
+
+    let result = scenario.run(PASS);
+
+    assert_repaired(&scenario, &result, &url);
+    assert_maintenance_skipped(&scenario, &result, "Base branch CI is reserved on origin");
+    assert_eq!(scenario.origin_git(&["rev-parse", CI_RESERVATION]), owner);
+    assert!(!reservation_updates.exists());
+}
+
+#[test]
 fn held_ci_reservation_records_maintenance_skip_even_without_an_eligible_pr() {
     let scenario = Scenario::new();
     failed_base(&scenario, 1);
@@ -136,13 +154,13 @@ fn green_base_ci_leaves_the_reservation_unwritten() {
     state["runs"][0]["conclusion"] = "success".into();
     state["checks"][&tip] = json!([{"name":"test","conclusion":"success"}]);
     scenario.write_gh_state(&state);
-    scenario.record_ci_reservation_updates();
+    let reservation_updates = scenario.record_ci_reservation_updates();
 
     let result = scenario.run(PASS);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
     assert!(
-        !scenario.path("ci-reservation-updates").exists(),
+        !reservation_updates.exists(),
         "Fix updated the CI-red reservation for green Base CI"
     );
 }
@@ -152,7 +170,7 @@ fn pending_base_ci_still_repairs_a_conflicting_pr() {
     for (pending_workflow, failed_workflow) in [(false, false), (true, false), (false, true)] {
         let scenario = Scenario::new();
         let url = conflicting_pr(&scenario);
-        scenario.record_ci_reservation_updates();
+        let reservation_updates = scenario.record_ci_reservation_updates();
         if failed_workflow {
             failed_base(&scenario, 1);
         }
@@ -175,7 +193,7 @@ fn pending_base_ci_still_repairs_a_conflicting_pr() {
         assert_repaired(&scenario, &result, &url);
         assert_maintenance_skipped(&scenario, &result, "CI on main is pending or re-running");
         assert!(
-            !scenario.path("ci-reservation-updates").exists(),
+            !reservation_updates.exists(),
             "Fix updated the CI-red reservation for pending Base CI"
         );
         assert!(scenario.gh_calls_of("run", "rerun").is_empty());
@@ -229,6 +247,66 @@ done
             assert_maintenance_skipped(&scenario, &result, "CI on main is pending or re-running");
         }
     }
+}
+
+#[test]
+fn overlapping_fix_passes_do_not_rerun_ci_after_a_repair_is_published() {
+    overlapping_passes_after_refused_rerun(PASS, "pr");
+}
+
+#[test]
+fn overlapping_pickups_do_not_rerun_ci_after_a_ticket_is_published() {
+    overlapping_passes_after_refused_rerun(&["pickup"], "issue");
+}
+
+fn overlapping_passes_after_refused_rerun(pass: &[&str], publication: &str) {
+    let scenario = Scenario::new();
+    failed_base(&scenario, 1);
+    scenario.user_config_is("[pass]\ncommand_limit = 2\n");
+    scenario.gh_fails("run rerun");
+    scenario.agent_does(FIX);
+    scenario.repo_has_hook(
+        &scenario.origin_dir(),
+        "pre-receive",
+        r#"#!/bin/sh
+set -eu
+while read old new ref; do
+    if [ "$ref" = refs/heads/thirdshift/pickup/ci-red ] &&
+       [ "$old" = 0000000000000000000000000000000000000000 ] &&
+       mkdir ../pass-waiting-for-reservation 2>/dev/null; then
+        for _ in $(seq 1 400); do
+            [ -f ../resume-pass ] && exit 0
+            sleep .05
+        done
+        exit 1
+    fi
+done
+"#,
+    );
+    let waiting = scenario.run_until(pass, &[], "pass-waiting-for-reservation");
+
+    let first = scenario.run(pass);
+    let mut state = scenario.gh_state();
+    state["failing"] = json!([]);
+    scenario.write_gh_state(&state);
+    std::fs::write(scenario.path("resume-pass"), "").unwrap();
+    let result = waiting.finish();
+
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_calls_of(publication, "create").len(),
+        1,
+        "{}",
+        first.stderr
+    );
+    assert_eq!(
+        scenario.gh_state()["runs"][0]["run_attempt"],
+        1,
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.gh_calls_of("run", "rerun").len(), 1);
 }
 
 fn failed_base(scenario: &Scenario, attempt: u64) -> String {
@@ -799,7 +877,7 @@ fn persistent_red_ci_repairs_base_before_a_conflicting_pr() {
 fn base_ci_read_errors_still_fail_before_pr_selection() {
     let scenario = Scenario::new();
     conflicting_pr(&scenario);
-    scenario.record_ci_reservation_updates();
+    let reservation_updates = scenario.record_ci_reservation_updates();
     let mut state = scenario.gh_state();
     state["failing"] =
         json!(["api repos/acme/widgets/actions/runs?branch=main&event=push&per_page=1"]);
@@ -820,7 +898,7 @@ fn base_ci_read_errors_still_fail_before_pr_selection() {
     assert!(scenario.gh_calls_of("pr", "list").is_empty());
     assert!(scenario.claude_calls().is_empty());
     assert!(
-        !scenario.path("ci-reservation-updates").exists(),
+        !reservation_updates.exists(),
         "Fix updated the CI-red reservation for unreadable Base CI"
     );
 }

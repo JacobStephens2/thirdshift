@@ -351,7 +351,7 @@ fn pickup_ignores_green_pending_and_young_latest_push_runs() {
         ),
     ] {
         let scenario = Scenario::new();
-        scenario.record_ci_reservation_updates();
+        let reservation_updates = scenario.record_ci_reservation_updates();
         failed_push(&scenario);
         let mut state = scenario.gh_state();
         let mut latest = state["runs"][0].clone();
@@ -371,7 +371,7 @@ fn pickup_ignores_green_pending_and_young_latest_push_runs() {
         let result = scenario.run(&["pickup"]);
         assert_eq!(result.code, Some(0), "{}", result.stderr);
         assert!(
-            !scenario.path("ci-reservation-updates").exists(),
+            !reservation_updates.exists(),
             "Pickup updated the CI-red reservation for {status} {conclusion}"
         );
         assert_eq!(
@@ -612,7 +612,7 @@ fn unreadable_ci_files_nothing_and_does_not_stop_ready_dispatch() {
         "api --paginate --jq .[] repos/acme/widgets/issues?state=open&sort=created&direction=desc&per_page=100",
     ] {
         let scenario = Scenario::new();
-        scenario.record_ci_reservation_updates();
+        let reservation_updates = scenario.record_ci_reservation_updates();
         failed_push(&scenario);
         ready_issue(&scenario, 7, &[]);
         scenario.agent_does_for(7, &agent_opens_pr(7, "main"));
@@ -627,7 +627,7 @@ fn unreadable_ci_files_nothing_and_does_not_stop_ready_dispatch() {
         assert_eq!(scenario.gh_state()["issues"].as_object().unwrap().len(), 1);
         if !failure.contains("/issues?") {
             assert!(
-                !scenario.path("ci-reservation-updates").exists(),
+                !reservation_updates.exists(),
                 "Pickup updated the CI-red reservation despite {failure}"
             );
         }
