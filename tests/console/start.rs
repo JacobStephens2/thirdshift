@@ -529,11 +529,10 @@ fn console_fix_trusts_an_app_confirmed_by_a_pickup_profile() {
             .contains("author is not a Trusted account")
     );
 
-    let another_app_profile = scenario.path("rotated-app-profile");
     let pickup = scenario.run_with_env(
         &["pickup"],
         &[
-            ("GH_CONFIG_DIR", another_app_profile.to_str().unwrap()),
+            ("GH_CONFIG_DIR", app_profile.to_str().unwrap()),
             ("FAKE_GH_LOGIN", "fleet-runner[bot]"),
         ],
     );

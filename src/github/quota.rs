@@ -205,10 +205,12 @@ impl GitHub {
     pub(crate) fn authenticated_login(&self) -> Result<String> {
         let store = Store::machine()?;
         let host = default_host();
-        let account = identity::resolve(self, &store, &host, || {
+        let identity = identity::resolve(self, &store, &host, || {
             self.quota_policy.allows_viewer_without_probe()
         })?;
-        Ok(account.login().to_string())
+        Ok(identity
+            .app_login
+            .unwrap_or_else(|| identity.account.login().to_owned()))
     }
 
     pub(super) fn observe_quota(&self, resource: Resource, quota: Quota) -> Result<()> {
@@ -226,8 +228,8 @@ impl GitHub {
         allow_viewer: impl FnOnce() -> bool,
     ) -> Result<()> {
         let store = Store::machine()?;
-        let account = identity::resolve(self, &store, host, allow_viewer)?;
-        store.observe(&account, resource, quota, Utc::now())
+        let identity = identity::resolve(self, &store, host, allow_viewer)?;
+        store.observe(&identity.account, resource, quota, Utc::now())
     }
 
     /// Each Scoring GraphQL read checks the account's reserve. Use the shared

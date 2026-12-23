@@ -94,8 +94,8 @@
 //! another owner's search finds none.
 //!
 //! `gh api user` answers with the signed-in user's profile, whose public
-//! `email` is `user_email`, else null. `gh fake fails 'api user'` makes it
-//! fail.
+//! `email` is `user_email`, else null. `FAKE_GH_LOGIN` overrides the default
+//! login, `runner`. `gh fake fails 'api user'` makes the request fail.
 //!
 //! `gh api repos/<repo>/releases/generate-notes` answers with GitHub's
 //! generated notes: a line for each merged PR whose merge commit is reachable

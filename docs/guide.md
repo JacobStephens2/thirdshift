@@ -1667,7 +1667,7 @@ A personal login stops qualifying as soon as it is no longer the current login
 and has no qualifying repository role.
 
 Run `thirdshift trusted-apps` to list the remembered Apps for `GH_HOST` (default
-`github.com`), with the first and last times GitHub confirmed each login. Run
+`github.com`), with the first and last times thirdshift used each App login. Run
 `thirdshift trusted-apps remove 'fleet[bot]'` to forget one. A later GitHub
 confirmation of that App's credentials can add it again. The list stores no
 credentials. When thirdshift cannot read it, it warns and uses the current

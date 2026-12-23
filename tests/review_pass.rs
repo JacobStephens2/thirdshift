@@ -963,10 +963,14 @@ case "$1 $2" in
         printf '%s\n' 'gh: Resource not accessible by integration (HTTP 403)' >&2
         exit 1
         ;;
+    'api users/example-app%5Bbot%5D')
+        printf '%s\n' '{"login":"example-app[bot]","type":"Bot","node_id":"B_example"}'
+        exit 0
+        ;;
 esac
 for arg do
-    if [ "$arg" = 'query={viewer{login}}' ]; then
-        printf '%s\n' '{"data":{"viewer":{"login":"example-app"}}}'
+    if [ "$arg" = 'query={viewer{login id}}' ]; then
+        printf '%s\n' '{"data":{"viewer":{"login":"example-app","id":"B_example"}}}'
         exit 0
     fi
 done

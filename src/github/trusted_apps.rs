@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::quota;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Observation {
     first_seen: DateTime<Utc>,
@@ -57,26 +57,43 @@ impl Store {
         Ok(record)
     }
 
-    fn update(&self, change: impl FnOnce(&mut Record) -> Result<()>) -> Result<()> {
+    fn update<T>(&self, change: impl FnOnce(&mut Record) -> Result<T>) -> Result<T> {
         let dir = self.path.parent().expect("App record has a parent");
         fs::create_dir_all(dir)?;
         let _lock = quota::lock_exclusive(&self.path.with_extension("lock"))?;
         let mut record = self.read()?;
-        change(&mut record)?;
-        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-        serde_json::to_writer(&mut temp, &record)?;
-        temp.write_all(b"\n")?;
-        temp.persist(&self.path)?;
-        Ok(())
+        let previous = record.clone();
+        let result = change(&mut record)?;
+        if record != previous {
+            let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+            serde_json::to_writer(&mut temp, &record)?;
+            temp.write_all(b"\n")?;
+            temp.persist(&self.path)?;
+        }
+        Ok(result)
     }
 }
 
-fn is_app_login(login: &str) -> bool {
+pub(super) fn is_app_login(login: &str) -> bool {
     login.strip_suffix("[bot]").is_some_and(|name| {
         !name.is_empty()
             && name
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    })
+}
+
+/// Update a previously confirmed App's use without inserting a missing entry.
+pub(super) fn used(host: &str, login: &str) -> Result<bool> {
+    Store::machine()?.update(|record| {
+        let Some(times) = record.get_mut(host).and_then(|apps| apps.get_mut(login)) else {
+            return Ok(false);
+        };
+        let now = Utc::now();
+        if now.timestamp() > times.last_seen.timestamp() {
+            times.last_seen = now;
+        }
+        Ok(true)
     })
 }
 
