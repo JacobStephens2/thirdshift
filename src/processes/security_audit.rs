@@ -2,7 +2,7 @@
 //! with Security runs; their Pass skip gates stay in front of that run.
 
 use super::*;
-use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
+use crate::github::{DraftAdvisory, ReproductionUpdate, SecurityRecord, SecurityRecords};
 use crate::security::{audit, findings, reproduction};
 
 pub(super) fn run(prepared: &Prepared, step: &ResolvedStep, index: usize) -> Result<String> {
@@ -135,7 +135,7 @@ impl findings::Outside for Sessions<'_> {
         record: &SecurityRecord,
         reproduction: &reproduction::Reproduction,
         unreproduced_trace: Option<&Path>,
-    ) -> Result<bool> {
+    ) -> Result<ReproductionUpdate> {
         GitHub::new().save_security_reproduction(
             &self.repo.slug(),
             record,

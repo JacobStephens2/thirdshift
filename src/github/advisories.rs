@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -31,6 +31,17 @@ pub(crate) fn is_finding_label(name: &str) -> bool {
 pub enum FixEnding {
     Failed,
     Succeeded,
+}
+
+pub(crate) enum ReproductionUpdate {
+    Saved,
+    Closed,
+    AlreadyTriaged,
+}
+
+enum ReproductionRecord<'a> {
+    Untriaged(&'a str),
+    Triaged,
 }
 
 enum FixUpdate {
@@ -83,9 +94,7 @@ impl SecurityRecords {
                     .is_some_and(|state| state.eq_ignore_ascii_case("open"))
                     && value["labels"].as_array().is_some_and(|labels| {
                         labels.iter().any(|label| {
-                            label["name"]
-                                .as_str()
-                                .is_some_and(|name| NEEDS_TRIAGE.is_named(name))
+                            issue_label_name(label).is_some_and(|name| NEEDS_TRIAGE.is_named(name))
                         })
                     })
             }
@@ -314,6 +323,71 @@ impl SecurityRecords {
             },
         })
     }
+
+    /// GitHub allows a private record's write-up to be cleared. Only a record
+    /// still awaiting triage needs the write-up we intend to update.
+    fn reproduction_record<'a>(
+        &self,
+        value: &'a Value,
+        expected: &SecurityRecord,
+    ) -> Result<ReproductionRecord<'a>> {
+        let state = value["state"].as_str();
+        let (identity, field) = match &self.storage {
+            RecordStorage::Advisories(_) => {
+                ensure!(
+                    matches!(
+                        state,
+                        Some("draft" | "triage" | "published" | "closed" | "withdrawn")
+                    ),
+                    "the Security finding record has an invalid advisory state"
+                );
+                ensure!(
+                    value.get("severity") == Some(&Value::Null)
+                        || matches!(
+                            value["severity"].as_str(),
+                            Some("critical" | "high" | "medium" | "low")
+                        ),
+                    "the Security finding record has an invalid advisory severity"
+                );
+                ("ghsa_id", "description")
+            }
+            RecordStorage::Issues(_) => {
+                ensure!(
+                    state.is_some_and(|state| state.eq_ignore_ascii_case("open")
+                        || state.eq_ignore_ascii_case("closed")),
+                    "the Security finding record has an invalid issue state"
+                );
+                ensure!(
+                    value["labels"].as_array().is_some_and(|labels| labels
+                        .iter()
+                        .all(|label| issue_label_name(label).is_some_and(|name| !name.is_empty()))),
+                    "the Security finding record has invalid issue labels"
+                );
+                ("number", "body")
+            }
+        };
+        ensure!(
+            value[identity] == expected.value[identity],
+            "GitHub returned a different private Security finding record"
+        );
+        let description = match value.get(field) {
+            Some(Value::String(text)) => Some(text.as_str()),
+            Some(Value::Null) => None,
+            None if field == "body" => None,
+            _ => bail!("the Security finding record has an invalid {field}"),
+        };
+        if self.untriaged(value) {
+            let description = description
+                .with_context(|| format!("the Security finding record has no {field}"))?;
+            Ok(ReproductionRecord::Untriaged(description))
+        } else {
+            Ok(ReproductionRecord::Triaged)
+        }
+    }
+}
+
+fn issue_label_name(label: &Value) -> Option<&str> {
+    label.as_str().or_else(|| label["name"].as_str())
 }
 
 /// A finding read from the private storage selected for this repository.
@@ -852,19 +926,23 @@ impl GitHub {
         record: &SecurityRecord,
         reproduction: &Reproduction,
     ) -> Result<()> {
-        self.save_security_reproduction(repo, record, reproduction, None)?;
+        let update = self.save_security_reproduction(repo, record, reproduction, None)?;
+        ensure!(
+            !matches!(update, ReproductionUpdate::AlreadyTriaged),
+            "the Security finding was triaged during its reproduction; leaving the record unchanged"
+        );
         Ok(())
     }
 
     /// Save a completed reproduction. A trace on a miss opts into counting
-    /// it toward closure. Returns whether this update also closed the record.
+    /// it toward closure. A record already triaged on GitHub needs no update.
     pub(crate) fn save_security_reproduction(
         &self,
         repo: &str,
         record: &SecurityRecord,
         reproduction: &Reproduction,
         unreproduced_trace: Option<&Path>,
-    ) -> Result<bool> {
+    ) -> Result<ReproductionUpdate> {
         if !record.untriaged() {
             bail!("refusing to replace a triaged Security finding record");
         }
@@ -882,24 +960,11 @@ impl GitHub {
             &path,
             "reading a private Security finding record before its update",
         )?;
-        let current = storage.decode_state(&observed)?;
-        let (description, untriaged) = match &current {
-            RecordData::Advisory {
-                description,
-                untriaged,
-                ..
-            }
-            | RecordData::Issue {
-                description,
-                untriaged,
-                ..
-            } => (description, *untriaged),
+        let ReproductionRecord::Untriaged(description) =
+            storage.reproduction_record(&observed, record)?
+        else {
+            return Ok(ReproductionUpdate::AlreadyTriaged);
         };
-        if !untriaged {
-            bail!(
-                "the Security finding was triaged during its reproduction; leaving the record unchanged"
-            );
-        }
         if description != record.description() {
             bail!(
                 "the Security finding changed during its reproduction; leaving the record unchanged"
@@ -917,7 +982,7 @@ impl GitHub {
         {
             match Description(description).record_unreproduced(reproduction, trace)? {
                 Some(update) => update,
-                None => return Ok(false),
+                None => return Ok(ReproductionUpdate::Saved),
             }
         } else {
             (record.with_reproduction(reproduction), false)
@@ -943,7 +1008,14 @@ impl GitHub {
                 output.status
             );
         }
-        Ok(closed)
+        let updated = serde_json::from_slice(&output.stdout)
+            .context("updating a private Security finding record returned invalid JSON")?;
+        storage.reproduction_record(&updated, record)?;
+        Ok(if closed {
+            ReproductionUpdate::Closed
+        } else {
+            ReproductionUpdate::Saved
+        })
     }
 
     /// The create endpoint creates a draft. No severity or version claim.
