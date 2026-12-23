@@ -1541,6 +1541,33 @@ fn an_issue_with_an_open_blocker_is_not_taken_and_with_that_blocker_closed_it_is
     );
 }
 
+#[test]
+fn a_blocker_in_another_repository_is_named_with_its_repository_at_no_extra_request() {
+    let blocked_by = |urls: serde_json::Value| {
+        let scenario = ready_ticket();
+        scenario.issue_blocked_by(7, &[5, 6]);
+        let mut state = scenario.gh_state();
+        state["issue_urls"] = urls;
+        scenario.write_gh_state(&state);
+        let result = scenario.run(&["pickup"]);
+        (scenario, result)
+    };
+    let (local, local_result) = blocked_by(serde_json::json!({}));
+    let (scenario, result) = blocked_by(serde_json::json!({
+        "5": "https://github.com/other/widgets/issues/5",
+        "6": "https://github.com/ACME/Widgets/issues/6",
+    }));
+
+    assert_skipped(
+        &local,
+        &local_result,
+        &no_ready_issue_after(&["#7 blocked by #5, #6"]),
+    );
+    let passed_over = no_ready_issue_after(&["#7 blocked by other/widgets#5, #6"]);
+    assert_skipped(&scenario, &result, &passed_over);
+    assert_eq!(scenario.gh_calls(), local.gh_calls());
+}
+
 /// What a Pickup run says of #7 when it was labelled `ready-for-agent` too
 /// recently to have settled.
 const LABELLED_TOO_RECENTLY: &str =

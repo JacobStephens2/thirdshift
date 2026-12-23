@@ -2917,7 +2917,7 @@ fn a_spec_run_waiting_on_an_outside_blocker_or_a_foreign_ticket_hands_its_spec_b
         &result,
         "- [ ] #21 blocked by #90 (outside the Spec)\n\
          - [ ] #22 blocked by #21\n\
-         - [ ] https://github.com/other/widgets/issues/23 unready: outside the Spec's repository\n\
+         - [ ] other/widgets#23 unready: outside the Spec's repository\n\
          - [x] #24 landed with https://github.com/acme/widgets/pull/1\n",
     );
     assert_eq!(sessions_by_issue(&scenario), ["24"]);

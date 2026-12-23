@@ -75,6 +75,16 @@ impl IssueUrl {
         self.owner.eq_ignore_ascii_case(&other.owner) && self.repo.eq_ignore_ascii_case(&other.repo)
     }
 
+    /// How a message about `from` names it: `#N` in `from`'s repository,
+    /// whatever the case their URLs spell it in, `owner/repo#N` otherwise.
+    pub fn reference_from(&self, from: &IssueUrl) -> String {
+        if from.in_same_repo(self) {
+            format!("#{}", self.number)
+        } else {
+            format!("{}#{}", self.repo_slug(), self.number)
+        }
+    }
+
     /// Its repository, spelled as its URL spells it.
     pub fn repo(&self) -> Repo {
         Repo {
@@ -219,6 +229,26 @@ mod tests {
             ("../origin.git", None),
         ] {
             assert_eq!(Repo::of_origin(origin), expected, "{origin}");
+        }
+    }
+
+    #[test]
+    fn an_issue_is_named_by_number_alone_only_in_the_repository_it_is_named_from() {
+        let from = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
+        for (url, name) in [
+            ("https://github.com/acme/widgets/issues/14", "#14"),
+            ("https://github.com/ACME/Widgets/issues/14", "#14"),
+            (
+                "https://github.com/acme/gadgets/issues/14",
+                "acme/gadgets#14",
+            ),
+            (
+                "https://github.com/Other/Widgets/issues/14",
+                "Other/Widgets#14",
+            ),
+        ] {
+            let issue = IssueUrl::parse(url).unwrap();
+            assert_eq!(issue.reference_from(&from), name, "{url}");
         }
     }
 }
