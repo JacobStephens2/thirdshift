@@ -2,11 +2,13 @@
 //! [`crate::trust`]: the queries, their paging and parsing, and the reading
 //! of membership endpoints.
 
+use std::borrow::Cow;
+
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use super::{CommandFailure, GitHub};
+use super::{CommandFailure, GitHub, quota, trusted_apps};
 use crate::issue::IssueUrl;
 use crate::labels::READY_FOR_AGENT;
 use crate::merge_label::{MERGE, MergeLabel};
@@ -213,19 +215,25 @@ impl GitHub {
 
     /// Whether an author with `association` and `login` is a Trusted account,
     /// where a membership read for each author would cost too much: a trusted
-    /// association, or the account thirdshift's own credentials act as, such
-    /// as a GitHub App's `<app>[bot]`, whose association is not trusted.
+    /// association, or one of thirdshift's own accounts.
     pub(crate) fn trusted_commenter(&self, association: &str, login: Option<&str>) -> Result<bool> {
         Ok(trusted_association(association) || self.is_self(login)?)
     }
 
-    /// Whether `login` is the account thirdshift's credentials act as. Work
-    /// thirdshift published itself, under a GitHub App, is its own.
+    /// Whether thirdshift acts as this account now or remembers it as an App.
     fn is_self(&self, login: Option<&str>) -> Result<bool> {
         let Some(login) = login else {
             return Ok(false);
         };
-        Ok(same_account(login, &self.authenticated_login()?))
+        let current = self.authenticated_login()?;
+        let remembered = match trusted_apps::contains(&quota::default_host(), login) {
+            Ok(remembered) => remembered,
+            Err(error) => {
+                crate::progress::step(format_args!("warning: {error:#}"));
+                false
+            }
+        };
+        Ok(login.eq_ignore_ascii_case(&current) || remembered)
     }
 }
 
@@ -259,11 +267,21 @@ pub(super) fn same_account(a: &str, b: &str) -> bool {
     bare(&a.to_ascii_lowercase()).eq(bare(&b.to_ascii_lowercase()))
 }
 
+/// GraphQL's `Bot` actor carries the bare App name. Preserve a User's full
+/// login so an identically named person cannot match a remembered App.
+pub(super) fn actor_login(actor: &Value) -> Option<Cow<'_, str>> {
+    let login = actor["login"].as_str()?;
+    if actor["__typename"] == "Bot" && !login.ends_with("[bot]") {
+        return Some(Cow::Owned(format!("{login}[bot]")));
+    }
+    Some(Cow::Borrowed(login))
+}
+
 /// The account that made the event or edit `node`, if GitHub still knows it,
 /// and when, from its `field`.
 fn action(node: &Value, field: &str) -> Result<Action> {
     Ok(Action {
-        actor: node["actor"]["login"].as_str().map(str::to_string),
+        actor: actor_login(&node["actor"]).map(Cow::into_owned),
         at: time_at(node, field)?,
     })
 }
@@ -288,7 +306,7 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
     issue(number: $number) {
       edits: userContentEdits(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
-        nodes { editedAt actor: editor { login } }
+        nodes { editedAt actor: editor { __typename login } }
       }
     }
   }
@@ -301,7 +319,7 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
     issue(number: $number) {
       edits: timelineItems(first: 100, after: $after, itemTypes: [RENAMED_TITLE_EVENT]) {
         pageInfo { hasNextPage endCursor }
-        nodes { ... on RenamedTitleEvent { createdAt actor { login } } }
+        nodes { ... on RenamedTitleEvent { createdAt actor { __typename login } } }
       }
     }
   }

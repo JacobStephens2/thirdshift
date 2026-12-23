@@ -17,6 +17,10 @@ pub(crate) use store::QuotaWait;
 use store::Store;
 pub(crate) use store::{lock_exclusive, try_lock_exclusive};
 
+pub(super) fn default_host() -> String {
+    identity::host(&[])
+}
+
 /// Passes and Commands leave this much of each resource for the Day shift.
 const RESERVE: u64 = 500;
 
@@ -182,7 +186,7 @@ impl GitHub {
     /// Read-only access for the Inbox and later GitHub callers. With a known
     /// identity this makes no GitHub calls, even across process restarts.
     pub(crate) fn quota_waits(&self) -> Result<Vec<QuotaWait>> {
-        let host = identity::host(&[]);
+        let host = default_host();
         self.quota_waits_for(&host)
     }
 
@@ -200,7 +204,7 @@ impl GitHub {
     /// Quota wait's identity, so a known credential costs no GitHub call.
     pub(crate) fn authenticated_login(&self) -> Result<String> {
         let store = Store::machine()?;
-        let host = identity::host(&[]);
+        let host = default_host();
         let account = identity::resolve(self, &store, &host, || {
             self.quota_policy.allows_viewer_without_probe()
         })?;
@@ -208,7 +212,7 @@ impl GitHub {
     }
 
     pub(super) fn observe_quota(&self, resource: Resource, quota: Quota) -> Result<()> {
-        let host = identity::host(&[]);
+        let host = default_host();
         self.observe_quota_on(&host, resource, quota, || {
             self.quota_policy.allows_viewer_without_probe()
         })

@@ -5,7 +5,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::store::{Account, Store};
-use crate::github::GitHub;
+use crate::github::{GitHub, trusted_apps};
 
 pub(super) fn host(args: &[&str]) -> String {
     let mut hostname = None;
@@ -105,7 +105,7 @@ pub(super) fn resolve(
     }
     // Try both quota resources: a depleted REST quota can still leave GraphQL
     // available. gh's auth report can also retain a configured active login.
-    let login = github
+    let confirmed = github
         .quota_json(&["api", "user", "--hostname", host])
         .ok()
         .and_then(|json| json["login"].as_str().map(str::to_owned))
@@ -124,7 +124,15 @@ pub(super) fn resolve(
                 ])
                 .ok()
                 .and_then(|json| json["data"]["viewer"]["login"].as_str().map(str::to_owned))
-        })
+        });
+    if let Some(login) = &confirmed
+        && let Err(error) = trusted_apps::observe(host, login)
+    {
+        crate::progress::step(format_args!(
+            "warning: could not remember GitHub App: {error:#}"
+        ));
+    }
+    let login = confirmed
         .or_else(|| {
             let json = github
                 .quota_json(&[

@@ -11,6 +11,7 @@ Tokens carry the weight (#1142 Q3.1 to Q3.5):
 - **CLI-only, even with `admin`:** the following exclusions are checked against the full CLI command inventory (#1775). The machine's own shell stays the root of trust, so the API can't widen its own access.
   - `console token`: Token management stays in the shell so the API cannot widen its own access.
   - `console scopes`: Address scopes stay in the shell so the API cannot widen its own access.
+  - `trusted-apps`: Listing and removing remembered GitHub App identities stays in the shell of the machine that confirmed them (ADR 0036).
   - `console fleet add`: Fleet pairing stays in the shell so the API cannot change trusted destinations or their tokens.
   - `console fleet list`: Fleet pairing metadata is inspected through the shell alongside pairing and removal.
   - `console fleet remove`: Fleet removal stays in the shell alongside pairing and its Credentials changes.

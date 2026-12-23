@@ -223,6 +223,7 @@ usage: thirdshift <Issue URL> [--trust-author <login>] Run the factory on the is
        thirdshift resources [--json] | plan-usage [[--fleet | --machine <name> | --local] [--json] | --clear [<harness>] [--json] | --push [<destination>]]  Show host limits, or subscription Plan usage across the Fleet; --clear forgets this machine's cooldowns, --push reports them
        thirdshift start <owner/repo> <issue> [options] [--machine <name>]  Start detached work on a known repository
        thirdshift config [<key> [<value>]] [--json] [--machine <name>]  Read or change User config
+       thirdshift trusted-apps [list | remove <login>]  List or forget GitHub Apps remembered on this hostname
        thirdshift console [--no-sign-in]              Serve this machine's Console on localhost
        thirdshift console install [--output <file>]   Print, or save, a service and proxy install script for sudo
        thirdshift console password [--email <address>]  Set a Console password privately
@@ -333,6 +334,7 @@ fn main() -> ExitCode {
         Ok(Command::StewardCheck { json }) => return steward_check(json),
         Ok(Command::StewardTick { harness }) => return steward_tick(&harness),
         Ok(Command::PlanUsage(action)) => return printed(plan_usage::execute(action)),
+        Ok(Command::TrustedApps(action)) => return printed(action.run()),
         Ok(Command::Config { key, value, json }) => {
             return printed(console::config(key.as_deref(), value.as_deref(), json));
         }

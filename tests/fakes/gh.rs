@@ -1779,10 +1779,8 @@ fn api(state: &mut Json, positional: &[String], flags: &Flags) {
     }
     if path == "user" && flags.keys().all(|flag| flag == "hostname") {
         let email = state.get("user_email").cloned().unwrap_or(Null);
-        println!(
-            "{}",
-            object([("login", string("runner")), ("email", email)])
-        );
+        let login = std::env::var("FAKE_GH_LOGIN").unwrap_or_else(|_| "runner".into());
+        println!("{}", object([("login", string(login)), ("email", email)]));
         return;
     }
     if let Some((repo, rest)) = repo_prefix(path)

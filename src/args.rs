@@ -107,6 +107,7 @@ pub enum Command {
         harness: harness::Asked,
     },
     PlanUsage(crate::plan_usage::Action),
+    TrustedApps(crate::github::trusted_apps::Action),
     Console {
         no_sign_in: bool,
     },
@@ -1008,6 +1009,10 @@ pub fn parse(args: &[String]) -> Result<Command> {
             });
         }
         Some("plan-usage") => return plan_usage(&args[1..]).map(Command::PlanUsage),
+        Some("trusted-apps") => {
+            return crate::github::trusted_apps::Action::parse(&args[1..])
+                .map(Command::TrustedApps);
+        }
         Some("steward") => {
             let usage = "usage: thirdshift steward [harness <name>] [model <model>] [effort <level>] | steward --check [--json]";
             let (mut check, mut json) = (false, false);

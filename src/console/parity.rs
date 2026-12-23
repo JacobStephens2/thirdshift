@@ -24,6 +24,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("StewardCheck", "steward --check"),
     ("StewardTick", "steward"),
     ("PlanUsage", "plan-usage"),
+    ("TrustedApps", "trusted-apps"),
     ("Console", "console"),
     ("ConsoleInstall", "console install"),
     ("ConsolePassword", "console password"),
@@ -124,6 +125,7 @@ const ACTIONS: &[&str] = &[
     "plan-usage --local",
     "plan-usage --clear agy",
     "plan-usage --push",
+    "trusted-apps remove fleet[bot]",
     "update --check",
     "config spec.parallel",
     "config spec.parallel 3",
@@ -145,6 +147,14 @@ const ACTIONS: &[&str] = &[
 // Keep these reasons and ADR 0026's CLI-only list together. A prefix is never
 // an exclusion: each entry is parsed and covers only its command/action.
 const EXCLUSIONS: &[(&str, &str)] = &[
+    (
+        "trusted-apps",
+        "App identity records are inspected on the machine that confirmed them.",
+    ),
+    (
+        "trusted-apps remove fleet[bot]",
+        "Removing a remembered App is local trust administration.",
+    ),
     (
         "release --review 1.2.3",
         "Interactive release summary review opens an editor on a local terminal (#2054 Q13, Q15).",
@@ -270,6 +280,7 @@ fn identity(words: &str) -> (Discriminant<Command>, String) {
         Command::Evals(action) => format!("{:?}", discriminant(action)),
         Command::ConsoleFleet(action) => format!("{:?}", discriminant(action)),
         Command::ConsoleReport(action) => format!("{:?}", discriminant(action)),
+        Command::TrustedApps(action) => format!("{:?}", discriminant(action)),
         Command::Update { check, .. } => check.to_string(),
         Command::Release(args) => args.review.to_string(),
         Command::Config { key, value, .. } => format!("{}:{}", key.is_some(), value.is_some()),

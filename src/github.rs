@@ -45,6 +45,7 @@ pub(crate) mod review;
 mod session_issue;
 pub(crate) mod steward;
 mod trust;
+pub(crate) mod trusted_apps;
 pub use advisories::{
     DraftAdvisory, FindingDraft, FindingProvenance, Package, RecordedFinding, SecurityRecord,
     SecurityRecords,

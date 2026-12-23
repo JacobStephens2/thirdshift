@@ -13,7 +13,22 @@ So the login thirdshift's own credentials act as is also a Trusted account. REST
 
 ## Consequences
 
-- A host still signed in as a person does not trust the App's bot, and a host signed in as the App does not trust the person unless that person is the owner, a member or a collaborator, which the fleet's owner is. Moving the fleet to the App is therefore all or nothing for pull requests that hosts review for each other.
+- Under the original rule, a host signed in as a person could only trust an App by its repository role. The amendment below allows an App the host has acted as to remain trusted.
 - The Quota wait stays keyed by login, not by App installation: one App's hosts share one quota, as one person's did. Each installation token is a new credential, so the identity cache replaces a login's earlier credential instead of keeping one entry per token.
 - If the login cannot be resolved, a check that reaches it fails instead of leaving the author out, as an unreadable membership already does.
 - An untrusted association now costs one more GitHub read, and with an unknown credential, one identity read, before the author is refused.
+
+## Amendment from #2486
+
+When GitHub confirms that thirdshift's credentials act as an App, thirdshift
+remembers the bot login on this machine for that GitHub hostname. The same
+Commands and Console trust it across credential switches and `GH_CONFIG_DIR`
+profiles, for every check that trusts the current login. GraphQL actors typed
+as `Bot` can use the bare App name. A person's login is matched in full.
+
+Only `api user` or GraphQL `viewer` can confirm an App. `gh auth status`
+still supplies the current login as a fallback. The App record holds logins
+and observation times separately from the Quota wait cache. Its failure
+produces a warning and leaves the existing current-login and repository
+checks in place. Host-local listing and removal use `thirdshift trusted-apps`.
+A removed entry can return when GitHub confirms the App login again.
