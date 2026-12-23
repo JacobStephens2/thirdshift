@@ -279,11 +279,7 @@ fn muse() -> Result<BTreeMap<i64, Value>> {
 fn muse_usage(response: Option<&Value>) -> Result<(&Value, Vec<Window>)> {
     let response = response.context("muse serve gave no usage answer")?;
     if !response["error"].is_null() {
-        bail!(
-            "{}",
-            text(&response["error"]["message"])
-                .unwrap_or_else(|| "muse serve refused the usage read".into())
-        );
+        bail!("muse serve refused the usage read");
     }
     let usage = &response["result"]["usage"];
     if !usage.is_object() {

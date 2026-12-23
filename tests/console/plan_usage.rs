@@ -294,7 +294,7 @@ done"#,
     );
     let console = start_console(home.path());
     let html = console.get("/plan-usage?local=true").text().unwrap();
-    let required = "usage read failed: fixture: Meta-account login required";
+    let required = "usage read failed: muse serve refused the usage read";
     let muse = harness_summary(&html)
         .split("data-harness=\"muse\"")
         .nth(1)

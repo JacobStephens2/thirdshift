@@ -897,8 +897,8 @@ fn agy_exact_decimal_usage_holds_at_its_ceiling() {
 fn muse_failed_and_empty_reads_are_visible_and_preserve_saved_limits() {
     for (answer, message) in [
         (
-            json!({"error": {"code": -32081, "message": "usage/refresh needs a Meta-account login on this host"}}),
-            "usage/refresh needs a Meta-account login on this host",
+            json!({"error": {"code": -32081, "message": "usage denied for fixture-private-account"}}),
+            "muse serve refused the usage read",
         ),
         (
             json!({"result": {"account": {"label": "fixture-account", "id": "fixture-id"}}}),
@@ -925,9 +925,7 @@ fn muse_failed_and_empty_reads_are_visible_and_preserve_saved_limits() {
         ),
     ] {
         for saved in [false, true] {
-            let scenario = muse_usage_reply(answer.clone());
-            let bin = scenario.path("bin");
-            let env = [("PATH", bin.to_str().unwrap())];
+            let scenario = scenario_with_muse_usage_reply(answer.clone());
             if saved {
                 scenario.plan_usage_is(json!({"muse": {
                     "observed_at": "2026-01-01T00:00:00Z", "source": "session",
@@ -936,9 +934,7 @@ fn muse_failed_and_empty_reads_are_visible_and_preserve_saved_limits() {
                     "cooldown": {"since": "2026-01-01T00:00:00Z", "until": "2096-10-02T07:06:40Z"}
                 }}));
             }
-            let output = scenario.run_with_env(&["plan-usage", "--local", "--json"], &env);
-            assert_eq!(output.code, Some(0), "{}", output.stderr);
-            let view = serde_json::from_str(&output.stdout).unwrap();
+            let view = local_plan_usage_with_fixture_path(&scenario);
             assert_eq!(harnesses(&view), ["muse"]);
             let muse = row(&view, "muse");
             assert_eq!(muse["read_error"], message, "{muse:#}");
@@ -950,7 +946,11 @@ fn muse_failed_and_empty_reads_are_visible_and_preserve_saved_limits() {
             } else {
                 assert!(muse["observed_at"].is_null());
             }
-            let output = scenario.run_with_env(&["plan-usage", "--local"], &env);
+            let bin = scenario.path("bin");
+            let output = scenario.run_with_env(
+                &["plan-usage", "--local"],
+                &[("PATH", bin.to_str().unwrap())],
+            );
             assert_eq!(output.code, Some(0), "{}", output.stderr);
             let error_line = format!("usage read failed: {message}");
             assert!(
@@ -967,7 +967,7 @@ fn muse_failed_and_empty_reads_are_visible_and_preserve_saved_limits() {
     }
 }
 
-fn muse_usage_reply(mut answer: Value) -> Scenario {
+fn scenario_with_muse_usage_reply(mut answer: Value) -> Scenario {
     let scenario = Scenario::new();
     scenario.user_config_is("[harness]\ndefault = \"muse\"\n");
     for other in ["claude", "codex", "agy"] {
@@ -981,27 +981,31 @@ fn muse_usage_reply(mut answer: Value) -> Scenario {
         &format!(
             "while read -r line; do\ncase \"$line\" in\n\
              *usage/refresh*) echo '{answer}' ;;\n\
-             *account/read*) echo '{{\"id\":2,\"result\":{{\"state\":\"accountLogin\",\"label\":\"fixture-account\",\"credentialRequired\":true}}}}' ;;\n\
+             *account/read*) echo '{{\"id\":2,\"result\":{{\"state\":\"accountLogin\",\"label\":\"fixture-private-account\",\"credentialRequired\":true}}}}' ;;\n\
              esac\ndone\n"
         ),
     );
     scenario
 }
 
-#[test]
-fn muse_records_a_read_with_only_one_usable_window() {
-    let scenario = muse_usage_reply(json!({"result": {"usage": {
-        "observedAtMs": 1_700_000_000_000_i64,
-        "window": {"usedPercent": null, "resetsAtMs": RESET * 1000},
-        "weekly": {"usedPercent": 0, "resetsAtMs": RESET * 1000}
-    }}}));
+fn local_plan_usage_with_fixture_path(scenario: &Scenario) -> Value {
     let bin = scenario.path("bin");
     let output = scenario.run_with_env(
         &["plan-usage", "--local", "--json"],
         &[("PATH", bin.to_str().unwrap())],
     );
     assert_eq!(output.code, Some(0), "{}", output.stderr);
-    let view = serde_json::from_str(&output.stdout).unwrap();
+    serde_json::from_str(&output.stdout).unwrap()
+}
+
+#[test]
+fn muse_records_a_read_with_only_one_usable_window() {
+    let scenario = scenario_with_muse_usage_reply(json!({"result": {"usage": {
+        "observedAtMs": 1_700_000_000_000_i64,
+        "window": {"usedPercent": null, "resetsAtMs": RESET * 1000},
+        "weekly": {"usedPercent": 0, "resetsAtMs": RESET * 1000}
+    }}}));
+    let view = local_plan_usage_with_fixture_path(&scenario);
     let muse = row(&view, "muse");
     assert!(muse["read_error"].is_null(), "{muse:#}");
     assert_eq!(window(muse, "weekly")["used_percent"], json!(0.0));

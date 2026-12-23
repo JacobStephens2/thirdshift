@@ -515,7 +515,6 @@ pub(crate) const EMPTY: &str = "No Plan usage to show: no configured subscriptio
 mod tests {
     use super::*;
     use crate::plan_usage::observation::Window;
-    use crate::plan_usage::read::Reading;
     use crate::plan_usage::store::{Account, Cooldown};
     use chrono::TimeDelta;
     use serde_json::json;
@@ -617,20 +616,14 @@ mod tests {
     }
 
     #[test]
-    fn a_muse_read_error_cannot_forge_another_plan_usage_line() {
+    fn a_saved_read_error_cannot_forge_another_plan_usage_line() {
         let now = Utc::now();
-        let mut state = State::default();
-        Reading::Muse(Ok(BTreeMap::from([(
-            1,
-            json!({"id": 1, "error": {"message": "denied\u{2028}forged: available"}}),
-        )])))
-        .apply(&mut state, now);
-        let stored = state.read_error.clone().expect("the read error is kept");
-        let peer: State = serde_json::from_value(json!({
+        let state: State = serde_json::from_value(json!({
             "read_error": "peer\u{2028}forged: available"
         }))
         .unwrap();
-        let peer_error = peer.read_error.clone().expect("a peer error is kept");
+        let error = state.read_error.as_deref().expect("the read error is kept");
+        assert!(!separates_a_line(error), "{error:?}");
         let view = View::of(
             &config("[harness]\ndefault = \"muse\"\n"),
             BTreeMap::from([("muse".into(), state)]),
@@ -638,10 +631,6 @@ mod tests {
             now,
         );
         let text = view.to_string();
-        assert!(stored.contains("forged: available"), "{stored:?}");
-        assert!(peer_error.contains("forged: available"), "{peer_error:?}");
-        assert!(!separates_a_line(&stored), "{stored:?}");
-        assert!(!separates_a_line(&peer_error), "{peer_error:?}");
         assert!(
             !text
                 .chars()
@@ -654,7 +643,7 @@ mod tests {
             .collect();
         assert_eq!(
             error_lines,
-            ["  usage read failed: denied\u{240A}forged: available"],
+            ["  usage read failed: peer\u{240A}forged: available"],
             "{text:?}"
         );
     }
