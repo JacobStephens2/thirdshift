@@ -495,14 +495,21 @@ fn console_fix_trusts_an_app_confirmed_by_a_pickup_profile() {
     let console = server(&scenario);
     let token = tokens::create(&scenario.path("home"), "runner", &["--scopes", "run"]);
     let request = json!({"command":"fix", "repository":"acme/widgets", "pull_request":pr});
-    let refused = post(&console, &token, &request);
-    assert_eq!(refused.status(), 422);
-    assert!(
-        refused
-            .text()
-            .unwrap()
-            .contains("author is not a Trusted account")
-    );
+    let cron_log = scenario.path("home/.thirdshift/logs/cron.log");
+    let assert_refused = || {
+        let before = fs::read_to_string(&cron_log).unwrap_or_default();
+        let refused = post(&console, &token, &request);
+        let status = refused.status();
+        let body = refused.text().unwrap();
+        assert_eq!(status, 422, "{body}");
+        let log = fs::read_to_string(&cron_log).unwrap();
+        let refusal = log.strip_prefix(&before).unwrap();
+        assert!(
+            refusal.contains("author is not a Trusted account"),
+            "{refusal}"
+        );
+    };
+    assert_refused();
 
     let app_profile = scenario.path("app-profile");
     let pickup = scenario.run_with_env(
@@ -520,14 +527,7 @@ fn console_fix_trusts_an_app_confirmed_by_a_pickup_profile() {
 
     let removed = scenario.run(&["trusted-apps", "remove", "FLEET-RUNNER[BOT]"]);
     assert_eq!(removed.code, Some(0), "{}", removed.stderr);
-    let refused = post(&console, &token, &request);
-    assert_eq!(refused.status(), 422);
-    assert!(
-        refused
-            .text()
-            .unwrap()
-            .contains("author is not a Trusted account")
-    );
+    assert_refused();
 
     let pickup = scenario.run_with_env(
         &["pickup"],
