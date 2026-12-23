@@ -344,7 +344,7 @@ enum Reason {
     /// It belongs to a Security run, even if Claim creation failed.
     SecurityFix,
     /// It is blocked by these open issues.
-    Blocked(Vec<u64>),
+    Blocked(Vec<IssueUrl>),
     /// It was started, as this shows, without a recorded hand-back.
     Started {
         evidence: Started,
@@ -498,18 +498,15 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
                 if spec_is_ready {
                     return Ok(None);
                 }
-                let spec = if self.candidates[at].issue.in_same_repo(spec) {
-                    format!("#{}", spec.number)
-                } else {
-                    format!("{}#{}", spec.repo_slug(), spec.number)
-                };
+                let spec = spec.reference_from(&self.candidates[at].issue);
                 format!("is a Ticket of {spec}, which is not ready")
             }
             Reason::BaseFix => format!("labelled {}", base_fix::BASE_FIX),
             Reason::Blocked(blockers) => {
+                let issue = &self.candidates[at].issue;
                 let blockers: Vec<String> = blockers
                     .iter()
-                    .map(|blocker| format!("#{blocker}"))
+                    .map(|blocker| blocker.reference_from(issue))
                     .collect();
                 format!("blocked by {}", blockers.join(", "))
             }
@@ -560,13 +557,7 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
 /// Each open Ticket of `spec`, lowest number first, with why it can't start,
 /// as in "#21 labelled needs-info; #22 blocked by #21".
 fn why_none_can_start(spec: &IssueUrl, tickets: &[Ticket]) -> String {
-    let name = |issue: &IssueUrl| {
-        if spec.in_same_repo(issue) {
-            format!("#{}", issue.number)
-        } else {
-            issue.url.clone()
-        }
-    };
+    let name = |issue: &IssueUrl| issue.reference_from(spec);
     let in_spec = |issue: &IssueUrl| {
         tickets
             .iter()
@@ -742,8 +733,8 @@ mod tests {
         parent: Option<IssueUrl>,
         /// For each of its sub-issues, whether that one is open.
         sub_issue_is_open: Vec<bool>,
-        /// The numbers of the open issues it is blocked by.
-        open_blockers: Vec<u64>,
+        /// The open issues it is blocked by.
+        open_blockers: Vec<IssueUrl>,
         /// The latest of the changes that shape it, if there is one.
         last_shaped: Option<Shaped>,
         /// Label history establishes hand-back after the last Claim ended.
@@ -1031,7 +1022,7 @@ mod tests {
         };
         let spec = Facts {
             sub_issue_is_open: vec![true, true],
-            open_blockers: vec![30],
+            open_blockers: vec![url(30)],
             ..Facts::default()
         };
         let (ready, seen) = search(
@@ -1114,7 +1105,7 @@ mod tests {
     #[test]
     fn a_blocked_issue_names_every_open_blocker_with_no_started_check() {
         let blocked = Facts {
-            open_blockers: vec![5, 6],
+            open_blockers: vec![url(5), url(6)],
             ..Facts::default()
         };
         let (ready, seen) = search(vec![listed(7, &[])], vec![(7, blocked)]);
@@ -1123,6 +1114,30 @@ mod tests {
         assert_eq!(
             seen,
             [Seen::CandidateRead(7), passed_over("#7 blocked by #5, #6")]
+        );
+    }
+
+    #[test]
+    fn a_blocker_outside_the_issues_repository_is_named_with_its_repository() {
+        let issue = |url: &str| IssueUrl::parse(url).unwrap();
+        let blocked = Facts {
+            open_blockers: vec![
+                issue("https://github.com/other/widgets/issues/14"),
+                url(14),
+                issue("https://github.com/ACME/Widgets/issues/15"),
+                issue("https://github.com/acme/gadgets/issues/14"),
+            ],
+            ..Facts::default()
+        };
+        let (ready, seen) = search(vec![listed(7, &[])], vec![(7, blocked)]);
+
+        assert_eq!(ready, None);
+        assert_eq!(
+            seen,
+            [
+                Seen::CandidateRead(7),
+                passed_over("#7 blocked by other/widgets#14, #14, #15, acme/gadgets#14")
+            ]
         );
     }
 
@@ -1229,7 +1244,7 @@ mod tests {
                 false,
                 "is a Ticket of #3, which is not ready",
             ),
-            (vec![], None, vec![9], vec![], false, "blocked by #9"),
+            (vec![], None, vec![url(9)], vec![], false, "blocked by #9"),
             (
                 vec![],
                 None,
@@ -1333,8 +1348,9 @@ mod tests {
         let foreign = IssueUrl::parse("https://github.com/other/widgets/issues/21").unwrap();
         let mut parent = startable_ticket(12);
         parent.has_sub_issues = true;
+        let outside = IssueUrl::parse("https://github.com/other/gadgets/issues/30").unwrap();
         let spec = spec_with(vec![
-            blocked_ticket(11, &[url(30)]),
+            blocked_ticket(11, &[url(30), outside]),
             blocked_ticket(10, &[url(9)]),
             labelled_ticket(9, "needs-triage"),
             parent,
@@ -1351,9 +1367,10 @@ mod tests {
             seen.last(),
             Some(&passed_over(
                 "#7 has no Ticket that can start: #9 labelled needs-triage; \
-                 #10 blocked by #9; #11 blocked by #30 (outside the Spec); \
+                 #10 blocked by #9; \
+                 #11 blocked by #30 (outside the Spec), other/gadgets#30 (outside the Spec); \
                  #12 has sub-issues; \
-                 https://github.com/other/widgets/issues/21 outside the Spec's repository"
+                 other/widgets#21 outside the Spec's repository"
             ))
         );
     }
@@ -1423,7 +1440,7 @@ mod tests {
             ..spec_with(vec![labelled_ticket(9, "needs-info")])
         };
         let blocked = Facts {
-            open_blockers: vec![30],
+            open_blockers: vec![url(30)],
             ..spec_with(vec![labelled_ticket(9, "needs-info")])
         };
 
@@ -1502,7 +1519,7 @@ mod tests {
             claim_generation: 1,
             parent: parent.then(|| url(3)),
             sub_issue_is_open: vec![!closed],
-            open_blockers: if blocked { vec![5] } else { vec![] },
+            open_blockers: if blocked { vec![url(5)] } else { vec![] },
             last_shaped: shaped(Shaping::Labelled, TimeDelta::minutes(1)),
             started: started.then(|| Started::Branch("issue-7".to_string())),
             handed_back: false,

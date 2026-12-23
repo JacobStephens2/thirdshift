@@ -324,13 +324,9 @@ impl TicketBoard {
         list
     }
 
-    /// Local issues use GitHub's short reference; foreign ones need their URL.
+    /// Local issues use GitHub's short reference, foreign ones `owner/repo#N`.
     fn name(&self, issue: &IssueUrl) -> String {
-        if self.spec.in_same_repo(issue) {
-            format!("#{}", issue.number)
-        } else {
-            issue.url.clone()
-        }
+        issue.reference_from(&self.spec)
     }
 
     /// How many Tickets' Runs are running.
@@ -546,7 +542,7 @@ mod tests {
         assert_eq!(board.next_to_start(), None);
         assert_eq!(
             board.checklist(),
-            "## Tickets\n\n- [ ] https://github.com/other/widgets/issues/21 unready: outside the Spec's repository\n- [ ] #21 running\n"
+            "## Tickets\n\n- [ ] other/widgets#21 unready: outside the Spec's repository\n- [ ] #21 running\n"
         );
     }
 
@@ -570,7 +566,7 @@ mod tests {
         assert_eq!(board.next_to_start(), None);
         assert_eq!(
             board.lines(),
-            ["#21 blocked by https://github.com/other/widgets/issues/21 (outside the Spec)"]
+            ["#21 blocked by other/widgets#21 (outside the Spec)"]
         );
     }
 

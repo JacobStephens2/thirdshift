@@ -722,7 +722,7 @@ impl GitHub {
         let mut open_blockers = Vec::new();
         for blocker in nodes(&issue["blockedBy"], "blockedBy")? {
             if node_is_open(blocker)? {
-                open_blockers.push(node_number(blocker)?);
+                open_blockers.push(node_issue(blocker)?);
             }
         }
         let at = |event: &Value| -> Result<DateTime<Utc>> {
@@ -2017,15 +2017,6 @@ fn node_issue(node: &Value) -> Result<IssueUrl> {
     ))
 }
 
-/// The number of the issue a GraphQL answer's `node` describes.
-fn node_number(node: &Value) -> Result<u64> {
-    node["number"]
-        .as_u64()
-        .context(CommandFailure::InvalidResponse(
-            "gh api graphql output has an issue with no number".into(),
-        ))
-}
-
 /// How many sub-issues the issue a GraphQL answer's `node` describes has.
 fn sub_issue_count(node: &Value) -> Result<u64> {
     node["subIssues"]["totalCount"]
@@ -2109,8 +2100,8 @@ pub struct Candidate {
     pub parent: Option<IssueUrl>,
     /// For each of its sub-issues, whether that one is open.
     pub sub_issue_is_open: Vec<bool>,
-    /// The numbers of the open issues it is blocked by.
-    pub open_blockers: Vec<u64>,
+    /// The open issues it is blocked by, each with its repository.
+    pub open_blockers: Vec<IssueUrl>,
     /// The latest of the changes that shape it, if its timeline has one.
     pub last_shaped: Option<Shaped>,
     /// Complete label history records the last Claim ending, with a ready-label
@@ -2192,7 +2183,7 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
     issue(number: $number) {
       parent { url }
       subIssues(first: 100) { nodes { state } }
-      blockedBy(first: 100) { nodes { number state } }
+      blockedBy(first: 100) { nodes { url state } }
       labelled: timelineItems(first: 100, after: $after, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) {
         pageInfo { hasNextPage endCursor }
         nodes {

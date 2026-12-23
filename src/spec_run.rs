@@ -1297,7 +1297,7 @@ mod tests {
         assert_eq!(
             failed.ticket_lines,
             [
-                "#21 blocked by https://github.com/other/widgets/issues/21 (outside the Spec)",
+                "#21 blocked by other/widgets#21 (outside the Spec)",
                 "#22 landed"
             ]
         );
@@ -1317,18 +1317,18 @@ mod tests {
         assert_eq!(outside.did_only(runs), [Did::Start(23), Did::Ended(23)]);
         assert_eq!(
             format!("{:#}", failed.error),
-            "Tickets not done: https://github.com/other/widgets/issues/21 (outside the Spec's repository), #22 (labelled ready-for-human)"
+            "Tickets not done: other/widgets#21 (outside the Spec's repository), #22 (labelled ready-for-human)"
         );
         assert_eq!(
             failed.ticket_lines,
             [
-                "https://github.com/other/widgets/issues/21 unready: outside the Spec's repository",
+                "other/widgets#21 unready: outside the Spec's repository",
                 "#22 unready: labelled ready-for-human",
                 "#23 landed"
             ]
         );
         assert!(outside.did.iter().any(|did| matches!(did, Did::Landed(list)
-            if list.contains("- [ ] https://github.com/other/widgets/issues/21 unready: outside the Spec's repository"))));
+            if list.contains("- [ ] other/widgets#21 unready: outside the Spec's repository"))));
     }
 
     #[test]
