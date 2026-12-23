@@ -25,7 +25,11 @@ pub(crate) enum BaseCiAction {
 
 pub(crate) enum TipCi {
     Waiting,
-    Checks(Vec<Check>),
+    Clear,
+    Failed {
+        checks: Vec<Check>,
+        rerun: Option<u64>,
+    },
 }
 
 impl BaseCiEvidence {
@@ -188,9 +192,9 @@ impl GitHub {
             .transpose()
     }
 
-    /// Fix Passes re-run only the first failed push attempt on the sampled
-    /// origin tip. Unlike Pickup evidence, this has no filing grace period.
-    pub(crate) fn fix_base_tip(
+    /// Read CI on the sampled origin tip and identify any failed first push
+    /// attempt eligible for a re-run. The caller owns any subsequent action.
+    pub(crate) fn base_tip_ci(
         &self,
         repository: &IssueUrl,
         base: &str,
@@ -203,33 +207,12 @@ impl GitHub {
         if run.as_ref().is_some_and(|run| run.status != "completed") {
             return Ok(TipCi::Waiting);
         }
-        if let Some(run) = &run
-            && run.conclusion.as_deref() == Some("failure")
-            && run.run_attempt == 1
-            && !self.failed_push_jobs(&repo, run)?.is_empty()
-        {
-            match self.rerun_failed_jobs(repository, run.id) {
-                Ok(()) => {
-                    crate::progress::step(format!(
-                        "re-running failed jobs of run {} on {base}",
-                        run.id
-                    ));
-                    return Ok(TipCi::Waiting);
-                }
-                Err(error) => {
-                    crate::progress::warn(
-                        &error,
-                        format_args!("could not re-run CI on {base}; checking failures for repair"),
-                    );
-                }
-            }
-        }
         let mut checks = self.checks_on(repository, tip)?;
         if crate::ci::has_pending(&checks) {
             return Ok(TipCi::Waiting);
         }
-        if let Some(run) = run
-            && run.conclusion.as_deref() == Some("failure")
+        let failed_run = run.filter(|run| run.conclusion.as_deref() == Some("failure"));
+        if let Some(run) = &failed_run
             && !checks.iter().any(|check| {
                 let workflow = check
                     .workflow_run
@@ -241,12 +224,24 @@ impl GitHub {
             checks.push(Check {
                 name: "push workflow".into(),
                 conclusion: Conclusion::Failure,
-                url: Some(run.html_url),
+                url: Some(run.html_url.clone()),
                 job: None,
                 workflow_run: None,
             });
         }
-        Ok(TipCi::Checks(checks))
+        let checks = crate::ci::base_failures(checks);
+        if checks.is_empty() {
+            return Ok(TipCi::Clear);
+        }
+        let rerun = match failed_run {
+            Some(run)
+                if run.run_attempt == 1 && !self.failed_push_jobs(&repo, &run)?.is_empty() =>
+            {
+                Some(run.id)
+            }
+            _ => None,
+        };
+        Ok(TipCi::Failed { checks, rerun })
     }
 
     /// Exact head matching across all states also suppresses retries of drafts

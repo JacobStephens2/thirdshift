@@ -5,6 +5,7 @@ use serde_json::json;
 use support::Scenario;
 
 const CI_RESERVATION: &str = "refs/heads/thirdshift/pickup/ci-red";
+const BASE_PUSH_RUNS: &str = "repos/acme/widgets/actions/runs?branch=main&event=push&per_page=1";
 const PASS: &[&str] = &["fix", "base", "main", "no-merge", "no-base-fix", "no-email"];
 
 fn conflicting_pr(scenario: &Scenario) -> String {
@@ -91,20 +92,14 @@ fn assert_ci_reservation_released(scenario: &Scenario) {
 fn held_ci_reservation_still_repairs_a_conflicting_pr() {
     let scenario = Scenario::new();
     let url = conflicting_pr(&scenario);
+    failed_base(&scenario, 1);
     let owner = scenario.origin_git(&["rev-parse", "main"]);
     scenario.origin_git(&["update-ref", CI_RESERVATION, owner.trim()]);
     let result = scenario.run(PASS);
     assert_repaired(&scenario, &result, &url);
     assert_maintenance_skipped(&scenario, &result, "Base branch CI is reserved on origin");
     assert_eq!(scenario.origin_git(&["rev-parse", CI_RESERVATION]), owner);
-    assert!(
-        scenario
-            .gh_calls_of(
-                "api",
-                "repos/acme/widgets/actions/runs?branch=main&event=push&per_page=1"
-            )
-            .is_empty()
-    );
+    assert_eq!(scenario.gh_calls_of("api", BASE_PUSH_RUNS).len(), 1);
     assert!(scenario.gh_calls_of("run", "rerun").is_empty());
     assert_eq!(scenario.gh_state()["prs"].as_array().unwrap().len(), 1);
 }
@@ -112,6 +107,7 @@ fn held_ci_reservation_still_repairs_a_conflicting_pr() {
 #[test]
 fn held_ci_reservation_records_maintenance_skip_even_without_an_eligible_pr() {
     let scenario = Scenario::new();
+    failed_base(&scenario, 1);
     let owner = scenario.origin_git(&["rev-parse", "main"]);
     scenario.origin_git(&["update-ref", CI_RESERVATION, owner.trim()]);
     for _ in 0..2 {
@@ -133,13 +129,36 @@ fn held_ci_reservation_records_maintenance_skip_even_without_an_eligible_pr() {
 }
 
 #[test]
+fn green_base_ci_leaves_the_reservation_unwritten() {
+    let scenario = Scenario::new();
+    let tip = failed_base(&scenario, 1);
+    let mut state = scenario.gh_state();
+    state["runs"][0]["conclusion"] = "success".into();
+    state["checks"][&tip] = json!([{"name":"test","conclusion":"success"}]);
+    scenario.write_gh_state(&state);
+    scenario.record_ci_reservation_updates();
+
+    let result = scenario.run(PASS);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        !scenario.path("ci-reservation-updates").exists(),
+        "Fix updated the CI-red reservation for green Base CI"
+    );
+}
+
+#[test]
 fn pending_base_ci_still_repairs_a_conflicting_pr() {
-    for workflow in [false, true] {
+    for (pending_workflow, failed_workflow) in [(false, false), (true, false), (false, true)] {
         let scenario = Scenario::new();
         let url = conflicting_pr(&scenario);
+        scenario.record_ci_reservation_updates();
+        if failed_workflow {
+            failed_base(&scenario, 1);
+        }
         let tip = scenario.origin_git(&["rev-parse", "main"]);
         let mut state = scenario.gh_state();
-        if workflow {
+        if pending_workflow {
             state["runs"] = json!([{
                 "id":900,"head_branch":"main","event":"push","head_sha":tip.trim(),
                 "html_url":"https://github.com/acme/widgets/actions/runs/900",
@@ -155,9 +174,60 @@ fn pending_base_ci_still_repairs_a_conflicting_pr() {
         let result = scenario.run(PASS);
         assert_repaired(&scenario, &result, &url);
         assert_maintenance_skipped(&scenario, &result, "CI on main is pending or re-running");
-        assert_ci_reservation_released(&scenario);
+        assert!(
+            !scenario.path("ci-reservation-updates").exists(),
+            "Fix updated the CI-red reservation for pending Base CI"
+        );
         assert!(scenario.gh_calls_of("run", "rerun").is_empty());
         assert_eq!(scenario.gh_state()["prs"].as_array().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn base_ci_rerun_already_requested_by_another_pass_is_not_repeated() {
+    for command in [PASS, &["pickup"]] {
+        let scenario = Scenario::new();
+        failed_base(&scenario, 1);
+        let mut state = scenario.gh_state();
+        state["runs"][0]["status"] = "queued".into();
+        state["runs"][0]["run_attempt"] = 2.into();
+        state["runs"][0]["conclusion"] = serde_json::Value::Null;
+        std::fs::write(
+            scenario.path("ci-after-first-read.json"),
+            serde_json::to_vec(&state).unwrap(),
+        )
+        .unwrap();
+        // Simulate another host requesting a re-run between the first CI read
+        // and acquisition. A pass that reserves first still sees the failure.
+        scenario.repo_has_hook(
+            &scenario.origin_dir(),
+            "post-receive",
+            r#"#!/bin/sh
+set -eu
+while read old new ref; do
+    if [ "$ref" = refs/heads/thirdshift/pickup/ci-red ] &&
+       [ "$old" = 0000000000000000000000000000000000000000 ] &&
+       grep -Fq 'actions/runs?branch=main&event=push&per_page=1' "$FAKE_GH_RECORD"; then
+        mv ../ci-after-first-read.json "$FAKE_GH_STATE"
+    fi
+done
+"#,
+        );
+
+        let result = scenario.run(command);
+
+        assert_eq!(result.code, Some(0), "{}", result.stderr);
+        assert!(
+            scenario.gh_calls_of("run", "rerun").is_empty(),
+            "{command:?}"
+        );
+        assert_eq!(scenario.gh_calls_of("api", BASE_PUSH_RUNS).len(), 2);
+        assert!(scenario.gh_calls_of("issue", "create").is_empty());
+        assert!(scenario.claude_calls().is_empty());
+        assert_ci_reservation_released(&scenario);
+        if command == PASS {
+            assert_maintenance_skipped(&scenario, &result, "CI on main is pending or re-running");
+        }
     }
 }
 
@@ -729,6 +799,7 @@ fn persistent_red_ci_repairs_base_before_a_conflicting_pr() {
 fn base_ci_read_errors_still_fail_before_pr_selection() {
     let scenario = Scenario::new();
     conflicting_pr(&scenario);
+    scenario.record_ci_reservation_updates();
     let mut state = scenario.gh_state();
     state["failing"] =
         json!(["api repos/acme/widgets/actions/runs?branch=main&event=push&per_page=1"]);
@@ -748,7 +819,10 @@ fn base_ci_read_errors_still_fail_before_pr_selection() {
     );
     assert!(scenario.gh_calls_of("pr", "list").is_empty());
     assert!(scenario.claude_calls().is_empty());
-    assert_ci_reservation_released(&scenario);
+    assert!(
+        !scenario.path("ci-reservation-updates").exists(),
+        "Fix updated the CI-red reservation for unreadable Base CI"
+    );
 }
 
 #[test]

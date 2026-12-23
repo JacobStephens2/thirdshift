@@ -4219,7 +4219,9 @@ restricts selection to that account, which must itself be trusted. It skips
 `base`, `author` and `behind` apply only to a Fix Pass.
 
 Without `--author`, the Pass first checks the selected Base branch's tip on
-`origin`. A failed first push-workflow attempt with failed jobs gets one
+`origin`. It takes the shared CI-red reservation only after finding settled
+red CI and reads the checks again under the reservation. A failed first
+push-workflow attempt with failed jobs gets one
 failed-jobs re-run; the Pass logs it on stderr and continues to PR selection
 without waiting. Pending Base branch checks, including external checks, skip
 only this maintenance step, as does an occupied Base branch CI reservation.
@@ -4929,7 +4931,18 @@ If the same commit passes after a failed attempt, Pickup immediately files a **F
 
 A Flaky-test Ticket follows the ordinary Ready issue rules, including settling and the Failure limit: this pass or a later one can take it. A CI-red Ticket waits until you write its task and apply `ready-for-agent`. Filing does not hold Self-merges, and runs only in Pickup, never in a Ticket run, Spec run or Architect run. A failure to read CI or publish the Ticket is a warning; Pickup continues its ordinary search and dispatch.
 
-Concurrent hosts serialize evidence reads, re-running, filing and commenting with `refs/heads/thirdshift/pickup/ci-red` on `origin`, using the same empty-create and owner-token release leases as issue reservations. An occupied reservation skips only these CI actions. After a crash, confirm its owner has stopped before releasing it with the exact observed SHA, as for the numbered reservation described above. Pickup needs CI workflow metadata and issue deduplication before filing. A CI-red Ticket does not read job logs. Pickup strips terminal escape sequences from test lines in a Flaky-test Ticket and adds `Job log unavailable` under each job whose log it could not read.
+Pickup reads CI before taking the shared CI-red reservation. It takes the
+reservation when that read finds a failure to act on or evidence for a
+Flaky-test Ticket. Under the reservation it reads CI again and checks for
+existing reports before filing or commenting. Concurrent Pickup and Fix
+Passes share `refs/heads/thirdshift/pickup/ci-red` on `origin`, using the same
+empty-create and owner-token release leases as issue reservations. An occupied
+reservation skips only Base branch CI maintenance. After a crash, confirm its
+owner has stopped before releasing it with the exact observed SHA, as for the
+numbered reservation described above. Pickup needs CI workflow metadata and
+issue deduplication before filing. A CI-red Ticket does not read job logs.
+Pickup strips terminal escape sequences from test lines in a Flaky-test Ticket
+and adds `Job log unavailable` under each job whose log it could not read.
 
 ### The Failure limit
 

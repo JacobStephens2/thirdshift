@@ -1589,6 +1589,21 @@ esac
         write_executable(&hook, script);
     }
 
+    /// Record updates sent to origin's CI-red reservation, including its release.
+    pub fn record_ci_reservation_updates(&self) {
+        self.repo_has_hook(
+            &self.origin_dir(),
+            "pre-receive",
+            r#"#!/bin/sh
+while read old new ref; do
+    if [ "$ref" = refs/heads/thirdshift/pickup/ci-red ]; then
+        printf '%s %s\n' "$old" "$new" >> ../ci-reservation-updates
+    fi
+done
+"#,
+        );
+    }
+
     /// Give the launch clone a `pre-push` hook that says "hook says no" and
     /// rejects every push, as a target repo's local hook might.
     pub fn launch_has_rejecting_pre_push_hook(&self) {
