@@ -41,9 +41,18 @@ fn session_returns(scenario: &Scenario, actions: Value) {
 /// A failed Ticket run on issue `number` waiting in Needs you, whose
 /// Recovery command runs the issue again.
 fn failed_run(scenario: &Scenario, number: u32) {
+    let record = ticket_record(scenario, number);
+    write(
+        scenario,
+        &format!("{RECORDS}/{number}-fixture.command.json"),
+        &record.to_string(),
+    );
+}
+
+fn ticket_record(scenario: &Scenario, number: u32) -> Value {
     let now = chrono::Local::now();
     let url = scenario.issue_url(number);
-    let record = json!({
+    json!({
         "version": 1, "kind": "Run", "repository": "acme/widgets",
         "issue": {"number": number, "url": url, "title": format!("Issue {number}")},
         "hostname": "factory", "process_id": 0, "process_start": "gone",
@@ -54,12 +63,7 @@ fn failed_run(scenario: &Scenario, number: u32) {
         "outcome": "failed", "cause": "HTTP 503 UNAVAILABLE",
         "resume_command": format!("thirdshift {url}"),
         "issue_branch": null, "pull_request": null
-    });
-    write(
-        scenario,
-        &format!("{RECORDS}/{number}-fixture.command.json"),
-        &record.to_string(),
-    );
+    })
 }
 
 /// The selector of the only Needs you row, as the fleet check lists it.
@@ -960,6 +964,116 @@ fn standards_unresolved_work_stays_in_needs_you() {
         rows.iter().any(|value| value["selector"] == row),
         "{}",
         all(&result)
+    );
+}
+
+#[test]
+fn a_local_tick_leaves_waiting_triage_for_the_day_shift() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["needs-triage"]);
+    let name = "acme/widgets#8";
+    let mut record = ticket_record(&scenario, 8);
+    record["name"] = json!(name);
+    record["outcome"] = json!("interrupted");
+    record["cause"] = Value::Null;
+    write(
+        &scenario,
+        &format!("{RECORDS}/8-fixture.command.json"),
+        &record.to_string(),
+    );
+    write(
+        &scenario,
+        &format!("{RECORDS}/8-fixture.command.stop.json"),
+        r#"{"who":"jacob","requeue":false}"#,
+    );
+    let before = command(&scenario, name);
+    assert_eq!(before["group"], "needs you", "{before}");
+    assert_eq!(before["needs_you_kind"], "triage", "{before}");
+    let row = needs_you_row(&scenario);
+    session_returns(
+        &scenario,
+        json!([{"do": "dismiss", "row": row, "reason": "It is resolved."}]),
+    );
+
+    let tick = scenario.run(&["steward"]);
+
+    assert_eq!(tick.code, Some(0), "{}", all(&tick));
+    assert_eq!(
+        command(&scenario, name)["group"],
+        "needs you",
+        "{}",
+        all(&tick)
+    );
+    assert!(
+        tick.stderr
+            .contains("0 done, 0 skipped, 0 failed, 1 proposal"),
+        "{}",
+        all(&tick)
+    );
+    assert!(
+        tick.stdout.contains("still has needs-triage"),
+        "{}",
+        all(&tick)
+    );
+
+    let dismissed = scenario.run(&["dismiss", &row, "--json"]);
+    assert_eq!(dismissed.code, Some(0), "{}", all(&dismissed));
+    let after = command(&scenario, name);
+    assert_eq!(after["group"], "done", "{after}");
+    assert_eq!(after["dismissal"]["kind"], "Triage", "{after}");
+    assert_eq!(after["dismissal"]["source"], "CLI", "{after}");
+}
+
+#[test]
+fn a_steward_tick_leaves_dispatched_triage_for_the_day_shift() {
+    let scenario = scenario();
+    scenario.issue_is(8, "OPEN");
+    scenario.issue_labelled(8, &["needs-triage"]);
+    let mut dispatched = ticket_record(&scenario, 8);
+    dispatched["name"] = json!("acme/widgets#8");
+    dispatched["outcome"] = json!("interrupted");
+    dispatched["cause"] = Value::Null;
+    let name = "architect-20261222T120000-0500";
+    let mut record = dispatched.clone();
+    record["kind"] = json!("Architect run");
+    record["name"] = json!(name);
+    record["issue"] = Value::Null;
+    record["dispatched"] = json!([dispatched]);
+    let path = format!("home/.thirdshift/logs/acme/widgets/commands/architect/{name}");
+    write(
+        &scenario,
+        &format!("{path}.command.json"),
+        &record.to_string(),
+    );
+    write(
+        &scenario,
+        &format!("{path}.command.stop.json"),
+        r#"{"who":"jacob","requeue":false}"#,
+    );
+    let before = command(&scenario, name);
+    assert_eq!(before["group"], "needs you", "{before}");
+    assert_eq!(before["needs_you_kind"], "triage", "{before}");
+    let row = needs_you_row(&scenario);
+    session_returns(
+        &scenario,
+        json!([{"do": "dismiss", "row": row, "reason": "It is resolved."}]),
+    );
+
+    let tick = scenario.run(&["steward"]);
+
+    assert_eq!(tick.code, Some(0), "{}", all(&tick));
+    assert_eq!(
+        command(&scenario, name)["group"],
+        "needs you",
+        "{}",
+        all(&tick)
+    );
+    assert!(
+        tick.stderr
+            .contains("0 done, 0 skipped, 0 failed, 1 proposal"),
+        "{}",
+        all(&tick)
     );
 }
 

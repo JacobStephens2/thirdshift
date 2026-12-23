@@ -528,8 +528,14 @@ must be a Needs you row or an open `agent-failed` issue in the tick's Fleet
 check. `ready-for-agent` goes back only where the issue's last Claim took it
 off, and only while the issue still passes the Trusted account rules. A
 row whose issue still has `agent-failed` stays in Needs you, and so
-does a Security finding that is still waiting. A
-held issue or comment is flagged `not done:` with why when it would go to a
+does a Security finding that is still waiting.
+
+A tick's request to dismiss a Triage row from a Stop without requeue becomes a
+proposal while its issue is open and labelled `needs-triage`. The row stays in
+Needs you. The owning machine checks this for local and paired ticks. You can
+still dismiss the row from the CLI or Console.
+
+A held issue or comment is flagged `not done:` with why when it would go to a
 repository outside the fleet (one whose owner `steward.owners` doesn't name, or
 that this machine doesn't run and the check doesn't name) or comment on an
 issue outside the check, and skipped, flagged or not, when an open issue has

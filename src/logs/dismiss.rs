@@ -1,16 +1,17 @@
 //! Dismiss an Inbox row from the CLI or Console, or take a dismissal back, keeping
 //! each dismissal beside its Command record as a Stop request is kept.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::reading::{Group, InboxItem, Observation, Snapshot};
+use super::reading::{Group, InboxItem, NeedsYouKind, Observation, Snapshot};
 use crate::config::UserConfig;
 use crate::issue::IssueUrl;
+use crate::labels::NEEDS_TRIAGE;
 
 /// The stored kind of a dismissed Ready for review row.
 pub(crate) const READY_KIND: &str = "Ready";
@@ -221,11 +222,11 @@ fn row_for(
     })?;
     // A waiting Security finding is not resolved work. Dismissing the failure
     // it came with leaves this kind, and the Day shift is who dismisses it.
-    if steward && found.needs_you_kind == Some(super::reading::NeedsYouKind::Finding) {
+    if steward && found.needs_you_kind == Some(NeedsYouKind::Finding) {
         return Err(StewardBlock::Finding(input.to_owned()).into());
     }
     let current = steward.then(crate::github::GitHub::new);
-    let mut checked = BTreeSet::new();
+    let mut checked = BTreeMap::new();
     for item in std::iter::once(&found).chain(found.collapsed.iter()) {
         let Observation::Record(command) = item.command else {
             bail!("cannot dismiss {input}: row has no Command record");
@@ -235,7 +236,7 @@ fn row_for(
         // each linked issue before writing any part of a steward Dismissal.
         if let (Some(current), Some(issue)) = (&current, &command.record.issue) {
             let issue = IssueUrl::parse(&issue.url)?;
-            if checked.insert(issue.identity()) {
+            if let Entry::Vacant(entry) = checked.entry(issue.identity()) {
                 let read = current.issue(&issue)?;
                 if !read.is_open {
                     return Err(StewardBlock::Closed(issue.identity().to_string()).into());
@@ -243,11 +244,24 @@ fn row_for(
                 if read.labels.has(crate::claim::AGENT_FAILED) {
                     return Err(StewardBlock::Unresolved(issue.identity().to_string()).into());
                 }
+                entry.insert(read);
             }
         }
         target
             .members
             .push((command.record_path.clone(), command.dismissal_key()));
+    }
+    if let Some(current) = &current {
+        for url in &found.triage_issues {
+            let issue = IssueUrl::parse(url)?;
+            let read = match checked.entry(issue.identity()) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => entry.insert(current.issue(&issue)?),
+            };
+            if read.is_open && read.labels.has(NEEDS_TRIAGE) {
+                return Err(StewardBlock::Triage(issue.identity().to_string()).into());
+            }
+        }
     }
     // Taking a dismissal back works wherever the row now is, so only a
     // dismissal names a kind.
@@ -363,6 +377,7 @@ pub(crate) enum StewardBlock {
     NoLongerWaiting(String),
     Closed(String),
     Unresolved(String),
+    Triage(String),
     Finding(String),
     Generated(String),
 }
@@ -375,6 +390,7 @@ impl std::fmt::Display for StewardBlock {
             }
             Self::Closed(issue) => write!(formatter, "{issue} is closed"),
             Self::Unresolved(issue) => write!(formatter, "{issue} still has agent-failed"),
+            Self::Triage(issue) => write!(formatter, "{issue} still has needs-triage"),
             Self::Finding(selector) => write!(
                 formatter,
                 "{selector} is a Security finding still waiting for the Day shift"

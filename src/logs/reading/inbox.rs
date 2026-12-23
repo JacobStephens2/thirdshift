@@ -144,6 +144,9 @@ pub(in crate::logs) struct InboxItem<'a> {
     pub command: Observation<'a>,
     pub group: Group,
     pub needs_you_kind: Option<NeedsYouKind>,
+    /// Issues that determine this Triage row's wait, including dispatched work.
+    #[serde(skip)]
+    pub triage_issues: Vec<&'a str>,
     pub landing: bool,
     /// A live Command given a Stop, still ending.
     pub stopping: bool,
@@ -793,6 +796,15 @@ pub(super) fn evaluate<'a>(
                 answer
             })
             .unwrap_or_default();
+        let triage_issues = if needs_you_kind == Some(NeedsYouKind::Triage) {
+            records
+                .into_iter()
+                .filter_map(|record| record.issue.as_ref())
+                .map(|issue| issue.url.as_str())
+                .collect()
+        } else {
+            Vec::new()
+        };
         evaluation.rows.push(Row {
             order: group.row_order(needs_you_kind, facts.ended_at.or(Some(facts.started_at))),
             failure: facts
@@ -810,6 +822,7 @@ pub(super) fn evaluate<'a>(
                 command,
                 group,
                 needs_you_kind,
+                triage_issues,
                 landing,
                 stopping,
                 count: 1,
