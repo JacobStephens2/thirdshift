@@ -286,6 +286,9 @@ fn muse_usage(response: Option<&Value>) -> Result<(&Value, Vec<Window>)> {
         );
     }
     let usage = &response["result"]["usage"];
+    if !usage.is_object() {
+        bail!("muse serve returned no usage object");
+    }
     let mut windows = Vec::new();
     for name in ["window", "weekly"] {
         let reported = &usage[name];
@@ -298,8 +301,16 @@ fn muse_usage(response: Option<&Value>) -> Result<(&Value, Vec<Window>)> {
         window.duration_minutes = reported["windowDurationMins"].as_u64();
         windows.push(window);
     }
+    if windows.is_empty() {
+        bail!("muse serve returned no known usage windows");
+    }
     if !windows.iter().any(|window| window.used_percent.is_some()) {
-        bail!("muse serve returned no usage data");
+        let names = windows
+            .iter()
+            .map(|window| window.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("muse serve returned no usable percentage for windows ({names})");
     }
     Ok((usage, windows))
 }
