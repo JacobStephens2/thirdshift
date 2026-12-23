@@ -276,16 +276,44 @@ fn muse() -> Result<BTreeMap<i64, Value>> {
     )
 }
 
+const MUSE_NO_USAGE_ANSWER: &str = "muse serve gave no usage answer";
+const MUSE_REFUSED_USAGE: &str = "muse serve refused the usage read";
+const MUSE_NO_USAGE_OBJECT: &str = "muse serve returned no usage object";
+const MUSE_NO_USAGE_WINDOWS: &str = "muse serve returned no known usage windows";
+const MUSE_NO_WINDOW_PERCENTAGE: &str = "muse serve returned no usable percentage for windows";
+
+/// Older Muse snapshots can contain the provider's free-form error text.
+/// Keep fixed diagnostics, including the known window names, in views.
+pub(super) fn muse_display_error(error: &str) -> &str {
+    match error {
+        MUSE_NO_USAGE_ANSWER
+        | MUSE_REFUSED_USAGE
+        | MUSE_NO_USAGE_OBJECT
+        | MUSE_NO_USAGE_WINDOWS
+        | "muse serve gave no answer"
+        | "muse serve returned no usage data"
+        | "could not run muse"
+        | "interrupted" => error,
+        _ if matches!(
+            error.strip_prefix(MUSE_NO_WINDOW_PERCENTAGE),
+            Some(" (window)" | " (weekly)" | " (window, weekly)")
+        ) =>
+        {
+            error
+        }
+        _ => "muse serve diagnostic details unavailable",
+    }
+}
+
 fn muse_usage(response: Option<&Value>) -> Result<(&Value, Vec<Window>)> {
-    let response = response.context("muse serve gave no usage answer")?;
+    let response = response.context(MUSE_NO_USAGE_ANSWER)?;
     if !response["error"].is_null() {
-        bail!(
-            "{}",
-            text(&response["error"]["message"])
-                .unwrap_or_else(|| "muse serve refused the usage read".into())
-        );
+        bail!("{MUSE_REFUSED_USAGE}");
     }
     let usage = &response["result"]["usage"];
+    if !usage.is_object() {
+        bail!("{MUSE_NO_USAGE_OBJECT}");
+    }
     let mut windows = Vec::new();
     for name in ["window", "weekly"] {
         let reported = &usage[name];
@@ -298,8 +326,16 @@ fn muse_usage(response: Option<&Value>) -> Result<(&Value, Vec<Window>)> {
         window.duration_minutes = reported["windowDurationMins"].as_u64();
         windows.push(window);
     }
+    if windows.is_empty() {
+        bail!("{MUSE_NO_USAGE_WINDOWS}");
+    }
     if !windows.iter().any(|window| window.used_percent.is_some()) {
-        bail!("muse serve returned no usage data");
+        let names = windows
+            .iter()
+            .map(|window| window.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        bail!("{MUSE_NO_WINDOW_PERCENTAGE} ({names})");
     }
     Ok((usage, windows))
 }
