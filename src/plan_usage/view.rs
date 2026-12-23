@@ -112,10 +112,28 @@ pub struct Row {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct View {
     pub version: u8,
+    #[serde(deserialize_with = "deserialize_view_rows")]
     pub harnesses: Vec<Row>,
     /// When availability was judged, so the text agrees with it.
     #[serde(skip, default = "Utc::now")]
     pub now: DateTime<Utc>,
+}
+
+fn deserialize_view_rows<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Row>, D::Error> {
+    Vec::deserialize(deserializer).map(with_safe_read_errors)
+}
+
+fn with_safe_read_errors(mut rows: Vec<Row>) -> Vec<Row> {
+    for row in &mut rows {
+        if row.harness == Harness::Muse
+            && let Some(error) = &row.state.read_error
+        {
+            row.state.read_error = Some(super::read::muse_display_error(error).to_owned());
+        }
+    }
+    rows
 }
 
 /// A row's Harness, read from another machine's view: only a subscription
@@ -333,7 +351,7 @@ impl View {
         }
         View {
             version: 1,
-            harnesses: rows,
+            harnesses: with_safe_read_errors(rows),
             now,
         }
     }
@@ -515,7 +533,6 @@ pub(crate) const EMPTY: &str = "No Plan usage to show: no configured subscriptio
 mod tests {
     use super::*;
     use crate::plan_usage::observation::Window;
-    use crate::plan_usage::read::Reading;
     use crate::plan_usage::store::{Account, Cooldown};
     use chrono::TimeDelta;
     use serde_json::json;
@@ -617,31 +634,21 @@ mod tests {
     }
 
     #[test]
-    fn a_muse_read_error_cannot_forge_another_plan_usage_line() {
+    fn a_saved_read_error_cannot_forge_another_plan_usage_line() {
         let now = Utc::now();
-        let mut state = State::default();
-        Reading::Muse(Ok(BTreeMap::from([(
-            1,
-            json!({"id": 1, "error": {"message": "denied\u{2028}forged: available"}}),
-        )])))
-        .apply(&mut state, now);
-        let stored = state.read_error.clone().expect("the read error is kept");
-        let peer: State = serde_json::from_value(json!({
+        let state: State = serde_json::from_value(json!({
             "read_error": "peer\u{2028}forged: available"
         }))
         .unwrap();
-        let peer_error = peer.read_error.clone().expect("a peer error is kept");
+        let error = state.read_error.as_deref().expect("the read error is kept");
+        assert!(!separates_a_line(error), "{error:?}");
         let view = View::of(
-            &config("[harness]\ndefault = \"muse\"\n"),
-            BTreeMap::from([("muse".into(), state)]),
+            &config("[harness]\ndefault = \"claude\"\n"),
+            BTreeMap::from([("claude".into(), state)]),
             |_| true,
             now,
         );
         let text = view.to_string();
-        assert!(stored.contains("forged: available"), "{stored:?}");
-        assert!(peer_error.contains("forged: available"), "{peer_error:?}");
-        assert!(!separates_a_line(&stored), "{stored:?}");
-        assert!(!separates_a_line(&peer_error), "{peer_error:?}");
         assert!(
             !text
                 .chars()
@@ -654,8 +661,24 @@ mod tests {
             .collect();
         assert_eq!(
             error_lines,
-            ["  usage read failed: denied\u{240A}forged: available"],
+            ["  usage read failed: peer\u{240A}forged: available"],
             "{text:?}"
+        );
+    }
+
+    #[test]
+    fn a_reported_muse_read_error_hides_legacy_provider_details() {
+        let view: View = serde_json::from_value(json!({
+            "version": 1,
+            "harnesses": [{
+                "harness": "muse", "installed": false, "active": false, "routes": [],
+                "read_error": "muse serve returned no usable percentage for windows (fixture-private-account)"
+            }]
+        }))
+        .unwrap();
+        assert_eq!(
+            view.harnesses[0].state.read_error.as_deref(),
+            Some("muse serve diagnostic details unavailable")
         );
     }
 
