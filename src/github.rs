@@ -1687,6 +1687,7 @@ impl GitHub {
             if output.status.success() {
                 if reaches_github {
                     crate::connection::reached();
+                    quota::record_app_use(args);
                 }
                 return Ok(Some(output));
             }

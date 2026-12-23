@@ -46,6 +46,10 @@ pub(super) struct Identity {
     /// account login even when GitHub's viewer uses the bare App name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_login: Option<String>,
+    /// Older cache entries and incomplete API reads need confirmation on a
+    /// later use. A confirmed person can use the ordinary cache fast path.
+    #[serde(default)]
+    pub confirmed_person: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]

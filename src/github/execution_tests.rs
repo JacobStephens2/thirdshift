@@ -285,6 +285,7 @@ fn an_app_with_a_bare_graphql_viewer_is_trusted_and_remembered() {
       *) echo '{"data":{"viewer":{"__typename":"User","id":"B_example","login":"example-app"}}}' ;;
     esac ;;
   'api users/example-app%5Bbot%5D:'*|'api users/example-app%5bbot%5d:'*|'api users/example-app[bot]:'*)
+    [ -f "$HOME/bot-api-available" ] || exit 1
     echo '{"login":"example-app[bot]","type":"Bot","node_id":"B_example"}' ;;
   *) exit 1 ;;
 esac"#,
@@ -292,6 +293,10 @@ esac"#,
             // SAFETY: this test runs in an isolated process.
             unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("app")) };
             let github = GitHub::new();
+            let _ = github
+                .trusted_commenter("NONE", Some("example-app[bot]"))
+                .unwrap();
+            fs::write(fixture.path("bot-api-available"), "ready").unwrap();
             assert!(
                 github
                     .trusted_commenter("NONE", Some("example-app[bot]"))
@@ -346,7 +351,6 @@ esac"#,
             fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
             let github = GitHub::new();
             assert_eq!(github.issue_title(&issue()).unwrap(), "App work");
-            assert!(github.trusted_commenter("NONE", Some(LOGIN)).unwrap());
             let listing = crate::github::trusted_apps::Action::List.run().unwrap();
             let row = listing
                 .lines()
@@ -355,6 +359,47 @@ esac"#,
             let columns: Vec<_> = row.split('\t').collect();
             assert_eq!(columns[1], EARLIER, "{listing}");
             assert!(columns[2] > EARLIER, "{listing}");
+        },
+    );
+}
+
+#[test]
+fn a_legacy_quota_identity_is_reconfirmed_as_an_app() {
+    with_recorded_signal(
+        "github::execution_tests::a_legacy_quota_identity_is_reconfirmed_as_an_app",
+        |_| {
+            let fixture = Fixture::new(
+                r#"case "$1 $2:$GH_CONFIG_DIR" in
+ 'api user:'*/app) exit 1 ;;
+ 'api graphql:'*/app) echo '{"data":{"viewer":{"login":"legacy-app","id":"B_legacy"}}}' ;;
+ 'api users/legacy-app%5Bbot%5D:'*/app) echo '{"login":"legacy-app[bot]","type":"Bot","node_id":"B_legacy"}' ;;
+ 'api user:'*/person) echo '{"login":"operator"}' ;;
+ *) exit 1 ;;
+esac"#,
+            );
+            // SAFETY: this test runs in an isolated process.
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("app")) };
+            GitHub::new().authenticated_login().unwrap();
+
+            let path = fixture.path(".thirdshift/github-quota.json");
+            let mut quota: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let identity = quota["identities"][0].as_object_mut().unwrap();
+            assert_eq!(identity["account"]["login"], "legacy-app");
+            identity.remove("app_login");
+            fs::write(&path, serde_json::to_vec(&quota).unwrap()).unwrap();
+            fs::remove_file(fixture.path(".thirdshift/github-trusted-apps.json")).unwrap();
+
+            assert!(
+                GitHub::new()
+                    .trusted_commenter("NONE", Some("legacy-app[bot]"))
+                    .unwrap()
+            );
+            unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("person")) };
+            assert!(
+                GitHub::new()
+                    .trusted_commenter("NONE", Some("legacy-app[bot]"))
+                    .unwrap()
+            );
         },
     );
 }

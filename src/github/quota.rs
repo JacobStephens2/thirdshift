@@ -21,6 +21,19 @@ pub(super) fn default_host() -> String {
     identity::host(&[])
 }
 
+/// An ordinary successful call can refresh a remembered App's last use.
+/// It takes a separate identity response from GitHub to add an App.
+pub(super) fn record_app_use(args: &[&str]) {
+    let host = identity::host(args);
+    let lookup = Store::machine().and_then(|store| identity::cached(&store, &host));
+    if let Ok(Some(identity)) = lookup
+        && let Some(login) = identity.app_login
+        && let Err(error) = super::trusted_apps::used(&host, &login)
+    {
+        crate::progress::step(format_args!("warning: {error:#}"));
+    }
+}
+
 /// Passes and Commands leave this much of each resource for the Day shift.
 const RESERVE: u64 = 500;
 
@@ -194,7 +207,7 @@ impl GitHub {
         let store = Store::machine()?;
         let host = host.to_ascii_lowercase();
         match identity::cached(&store, &host)? {
-            Some(account) => store.waiting(&account, Utc::now()),
+            Some(identity) => store.waiting(&identity.account, Utc::now()),
             None => Ok(Vec::new()),
         }
     }

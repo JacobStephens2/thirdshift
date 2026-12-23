@@ -30,7 +30,8 @@ Only `api user` or GraphQL `viewer` can confirm an App. For a bare `viewer`
 login, the viewer and the Bot account must have the same global node ID.
 `gh auth status` still supplies the current login as a fallback. The App
 record holds logins and first and last use times separately from the Quota
-wait cache. A cache hit can advance last use for an existing entry. A missing
-entry needs a fresh confirmation, including after a removal or a failed write.
+wait cache. Successful GitHub requests and identity checks can advance last use
+for an existing entry. A missing entry needs a fresh confirmation, including
+after a removal or a failed write.
 An unreadable record produces a warning and leaves the current-login and
 repository checks in place. Listing and removal use `thirdshift trusted-apps`.
