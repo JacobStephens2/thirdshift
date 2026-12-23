@@ -4220,10 +4220,11 @@ restricts selection to that account, which must itself be trusted. It skips
 
 Without `--author`, the Pass first checks the selected Base branch's tip on
 `origin`. It takes the shared CI-red reservation only after finding settled
-red CI and reads the checks again under the reservation. A failed first
-push-workflow attempt with failed jobs gets one
-failed-jobs re-run; the Pass logs it on stderr and continues to PR selection
-without waiting. Pending Base branch checks, including external checks, skip
+red CI and rechecks the evidence under the reservation. A failed first
+push-workflow attempt with failed jobs gets a failed-jobs re-run when Pickup
+or Fix has yet to report or repair that workflow run. The Pass logs the
+re-run on stderr and continues to PR selection without waiting. Pending Base
+branch checks, including external checks, skip
 only this maintenance step, as does an occupied Base branch CI reservation.
 An existing repair branch or PR also skips only this step. Each maintenance
 skip and its reason appear on stderr and in the repository Activity log,
@@ -4923,7 +4924,12 @@ A pass is **skipped** when the repository is at its [Command limit](#the-command
 
 ### When the Base branch stays red
 
-After taking a Command slot, Pickup reads the latest push workflow run for its Base branch in the repository named by `origin`. A failed first attempt immediately requests one re-run of its failed jobs, names the run and jobs on stderr, and files nothing on that pass. Later attempts are never re-run by Pickup. A refused or impossible re-run warns and proceeds directly to ordinary filing.
+After taking a Command slot, Pickup reads the latest push workflow run for its
+Base branch in the repository named by `origin`. Pickup requests one re-run
+of failed jobs on a first attempt when that workflow run has yet to be
+reported or repaired. It names the run and jobs on stderr and files nothing
+when GitHub accepts the request. Later attempts are never re-run by Pickup. A
+refused or impossible re-run warns and proceeds directly to ordinary filing.
 
 If the re-run also fails, Pickup waits 30 minutes from that attempt's completion, then opens a Ticket titled `CI red on <base>`, labelled `bug`. Its body names the failing commit and links the run and its attempts. Job names and log lines stay out of the title, the body, and a comment on an open CI-red Ticket. You write the task and apply `ready-for-agent` before a Pickup run can take it. An open CI-red Ticket in `needs-info` does not block a new report. Another open CI-red Ticket suppresses a second Ticket, even across Base branches, but receives the new evidence as a comment when the failing commit differs, at most once per commit. That comment names the commit and the attempts.
 
@@ -4934,7 +4940,7 @@ A Flaky-test Ticket follows the ordinary Ready issue rules, including settling a
 Pickup reads CI before taking the shared CI-red reservation. It takes the
 reservation when that read finds a failure to act on or evidence for a
 Flaky-test Ticket. Under the reservation it reads CI again and checks for
-existing reports before filing or commenting. Concurrent Pickup and Fix
+existing reports before re-running, filing or commenting. Concurrent Pickup and Fix
 Passes share `refs/heads/thirdshift/pickup/ci-red` on `origin`, using the same
 empty-create and owner-token release leases as issue reservations. An occupied
 reservation skips only Base branch CI maintenance. After a crash, confirm its

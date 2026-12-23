@@ -26,6 +26,7 @@ pub(crate) enum BaseCiAction {
 pub(crate) enum TipCi {
     Waiting,
     Clear,
+    Reported(u64),
     Failed {
         checks: Vec<Check>,
         rerun: Option<u64>,
@@ -237,6 +238,9 @@ impl GitHub {
             Some(run)
                 if run.run_attempt == 1 && !self.failed_push_jobs(&repo, &run)?.is_empty() =>
             {
+                if self.base_ci_rerun_reported(&repo, base, &run)? {
+                    return Ok(TipCi::Reported(run.id));
+                }
                 Some(run.id)
             }
             _ => None,
@@ -247,6 +251,10 @@ impl GitHub {
     /// Exact head matching across all states also suppresses retries of drafts
     /// left by a failed attempt. Forks with the same branch name do not cover it.
     pub(crate) fn base_fix_pr_exists(&self, repo: &Repo, branch: &str) -> Result<bool> {
+        Ok(!self.base_fix_prs(repo, branch)?.is_empty())
+    }
+
+    fn base_fix_prs(&self, repo: &Repo, branch: &str) -> Result<Vec<Value>> {
         let listed = self.gh_json(&[
             "pr",
             "list",
@@ -259,13 +267,84 @@ impl GitHub {
             "--limit",
             "1000",
             "--json",
-            "isCrossRepository",
+            "isCrossRepository,body",
         ])?;
         Ok(listed
             .as_array()
             .context("PR listing is not an array")?
             .iter()
-            .any(|pr| pr["isCrossRepository"] == false))
+            .filter(|pr| pr["isCrossRepository"] == false)
+            .cloned()
+            .collect())
+    }
+
+    /// Either kind of Pass can leave a fallback after a refused re-run.
+    /// Match the workflow run's link in that evidence so a distinct workflow
+    /// failing on the same commit can still receive its first re-run.
+    fn base_ci_rerun_reported(&self, repo: &Repo, base: &str, run: &PushRun) -> Result<bool> {
+        let run_url = run.html_url.as_str();
+        let job_url = format!("{run_url}/job/");
+        let branch = format!("fix-{base}-{}", crate::ci::short(&run.head_sha));
+        if self.base_fix_prs(repo, &branch)?.iter().any(|pr| {
+            pr["body"]
+                .as_str()
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| line.strip_prefix("- ")?.split_ascii_whitespace().last())
+                .any(|url| url == run_url || url.starts_with(&job_url))
+        }) {
+            return Ok(true);
+        }
+
+        let report_line = format!("Run: {run_url}");
+        let has_run = |item: &Value| {
+            item["body"]
+                .as_str()
+                .is_some_and(|body| body.lines().any(|line| line == report_line))
+        };
+        let issues = match self.base_ci_reports(repo, "open") {
+            Err(_) if !self.has_issues(&repo.slug()).unwrap_or(true) => return Ok(false),
+            result => result?,
+        };
+        for issue in issues {
+            if issue.get("pull_request").is_some()
+                || !issue["title"]
+                    .as_str()
+                    .is_some_and(|title| title.starts_with(TITLE_PREFIX))
+                || issue["labels"]
+                    .as_array()
+                    .context("issue has no labels")?
+                    .iter()
+                    .any(|label| {
+                        label["name"]
+                            .as_str()
+                            .is_some_and(|name| NEEDS_INFO.is_named(name))
+                    })
+                || !self.trusted_report(&issue)?
+            {
+                continue;
+            }
+            if has_run(&issue) {
+                return Ok(true);
+            }
+            let number = issue["number"].as_u64().context("issue has no number")?;
+            for comment in self.issue_comment_items(&repo.slug(), number)? {
+                if has_run(&comment) && self.trusted_report(&comment)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn base_ci_reports(&self, repo: &Repo, state: &str) -> Result<Vec<Value>> {
+        self.gh_api_items(
+            &format!(
+                "repos/{}/issues?state={state}&sort=created&direction=desc&per_page=100",
+                repo.slug()
+            ),
+            "",
+        )
     }
 
     pub(crate) fn close_base_ci_issues(&self, repo: &Repo, base: &str, pr: &str) -> Result<()> {
@@ -344,6 +423,12 @@ impl GitHub {
                 &run
             },
         )?;
+        if run.run_attempt == 1
+            && !failed.is_empty()
+            && self.base_ci_rerun_reported(repo, base, &run)?
+        {
+            return Ok(None);
+        }
         Ok(Some(BaseCiEvidence {
             base: base.to_string(),
             run,
@@ -503,20 +588,50 @@ impl GitHub {
         repo: &Repo,
         failure: BaseCiEvidence,
     ) -> Result<BaseCiAction> {
+        if failure.run.run_attempt == 1 {
+            if failure.failed.is_empty() {
+                crate::progress::step(format!(
+                    "warning: run {} has no failed jobs to re-run; falling back to CI-red filing",
+                    failure.run.id
+                ));
+            } else {
+                match self.gh(&[
+                    "run",
+                    "rerun",
+                    &failure.run.id.to_string(),
+                    "--failed",
+                    "--repo",
+                    &repo.slug(),
+                ]) {
+                    Ok(()) => {
+                        crate::progress::step(format!(
+                            "re-running failed jobs of run {}: {}",
+                            failure.run.id,
+                            failure
+                                .failed
+                                .iter()
+                                .map(|job| job.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ));
+                        return Ok(BaseCiAction::RerunRequested);
+                    }
+                    Err(error) => crate::progress::warn(
+                        &error,
+                        format_args!(
+                            "could not re-run Base branch CI; falling back to CI-red filing"
+                        ),
+                    ),
+                }
+            }
+        }
         let report = self.ci_report(repo, &failure)?;
         let state = if failure.flaky() { "all" } else { "open" };
-        let issues = self.gh_api_items(
-            &format!(
-                "repos/{}/issues?state={state}&sort=created&direction=desc&per_page=100",
-                repo.slug()
-            ),
-            "",
-        )?;
+        let issues = self.base_ci_reports(repo, state)?;
         // A title match on an outsider's issue still blocks a second CI-red
         // Ticket, as it did before evidence comments existed. It is not a
         // place to post that comment, and it is not a Flaky-test report.
         let mut untrusted_ci_red = false;
-        let mut comment_on = None;
         for issue in issues {
             if issue.get("pull_request").is_some() {
                 continue;
@@ -565,53 +680,11 @@ impl GitHub {
                         return Ok(BaseCiAction::Nothing);
                     }
                 }
-                comment_on = Some(IssueUrl::parse(
-                    issue["html_url"].as_str().context("issue has no URL")?,
-                )?);
-                break;
+                let issue =
+                    IssueUrl::parse(issue["html_url"].as_str().context("issue has no URL")?)?;
+                self.comment_issue(&issue, &report.body)?;
+                return Ok(BaseCiAction::Commented(issue));
             }
-        }
-        // A prior pass can have reported this failure after a refused re-run.
-        if failure.run.run_attempt == 1 {
-            if failure.failed.is_empty() {
-                crate::progress::step(format!(
-                    "warning: run {} has no failed jobs to re-run; falling back to CI-red filing",
-                    failure.run.id
-                ));
-            } else {
-                match self.gh(&[
-                    "run",
-                    "rerun",
-                    &failure.run.id.to_string(),
-                    "--failed",
-                    "--repo",
-                    &repo.slug(),
-                ]) {
-                    Ok(()) => {
-                        crate::progress::step(format!(
-                            "re-running failed jobs of run {}: {}",
-                            failure.run.id,
-                            failure
-                                .failed
-                                .iter()
-                                .map(|job| job.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                        return Ok(BaseCiAction::RerunRequested);
-                    }
-                    Err(error) => crate::progress::warn(
-                        &error,
-                        format_args!(
-                            "could not re-run Base branch CI; falling back to CI-red filing"
-                        ),
-                    ),
-                }
-            }
-        }
-        if let Some(issue) = comment_on {
-            self.comment_issue(&issue, &report.body)?;
-            return Ok(BaseCiAction::Commented(issue));
         }
         if untrusted_ci_red {
             return Ok(BaseCiAction::Nothing);

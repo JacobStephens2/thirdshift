@@ -251,15 +251,29 @@ done
 
 #[test]
 fn overlapping_fix_passes_do_not_rerun_ci_after_a_repair_is_published() {
-    overlapping_passes_after_refused_rerun(PASS, "pr");
+    overlapping_passes_after_refused_rerun(PASS, PASS, "pr");
 }
 
 #[test]
 fn overlapping_pickups_do_not_rerun_ci_after_a_ticket_is_published() {
-    overlapping_passes_after_refused_rerun(&["pickup"], "issue");
+    overlapping_passes_after_refused_rerun(&["pickup"], &["pickup"], "issue");
 }
 
-fn overlapping_passes_after_refused_rerun(pass: &[&str], publication: &str) {
+#[test]
+fn overlapping_fix_does_not_rerun_after_pickup_publishes_the_same_failure() {
+    overlapping_passes_after_refused_rerun(PASS, &["pickup"], "issue");
+}
+
+#[test]
+fn overlapping_pickup_does_not_rerun_after_fix_publishes_the_same_failure() {
+    overlapping_passes_after_refused_rerun(&["pickup"], PASS, "pr");
+}
+
+fn overlapping_passes_after_refused_rerun(
+    waiting_pass: &[&str],
+    first_pass: &[&str],
+    publication: &str,
+) {
     let scenario = Scenario::new();
     failed_base(&scenario, 1);
     scenario.user_config_is("[pass]\ncommand_limit = 2\n");
@@ -283,9 +297,9 @@ while read old new ref; do
 done
 "#,
     );
-    let waiting = scenario.run_until(pass, &[], "pass-waiting-for-reservation");
+    let waiting = scenario.run_until(waiting_pass, &[], "pass-waiting-for-reservation");
 
-    let first = scenario.run(pass);
+    let first = scenario.run(first_pass);
     let mut state = scenario.gh_state();
     state["failing"] = json!([]);
     scenario.write_gh_state(&state);
@@ -307,6 +321,68 @@ done
         result.stderr
     );
     assert_eq!(scenario.gh_calls_of("run", "rerun").len(), 1);
+    assert_eq!(
+        scenario.gh_calls_of("pr", "create").len() + scenario.gh_calls_of("issue", "create").len(),
+        1
+    );
+}
+
+#[test]
+fn pickup_reruns_a_different_first_failed_workflow_on_the_reported_commit() {
+    reruns_different_workflow_after_prior_fallback(&["pickup"], "issue");
+}
+
+#[test]
+fn fix_reruns_a_different_first_failed_workflow_on_the_repaired_commit() {
+    reruns_different_workflow_after_prior_fallback(PASS, "pr");
+}
+
+fn reruns_different_workflow_after_prior_fallback(pass: &[&str], publication: &str) {
+    let scenario = Scenario::new();
+    let tip = failed_base(&scenario, 1);
+    scenario.gh_fails("run rerun");
+    scenario.agent_does(FIX);
+    let first = scenario.run(pass);
+    assert_eq!(first.code, Some(0), "{}", first.stderr);
+    assert_eq!(
+        scenario.gh_calls_of(publication, "create").len(),
+        1,
+        "{}",
+        first.stderr
+    );
+
+    let mut state = scenario.gh_state();
+    state["failing"] = json!([]);
+    state["runs"][0]["id"] = json!(950);
+    state["runs"][0]["html_url"] = json!("https://github.com/acme/widgets/actions/runs/950");
+    state["runs"][0]["jobs"] = json!([{"id":951,"name":"lint","conclusion":"failure"}]);
+    state["checks"][&tip] = json!([{
+        "id":951, "name":"lint", "conclusion":"failure",
+        "url":"https://github.com/acme/widgets/actions/runs/950/job/951"
+    }]);
+    scenario.write_gh_state(&state);
+
+    let second = scenario.run(pass);
+
+    assert_eq!(second.code, Some(0), "{}", second.stderr);
+    assert_eq!(
+        scenario.gh_calls_of(publication, "create").len(),
+        1,
+        "{}",
+        second.stderr
+    );
+    assert_eq!(
+        scenario.gh_state()["runs"][0]["run_attempt"],
+        2,
+        "{}",
+        second.stderr
+    );
+    assert!(
+        scenario
+            .gh_calls_of("run", "rerun")
+            .iter()
+            .any(|call| call[2] == "950")
+    );
 }
 
 fn failed_base(scenario: &Scenario, attempt: u64) -> String {

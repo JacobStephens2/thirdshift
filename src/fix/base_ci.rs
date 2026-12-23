@@ -59,9 +59,15 @@ pub(super) fn run(
     };
     let pending = || Outcome::Skipped(format!("CI on {base} is pending or re-running"));
     let reserved = || Outcome::Skipped("Base branch CI is reserved on origin".into());
+    let reported = |run| {
+        Outcome::Skipped(format!(
+            "CI run {run} on {base} already has a report or repair"
+        ))
+    };
     match github.base_tip_ci(&repository, base, tip) {
         Ok(TipCi::Waiting) => return Ok(pending()),
         Ok(TipCi::Clear) => return Ok(Outcome::Clear),
+        Ok(TipCi::Reported(run)) => return Ok(reported(run)),
         Ok(TipCi::Failed { .. }) => {}
         Err(_) if Reservation::ci_red_is_held(git).unwrap_or(false) => return Ok(reserved()),
         Err(error) => return Err(error),
@@ -76,14 +82,9 @@ pub(super) fn run(
     let (failed, rerun) = match github.base_tip_ci(&repository, base, tip)? {
         TipCi::Waiting => return Ok(pending()),
         TipCi::Clear => return Ok(Outcome::Clear),
+        TipCi::Reported(run) => return Ok(reported(run)),
         TipCi::Failed { checks, rerun } => (checks, rerun),
     };
-    let branch = format!("fix-{base}-{}", ci::short(tip));
-    if github.base_fix_pr_exists(repo, &branch)? || git.on_origin(&branch)? {
-        return Ok(Outcome::Skipped(format!(
-            "a repair branch or pull request from {branch} already exists"
-        )));
-    }
     if let Some(run) = rerun {
         match github.rerun_failed_jobs(&repository, run) {
             Ok(()) => {
@@ -95,6 +96,12 @@ pub(super) fn run(
                 format_args!("could not re-run CI on {base}; checking failures for repair"),
             ),
         }
+    }
+    let branch = format!("fix-{base}-{}", ci::short(tip));
+    if github.base_fix_pr_exists(repo, &branch)? || git.on_origin(&branch)? {
+        return Ok(Outcome::Skipped(format!(
+            "a repair branch or pull request from {branch} already exists"
+        )));
     }
     harness.check()?;
     logs::started(Work::FixRun(repo), harness);
