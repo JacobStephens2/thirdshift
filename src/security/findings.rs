@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 
 use super::{Recorded, RecordedFinding, audit, listed_severity, reproduction};
 use crate::base_fix::Advice;
-use crate::github::{DraftAdvisory, SecurityRecord, SecurityRecords};
+use crate::github::{DraftAdvisory, ReproductionUpdate, SecurityRecord, SecurityRecords};
 
 /// Session ownership and the check repeated before a session and its Resume.
 pub(crate) struct Session<'a> {
@@ -32,7 +32,7 @@ pub(crate) trait Outside {
         record: &SecurityRecord,
         reproduction: &reproduction::Reproduction,
         unreproduced_trace: Option<&Path>,
-    ) -> Result<bool>;
+    ) -> Result<ReproductionUpdate>;
     fn step(&mut self, line: String);
 }
 
@@ -62,7 +62,7 @@ impl<T: crate::pass::Outside> Outside for T {
         record: &SecurityRecord,
         reproduction: &reproduction::Reproduction,
         unreproduced_trace: Option<&Path>,
-    ) -> Result<bool> {
+    ) -> Result<ReproductionUpdate> {
         crate::pass::Outside::update_security_record(self, record, reproduction, unreproduced_trace)
     }
 
@@ -201,12 +201,23 @@ impl Findings {
             } else {
                 None
             };
-            if outside.update_security_record(record, &reproduced, unreproduced_trace)? {
-                self.waiting.retain(|waiting| waiting != url);
-                outside.step(format!(
-                    "closed {} after two completed Security reproductions",
-                    record.name()
-                ));
+            match outside.update_security_record(record, &reproduced, unreproduced_trace)? {
+                ReproductionUpdate::Saved => {}
+                ReproductionUpdate::Closed => {
+                    self.waiting.retain(|waiting| waiting != url);
+                    outside.step(format!(
+                        "closed {} after two completed Security reproductions",
+                        record.name()
+                    ));
+                }
+                ReproductionUpdate::AlreadyTriaged => {
+                    self.waiting.retain(|waiting| waiting != url);
+                    outside.step(format!(
+                        "keeping the Day shift's decision for {}",
+                        record.name()
+                    ));
+                    continue;
+                }
             }
             let severity = listed_severity(&reproduced.outcome, offer_command, &mut self.advice);
             for finding in self
