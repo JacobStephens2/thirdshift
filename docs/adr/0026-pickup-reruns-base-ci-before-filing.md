@@ -25,9 +25,11 @@ in `needs-info` (#1561).
 - Flaky reports are deduplicated by failed run attempt, including closed
   reports, and by tests already named in open Flaky-test Tickets. Unknown test
   names still permit a report deduplicated by attempt.
-- The origin CI filing reservation encloses the current evidence read, re-run
-  request, deduplication and publication. An occupied reservation skips these
-  actions and leaves normal Pickup work available.
+- Pickup first reads CI evidence without the reservation. Evidence that
+  warrants action triggers the origin CI filing reservation, which encloses a
+  fresh evidence read, re-run request, deduplication and publication (#2617).
+  An occupied reservation skips these actions and leaves normal Pickup work
+  available.
 - Read failures still warn and leave Pickup running. Base fixes and Self-merge
   gates are unchanged. This introduces neither workflow retries nor extra CI
   workflows.
