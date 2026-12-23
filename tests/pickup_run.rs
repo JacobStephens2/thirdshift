@@ -1542,7 +1542,7 @@ fn an_issue_with_an_open_blocker_is_not_taken_and_with_that_blocker_closed_it_is
 }
 
 #[test]
-fn a_blocker_in_another_repository_is_named_with_it_at_no_extra_request() {
+fn a_blocker_in_another_repository_is_named_with_its_repository_at_no_extra_request() {
     let blocked_by = |urls: serde_json::Value| {
         let scenario = ready_ticket();
         scenario.issue_blocked_by(7, &[5, 6]);
