@@ -221,11 +221,13 @@ impl GitHub {
     }
 
     /// Whether thirdshift acts as this account now or remembers it as an App.
+    /// The acting login counts only once the account is confirmed as a person
+    /// or as a GitHub App. While it is not, a bare login is a different
+    /// account: a person can hold the App's bare name.
     fn is_self(&self, login: Option<&str>) -> Result<bool> {
         let Some(login) = login else {
             return Ok(false);
         };
-        let current = self.authenticated_login()?;
         let remembered = match trusted_apps::contains(&quota::default_host(), login) {
             Ok(remembered) => remembered,
             Err(error) => {
@@ -233,7 +235,10 @@ impl GitHub {
                 false
             }
         };
-        Ok(login.eq_ignore_ascii_case(&current) || remembered)
+        if remembered {
+            return Ok(true);
+        }
+        Ok(self.acting_account()?.matches_login(login))
     }
 }
 
@@ -256,15 +261,6 @@ impl GitHub {
             ),
         }
     }
-}
-
-/// Whether two logins name one account. REST spells a GitHub App's bot
-/// `<app>[bot]`, and GraphQL spells it `<app>`.
-pub(super) fn same_account(a: &str, b: &str) -> bool {
-    fn bare(login: &str) -> &str {
-        login.strip_suffix("[bot]").unwrap_or(login)
-    }
-    bare(&a.to_ascii_lowercase()).eq(bare(&b.to_ascii_lowercase()))
 }
 
 /// GraphQL's `Bot` actor carries the bare App name. Preserve a User's full
@@ -324,16 +320,3 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
     }
   }
 }";
-
-#[cfg(test)]
-mod tests {
-    use super::same_account;
-
-    #[test]
-    fn a_bot_is_the_same_account_with_or_without_its_rest_suffix() {
-        assert!(same_account("thirdshift-fleet[bot]", "Thirdshift-Fleet"));
-        assert!(same_account("thirdshift-fleet", "thirdshift-fleet[bot]"));
-        assert!(same_account("runner", "RUNNER"));
-        assert!(!same_account("thirdshift-fleet[bot]", "outsider"));
-    }
-}

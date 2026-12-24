@@ -272,15 +272,17 @@ impl GitHub {
     }
 
     fn review_markers(&self, pr: &PullRequestUrl) -> Result<Vec<ReviewMarker>> {
-        // A GitHub App's installation token cannot read `/user` (#2553), so
-        // the actor may be GraphQL's `<app>` while comments name `<app>[bot]`.
-        let actor = self.authenticated_login()?;
+        // A GitHub App's installation token cannot read `/user` (#2553).
+        // Once the viewer is confirmed as an App, the acting login is the
+        // REST `<app>[bot]` spelling its comments use. A bare login matches
+        // only a confirmed person with that exact login.
+        let actor = self.acting_account()?;
         let comments = self.issue_comment_items(&pr.issue.repo_slug(), pr.issue.number)?;
         let mut markers = Vec::new();
         for comment in comments {
             if comment["user"]["login"]
                 .as_str()
-                .is_none_or(|login| !super::trust::same_account(login, &actor))
+                .is_none_or(|login| !actor.matches_login(login))
             {
                 continue;
             }

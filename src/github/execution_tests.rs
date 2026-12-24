@@ -282,7 +282,7 @@ fn an_app_with_a_bare_graphql_viewer_is_trusted_and_remembered() {
   'api graphql:'*/app)
     case "$*" in
       *node*) echo '{"data":{"node":{"__typename":"Bot","id":"B_example","login":"example-app"}}}' ;;
-      *) echo '{"data":{"viewer":{"__typename":"User","id":"B_example","login":"example-app"}}}' ;;
+      *) echo '{"data":{"viewer":{"__typename":"Bot","id":"B_example","login":"example-app"}}}' ;;
     esac ;;
   'api users/example-app%5Bbot%5D:'*|'api users/example-app%5bbot%5d:'*|'api users/example-app[bot]:'*)
     [ -f "$HOME/bot-api-available" ] || exit 1
@@ -379,7 +379,7 @@ esac"#,
             );
             // SAFETY: this test runs in an isolated process.
             unsafe { std::env::set_var("GH_CONFIG_DIR", fixture.path("app")) };
-            GitHub::new().authenticated_login().unwrap();
+            GitHub::new().acting_account().unwrap();
 
             let path = fixture.path(".thirdshift/github-quota.json");
             let mut quota: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -477,6 +477,155 @@ esac"#,
                 github
                     .trusted_commenter("NONE", Some("verified[bot]"))
                     .unwrap()
+            );
+        },
+    );
+}
+
+/// A person can register the bare name GraphQL uses for an App. Until the
+/// viewer's type is confirmed, that person is not the acting account.
+#[test]
+fn a_person_sharing_an_unconfirmed_app_name_is_not_self() {
+    with_recorded_signal(
+        "github::execution_tests::a_person_sharing_an_unconfirmed_app_name_is_not_self",
+        |_| {
+            // `api user` cannot answer for an App installation token, and the
+            // Bot lookup cannot answer either. The viewer login stays the
+            // bare name, with no type.
+            let _fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user') exit 1 ;;
+  'api graphql') echo '{"data":{"viewer":{"login":"reader","id":"B_reader"}}}' ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            assert!(
+                !GitHub::new()
+                    .trusted_commenter("NONE", Some("reader"))
+                    .unwrap(),
+                "a person sharing the App's bare name was trusted as thirdshift itself"
+            );
+        },
+    );
+}
+
+/// The viewer's type is enough. The acting login is the App's bot login
+/// even when the REST alias lookup cannot answer.
+#[test]
+fn an_app_viewer_is_its_bot_login_when_the_alias_lookup_cannot_answer() {
+    with_recorded_signal(
+        "github::execution_tests::an_app_viewer_is_its_bot_login_when_the_alias_lookup_cannot_answer",
+        |_| {
+            let _fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user') exit 1 ;;
+  'api graphql') echo '{"data":{"viewer":{"__typename":"Bot","login":"reader","id":"B_reader"}}}' ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            let github = GitHub::new();
+            assert_eq!(github.acting_account().unwrap().login, "reader[bot]");
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("reader[bot]"))
+                    .unwrap()
+            );
+            assert!(
+                !github.trusted_commenter("NONE", Some("reader")).unwrap(),
+                "a person sharing the App's bare name was trusted as thirdshift itself"
+            );
+        },
+    );
+}
+
+/// A viewer typed as a person is that person, even when the Bot lookup
+/// cannot answer. The bare login is not left unconfirmed.
+#[test]
+fn a_user_viewer_is_that_person_when_the_alias_lookup_cannot_answer() {
+    with_recorded_signal(
+        "github::execution_tests::a_user_viewer_is_that_person_when_the_alias_lookup_cannot_answer",
+        |_| {
+            let _fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user') exit 1 ;;
+  'api graphql') echo '{"data":{"viewer":{"__typename":"User","login":"reader","id":"U_reader"}}}' ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            let github = GitHub::new();
+            assert_eq!(github.acting_account().unwrap().login, "reader");
+            assert!(github.trusted_commenter("NONE", Some("reader")).unwrap());
+            assert!(
+                !github
+                    .trusted_commenter("NONE", Some("reader[bot]"))
+                    .unwrap()
+            );
+        },
+    );
+}
+
+/// GitHub's `viewer` field is typed `User` for every successful query,
+/// including a GitHub App. The Bot's node ID is what shows that viewer is
+/// the App, not the person who holds the bare name.
+#[test]
+fn a_user_typed_viewer_with_the_bots_node_id_is_not_a_same_named_person() {
+    with_recorded_signal(
+        "github::execution_tests::a_user_typed_viewer_with_the_bots_node_id_is_not_a_same_named_person",
+        |_| {
+            let _fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user') exit 1 ;;
+  'api graphql') echo '{"data":{"viewer":{"__typename":"User","login":"reader","id":"B_reader"}}}' ;;
+  'api users/reader%5Bbot%5D') echo '{"login":"reader[bot]","type":"Bot","node_id":"B_reader"}' ;;
+  'api --paginate')
+    printf '%s\n' '{"user":{"login":"reader","type":"User"},"body":"<!-- thirdshift-review {\"reviewed_head\":\"abc123\"} -->"}'
+    ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            let github = GitHub::new();
+            assert!(
+                !github.trusted_commenter("NONE", Some("reader")).unwrap(),
+                "a person sharing the App's bare name was trusted as thirdshift itself"
+            );
+            assert!(
+                github
+                    .trusted_commenter("NONE", Some("reader[bot]"))
+                    .unwrap()
+            );
+            let pr = crate::review::PullRequestUrl::parse("https://github.com/acme/widgets/pull/7")
+                .unwrap();
+            assert!(
+                !github.reviewed_head(&pr, "abc123").unwrap(),
+                "a person sharing the App's bare name forged thirdshift's review marker"
+            );
+        },
+    );
+}
+
+#[test]
+fn a_person_sharing_a_confirmed_app_name_cannot_forge_a_review_marker() {
+    with_recorded_signal(
+        "github::execution_tests::a_person_sharing_a_confirmed_app_name_cannot_forge_a_review_marker",
+        |_| {
+            let _fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user') exit 1 ;;
+  'api graphql')
+    printf '%s\n' '{"data":{"viewer":{"__typename":"Bot","login":"reader","id":"B_reader"}}}'
+    ;;
+  'api --paginate')
+    printf '%s\n' '{"user":{"login":"reader","type":"User"},"body":"<!-- thirdshift-review {\"reviewed_head\":\"abc123\"} -->"}'
+    ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            let pr = crate::review::PullRequestUrl::parse("https://github.com/acme/widgets/pull/7")
+                .unwrap();
+            let reviewed = GitHub::new().reviewed_head(&pr, "abc123").unwrap();
+            assert!(
+                !reviewed,
+                "a person sharing the App's bare name forged thirdshift's review marker"
             );
         },
     );

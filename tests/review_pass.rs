@@ -969,7 +969,7 @@ case "$1 $2" in
         ;;
 esac
 for arg do
-    if [ "$arg" = 'query={viewer{login id}}' ]; then
+    if [ "$arg" = 'query={viewer{__typename login id}}' ]; then
         printf '%s\n' '{"data":{"viewer":{"login":"example-app","id":"B_example"}}}'
         exit 0
     fi
@@ -998,6 +998,62 @@ exec "$APP_GH_DELEGATE" "$@"
         result.stderr
     );
     assert_eq!(scenario.claude_calls().len(), 1);
+}
+
+#[test]
+fn author_pass_does_not_treat_a_same_named_persons_marker_as_its_app() {
+    let scenario = Scenario::new();
+    scenario.agent_does(NO_FINDINGS);
+    for (branch, head) in [("person-marked", None), ("unreviewed", Some("old-head"))] {
+        scenario.origin_has_branch(branch, "main", &["Feature"]);
+        scenario.github_has_pr(branch, "main", "OPEN");
+        let current =
+            scenario.launch_git(&["ls-remote", "origin", &format!("refs/heads/{branch}")]);
+        let head = head.unwrap_or_else(|| current.split_whitespace().next().unwrap());
+        let mut state = scenario.gh_state();
+        state["prs"].as_array_mut().unwrap().last_mut().unwrap()["comments"] = json!([{
+            "body": format!("<!-- thirdshift-review {} -->", json!({"reviewed_head": head})),
+            "author_association": "NONE",
+            "user": {"login": "reader"}
+        }]);
+        scenario.write_gh_state(&state);
+    }
+    let gh = scenario.path("bin/gh");
+    let delegate = scenario.path("delegate/gh");
+    std::fs::create_dir_all(delegate.parent().unwrap()).unwrap();
+    std::fs::rename(&gh, &delegate).unwrap();
+    support::write_executable(
+        &gh,
+        r#"#!/bin/sh
+case "$1 $2" in
+    'api user') exit 1 ;;
+esac
+for arg do
+    if [ "$arg" = 'query={viewer{__typename login id}}' ]; then
+        printf '%s\n' '{"data":{"viewer":{"__typename":"Bot","login":"reader","id":"B_reader"}}}'
+        exit 0
+    fi
+done
+exec "$APP_GH_DELEGATE" "$@"
+"#,
+    );
+    let result = scenario.run_with_env(
+        &["review", "--author", "colleague", "--recommend-only"],
+        &[("APP_GH_DELEGATE", delegate.to_str().unwrap())],
+    );
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let state = scenario.gh_state();
+    assert_eq!(
+        state["prs"][0]["postedComments"].as_array().unwrap().len(),
+        1,
+        "person reader's marker was treated as the App's: {}",
+        result.stderr
+    );
+    assert!(
+        state["prs"][1]["postedComments"].is_null(),
+        "{}",
+        result.stderr
+    );
 }
 
 #[test]

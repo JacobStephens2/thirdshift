@@ -132,7 +132,7 @@ pub(super) fn resolve(
                 "--hostname",
                 host,
                 "-f",
-                "query={viewer{login id}}",
+                "query={viewer{__typename login id}}",
             ])
             .ok()
     } else {
@@ -141,12 +141,24 @@ pub(super) fn resolve(
     let viewer = viewer.as_ref().map(|json| &json["data"]["viewer"]);
     let viewer_login = viewer.and_then(|viewer| viewer["login"].as_str());
     let confirmed = user.as_deref().or(viewer_login);
+    // The viewer's type confirms the account. A Bot's acting login is its
+    // bot login even when the alias lookup cannot answer; a missing type
+    // stays unconfirmed so a same-named person is not this account.
+    // `viewer` is schema-typed `User` for an App too, so a User typename
+    // still yields when the node ID is the Bot's.
     let (app_login, confirmed_person) = match (confirmed.map(str::to_ascii_lowercase), viewer) {
         (Some(login), _) if trusted_apps::is_app_login(&login) => (Some(login), false),
-        (Some(login), Some(viewer)) => match confirmed_app_alias(github, host, &login, viewer) {
-            Ok(Some(app_login)) => (Some(app_login), false),
-            Ok(None) => (None, true),
-            Err(_) => (None, false),
+        (Some(login), Some(viewer)) => match viewer_kind(viewer) {
+            ViewerKind::App => (app_bot_login(&login), false),
+            ViewerKind::Person => match confirmed_app_alias(github, host, &login, viewer) {
+                Ok(Some(app_login)) => (Some(app_login), false),
+                Ok(None) | Err(_) => (None, true),
+            },
+            ViewerKind::Unresolved => match confirmed_app_alias(github, host, &login, viewer) {
+                Ok(Some(app_login)) => (Some(app_login), false),
+                Ok(None) => (None, true),
+                Err(_) => (None, false),
+            },
         },
         (Some(_), None) => (None, true),
         (None, _) => (None, false),
@@ -196,6 +208,30 @@ pub(super) fn resolve(
     Ok(identity)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ViewerKind {
+    App,
+    Person,
+    Unresolved,
+}
+
+/// GraphQL spells a GitHub App as a `Bot` and a person as a `User`. Any
+/// other or missing type is unresolved.
+fn viewer_kind(viewer: &Value) -> ViewerKind {
+    match viewer["__typename"].as_str() {
+        Some("Bot") => ViewerKind::App,
+        Some("User") => ViewerKind::Person,
+        _ => ViewerKind::Unresolved,
+    }
+}
+
+/// REST spells the App `<login>[bot]`. The viewer's type is the confirmation;
+/// this does not ask the alias lookup.
+fn app_bot_login(login: &str) -> Option<String> {
+    let app_login = format!("{login}[bot]");
+    trusted_apps::is_app_login(&app_login).then_some(app_login)
+}
+
 /// Some GraphQL viewers use the bare name. Verify that the authenticated
 /// viewer and the REST Bot have the same global node ID before adding a suffix.
 fn confirmed_app_alias(
@@ -204,10 +240,9 @@ fn confirmed_app_alias(
     login: &str,
     viewer: &Value,
 ) -> Result<Option<String>> {
-    let app_login = format!("{login}[bot]");
-    if !trusted_apps::is_app_login(&app_login) {
+    let Some(app_login) = app_bot_login(login) else {
         return Ok(None);
-    }
+    };
     let viewer_id = node_id(viewer, "id")?;
     let bot = github.quota_json(&[
         "api",
