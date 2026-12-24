@@ -37,10 +37,10 @@ pub(crate) fn check_read_failure(stderr: &str) -> anyhow::Error {
 }
 
 mod advisories;
-mod base_ci;
+pub(crate) mod base_ci;
 mod base_comparison;
 pub(crate) mod release;
-pub(crate) use base_ci::{BaseCiAction, TipCi};
+pub(crate) use base_ci::BaseCiAction;
 pub(crate) mod review;
 mod session_issue;
 pub(crate) mod steward;
@@ -1544,13 +1544,17 @@ impl GitHub {
     /// Ask GitHub to re-run the failed jobs of the GitHub Actions workflow run
     /// `workflow_run`, as a new attempt of it.
     pub fn rerun_failed_jobs(&self, issue: &IssueUrl, workflow_run: u64) -> Result<()> {
+        self.rerun_failed_jobs_in(&issue.repo(), workflow_run)
+    }
+
+    fn rerun_failed_jobs_in(&self, repo: &Repo, workflow_run: u64) -> Result<()> {
         self.gh(&[
             "run",
             "rerun",
             &workflow_run.to_string(),
             "--failed",
             "--repo",
-            &issue.repo_slug(),
+            &repo.slug(),
         ])
     }
 

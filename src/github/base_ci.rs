@@ -1,14 +1,16 @@
-//! Pickup's Base branch CI re-runs, evidence and Ticket publication, independent
-//! of Base fixes and the head checks that authorize Self-merge.
+//! Base branch CI maintenance shared by Pickup and the unscoped Fix Pass.
 
 use super::*;
+use crate::git::Git;
 use crate::labels::{FLAKY_TEST, Label, NEEDS_INFO, READY_FOR_AGENT};
+use crate::reservation::Reservation;
+use sha2::{Digest, Sha256};
 
 const TITLE_PREFIX: &str = "CI red on ";
 const FLAKY_PREFIX: &str = "Flaky CI on ";
 const GRACE: chrono::Duration = chrono::Duration::minutes(30);
 
-pub(crate) struct BaseCiEvidence {
+struct BaseCiEvidence {
     base: String,
     run: PushRun,
     failed: Vec<Job>,
@@ -23,14 +25,137 @@ pub(crate) enum BaseCiAction {
     Commented(IssueUrl),
 }
 
-pub(crate) enum TipCi {
-    Waiting,
+pub(crate) enum RepairOutcome {
     Clear,
-    Reported(u64),
-    Failed {
-        checks: Vec<Check>,
-        rerun: Option<u64>,
+    Skipped(String),
+    Run(crate::run::Ended),
+}
+
+pub(crate) struct Repair<'a> {
+    pub branch: String,
+    pub unchanged: &'a UnchangedAttempt<'a>,
+    pub failed: Vec<Check>,
+    pub repository: &'a IssueUrl,
+}
+
+fn repair_branch(base: &str, tip: &str) -> String {
+    format!("fix-{base}-{}", crate::ci::short(tip))
+}
+
+// Remember attempts with no changes locally, without an empty branch on origin.
+pub(crate) struct UnchangedAttempt<'a> {
+    git: &'a Git,
+    reference: String,
+    tip: &'a str,
+}
+
+impl<'a> UnchangedAttempt<'a> {
+    fn new(git: &'a Git, base: &str, tip: &'a str) -> Self {
+        // Hash the Base branch so slashes and long names cannot collide with
+        // the commit segment or ref limits.
+        let reference = format!(
+            "refs/thirdshift/base-ci-unchanged/{:x}/{tip}",
+            Sha256::digest(base.as_bytes())
+        );
+        Self {
+            git,
+            reference,
+            tip,
+        }
+    }
+
+    fn recorded(&self) -> Result<bool> {
+        Ok(!self
+            .git
+            .run(&["for-each-ref", "--format=%(refname)", &self.reference])?
+            .is_empty())
+    }
+
+    pub(crate) fn record(&self) -> Result<()> {
+        self.git.run(&["update-ref", &self.reference, self.tip])?;
+        Ok(())
+    }
+}
+
+enum CiRead {
+    Preliminary,
+    Reserved,
+}
+
+enum Observation<Outcome, Work> {
+    Done(Outcome),
+    Act {
+        rerun: Option<Rerun<Outcome>>,
+        fallback: Work,
     },
+}
+
+struct Rerun<Outcome> {
+    run: u64,
+    success: Outcome,
+    progress: String,
+    refusal: String,
+}
+
+enum RerunDecision {
+    Reported(u64),
+    Rerun(u64, Vec<Job>),
+    NoJobs,
+    Ineligible,
+}
+
+impl GitHub {
+    // The first observation can only rule work out. Another Pass can publish
+    // evidence or request a re-run before we acquire the origin ref.
+    fn maintain_base_ci<Outcome, Work>(
+        &self,
+        git: &Git,
+        repo: &Repo,
+        reserved: Outcome,
+        observe: impl Fn(CiRead) -> Result<Observation<Outcome, Work>>,
+        fallback: impl FnOnce(Work) -> Result<Outcome>,
+    ) -> Result<Outcome> {
+        if let Observation::Done(outcome) = observe(CiRead::Preliminary)? {
+            return Ok(outcome);
+        }
+        let Some(_held) = Reservation::ci_red(git)? else {
+            return Ok(reserved);
+        };
+        let (rerun, work) = match observe(CiRead::Reserved)? {
+            Observation::Done(outcome) => return Ok(outcome),
+            Observation::Act { rerun, fallback } => (rerun, fallback),
+        };
+        if let Some(request) = rerun {
+            match self.rerun_failed_jobs_in(repo, request.run) {
+                Ok(()) => {
+                    crate::progress::step(request.progress);
+                    return Ok(request.success);
+                }
+                Err(error) => crate::progress::warn(&error, format_args!("{}", request.refusal)),
+            }
+        }
+        // Hold the reservation through all publication, including Delivery.
+        fallback(work)
+    }
+
+    fn rerun_decision(
+        &self,
+        repo: &Repo,
+        base: &str,
+        failure: Option<&PushRun>,
+    ) -> Result<RerunDecision> {
+        let Some(run) = failure.filter(|run| run.run_attempt == 1) else {
+            return Ok(RerunDecision::Ineligible);
+        };
+        let failed = self.failed_push_jobs(repo, run)?;
+        if failed.is_empty() {
+            return Ok(RerunDecision::NoJobs);
+        }
+        if self.base_ci_rerun_reported(repo, base, run)? {
+            return Ok(RerunDecision::Reported(run.id));
+        }
+        Ok(RerunDecision::Rerun(run.id, failed))
+    }
 }
 
 impl BaseCiEvidence {
@@ -193,24 +318,81 @@ impl GitHub {
             .transpose()
     }
 
-    /// Read CI on the sampled origin tip and identify any failed first push
-    /// attempt eligible for a re-run. The caller owns any subsequent action.
-    pub(crate) fn base_tip_ci(
+    /// Keep the reservation until Fix has finished Delivery and recorded its outcome.
+    pub(crate) fn repair_base_ci(
+        &self,
+        launch: &crate::launch::Launch,
+        repair: impl FnOnce(Repair) -> Result<crate::run::Ended>,
+    ) -> Result<RepairOutcome> {
+        let repo = &launch.repo;
+        let base = launch.base.name();
+        let tip = launch.base.origin_commit();
+        let git = launch.directory.git();
+        let unchanged = UnchangedAttempt::new(git, base, tip);
+        // Delivery and the check reader take an IssueUrl. BaseBranch context
+        // must never read or close this repository-only anchor.
+        let repository = IssueUrl {
+            url: format!("https://github.com/{}", repo.slug()),
+            owner: repo.owner.clone(),
+            repo: repo.name.clone(),
+            number: 0,
+        };
+        let reserved = || RepairOutcome::Skipped("Base branch CI is reserved on origin".into());
+        self.maintain_base_ci(
+            git,
+            repo,
+            reserved(),
+            |read| {
+                if unchanged.recorded()? {
+                    return Ok(Observation::Done(RepairOutcome::Skipped(format!(
+                        "CI-fix already found nothing to change on {base} at {tip}"
+                    ))));
+                }
+                match self.base_tip_ci(&repository, base, tip) {
+                    Err(_)
+                        if matches!(read, CiRead::Preliminary)
+                            && Reservation::ci_red_is_held(git).unwrap_or(false) =>
+                    {
+                        Ok(Observation::Done(reserved()))
+                    }
+                    result => result,
+                }
+            },
+            |failed| {
+                let branch = repair_branch(base, tip);
+                if self.base_fix_pr_exists(repo, &branch)? || git.on_origin(&branch)? {
+                    return Ok(RepairOutcome::Skipped(format!(
+                        "a repair branch or pull request from {branch} already exists"
+                    )));
+                }
+                repair(Repair {
+                    branch,
+                    unchanged: &unchanged,
+                    failed,
+                    repository: &repository,
+                })
+                .map(RepairOutcome::Run)
+            },
+        )
+    }
+
+    fn base_tip_ci(
         &self,
         repository: &IssueUrl,
         base: &str,
         tip: &str,
-    ) -> Result<TipCi> {
+    ) -> Result<Observation<RepairOutcome, Vec<Check>>> {
+        let pending = || RepairOutcome::Skipped(format!("CI on {base} is pending or re-running"));
         let repo = repository.repo();
         let run = self
             .latest_push_run(&repo, base)?
             .filter(|run| run.head_sha == tip);
         if run.as_ref().is_some_and(|run| run.status != "completed") {
-            return Ok(TipCi::Waiting);
+            return Ok(Observation::Done(pending()));
         }
         let mut checks = self.checks_on(repository, tip)?;
         if crate::ci::has_pending(&checks) {
-            return Ok(TipCi::Waiting);
+            return Ok(Observation::Done(pending()));
         }
         let failed_run = run.filter(|run| run.conclusion.as_deref() == Some("failure"));
         if let Some(run) = &failed_run
@@ -232,25 +414,31 @@ impl GitHub {
         }
         let checks = crate::ci::base_failures(checks);
         if checks.is_empty() {
-            return Ok(TipCi::Clear);
+            return Ok(Observation::Done(RepairOutcome::Clear));
         }
-        let rerun = match failed_run {
-            Some(run)
-                if run.run_attempt == 1 && !self.failed_push_jobs(&repo, &run)?.is_empty() =>
-            {
-                if self.base_ci_rerun_reported(&repo, base, &run)? {
-                    return Ok(TipCi::Reported(run.id));
-                }
-                Some(run.id)
+        let rerun = match self.rerun_decision(&repo, base, failed_run.as_ref())? {
+            RerunDecision::Reported(id) => {
+                return Ok(Observation::Done(RepairOutcome::Skipped(format!(
+                    "CI run {id} on {base} already has a report or repair"
+                ))));
             }
-            _ => None,
+            RerunDecision::Rerun(id, _) => Some(Rerun {
+                run: id,
+                success: pending(),
+                progress: format!("re-running failed jobs of run {id} on {base}"),
+                refusal: format!("could not re-run CI on {base}; checking failures for repair"),
+            }),
+            RerunDecision::NoJobs | RerunDecision::Ineligible => None,
         };
-        Ok(TipCi::Failed { checks, rerun })
+        Ok(Observation::Act {
+            rerun,
+            fallback: checks,
+        })
     }
 
     /// Exact head matching across all states also suppresses retries of drafts
     /// left by a failed attempt. Forks with the same branch name do not cover it.
-    pub(crate) fn base_fix_pr_exists(&self, repo: &Repo, branch: &str) -> Result<bool> {
+    fn base_fix_pr_exists(&self, repo: &Repo, branch: &str) -> Result<bool> {
         Ok(!self.base_fix_prs(repo, branch)?.is_empty())
     }
 
@@ -284,7 +472,7 @@ impl GitHub {
     fn base_ci_rerun_reported(&self, repo: &Repo, base: &str, run: &PushRun) -> Result<bool> {
         let run_url = run.html_url.as_str();
         let job_url = format!("{run_url}/job/");
-        let branch = format!("fix-{base}-{}", crate::ci::short(&run.head_sha));
+        let branch = repair_branch(base, &run.head_sha);
         if self.base_fix_prs(repo, &branch)?.iter().any(|pr| {
             pr["body"]
                 .as_str()
@@ -377,13 +565,28 @@ impl GitHub {
     /// run hides earlier failures. A failed evidence read never publishes a
     /// Ticket. Flaky reports read job logs before publication; a CI-red report
     /// does not.
-    pub(crate) fn base_ci_evidence(
+    pub(crate) fn report_base_ci(
+        &self,
+        git: &Git,
+        repo: &Repo,
+        base: &str,
+    ) -> Result<BaseCiAction> {
+        self.maintain_base_ci(
+            git,
+            repo,
+            BaseCiAction::Nothing,
+            |_| self.observe_report(repo, base),
+            |failure| self.publish_report(repo, failure),
+        )
+    }
+
+    fn observe_report(
         &self,
         repo: &Repo,
         base: &str,
-    ) -> Result<Option<BaseCiEvidence>> {
+    ) -> Result<Observation<BaseCiAction, BaseCiEvidence>> {
         let Some(run) = self.latest_push_run(repo, base)? else {
-            return Ok(None);
+            return Ok(Observation::Done(BaseCiAction::Nothing));
         };
         let flaky = run.conclusion.as_deref() == Some("success");
         if run.status != "completed"
@@ -393,7 +596,7 @@ impl GitHub {
                 && run.run_attempt > 1
                 && Utc::now().signed_duration_since(run.updated_at) <= GRACE)
         {
-            return Ok(None);
+            return Ok(Observation::Done(BaseCiAction::Nothing));
         }
         let previous: Option<PushRun> = if run.run_attempt > 1 {
             Some(serde_json::from_value(self.gh_json(&[
@@ -413,28 +616,47 @@ impl GitHub {
                 .as_ref()
                 .is_some_and(|run| run.conclusion.as_deref() == Some("failure"))
         {
-            return Ok(None);
+            return Ok(Observation::Done(BaseCiAction::Nothing));
         }
-        let failed = self.failed_push_jobs(
-            repo,
-            if flaky {
-                previous.as_ref().unwrap()
-            } else {
-                &run
+        let (rerun, failed) = match self.rerun_decision(repo, base, (!flaky).then_some(&run))? {
+            RerunDecision::Reported(_) => return Ok(Observation::Done(BaseCiAction::Nothing)),
+            RerunDecision::NoJobs => (None, Vec::new()),
+            RerunDecision::Rerun(id, jobs) => {
+                let names = jobs
+                    .iter()
+                    .map(|job| job.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let request = Rerun {
+                    run: id,
+                    success: BaseCiAction::RerunRequested,
+                    progress: format!("re-running failed jobs of run {id}: {names}"),
+                    refusal: "could not re-run Base branch CI; falling back to CI-red filing"
+                        .into(),
+                };
+                (Some(request), jobs)
+            }
+            RerunDecision::Ineligible => (
+                None,
+                self.failed_push_jobs(
+                    repo,
+                    if flaky {
+                        previous.as_ref().unwrap()
+                    } else {
+                        &run
+                    },
+                )?,
+            ),
+        };
+        Ok(Observation::Act {
+            rerun,
+            fallback: BaseCiEvidence {
+                base: base.to_string(),
+                run,
+                failed,
+                previous,
             },
-        )?;
-        if run.run_attempt == 1
-            && !failed.is_empty()
-            && self.base_ci_rerun_reported(repo, base, &run)?
-        {
-            return Ok(None);
-        }
-        Ok(Some(BaseCiEvidence {
-            base: base.to_string(),
-            run,
-            failed,
-            previous,
-        }))
+        })
     }
 
     fn failed_push_jobs(&self, repo: &Repo, run: &PushRun) -> Result<Vec<Job>> {
@@ -583,47 +805,12 @@ impl GitHub {
     /// Caller holds the repository-wide CI filing reservation. Use the REST
     /// issue list rather than the eventually indexed search API, and inspect
     /// every page irrespective of labels or Base branch.
-    pub(crate) fn handle_base_ci(
-        &self,
-        repo: &Repo,
-        failure: BaseCiEvidence,
-    ) -> Result<BaseCiAction> {
-        if failure.run.run_attempt == 1 {
-            if failure.failed.is_empty() {
-                crate::progress::step(format!(
-                    "warning: run {} has no failed jobs to re-run; falling back to CI-red filing",
-                    failure.run.id
-                ));
-            } else {
-                match self.gh(&[
-                    "run",
-                    "rerun",
-                    &failure.run.id.to_string(),
-                    "--failed",
-                    "--repo",
-                    &repo.slug(),
-                ]) {
-                    Ok(()) => {
-                        crate::progress::step(format!(
-                            "re-running failed jobs of run {}: {}",
-                            failure.run.id,
-                            failure
-                                .failed
-                                .iter()
-                                .map(|job| job.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ));
-                        return Ok(BaseCiAction::RerunRequested);
-                    }
-                    Err(error) => crate::progress::warn(
-                        &error,
-                        format_args!(
-                            "could not re-run Base branch CI; falling back to CI-red filing"
-                        ),
-                    ),
-                }
-            }
+    fn publish_report(&self, repo: &Repo, failure: BaseCiEvidence) -> Result<BaseCiAction> {
+        if failure.run.run_attempt == 1 && failure.failed.is_empty() {
+            crate::progress::step(format!(
+                "warning: run {} has no failed jobs to re-run; falling back to CI-red filing",
+                failure.run.id
+            ));
         }
         let report = self.ci_report(repo, &failure)?;
         let state = if failure.flaky() { "all" } else { "open" };

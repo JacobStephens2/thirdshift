@@ -210,27 +210,7 @@ fn base_ci_rerun_already_requested_by_another_pass_is_not_repeated() {
         state["runs"][0]["status"] = "queued".into();
         state["runs"][0]["run_attempt"] = 2.into();
         state["runs"][0]["conclusion"] = serde_json::Value::Null;
-        std::fs::write(
-            scenario.path("ci-after-first-read.json"),
-            serde_json::to_vec(&state).unwrap(),
-        )
-        .unwrap();
-        // Simulate another host requesting a re-run between the first CI read
-        // and acquisition. A pass that reserves first still sees the failure.
-        scenario.repo_has_hook(
-            &scenario.origin_dir(),
-            "post-receive",
-            r#"#!/bin/sh
-set -eu
-while read old new ref; do
-    if [ "$ref" = refs/heads/thirdshift/pickup/ci-red ] &&
-       [ "$old" = 0000000000000000000000000000000000000000 ] &&
-       grep -Fq 'actions/runs?branch=main&event=push&per_page=1' "$FAKE_GH_RECORD"; then
-        mv ../ci-after-first-read.json "$FAKE_GH_STATE"
-    fi
-done
-"#,
-        );
+        change_ci_on_reservation(&scenario, &state);
 
         let result = scenario.run(command);
 
@@ -247,6 +227,58 @@ done
             assert_maintenance_skipped(&scenario, &result, "CI on main is pending or re-running");
         }
     }
+}
+
+#[test]
+fn fix_reruns_the_workflow_seen_under_the_reservation() {
+    reruns_fresh_workflow(PASS);
+}
+
+#[test]
+fn pickup_reruns_the_workflow_seen_under_the_reservation() {
+    reruns_fresh_workflow(&["pickup"]);
+}
+
+fn reruns_fresh_workflow(command: &[&str]) {
+    let scenario = Scenario::new();
+    let tip = failed_base(&scenario, 1);
+    let mut state = scenario.gh_state();
+    different_failed_workflow(&mut state, &tip);
+    change_ci_on_reservation(&scenario, &state);
+
+    let result = scenario.run(command);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    let requests = scenario.gh_calls_of("run", "rerun");
+    assert_eq!(requests.len(), 1, "{command:?}: {requests:?}");
+    assert_eq!(requests[0][2], "950", "{command:?}");
+    assert!(requests[0].iter().any(|arg| arg == "--failed"));
+    assert!(scenario.gh_calls_of("issue", "create").is_empty());
+    assert!(scenario.gh_calls_of("pr", "create").is_empty());
+    assert_ci_reservation_released(&scenario);
+}
+
+// Another host acts after the first CI read but before the Pass owns the ref.
+fn change_ci_on_reservation(scenario: &Scenario, state: &serde_json::Value) {
+    std::fs::write(
+        scenario.path("ci-after-first-read.json"),
+        serde_json::to_vec(state).unwrap(),
+    )
+    .unwrap();
+    scenario.repo_has_hook(
+        &scenario.origin_dir(),
+        "post-receive",
+        r#"#!/bin/sh
+set -eu
+while read old new ref; do
+    if [ "$ref" = refs/heads/thirdshift/pickup/ci-red ] &&
+       [ "$old" = 0000000000000000000000000000000000000000 ] &&
+       grep -Fq 'actions/runs?branch=main&event=push&per_page=1' "$FAKE_GH_RECORD"; then
+        mv ../ci-after-first-read.json "$FAKE_GH_STATE"
+    fi
+done
+"#,
+    );
 }
 
 #[test]
@@ -353,13 +385,7 @@ fn reruns_different_workflow_after_prior_fallback(pass: &[&str], publication: &s
 
     let mut state = scenario.gh_state();
     state["failing"] = json!([]);
-    state["runs"][0]["id"] = json!(950);
-    state["runs"][0]["html_url"] = json!("https://github.com/acme/widgets/actions/runs/950");
-    state["runs"][0]["jobs"] = json!([{"id":951,"name":"lint","conclusion":"failure"}]);
-    state["checks"][&tip] = json!([{
-        "id":951, "name":"lint", "conclusion":"failure",
-        "url":"https://github.com/acme/widgets/actions/runs/950/job/951"
-    }]);
+    different_failed_workflow(&mut state, &tip);
     scenario.write_gh_state(&state);
 
     let second = scenario.run(pass);
@@ -383,6 +409,16 @@ fn reruns_different_workflow_after_prior_fallback(pass: &[&str], publication: &s
             .iter()
             .any(|call| call[2] == "950")
     );
+}
+
+fn different_failed_workflow(state: &mut serde_json::Value, tip: &str) {
+    state["runs"][0]["id"] = json!(950);
+    state["runs"][0]["html_url"] = json!("https://github.com/acme/widgets/actions/runs/950");
+    state["runs"][0]["jobs"] = json!([{"id":951,"name":"lint","conclusion":"failure"}]);
+    state["checks"][tip] = json!([{
+        "id":951, "name":"lint", "conclusion":"failure",
+        "url":"https://github.com/acme/widgets/actions/runs/950/job/951"
+    }]);
 }
 
 fn failed_base(scenario: &Scenario, attempt: u64) -> String {
