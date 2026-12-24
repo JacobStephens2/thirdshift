@@ -144,11 +144,16 @@ pub(super) fn resolve(
     // The viewer's type confirms the account. A Bot's acting login is its
     // bot login even when the alias lookup cannot answer; a missing type
     // stays unconfirmed so a same-named person is not this account.
+    // `viewer` is schema-typed `User` for an App too, so a User typename
+    // still yields when the node ID is the Bot's.
     let (app_login, confirmed_person) = match (confirmed.map(str::to_ascii_lowercase), viewer) {
         (Some(login), _) if trusted_apps::is_app_login(&login) => (Some(login), false),
         (Some(login), Some(viewer)) => match viewer_kind(viewer) {
             ViewerKind::App => (app_bot_login(&login), false),
-            ViewerKind::Person => (None, true),
+            ViewerKind::Person => match confirmed_app_alias(github, host, &login, viewer) {
+                Ok(Some(app_login)) => (Some(app_login), false),
+                Ok(None) | Err(_) => (None, true),
+            },
             ViewerKind::Unresolved => match confirmed_app_alias(github, host, &login, viewer) {
                 Ok(Some(app_login)) => (Some(app_login), false),
                 Ok(None) => (None, true),

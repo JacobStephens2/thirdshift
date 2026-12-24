@@ -42,7 +42,9 @@ The self check counts the acting login only after that account is confirmed
 as a person or as a GitHub App. The GraphQL viewer's type is that
 confirmation. A `Bot` viewer's acting login is the App's `<app>[bot]` login
 even when the REST alias lookup cannot answer; the node-ID check remains the
-way to confirm a bare viewer login whose type is still unresolved. While the
+way to confirm a bare viewer login whose type is still unresolved. GitHub
+types `viewer` as `User` for an App as well, so a `User` typename whose node
+ID is the Bot's is that App, not the person who holds the bare name. While the
 type is unresolved, a bare login is not matched to that unconfirmed acting
 login, so a person who holds the App's bare name is not thirdshift itself.
 The self check and review markers then match the confirmed login in full.
