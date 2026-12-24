@@ -231,17 +231,7 @@ fn report_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) {
 }
 
 fn handle_base_ci(git: &crate::git::Git, repo: &Repo, base: &str) -> Result<()> {
-    let github = GitHub::new();
-    if github.base_ci_evidence(repo, base)?.is_none() {
-        return Ok(());
-    }
-    let Some(_reservation) = Reservation::ci_red(git)? else {
-        return Ok(());
-    };
-    let Some(failure) = github.base_ci_evidence(repo, base)? else {
-        return Ok(());
-    };
-    match github.handle_base_ci(repo, failure)? {
+    match GitHub::new().report_base_ci(git, repo, base)? {
         crate::github::BaseCiAction::Nothing | crate::github::BaseCiAction::RerunRequested => {}
         crate::github::BaseCiAction::CiRedFiled(issue) => {
             crate::progress::step(format!("filed CI-red Ticket {}", issue.url));
