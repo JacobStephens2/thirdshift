@@ -212,18 +212,22 @@ impl GitHub {
         }
     }
 
-    /// The login this machine's gh credentials act as on the default host:
-    /// a person's account, or a GitHub App's `<app>[bot]`. Cached with the
-    /// Quota wait's identity, so a known credential costs no GitHub call.
-    pub(crate) fn authenticated_login(&self) -> Result<String> {
+    /// The login this machine's gh credentials act as on the default host,
+    /// and whether that account is confirmed as a person or a GitHub App.
+    /// Cached with the Quota wait's identity, so a known credential costs
+    /// no GitHub call.
+    pub(crate) fn acting_account(&self) -> Result<ActingAccount> {
         let store = Store::machine()?;
         let host = default_host();
         let identity = identity::resolve(self, &store, &host, || {
             self.quota_policy.allows_viewer_without_probe()
         })?;
-        Ok(identity
-            .app_login
-            .unwrap_or_else(|| identity.account.login().to_owned()))
+        Ok(ActingAccount {
+            confirmed: identity.confirmed_person || identity.app_login.is_some(),
+            login: identity
+                .app_login
+                .unwrap_or_else(|| identity.account.login().to_owned()),
+        })
     }
 
     pub(super) fn observe_quota(&self, resource: Resource, quota: Quota) -> Result<()> {
@@ -365,6 +369,13 @@ impl GitHub {
         });
         reset
     }
+}
+
+/// The account the credentials act as. `confirmed` is false while its type
+/// is still unresolved, including a bare App name whose alias lookup failed.
+pub(crate) struct ActingAccount {
+    pub login: String,
+    pub confirmed: bool,
 }
 
 pub(super) enum Limit {

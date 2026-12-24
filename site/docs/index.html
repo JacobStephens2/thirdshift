@@ -1722,7 +1722,12 @@ GitHub Apps whose bot login GitHub previously confirmed for thirdshift&#39;s own
 credentials on this machine. Commands and the Console share those remembered
 Apps even when <code>GH_CONFIG_DIR</code> differs. Trust is scoped to the GitHub hostname.
 A personal login stops qualifying as soon as it is no longer the current login
-and has no qualifying repository role.</p>
+and has no qualifying repository role. The acting login counts only after
+GitHub confirms that account as a person or a GitHub App. The viewer&#39;s type
+is that confirmation. When it shows an App, the acting login is the App&#39;s
+<code>name[bot]</code> login even if the alias lookup cannot answer. Until the type is
+confirmed, a person whose username is that App&#39;s bare name is not treated as
+thirdshift itself.</p>
 <p>Run <code>thirdshift trusted-apps</code> to list the remembered Apps for <code>GH_HOST</code> (default
 <code>github.com</code>), with the first and last times thirdshift used each App login. Run
 <code>thirdshift trusted-apps remove &#39;fleet[bot]&#39;</code> to forget one. A later GitHub

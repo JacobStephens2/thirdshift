@@ -1225,7 +1225,7 @@ case "$1 $2" in
 esac
 for arg do
     case "$arg" in
-        'query={viewer{login id}}')
+        'query={viewer{__typename login id}}')
             touch "$SCORING_POINT_SPENT"
             printf '%s\n' '{"data":{"viewer":{"login":"scoring-app"}}}'
             exit 0
@@ -1290,7 +1290,7 @@ case "$1 $2" in
 esac
 for arg do
     case "$arg" in
-        'query={viewer{login id}}')
+        'query={viewer{__typename login id}}')
             printf '%s\n' '{"data":{"viewer":{"login":"scoring-app"}}}'
             exit 0
             ;;

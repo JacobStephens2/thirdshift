@@ -969,7 +969,7 @@ case "$1 $2" in
         ;;
 esac
 for arg do
-    if [ "$arg" = 'query={viewer{login id}}' ]; then
+    if [ "$arg" = 'query={viewer{__typename login id}}' ]; then
         printf '%s\n' '{"data":{"viewer":{"login":"example-app","id":"B_example"}}}'
         exit 0
     fi

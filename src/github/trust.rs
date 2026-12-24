@@ -221,11 +221,13 @@ impl GitHub {
     }
 
     /// Whether thirdshift acts as this account now or remembers it as an App.
+    /// The acting login counts only once the account is confirmed as a person
+    /// or as a GitHub App. While it is not, a bare login is a different
+    /// account: a person can hold the App's bare name.
     fn is_self(&self, login: Option<&str>) -> Result<bool> {
         let Some(login) = login else {
             return Ok(false);
         };
-        let current = self.authenticated_login()?;
         let remembered = match trusted_apps::contains(&quota::default_host(), login) {
             Ok(remembered) => remembered,
             Err(error) => {
@@ -233,7 +235,14 @@ impl GitHub {
                 false
             }
         };
-        Ok(login.eq_ignore_ascii_case(&current) || remembered)
+        if remembered {
+            return Ok(true);
+        }
+        let acting = self.acting_account()?;
+        if !acting.confirmed && !login.to_ascii_lowercase().ends_with("[bot]") {
+            return Ok(false);
+        }
+        Ok(login.eq_ignore_ascii_case(&acting.login))
     }
 }
 

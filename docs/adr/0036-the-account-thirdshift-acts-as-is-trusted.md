@@ -35,3 +35,13 @@ for an existing entry. A missing entry needs a fresh confirmation, including
 after a removal or a failed write.
 An unreadable record produces a warning and leaves the current-login and
 repository checks in place. Listing and removal use `thirdshift trusted-apps`.
+
+## Amendment from #2623
+
+The self check counts the acting login only after that account is confirmed
+as a person or as a GitHub App. The GraphQL viewer's type is that
+confirmation. A `Bot` viewer's acting login is the App's `<app>[bot]` login
+even when the REST alias lookup cannot answer; the node-ID check remains the
+way to confirm a bare viewer login whose type is still unresolved. While the
+type is unresolved, a bare login is not matched to that unconfirmed acting
+login, so a person who holds the App's bare name is not thirdshift itself.
