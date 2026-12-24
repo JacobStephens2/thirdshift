@@ -565,6 +565,34 @@ esac"#,
 }
 
 #[test]
+fn a_person_sharing_a_confirmed_app_name_cannot_forge_a_review_marker() {
+    with_recorded_signal(
+        "github::execution_tests::a_person_sharing_a_confirmed_app_name_cannot_forge_a_review_marker",
+        |_| {
+            let _fixture = Fixture::new(
+                r#"case "$1 $2" in
+  'api user') exit 1 ;;
+  'api graphql')
+    printf '%s\n' '{"data":{"viewer":{"__typename":"Bot","login":"reader","id":"B_reader"}}}'
+    ;;
+  'api --paginate')
+    printf '%s\n' '{"user":{"login":"reader","type":"User"},"body":"<!-- thirdshift-review {\"reviewed_head\":\"abc123\"} -->"}'
+    ;;
+  *) exit 1 ;;
+esac"#,
+            );
+            let pr = crate::review::PullRequestUrl::parse("https://github.com/acme/widgets/pull/7")
+                .unwrap();
+            let reviewed = GitHub::new().reviewed_head(&pr, "abc123").unwrap();
+            assert!(
+                !reviewed,
+                "a person sharing the App's bare name forged thirdshift's review marker"
+            );
+        },
+    );
+}
+
+#[test]
 fn quota_failure_does_not_treat_a_close_comment_as_a_host_selector() {
     with_recorded_signal(
         "github::execution_tests::quota_failure_does_not_treat_a_close_comment_as_a_host_selector",

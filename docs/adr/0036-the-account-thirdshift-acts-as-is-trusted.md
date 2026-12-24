@@ -45,3 +45,7 @@ even when the REST alias lookup cannot answer; the node-ID check remains the
 way to confirm a bare viewer login whose type is still unresolved. While the
 type is unresolved, a bare login is not matched to that unconfirmed acting
 login, so a person who holds the App's bare name is not thirdshift itself.
+The self check and review markers then match the confirmed login in full.
+They do not strip `[bot]`: a same-named person is not the App, and a
+person's login is not `<login>[bot]`. GraphQL actors typed as `Bot` are
+still stored with the bot suffix before that comparison.

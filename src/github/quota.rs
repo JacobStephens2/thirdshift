@@ -378,6 +378,19 @@ pub(crate) struct ActingAccount {
     pub confirmed: bool,
 }
 
+impl ActingAccount {
+    /// Whether `login` is this account. A bare login counts only once the
+    /// account is confirmed, and only as that exact login. A confirmed App
+    /// is `<app>[bot]`, not the person who holds the bare name, and a
+    /// person's login is not `<login>[bot]`.
+    pub(crate) fn matches_login(&self, login: &str) -> bool {
+        if !self.confirmed && !login.to_ascii_lowercase().ends_with("[bot]") {
+            return false;
+        }
+        login.eq_ignore_ascii_case(&self.login)
+    }
+}
+
 pub(super) enum Limit {
     Primary(Resource),
     Secondary,

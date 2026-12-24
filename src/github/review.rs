@@ -272,23 +272,18 @@ impl GitHub {
     }
 
     fn review_markers(&self, pr: &PullRequestUrl) -> Result<Vec<ReviewMarker>> {
-        // A GitHub App's installation token cannot read `/user` (#2553), so
-        // the actor may be GraphQL's `<app>` while comments name `<app>[bot]`.
-        // An unconfirmed acting login does not count a bare comment author:
-        // that person can hold the App's bare name.
+        // A GitHub App's installation token cannot read `/user` (#2553).
+        // Once the viewer is confirmed as an App, the acting login is the
+        // REST `<app>[bot]` spelling its comments use. A bare login matches
+        // only a confirmed person with that exact login.
         let actor = self.acting_account()?;
         let comments = self.issue_comment_items(&pr.issue.repo_slug(), pr.issue.number)?;
         let mut markers = Vec::new();
         for comment in comments {
-            let ours = comment["user"]["login"].as_str().is_some_and(|login| {
-                if actor.confirmed {
-                    super::trust::same_account(login, &actor.login)
-                } else {
-                    login.to_ascii_lowercase().ends_with("[bot]")
-                        && login.eq_ignore_ascii_case(&actor.login)
-                }
-            });
-            if !ours {
+            if comment["user"]["login"]
+                .as_str()
+                .is_none_or(|login| !actor.matches_login(login))
+            {
                 continue;
             }
             // Delivery appends one marker after the session report. The report

@@ -238,11 +238,7 @@ impl GitHub {
         if remembered {
             return Ok(true);
         }
-        let acting = self.acting_account()?;
-        if !acting.confirmed && !login.to_ascii_lowercase().ends_with("[bot]") {
-            return Ok(false);
-        }
-        Ok(login.eq_ignore_ascii_case(&acting.login))
+        Ok(self.acting_account()?.matches_login(login))
     }
 }
 
@@ -265,15 +261,6 @@ impl GitHub {
             ),
         }
     }
-}
-
-/// Whether two logins name one account. REST spells a GitHub App's bot
-/// `<app>[bot]`, and GraphQL spells it `<app>`.
-pub(super) fn same_account(a: &str, b: &str) -> bool {
-    fn bare(login: &str) -> &str {
-        login.strip_suffix("[bot]").unwrap_or(login)
-    }
-    bare(&a.to_ascii_lowercase()).eq(bare(&b.to_ascii_lowercase()))
 }
 
 /// GraphQL's `Bot` actor carries the bare App name. Preserve a User's full
@@ -333,16 +320,3 @@ query($owner: String!, $repo: String!, $number: Int!, $after: String) {
     }
   }
 }";
-
-#[cfg(test)]
-mod tests {
-    use super::same_account;
-
-    #[test]
-    fn a_bot_is_the_same_account_with_or_without_its_rest_suffix() {
-        assert!(same_account("thirdshift-fleet[bot]", "Thirdshift-Fleet"));
-        assert!(same_account("thirdshift-fleet", "thirdshift-fleet[bot]"));
-        assert!(same_account("runner", "RUNNER"));
-        assert!(!same_account("thirdshift-fleet[bot]", "outsider"));
-    }
-}
