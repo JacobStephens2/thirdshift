@@ -80,10 +80,7 @@ fn deliver(
     .base_ci_fix(worktree, &mut target, &title, &failed)
     .and_then(|reached| {
         if matches!(reached.resolution, Resolution::BaseCiUnchanged { .. }) {
-            launch
-                .directory
-                .git()
-                .run(&["update-ref", unchanged, tip])?;
+            unchanged.record()?;
         }
         Ok(reached)
     })

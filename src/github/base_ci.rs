@@ -33,9 +33,48 @@ pub(crate) enum RepairOutcome {
 
 pub(crate) struct Repair<'a> {
     pub branch: String,
-    pub unchanged: &'a str,
+    pub unchanged: &'a UnchangedAttempt<'a>,
     pub failed: Vec<Check>,
     pub repository: &'a IssueUrl,
+}
+
+fn repair_branch(base: &str, tip: &str) -> String {
+    format!("fix-{base}-{}", crate::ci::short(tip))
+}
+
+// Remember attempts with no changes locally, without an empty branch on origin.
+pub(crate) struct UnchangedAttempt<'a> {
+    git: &'a Git,
+    reference: String,
+    tip: &'a str,
+}
+
+impl<'a> UnchangedAttempt<'a> {
+    fn new(git: &'a Git, base: &str, tip: &'a str) -> Self {
+        // Hash the Base branch so slashes and long names cannot collide with
+        // the commit segment or ref limits.
+        let reference = format!(
+            "refs/thirdshift/base-ci-unchanged/{:x}/{tip}",
+            Sha256::digest(base.as_bytes())
+        );
+        Self {
+            git,
+            reference,
+            tip,
+        }
+    }
+
+    fn recorded(&self) -> Result<bool> {
+        Ok(!self
+            .git
+            .run(&["for-each-ref", "--format=%(refname)", &self.reference])?
+            .is_empty())
+    }
+
+    pub(crate) fn record(&self) -> Result<()> {
+        self.git.run(&["update-ref", &self.reference, self.tip])?;
+        Ok(())
+    }
 }
 
 enum CiRead {
@@ -289,14 +328,7 @@ impl GitHub {
         let base = launch.base.name();
         let tip = launch.base.origin_commit();
         let git = launch.directory.git();
-        // A local ref retains the unchanged attempt across Passes, without an
-        // empty branch on origin. Hash the Base branch so slash-containing names
-        // and long names cannot collide with the commit segment or ref limits.
-        // Consult it before considering another re-run or repair.
-        let unchanged = format!(
-            "refs/thirdshift/base-ci-unchanged/{:x}/{tip}",
-            Sha256::digest(base.as_bytes())
-        );
+        let unchanged = UnchangedAttempt::new(git, base, tip);
         // Delivery and the check reader take an IssueUrl. BaseBranch context
         // must never read or close this repository-only anchor.
         let repository = IssueUrl {
@@ -311,10 +343,7 @@ impl GitHub {
             repo,
             reserved(),
             |read| {
-                if !git
-                    .run(&["for-each-ref", "--format=%(refname)", &unchanged])?
-                    .is_empty()
-                {
+                if unchanged.recorded()? {
                     return Ok(Observation::Done(RepairOutcome::Skipped(format!(
                         "CI-fix already found nothing to change on {base} at {tip}"
                     ))));
@@ -330,7 +359,7 @@ impl GitHub {
                 }
             },
             |failed| {
-                let branch = format!("fix-{base}-{}", crate::ci::short(tip));
+                let branch = repair_branch(base, tip);
                 if self.base_fix_pr_exists(repo, &branch)? || git.on_origin(&branch)? {
                     return Ok(RepairOutcome::Skipped(format!(
                         "a repair branch or pull request from {branch} already exists"
@@ -443,7 +472,7 @@ impl GitHub {
     fn base_ci_rerun_reported(&self, repo: &Repo, base: &str, run: &PushRun) -> Result<bool> {
         let run_url = run.html_url.as_str();
         let job_url = format!("{run_url}/job/");
-        let branch = format!("fix-{base}-{}", crate::ci::short(&run.head_sha));
+        let branch = repair_branch(base, &run.head_sha);
         if self.base_fix_prs(repo, &branch)?.iter().any(|pr| {
             pr["body"]
                 .as_str()
