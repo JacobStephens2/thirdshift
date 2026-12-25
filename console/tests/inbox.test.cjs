@@ -910,6 +910,35 @@ test('Copy CLI command follows the displayed Inbox group and Machine', async t =
   }
 });
 
+test('a group toggle delivered late keeps focus on the group copy button', async t => {
+  const page = await pageFor(t);
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+  await page.goto(origin);
+  const done = page.locator('#inbox > [data-group="done"]');
+  assert.equal(await done.getAttribute('open'), null);
+  // Opening a folder queues the group's native toggle event. Model a renderer
+  // that runs the next focus first by holding the event until after it.
+  await page.evaluate(() => {
+    const group = document.querySelector('#inbox > [data-group="done"]');
+    window.addEventListener('toggle', function hold(event) {
+      if (event.target !== group) return;
+      event.stopImmediatePropagation();
+      window.removeEventListener('toggle', hold, true);
+      window.deliverToggle = () => group.dispatchEvent(new Event('toggle'));
+    }, true);
+  });
+  await folder(page, 'done').click();
+  await page.waitForFunction(() => window.deliverToggle);
+  const button = done.getByRole('button', { name: 'Copy CLI command for Done' });
+  await button.focus();
+  await page.evaluate(() => window.deliverToggle());
+  assert.equal(await button.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Space');
+  await done.getByText('Copied.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'thirdshift status --group done');
+  assert.equal(await done.getAttribute('open'), '');
+});
+
 test('Inbox group copy confirmation survives a live refresh and then clears', async t => {
   const path = join(home, '.thirdshift/logs/acme/widgets/commands/issue/1-fixture.command.json');
   const original = await readFile(path, 'utf8');

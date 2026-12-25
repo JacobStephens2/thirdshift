@@ -40,13 +40,15 @@ function markNew() {
 markNew();
 remember(visitKey, Date.now());
 window.addEventListener("pagehide", () => remember(visitKey, Date.now()));
-// Folding a group keeps a selected row inside it, to regain focus when reopened.
+// Folding a group keeps a selected row inside it, to regain focus when reopened
+// from its heading. The toggle event is queued, so focus may have moved on by
+// the time it arrives; leave focus where it is unless it is on that heading or nowhere.
 document.addEventListener("toggle", event => {
   const section = event.target;
   if (!section.matches("details[data-group]")) return;
-  // The queued toggle can arrive after focus has moved to Copy CLI command.
-  if (section.querySelector(':scope > summary button:focus')) return;
-  if (section.open && selected && section.contains(selected)) selected.focus({ preventScroll: true });
+  const active = document.activeElement;
+  const focusOnHeadingOrNowhere = !active || active === document.body || active === section.querySelector(":scope > summary");
+  if (section.open && focusOnHeadingOrNowhere && selected && section.contains(selected)) selected.focus({ preventScroll: true });
 }, true);
 document.addEventListener("focusin", event => {
   const row = event.target.closest(".command");
