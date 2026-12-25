@@ -426,23 +426,49 @@ while ! test -f "$HOME/finish"; do sleep 0.01; done
         assert_eq!(tools.len(), 1, "{tree}");
         tools[0].clone()
     };
-    let step = |release: &str, reached: &str| {
+    // The agent's marker only says it echoed a line; the Command records that
+    // line later. Its span flushes before its log record, so a logged line
+    // means a reader sees every effect of it.
+    let recorded = |fragment: &str| {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let logged = scenario
+                .entries(LOGS)
+                .into_iter()
+                .filter(|name| name.ends_with(".logs.jsonl"))
+                .any(|name| {
+                    fs::read_to_string(scenario.path(LOGS).join(name))
+                        .is_ok_and(|bytes| bytes.contains(fragment))
+                });
+            if logged {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{fragment} was never recorded"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let step = |release: &str, reached: &str, fragment: &str| {
         fs::write(scenario.path(&format!("home/{release}")), "").unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !scenario.path(&format!("home/{reached}")).exists() {
             assert!(std::time::Instant::now() < deadline, "{reached} never came");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
+        recorded(fragment);
     };
     let run = scenario.run_until(&[&scenario.issue_url(7)], &[], "home/started");
+    recorded("tool_use");
     let live = tool();
     assert_eq!(live["status"], "running", "{live}");
-    step("complete", "completed");
+    step("complete", "completed", "opaque failure");
     let completed = tool();
     assert_eq!(completed["id"], live["id"]);
     assert_eq!(completed["start"], live["start"]);
     assert_eq!(completed["error"], "Failed", "{completed}");
-    step("amend", "amended");
+    step("amend", "amended", "permission_denials");
     // Until Session finish rewrites it, the flushed span outranks replay.
     let amended = tool();
     assert_eq!(amended["id"], live["id"]);
