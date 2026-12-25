@@ -903,7 +903,7 @@ test('Copy CLI command follows the displayed Inbox group and Machine', async t =
   }
 });
 
-test('a folder toggle delivered late keeps focus on the group copy button', async t => {
+test('a group toggle delivered late keeps focus on the group copy button', async t => {
   const page = await pageFor(t);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
   await page.goto(origin);
@@ -920,7 +920,7 @@ test('a folder toggle delivered late keeps focus on the group copy button', asyn
       window.deliverToggle = () => group.dispatchEvent(new Event('toggle'));
     }, true);
   });
-  await page.locator('#inbox .folders a[data-group="done"]').click();
+  await folder(page, 'done').click();
   await page.waitForFunction(() => window.deliverToggle);
   const button = done.getByRole('button', { name: 'Copy CLI command for Done' });
   await button.focus();
