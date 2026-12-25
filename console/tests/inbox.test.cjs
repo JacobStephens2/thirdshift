@@ -882,11 +882,18 @@ test('Copy CLI command follows the displayed Inbox group and Machine', async t =
     await page.getByRole('button', { name: 'Filter', exact: true }).click();
     // The form loads a new page. Wait for its handlers before opening the folder.
     await page.waitForURL(url => url.searchParams.get('machine') === local);
-    await folders.locator('[data-group="done"]').click();
+    // Focus Copy in the same task that opens Done, before its queued toggle.
+    await folders.locator('[data-group="done"]').evaluate(link => {
+      const group = document.querySelector('#inbox > [data-group="done"]');
+      group.addEventListener('toggle', () => { window.doneToggled = true; }, { once: true });
+      link.click();
+      group.querySelector('summary button').focus();
+    });
+    await page.waitForFunction(() => window.doneToggled);
     await page.waitForURL(url => url.searchParams.get('section') === 'done');
     const done = page.locator('#inbox > [data-group="done"]');
     const button = done.getByRole('button', { name: /^Copy CLI command/ });
-    await button.focus();
+    assert.equal(await button.evaluate(el => el === document.activeElement), true);
     await page.keyboard.press('Space');
     await done.getByText('Copied.', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'thirdshift status --group done --local');
