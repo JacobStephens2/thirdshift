@@ -28,6 +28,28 @@ fn spans(path: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Poll for an event a Command records in the background, with a bound that
+/// only a hung Command reaches.
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !condition() {
+        assert!(std::time::Instant::now() < deadline, "{what} never came");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// Whether a Session trace's live log holds an agent line containing `fragment`.
+fn logged(scenario: &Scenario, fragment: &str) -> bool {
+    scenario
+        .entries(LOGS)
+        .into_iter()
+        .filter(|name| name.ends_with(".logs.jsonl"))
+        .any(|name| {
+            fs::read_to_string(scenario.path(LOGS).join(name))
+                .is_ok_and(|bytes| bytes.contains(fragment))
+        })
+}
+
 fn assert_harness_version(scenario: &Scenario, expected: &str) {
     let mut resources = 0;
     for name in scenario
@@ -333,15 +355,11 @@ while ! test -f "$HOME/release"; do sleep 0.01; done
             .find(|name| name.ends_with(".logs.jsonl"))
             .unwrap();
         let path = scenario.path(LOGS).join(path);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let before = loop {
-            let bytes = fs::read_to_string(&path).unwrap();
-            if bytes.contains("message_start") {
-                break bytes;
-            }
-            assert!(std::time::Instant::now() < deadline, "live log never grew");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        let mut before = String::new();
+        wait_until("live log growth", || {
+            before = fs::read_to_string(&path).unwrap();
+            before.contains("message_start")
+        });
         let shown = scenario.run(&["show", "widgets#7", "--spans", "--json"]);
         assert_eq!(shown.code, Some(0), "{}", shown.stderr);
         let tree: Value = serde_json::from_str(&shown.stdout).unwrap();
@@ -427,40 +445,22 @@ while ! test -f "$HOME/finish"; do sleep 0.01; done
         tools[0].clone()
     };
     // The agent's marker only says it echoed a line; the Command records that
-    // line later. Its span flushes before its log record, so a logged line
-    // means a reader sees every effect of it.
-    let recorded = |fragment: &str| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let logged = scenario
-                .entries(LOGS)
-                .into_iter()
-                .filter(|name| name.ends_with(".logs.jsonl"))
-                .any(|name| {
-                    fs::read_to_string(scenario.path(LOGS).join(name))
-                        .is_ok_and(|bytes| bytes.contains(fragment))
-                });
-            if logged {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "{fragment} was never recorded"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+    // line later. Its span flushes before its log record (Trace::record_at), so
+    // a logged line means a reader sees every effect of it.
+    let wait_logged = |line_fragment: &str| {
+        wait_until(&format!("a log record of {line_fragment}"), || {
+            logged(&scenario, line_fragment)
+        });
     };
-    let step = |release: &str, reached: &str, fragment: &str| {
+    let step = |release: &str, reached: &str, line_fragment: &str| {
         fs::write(scenario.path(&format!("home/{release}")), "").unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !scenario.path(&format!("home/{reached}")).exists() {
-            assert!(std::time::Instant::now() < deadline, "{reached} never came");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        recorded(fragment);
+        wait_until(reached, || {
+            scenario.path(&format!("home/{reached}")).exists()
+        });
+        wait_logged(line_fragment);
     };
     let run = scenario.run_until(&[&scenario.issue_url(7)], &[], "home/started");
-    recorded("tool_use");
+    wait_logged("tool_use");
     let live = tool();
     assert_eq!(live["status"], "running", "{live}");
     step("complete", "completed", "opaque failure");

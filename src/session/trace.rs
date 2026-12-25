@@ -213,6 +213,8 @@ impl Trace {
         } else {
             self.session.span_id
         };
+        // Apply, and so flush ended calls, before writing this line's log
+        // record: live readers take a logged line to mean its spans are on disk.
         for event in events {
             span_id = self.apply(event, time.unwrap_or(observed))?.or(span_id);
             for attr in event_attributes(event, self.input_excludes_cache) {
