@@ -419,11 +419,13 @@ pub(super) fn retained_work(path: &Path, now: DateTime<Local>) -> Result<Retaine
         }
     }
     collect(&command, &mut work);
+    work.outcome = command.record.outcome;
     Ok(work)
 }
 
 #[derive(Default)]
 pub(super) struct RetainedWork {
+    pub(super) outcome: Option<String>,
     pub(super) branches: BTreeSet<String>,
     pub(super) pull_requests: BTreeSet<String>,
 }
