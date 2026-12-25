@@ -44,6 +44,8 @@ window.addEventListener("pagehide", () => remember(visitKey, Date.now()));
 document.addEventListener("toggle", event => {
   const section = event.target;
   if (!section.matches("details[data-group]")) return;
+  // The queued toggle can arrive after focus has moved to Copy CLI command.
+  if (section.querySelector(':scope > summary button:focus')) return;
   if (section.open && selected && section.contains(selected)) selected.focus({ preventScroll: true });
 }, true);
 document.addEventListener("focusin", event => {
