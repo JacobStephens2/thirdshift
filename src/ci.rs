@@ -351,6 +351,11 @@ impl<'a> Watch<'a> {
     }
 }
 
+/// Why a listing cannot verify CI: a check it must still show is gone.
+fn checks_disappeared(sha: &str) -> String {
+    format!("CI checks disappeared on {}; cannot verify CI", short(sha))
+}
+
 /// The checks together with the PR head seen by their actionability gate.
 /// Keeping the observation intact lets either change reset a pending wait.
 #[derive(PartialEq, Eq)]
@@ -604,7 +609,7 @@ impl Watch<'_> {
             .iter()
             .filter(|check| {
                 ineligible(check)
-                    && !rerun_checks.has_replacement(check)
+                    && !rerun_checks.is_superseded(check)
                     && !before
                         .iter()
                         .any(|listed| listed.name == check.name && same_check_origin(listed, check))
@@ -657,7 +662,7 @@ impl Watch<'_> {
             .filter(|check| {
                 !ineligible(check)
                     && !rerun_checks.is_replacement(check)
-                    && !rerun_checks.has_replacement(check)
+                    && !rerun_checks.is_superseded(check)
             })
             .collect();
         if !cancelled.is_empty() && !outside.head_moved(sha)? {
@@ -782,7 +787,7 @@ impl Watch<'_> {
             }
             accepted.push(*workflow_run);
         }
-        rerun_checks.record_request(before, accepted, workflow_runs.len());
+        rerun_checks.record_request(before, &workflow_runs, accepted);
         Ok(())
     }
 
@@ -821,7 +826,9 @@ impl Watch<'_> {
 
     /// Watch once checks have appeared on `sha`, including a Check re-run
     /// whose unseen dependent jobs stay pending until their new attempts appear,
-    /// or for a grace period once nothing else is running.
+    /// or for a grace period once nothing else is running. Red CI is split
+    /// against `base_checks_before_repair` when given, the Base checks a
+    /// Repair saw, instead of a fresh read of `base_commit`.
     fn watch_to_end(
         &mut self,
         outside: &mut impl Outside,
@@ -841,10 +848,7 @@ impl Watch<'_> {
                 Some(rerun) => rerun.settling(&checks, sha)?,
                 None => Awaiting::default(),
             };
-            ensure!(
-                !checks.is_empty(),
-                "CI checks disappeared on {short}; cannot verify CI"
-            );
+            ensure!(!checks.is_empty(), checks_disappeared(sha));
             let running = checks
                 .iter()
                 .filter(|check| reading(check) == Reading::Pending)

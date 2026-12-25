@@ -13,8 +13,8 @@ use std::collections::HashSet;
 use anyhow::{Result, ensure};
 
 use super::{
-    FailedChecks, Reading, check_rerun_workflow, is_failed, jobs_of, reading, replaces_workflow,
-    same_check_origin, same_workflow_check, short,
+    FailedChecks, Reading, check_rerun_workflow, checks_disappeared, is_failed, jobs_of, reading,
+    replaces_workflow, same_check_origin, same_workflow_check,
 };
 use crate::github::{Check, WorkflowRun};
 
@@ -34,15 +34,15 @@ pub(super) struct RerunChecks {
     /// Check runs listed before the request, and those of the failures.
     previous_attempt: Vec<u64>,
     /// Workflow runs GitHub accepted a re-run of.
-    requested: Vec<u64>,
+    accepted: Vec<u64>,
     /// Indices into `checks` whose replacements have appeared, including
     /// during the start grace. Losing one afterwards cannot establish green.
     observed: HashSet<usize>,
-    /// Whether every workflow run asked for was requested, none refused.
-    all_requested: bool,
+    /// Whether GitHub accepted every workflow run asked for, none refused.
+    all_accepted: bool,
 }
 
-/// Requested failed jobs of a re-run whose new attempts are not yet listed.
+/// Accepted failed jobs of a re-run whose new attempts are not yet listed.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Awaiting {
     /// Listed with the attempt before the re-run.
@@ -76,9 +76,9 @@ impl RerunChecks {
             replaced: Vec::new(),
             require_check_identity: false,
             previous_attempt: Vec::new(),
-            requested: Vec::new(),
+            accepted: Vec::new(),
             observed: HashSet::new(),
-            all_requested: false,
+            all_accepted: false,
         }
     }
 
@@ -110,7 +110,7 @@ impl RerunChecks {
     }
 
     /// Whether `check`'s workflow run has been superseded.
-    pub(super) fn has_replacement(&self, check: &Check) -> bool {
+    pub(super) fn is_superseded(&self, check: &Check) -> bool {
         check
             .workflow_run
             .is_some_and(|run| self.replaced.contains(&run))
@@ -129,27 +129,27 @@ impl RerunChecks {
     }
 
     /// Record the request: the attempts listed in `before`, the final
-    /// pre-request listing, and the workflow runs GitHub `accepted` of the
-    /// `asked` it was asked for.
-    pub(super) fn record_request(&mut self, before: &[Check], accepted: Vec<u64>, asked: usize) {
+    /// pre-request listing, and the workflow runs GitHub `accepted` of those
+    /// it was `asked` for.
+    pub(super) fn record_request(&mut self, before: &[Check], asked: &[u64], accepted: Vec<u64>) {
         self.previous_attempt = jobs_of(before)
             .chain(self.checks.iter().filter_map(|check| check.job))
             .map(|job| job.check_run)
             .collect();
         // GitHub re-runs every failed job of a workflow run, so an Inherited
         // failure that shares one with the branch's own gets a new attempt too.
-        self.all_requested = accepted.len() == asked;
-        self.requested = accepted;
+        self.all_accepted = asked.iter().all(|run| accepted.contains(run));
+        self.accepted = accepted;
     }
 
     /// Whether GitHub accepted any requested workflow run.
     pub(super) fn any_accepted(&self) -> bool {
-        !self.requested.is_empty()
+        !self.accepted.is_empty()
     }
 
     /// Whether GitHub accepted every workflow run it was asked for.
     pub(super) fn all_accepted(&self) -> bool {
-        self.all_requested
+        self.all_accepted
     }
 
     /// During the start grace: remember the fresh attempts in `checks`, and
@@ -158,7 +158,7 @@ impl RerunChecks {
     pub(super) fn during_start_grace(&mut self, checks: &[Check], sha: &str) -> Result<bool> {
         self.require_replacements(checks, sha)?;
         self.observe(checks);
-        Ok(self.requested.iter().all(|run| {
+        Ok(self.accepted.iter().all(|run| {
             self.checks.iter().any(|check| {
                 check_rerun_workflow(check) == Some(*run)
                     && if check.job.is_none() {
@@ -179,23 +179,19 @@ impl RerunChecks {
 
     /// While watching to the end: verify every known check is still listed,
     /// and that no attempt already observed has been lost, then return the
-    /// requested jobs still awaiting new attempts. Under identity-sensitive
+    /// accepted jobs still awaiting new attempts. Under identity-sensitive
     /// reassessment, replacements are learned from `checks` first.
     pub(super) fn settling(&mut self, checks: &[Check], sha: &str) -> Result<Awaiting> {
         if self.require_check_identity {
             self.remember_replacements(checks);
         }
         self.require_replacements(checks, sha)?;
-        ensure!(
-            self.listed_in(checks),
-            "CI checks disappeared on {}; cannot verify CI",
-            short(sha)
-        );
+        ensure!(self.listed_in(checks), checks_disappeared(sha));
         Ok(self.awaiting_attempts(checks))
     }
 
-    fn is_requested(&self, check: &Check) -> bool {
-        check_rerun_workflow(check).is_some_and(|run| self.requested.contains(&run))
+    fn is_accepted(&self, check: &Check) -> bool {
+        check_rerun_workflow(check).is_some_and(|run| self.accepted.contains(&run))
     }
 
     fn remember_replacements(&mut self, checks: &[Check]) {
@@ -226,8 +222,7 @@ impl RerunChecks {
             self.replaced
                 .iter()
                 .all(|old| checks.iter().any(|check| replaces_workflow(check, *old))),
-            "CI checks disappeared on {}; cannot verify CI",
-            short(sha)
+            checks_disappeared(sha)
         );
         Ok(())
     }
@@ -236,7 +231,7 @@ impl RerunChecks {
         self.observe(checks);
         self.checks.iter().enumerate().all(|(index, expected)| {
             self.check_is_listed(expected, checks)
-                || (self.is_requested(expected) && !self.observed.contains(&index))
+                || (self.is_accepted(expected) && !self.observed.contains(&index))
         })
     }
 
@@ -248,14 +243,14 @@ impl RerunChecks {
         }
     }
 
-    /// How many requested failed jobs still await their new attempts on
+    /// How many accepted failed jobs still await their new attempts on
     /// `checks`: old attempts still listed, and jobs absent from the listing.
     /// Either may last until the jobs a dependent job needs have finished.
     fn awaiting_attempts(&self, checks: &[Check]) -> Awaiting {
         let old = checks
             .iter()
             .filter(|check| {
-                self.is_requested(check)
+                self.is_accepted(check)
                     && self.is_previous_attempt(check)
                     && self
                         .checks
@@ -267,7 +262,7 @@ impl RerunChecks {
             .checks
             .iter()
             .filter(|expected| {
-                self.is_requested(expected)
+                self.is_accepted(expected)
                     && !self.check_is_listed(expected, checks)
                     && !checks
                         .iter()
@@ -292,14 +287,14 @@ impl RerunChecks {
         {
             return true;
         }
-        if expected.job.is_none() && self.is_requested(expected) {
+        if expected.job.is_none() && self.is_accepted(expected) {
             return checks
                 .iter()
                 .any(|check| check.workflow_run == expected.workflow_run);
         }
         checks.iter().any(|check| {
             check.name == expected.name
-                && if self.is_requested(expected) {
+                && if self.is_accepted(expected) {
                     same_workflow_check(check, expected) && !self.is_previous_attempt(check)
                 } else {
                     !(self.require_check_identity || self.is_replacement(expected))
