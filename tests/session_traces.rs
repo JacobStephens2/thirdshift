@@ -28,6 +28,16 @@ fn spans(path: &Path) -> Vec<Value> {
         .collect()
 }
 
+/// Poll for an event a Command records in the background, with a bound that
+/// only a hung Command reaches.
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !condition() {
+        assert!(std::time::Instant::now() < deadline, "{what} never came");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn assert_harness_version(scenario: &Scenario, expected: &str) {
     let mut resources = 0;
     for name in scenario
@@ -333,15 +343,11 @@ while ! test -f "$HOME/release"; do sleep 0.01; done
             .find(|name| name.ends_with(".logs.jsonl"))
             .unwrap();
         let path = scenario.path(LOGS).join(path);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        let before = loop {
-            let bytes = fs::read_to_string(&path).unwrap();
-            if bytes.contains("message_start") {
-                break bytes;
-            }
-            assert!(std::time::Instant::now() < deadline, "live log never grew");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        };
+        let mut before = String::new();
+        wait_until("live log growth", || {
+            before = fs::read_to_string(&path).unwrap();
+            before.contains("message_start")
+        });
         let shown = scenario.run(&["show", "widgets#7", "--spans", "--json"]);
         assert_eq!(shown.code, Some(0), "{}", shown.stderr);
         let tree: Value = serde_json::from_str(&shown.stdout).unwrap();
