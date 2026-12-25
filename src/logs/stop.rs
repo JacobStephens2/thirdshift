@@ -187,8 +187,8 @@ fn wait(path: &Path, clock: &mut impl Clock, output: &mut impl Write, json: bool
     let mut reminder = clock.elapsed();
     loop {
         let tree = read(path)?;
-        if tree.command.outcome.is_some() || !tree.command.live(&mut OnMachine) {
-            print_ending(path, &tree, output, json)?;
+        if !tree.command.live(&mut OnMachine) {
+            print_ending(path, &tree.command.name, output, json)?;
             return Ok(());
         }
         if !json && clock.elapsed().saturating_sub(reminder) >= Duration::from_secs(60) {
@@ -200,22 +200,16 @@ fn wait(path: &Path, clock: &mut impl Clock, output: &mut impl Write, json: bool
     }
 }
 
-fn print_ending(
-    path: &Path,
-    tree: &CommandTree,
-    output: &mut impl Write,
-    json: bool,
-) -> Result<()> {
+fn print_ending(path: &Path, name: &str, output: &mut impl Write, json: bool) -> Result<()> {
+    // The Command can save its outcome and exit between the poll's record
+    // read and its liveness check. Take the outcome from the cleanup reload.
     let work = reading::retained_work(path, chrono::Local::now())?;
     Completion {
         version: 1,
-        name: tree.command.name.clone(),
-        outcome: tree
-            .command
+        name: name.into(),
+        outcome: work
             .outcome
-            .as_deref()
-            .unwrap_or("died before recording an outcome")
-            .into(),
+            .unwrap_or_else(|| "died before recording an outcome".into()),
         issue_branches: work.branches.into_iter().collect(),
         pull_requests: work.pull_requests.into_iter().collect(),
     }
@@ -260,10 +254,7 @@ mod tests {
     use crate::issue::IssueUrl;
     use crate::logs::Work;
 
-    #[test]
-    fn waiting_reports_still_ending_each_minute_then_the_outcome_and_resources() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("example.command.json");
+    fn running_command() -> CommandTree {
         let issue = IssueUrl::parse("https://github.com/acme/widgets/issues/7").unwrap();
         let mut command = CommandRecord::new(
             Work::Run(&issue),
@@ -277,10 +268,32 @@ mod tests {
             chrono::Local::now().fixed_offset(),
         );
         command.process_start = super::super::process_identity::start(command.process_id).unwrap();
-        let tree = CommandTree {
+        CommandTree {
             command,
             dispatched: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn stop_reports_the_outcome_saved_between_polling_the_record_and_observing_exit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.command.json");
+        let poll = running_command();
+        let mut ended = poll.clone();
+        ended.command.outcome = Some("interrupted".into());
+        std::fs::write(&path, serde_json::to_vec(&ended).unwrap()).unwrap();
+
+        let mut output = Vec::new();
+        print_ending(&path, &poll.command.name, &mut output, true).unwrap();
+        let stopped: Completion = serde_json::from_slice(&output).unwrap();
+        assert_eq!(stopped.outcome, "interrupted");
+    }
+
+    #[test]
+    fn waiting_reports_still_ending_each_minute_then_the_outcome_and_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.command.json");
+        let tree = running_command();
         std::fs::write(&path, serde_json::to_vec(&tree).unwrap()).unwrap();
         struct Minutes {
             elapsed: u64,
