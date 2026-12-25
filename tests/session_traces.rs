@@ -38,18 +38,6 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     }
 }
 
-/// Whether a Session trace's live log holds an agent line containing `fragment`.
-fn logged(scenario: &Scenario, fragment: &str) -> bool {
-    scenario
-        .entries(LOGS)
-        .into_iter()
-        .filter(|name| name.ends_with(".logs.jsonl"))
-        .any(|name| {
-            fs::read_to_string(scenario.path(LOGS).join(name))
-                .is_ok_and(|bytes| bytes.contains(fragment))
-        })
-}
-
 fn assert_harness_version(scenario: &Scenario, expected: &str) {
     let mut resources = 0;
     for name in scenario
@@ -422,10 +410,8 @@ echo '{{"type":"assistant","message":{{"id":"m1","content":[{{"type":"tool_use",
 touch "$HOME/started"
 while ! test -f "$HOME/complete"; do sleep 0.01; done
 echo '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"deny","content":"opaque failure","is_error":true}}]}}}}'
-touch "$HOME/completed"
 while ! test -f "$HOME/amend"; do sleep 0.01; done
 echo '{{"type":"result","subtype":"success","permission_denials":[{{"tool_use_id":"deny","tool_name":"Bash","tool_input":{{"command":"git push"}}}}]}}'
-touch "$HOME/amended"
 while ! test -f "$HOME/finish"; do sleep 0.01; done
 {}"#,
         opens_pr(7, "main")
@@ -444,31 +430,36 @@ while ! test -f "$HOME/finish"; do sleep 0.01; done
         assert_eq!(tools.len(), 1, "{tree}");
         tools[0].clone()
     };
-    // The agent's marker only says it echoed a line; the Command records that
-    // line later. Its span flushes before its log record (Trace::record_at), so
-    // a logged line means a reader sees every effect of it.
-    let wait_logged = |line_fragment: &str| {
-        wait_until(&format!("a log record of {line_fragment}"), || {
-            logged(&scenario, line_fragment)
-        });
-    };
-    let step = |release: &str, reached: &str, line_fragment: &str| {
-        fs::write(scenario.path(&format!("home/{release}")), "").unwrap();
-        wait_until(reached, || {
-            scenario.path(&format!("home/{reached}")).exists()
-        });
-        wait_logged(line_fragment);
-    };
     let run = scenario.run_until(&[&scenario.issue_url(7)], &[], "home/started");
-    wait_logged("tool_use");
+    // A marker from the Harness only proves it wrote to the pipe. The recorder
+    // appends the log record after flushing any newly completed span.
+    let logs = scenario.log_files(LOGS, "jsonl");
+    let log_path = scenario.path(LOGS).join(&logs[0]);
+    let wait_for_record = |marker: &str| {
+        let deadline = std::time::Instant::now() + support::WAIT_BOUND;
+        loop {
+            let log = fs::read(&log_path).unwrap();
+            if log.ends_with(b"\n") && str::from_utf8(&log).unwrap().contains(marker) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "{marker} never recorded in {log_path:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    wait_for_record("tool_use");
     let live = tool();
     assert_eq!(live["status"], "running", "{live}");
-    step("complete", "completed", "opaque failure");
+    fs::write(scenario.path("home/complete"), "").unwrap();
+    wait_for_record("opaque failure");
     let completed = tool();
     assert_eq!(completed["id"], live["id"]);
     assert_eq!(completed["start"], live["start"]);
     assert_eq!(completed["error"], "Failed", "{completed}");
-    step("amend", "amended", "permission_denials");
+    fs::write(scenario.path("home/amend"), "").unwrap();
+    wait_for_record("permission_denials");
     // Until Session finish rewrites it, the flushed span outranks replay.
     let amended = tool();
     assert_eq!(amended["id"], live["id"]);
@@ -484,12 +475,7 @@ while ! test -f "$HOME/finish"; do sleep 0.01; done
     assert_eq!(finished["attributes"]["thirdshift.outcome"], "denied");
 
     // A retained custom ID, as a migration writes, replaces replay's identity.
-    let path = scenario
-        .entries(LOGS)
-        .into_iter()
-        .find(|name| name.ends_with(".spans.jsonl"))
-        .map(|name| scenario.path(LOGS).join(name))
-        .unwrap();
+    let path = support::session_trace::artifact(&log_path, "spans.jsonl");
     let live_id = live["id"].as_str().unwrap();
     let retained = fs::read_to_string(&path).unwrap();
     assert!(retained.contains(live_id));
