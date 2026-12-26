@@ -860,9 +860,8 @@ impl Watch<'_> {
                 State::Pending { running } => running,
                 State::Passed | State::Red => 0,
             };
-            let failures = || listing.failures().cloned().collect::<Vec<_>>();
             if running + awaiting.total() == 0 {
-                return Ok((Some(failures()), (head, Vec::new())));
+                return Ok((Some(listing.failures()), (head, Vec::new())));
             }
             if running > 0 {
                 settle = None;
@@ -875,7 +874,7 @@ impl Watch<'_> {
                     awaiting.absent == 0,
                     "re-run checks never reappeared on {short}; cannot verify CI"
                 );
-                return Ok((Some(failures()), (head, Vec::new())));
+                return Ok((Some(listing.failures()), (head, Vec::new())));
             }
             let pending = running + awaiting.old;
             if waiting_line.should_report((pending + awaiting.absent, checks.len())) {
@@ -3561,8 +3560,7 @@ mod tests {
         ];
         let listing = Listing::new(&checks);
         assert_eq!(listing.state(), State::Pending { running: 2 });
-        let failures: Vec<_> = listing.failures().collect();
-        assert!(failures == [&checks[0], &checks[4]]);
+        assert!(listing.failures().iter().eq([&checks[0], &checks[4]]));
     }
 
     #[test]
@@ -3576,7 +3574,7 @@ mod tests {
                 Reading::Failed => State::Red,
             };
             assert_eq!(listing.state(), state, "{conclusion:?}");
-            assert_eq!(listing.failures().count(), usize::from(state == State::Red));
+            assert_eq!(listing.failures().len(), usize::from(state == State::Red));
             // Read as the checks appear, then as the watch's first read.
             let mut github = InMemory::new().listing(
                 HEAD,

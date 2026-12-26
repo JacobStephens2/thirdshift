@@ -64,8 +64,11 @@ impl<'a> Listing<'a> {
         !self.failed.is_empty()
     }
 
-    pub(super) fn failures(&self) -> impl Iterator<Item = &'a Check> + '_ {
-        self.failed.iter().map(|&index| &self.checks[index])
+    pub(super) fn failures(&self) -> Vec<Check> {
+        self.failed
+            .iter()
+            .map(|&index| self.checks[index].clone())
+            .collect()
     }
 
     /// The caller still verifies the label on the checked head.
@@ -90,7 +93,7 @@ impl<'a> Listing<'a> {
         if self.running > 0 {
             return None;
         }
-        let mut failures: Vec<_> = self.failures().cloned().collect();
+        let mut failures = self.failures();
         if let Some((id, url)) = failed_push
             && !failures.iter().any(|check| {
                 let workflow = check

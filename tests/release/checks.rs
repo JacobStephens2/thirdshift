@@ -4,12 +4,12 @@ fn set_pr(release: &Release, field: &str, value: Value) {
     release.gh(&["fake", "pr", "release-0.2.0", field, &value.to_string()]);
 }
 
-fn simulate_fix(release: &Release, script: &str) {
+fn simulate_fix_after_red_ci(release: &Release, script: &str) {
     release.ci_reports(RED);
-    repair_bump(release, script);
+    install_fix_script(release, script);
 }
 
-fn repair_bump(release: &Release, script: &str) {
+fn install_fix_script(release: &Release, script: &str) {
     let checks = if script.contains("gh fake checks") {
         String::new()
     } else {
@@ -100,7 +100,7 @@ fn a_conflict_without_workflows_runs_one_targeted_fix_and_releases_the_repaired_
     )
     .unwrap();
     let (old, repaired) = conflicted_bump(&release);
-    simulate_fix(&release, &adopt_script(&repaired));
+    simulate_fix_after_red_ci(&release, &adopt_script(&repaired));
 
     let output = run(&release, &["0.2.0"], &[]);
 
@@ -165,7 +165,7 @@ fn a_failed_bump_check_starts_fix_before_waiting_for_another_check() {
         {"name":"lint","conclusion":"success","pending_polls":1}
     ]"#,
     );
-    repair_bump(&release, &adopt_script(&repaired));
+    install_fix_script(&release, &adopt_script(&repaired));
 
     let output = run(&release, &["0.2.0"], &[]);
 
@@ -184,7 +184,7 @@ fn completed_failing_ci_uses_the_same_fix_path() {
     let release = Release::new();
     let (_, repaired) = conflicted_bump(&release);
     set_pr(&release, "mergeable", json!("MERGEABLE"));
-    simulate_fix(&release, &adopt_script(&repaired));
+    simulate_fix_after_red_ci(&release, &adopt_script(&repaired));
 
     let output = run(&release, &["0.2.0"], &[]);
 
@@ -198,7 +198,7 @@ fn failed_interrupted_or_ineffective_fixes_leave_no_tag_and_are_not_retried() {
     for script in ["exit 1", "exit 130", "exit 0"] {
         let release = Release::new();
         conflicted_bump(&release);
-        simulate_fix(&release, script);
+        simulate_fix_after_red_ci(&release, script);
 
         let output = run(&release, &["0.2.0"], &[]);
 
@@ -241,7 +241,7 @@ fn a_published_draft_pr_explains_how_to_finish_merging_without_moving_the_tag() 
 fn a_second_ci_failure_after_a_successful_fix_stops_without_another_fix() {
     let release = Release::new();
     let (_, repaired) = conflicted_bump(&release);
-    simulate_fix(&release, &adopt_script(&repaired).replace(GREEN, RED));
+    simulate_fix_after_red_ci(&release, &adopt_script(&repaired).replace(GREEN, RED));
 
     let output = run(&release, &["0.2.0"], &[]);
 
@@ -298,7 +298,7 @@ fn identity_mutations_after_fix_or_external_updates_refuse_publication() {
                 ]);
             } else {
                 set_pr(&release, "mergeable", json!("CONFLICTING"));
-                simulate_fix(&release, &mutation);
+                simulate_fix_after_red_ci(&release, &mutation);
             }
 
             let output = run(&release, &["0.2.0"], &[]);
@@ -355,7 +355,7 @@ fn non_bump_changes_after_fix_or_external_updates_refuse_publication() {
                 ]);
             } else {
                 set_pr(&release, "mergeable", json!("CONFLICTING"));
-                simulate_fix(&release, &adopt_script(&changed));
+                simulate_fix_after_red_ci(&release, &adopt_script(&changed));
             }
 
             let output = run(&release, &["0.2.0"], &[]);
@@ -422,7 +422,7 @@ fn a_resume_after_an_interrupted_fix_refreshes_release_notes() {
         "body",
         json!("Old release notes: version diff starts at 0.1.0"),
     );
-    simulate_fix(&release, &(adopt_script(&repaired) + "\nexit 130\n"));
+    simulate_fix_after_red_ci(&release, &(adopt_script(&repaired) + "\nexit 130\n"));
     let interrupted = run(&release, &["0.2.0"], &[]);
     assert_eq!(
         interrupted.status.code(),
@@ -482,14 +482,14 @@ fn a_notes_marker_detects_an_external_repair_from_another_checkout() {
 fn recovery_after_a_repaired_tag_resumes_between_branch_and_tag_pushes() {
     let release = Release::new();
     let (_, repaired) = conflicted_bump(&release);
-    simulate_fix(&release, &adopt_script(&repaired));
+    simulate_fix_after_red_ci(&release, &adopt_script(&repaired));
     release.release_workflow(failed_release());
     let failed = run(&release, &["0.2.0"], &[]);
     assert_release_failed(&release, &failed, &repaired);
     release.merge_pr("newer-content", "Recovery content", "");
     release.main_ci("completed", "success");
     release.ci_reports(RED);
-    simulate_fix(&release, "exit 1");
+    simulate_fix_after_red_ci(&release, "exit 1");
     let stopped = run(&release, &["0.2.0"], &[]);
     assert_eq!(stopped.status.code(), Some(1), "{}", stderr(&stopped));
     assert_eq!(release.origin_tag("v0.2.0"), Some(repaired));
@@ -583,7 +583,7 @@ fn a_pr_closed_during_ci_does_not_recommend_a_fix_run() {
 fn a_rerun_after_an_interrupted_fix_that_drafted_the_pr_names_the_ready_step() {
     let release = Release::new();
     let (_, repaired) = conflicted_bump(&release);
-    simulate_fix(
+    simulate_fix_after_red_ci(
         &release,
         &(adopt_script(&repaired) + "\ngh fake pr release-0.2.0 isDraft true\nexit 130\n"),
     );
