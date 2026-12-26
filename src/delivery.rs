@@ -1466,7 +1466,7 @@ impl InWorktree<'_> {
         };
         let head = self.worktree.head()?;
         let checks = ci::checks_with_retry(self.issue, &head)?;
-        if !ci::only_sign_off_is_red(&checks, hold) {
+        if !ci::Listing::new(&checks).only_sign_off_is_red(hold) {
             return Ok(None);
         }
         if let Some(closing_issues) = self.context.closing_issues() {

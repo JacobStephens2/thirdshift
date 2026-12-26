@@ -184,9 +184,15 @@ fn pending_base_ci_still_repairs_a_conflicting_pr() {
                 "updated_at":"2020-01-01T00:00:00Z"
             }]);
         } else {
-            state["checks"][tip.trim()] = json!([{
-                "name":"external","conclusion":"success","pending_polls":1000
-            }]);
+            let pending = json!({"name":"external","conclusion":"success","pending_polls":1000});
+            if failed_workflow {
+                state["checks"][tip.trim()]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(pending);
+            } else {
+                state["checks"][tip.trim()] = json!([pending]);
+            }
         }
         scenario.write_gh_state(&state);
         let result = scenario.run(PASS);
@@ -809,6 +815,41 @@ fn merge_base_fix_does_not_grant_an_existing_repair_pr_permission_to_merge() {
         "MERGED",
         "{}",
         merge.stderr
+    );
+}
+
+#[test]
+fn a_passing_job_and_an_unrelated_failure_leave_the_failed_push_in_the_repair() {
+    let scenario = Scenario::new();
+    let tip = failed_base(&scenario, 2);
+    let mut state = scenario.gh_state();
+    state["checks"][&tip][0]["conclusion"] = "success".into();
+    state["checks"][&tip].as_array_mut().unwrap().push(json!({
+        "id":951, "name":"lint", "conclusion":"failure",
+        "url":"https://github.com/acme/widgets/actions/runs/950/job/951"
+    }));
+    scenario.write_gh_state(&state);
+    scenario.agent_does(FIX);
+
+    let result = scenario.run(&["fix", "no-merge", "no-email"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(
+        scenario.gh_state()["prs"][0]["title"],
+        "Fix CI on main: lint, push workflow"
+    );
+    let calls = scenario.claude_calls();
+    let prompt = calls[0]["prompt"].as_str().unwrap();
+    assert_eq!(
+        prompt
+            .matches("https://github.com/acme/widgets/actions/runs/900")
+            .count(),
+        1,
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("https://github.com/acme/widgets/actions/runs/950/job/951"),
+        "{prompt}"
     );
 }
 

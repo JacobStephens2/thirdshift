@@ -390,29 +390,14 @@ impl GitHub {
         if run.as_ref().is_some_and(|run| run.status != "completed") {
             return Ok(Observation::Done(pending()));
         }
-        let mut checks = self.checks_on(repository, tip)?;
-        if crate::ci::has_pending(&checks) {
-            return Ok(Observation::Done(pending()));
-        }
+        let checks = self.checks_on(repository, tip)?;
         let failed_run = run.filter(|run| run.conclusion.as_deref() == Some("failure"));
-        if let Some(run) = &failed_run
-            && !checks.iter().any(|check| {
-                let workflow = check
-                    .workflow_run
-                    .map(|run| run.id)
-                    .or_else(|| check.job.map(|job| job.workflow_run));
-                workflow == Some(run.id) && crate::ci::needs_repair(std::slice::from_ref(check))
-            })
-        {
-            checks.push(Check {
-                name: "push workflow".into(),
-                conclusion: Conclusion::Failure,
-                url: Some(run.html_url.clone()),
-                job: None,
-                workflow_run: None,
-            });
-        }
-        let checks = crate::ci::base_failures(checks);
+        let failed_push = failed_run
+            .as_ref()
+            .map(|run| (run.id, run.html_url.as_str()));
+        let Some(checks) = crate::ci::Listing::new(&checks).base_failures(failed_push) else {
+            return Ok(Observation::Done(pending()));
+        };
         if checks.is_empty() {
             return Ok(Observation::Done(RepairOutcome::Clear));
         }

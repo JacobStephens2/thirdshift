@@ -17,8 +17,11 @@ use crate::poll;
 use crate::process::Interruption;
 use crate::progress;
 
+mod listing;
 mod rerun_checks;
 
+pub(crate) use listing::{Listing, State};
+use listing::{Reading, is_failed, reading};
 use rerun_checks::{Awaiting, RerunChecks};
 
 /// How CI on a commit ended.
@@ -254,7 +257,10 @@ impl<'a> Watch<'a> {
         {
             return Ok(true);
         }
-        Ok(sign_off_check(&self.read_checks(outside, head, None)?.checks, hold).is_some())
+        let observation = self.read_checks(outside, head, None)?;
+        Ok(Listing::new(&observation.checks)
+            .sign_off_check(hold)
+            .is_some())
     }
 
     /// A refused or unseen Abandoned job re-run retains the original red
@@ -290,7 +296,7 @@ impl<'a> Watch<'a> {
         let Some(hold) = self.sign_off_hold else {
             return Ok(None);
         };
-        let Some(index) = sign_off_check(checks, hold) else {
+        let Some(index) = Listing::new(checks).sign_off_check(hold) else {
             return Ok(None);
         };
         if outside.labelled_head(&hold.label)?.as_deref() != Some(sha) {
@@ -842,19 +848,20 @@ impl Watch<'_> {
         // Set once only re-run jobs' new attempts are outstanding, with nothing
         // else running: they should follow soon after what they need finishes.
         let mut settle = None;
-        let checks = until(outside, |outside| {
+        let mut failed = until(outside, |outside| {
             let CheckObservation { head, checks } = self.read_checks(outside, sha, settle)?;
             let awaiting = match rerun_checks.as_deref_mut() {
                 Some(rerun) => rerun.settling(&checks, sha)?,
                 None => Awaiting::default(),
             };
-            ensure!(!checks.is_empty(), checks_disappeared(sha));
-            let running = checks
-                .iter()
-                .filter(|check| reading(check) == Reading::Pending)
-                .count();
+            let listing = Listing::new(&checks);
+            let running = match listing.state() {
+                State::Empty => bail!(checks_disappeared(sha)),
+                State::Pending { running } => running,
+                State::Passed | State::Red => 0,
+            };
             if running + awaiting.total() == 0 {
-                return Ok((Some(checks), (head, Vec::new())));
+                return Ok((Some(listing.failures()), (head, Vec::new())));
             }
             if running > 0 {
                 settle = None;
@@ -867,7 +874,7 @@ impl Watch<'_> {
                     awaiting.absent == 0,
                     "re-run checks never reappeared on {short}; cannot verify CI"
                 );
-                return Ok((Some(checks), (head, Vec::new())));
+                return Ok((Some(listing.failures()), (head, Vec::new())));
             }
             let pending = running + awaiting.old;
             if waiting_line.should_report((pending + awaiting.absent, checks.len())) {
@@ -882,7 +889,6 @@ impl Watch<'_> {
             }
             Ok((None, (head, checks)))
         })?;
-        let mut failed: Vec<Check> = checks.into_iter().filter(is_failed).collect();
         if failed.is_empty() {
             outside.step(format!("CI passed on {short}"));
             return Ok(Ci::Passed);
@@ -1231,66 +1237,6 @@ pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(7)]
 }
 
-/// What a check's conclusion means for CI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Reading {
-    Pending,
-    Passed,
-    Failed,
-}
-
-/// A settled red head is eligible for an unattended Fix run.
-pub(crate) fn needs_repair(checks: &[Check]) -> bool {
-    !has_pending(checks) && checks.iter().any(|check| reading(check) == Reading::Failed)
-}
-
-/// Whether the configured Sign-off hold accounts for all red CI once it settles.
-/// The caller establishes that the PR carries the label on the checked head.
-pub(crate) fn only_sign_off_is_red(checks: &[Check], hold: &SignOffHold) -> bool {
-    sign_off_check(checks, hold).is_some_and(|held| {
-        checks
-            .iter()
-            .enumerate()
-            .all(|(index, check)| index == held || reading(check) == Reading::Passed)
-    })
-}
-
-fn sign_off_check(checks: &[Check], hold: &SignOffHold) -> Option<usize> {
-    let mut candidates = checks
-        .iter()
-        .enumerate()
-        .filter(|(_, check)| check.name == hold.check && is_failed(check));
-    let (index, _) = candidates.next()?;
-    candidates.next().is_none().then_some(index)
-}
-
-pub(crate) fn has_pending(checks: &[Check]) -> bool {
-    checks
-        .iter()
-        .any(|check| reading(check) == Reading::Pending)
-}
-
-/// Base branch maintenance owns every failed check, with no inheritance split.
-pub(crate) fn base_failures(checks: Vec<Check>) -> Vec<Check> {
-    checks.into_iter().filter(is_failed).collect()
-}
-
-/// Interpret a check consistently for selection and CI watch.
-fn reading(check: &Check) -> Reading {
-    match &check.conclusion {
-        Conclusion::Unfinished | Conclusion::Pending => Reading::Pending,
-        Conclusion::Success | Conclusion::Neutral | Conclusion::Skipped => Reading::Passed,
-        Conclusion::Failure
-        | Conclusion::Cancelled
-        | Conclusion::TimedOut
-        | Conclusion::ActionRequired
-        | Conclusion::Stale
-        | Conclusion::StartupFailure
-        | Conclusion::Error
-        | Conclusion::Unrecognised(_) => Reading::Failed,
-    }
-}
-
 /// Whether `job` is an Abandoned job: GitHub ended it as a failure while
 /// none of its steps failed and one had not completed, as when its runner is
 /// lost. A fact GitHub reports, so no annotation or log text is read.
@@ -1298,10 +1244,6 @@ fn is_abandoned(job: &JobRun) -> bool {
     job.conclusion == Conclusion::Failure
         && !job.steps.contains(&Conclusion::Failure)
         && job.steps.contains(&Conclusion::Unfinished)
-}
-
-fn is_failed(check: &Check) -> bool {
-    reading(check) == Reading::Failed
 }
 
 #[cfg(test)]
@@ -1611,6 +1553,17 @@ mod tests {
             check: HOLD_CHECK.to_owned(),
             label: HOLD_LABEL.to_owned(),
         }
+    }
+
+    #[test]
+    fn early_sign_off_requires_one_exact_failure_and_all_other_checks_passed() {
+        let hold = sign_off_hold();
+        let checks = [red(HOLD_CHECK), green(HOLD_CHECK)];
+        assert!(Listing::new(&checks).only_sign_off_is_red(&hold));
+        for other in [red(HOLD_CHECK), red("test"), pending("test")] {
+            assert!(!Listing::new(&[red(HOLD_CHECK), other]).only_sign_off_is_red(&hold));
+        }
+        assert!(!Listing::new(&[red("visual sign-off")]).only_sign_off_is_red(&hold));
     }
 
     #[test]
@@ -3565,9 +3518,63 @@ mod tests {
     }
 
     #[test]
+    fn base_repair_waits_then_adds_only_unrepresented_failed_pushes() {
+        let push = Some((42, "https://base/run/42"));
+        let mut checks = [
+            job(red("test"), 1, 41),
+            job(green("lint"), 2, 42),
+            pending("build"),
+        ];
+        assert!(Listing::new(&checks).base_failures(push).is_none());
+        checks[2] = green("build");
+        let failures = Listing::new(&checks).base_failures(push).unwrap();
+        assert_eq!(
+            listed(&failures),
+            [
+                "test: https://head/test",
+                "push workflow: https://base/run/42"
+            ]
+        );
+        checks[0].job.as_mut().unwrap().workflow_run = 42;
+        // The listing's workflow identity takes precedence over the job URL.
+        assert_eq!(Listing::new(&checks).base_failures(push).unwrap().len(), 2);
+        checks[0].workflow_run = None;
+        assert!(Listing::new(&checks).base_failures(push).unwrap() == checks[..1]);
+        checks[0].workflow_run = Some(WorkflowRun {
+            id: 42,
+            workflow_id: 10,
+        });
+        checks[0].job = None;
+        assert!(Listing::new(&checks).base_failures(push).unwrap() == checks[..1]);
+    }
+
+    #[test]
+    fn a_listing_keeps_failures_visible_while_checks_and_statuses_run() {
+        assert_eq!(Listing::new(&[]).state(), State::Empty);
+        let checks = [
+            job(red("test"), 11, 1),
+            pending("lint"),
+            green("build"),
+            check("review", Conclusion::Pending, "https://head/review"),
+            job(red("test"), 22, 2),
+        ];
+        let listing = Listing::new(&checks);
+        assert_eq!(listing.state(), State::Pending { running: 2 });
+        assert!(listing.failures().iter().eq([&checks[0], &checks[4]]));
+    }
+
+    #[test]
     fn each_conclusion_on_the_head_is_read_as_pending_passed_or_the_branchs_own_failure() {
         for (conclusion, reading) in every_conclusion() {
             let concluded = vec![check("test", conclusion.clone(), "https://head/test")];
+            let listing = Listing::new(&concluded);
+            let state = match reading {
+                Reading::Pending => State::Pending { running: 1 },
+                Reading::Passed => State::Passed,
+                Reading::Failed => State::Red,
+            };
+            assert_eq!(listing.state(), state, "{conclusion:?}");
+            assert_eq!(listing.failures().len(), usize::from(state == State::Red));
             // Read as the checks appear, then as the watch's first read.
             let mut github = InMemory::new().listing(
                 HEAD,
