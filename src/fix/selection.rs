@@ -189,9 +189,10 @@ impl<A: Adapter> Pass<'_, A> {
             true
         } else {
             let checks = self.adapter.checks_on(pr, &snapshot.head_commit)?;
+            let listing = ci::Listing::new(&checks);
             if let Some(hold) = self
                 .sign_off_hold
-                .filter(|hold| ci::only_sign_off_is_red(&checks, hold))
+                .filter(|hold| listing.only_sign_off_is_red(hold))
             {
                 // Confirm the label after reading CI. A conflict still needs Repair.
                 let current = settled_hold_snapshot(&snapshot.head_commit, || {
@@ -203,7 +204,7 @@ impl<A: Adapter> Pass<'_, A> {
                     return Ok(None);
                 }
             }
-            ci::needs_repair(&checks)
+            listing.state() == ci::State::Red
         };
         if self_merge_check_held && !needs_repair {
             // A recorded hold rules out behind-only work. Unknown mergeability

@@ -6,6 +6,10 @@ fn set_pr(release: &Release, field: &str, value: Value) {
 
 fn simulate_fix(release: &Release, script: &str) {
     release.ci_reports(RED);
+    repair_bump(release, script);
+}
+
+fn repair_bump(release: &Release, script: &str) {
     let checks = if script.contains("gh fake checks") {
         String::new()
     } else {
@@ -148,6 +152,31 @@ fn pending_and_healthy_ci_never_start_a_fix_even_after_startup_grace() {
         assert!(output.status.success(), "{}", stderr(&output));
         assert!(fix_calls(&release).is_empty());
     }
+}
+
+#[test]
+fn a_failed_bump_check_starts_fix_before_waiting_for_another_check() {
+    let release = Release::new();
+    let (_, repaired) = conflicted_bump(&release);
+    set_pr(&release, "mergeable", json!("MERGEABLE"));
+    release.ci_reports(
+        r#"[
+        {"name":"test","conclusion":"failure"},
+        {"name":"lint","conclusion":"success","pending_polls":1}
+    ]"#,
+    );
+    repair_bump(&release, &adopt_script(&repaired));
+
+    let output = run(&release, &["0.2.0"], &[]);
+
+    let log = stderr(&output);
+    assert!(output.status.success(), "{log}");
+    assert_eq!(fix_calls(&release).len(), 1);
+    let (before_fix, _) = log.split_once("starting one targeted Fix run").expect(&log);
+    assert!(
+        !before_fix.contains("waiting for release bump pull-request checks"),
+        "{log}"
+    );
 }
 
 #[test]

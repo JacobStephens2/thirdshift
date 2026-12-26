@@ -1,5 +1,6 @@
 //! Publication ordering and one targeted Fix attempt for a captured bump PR.
 use super::*;
+use crate::ci;
 
 pub(super) struct Notes<'a> {
     pub repo: &'a Repo,
@@ -319,17 +320,8 @@ fn ready(
             continue;
         }
         let checks = github.checks_on(&pr.issue, &cut.head)?;
-        let failed = checks.iter().any(|check| {
-            !matches!(
-                check.conclusion,
-                Conclusion::Success
-                    | Conclusion::Skipped
-                    | Conclusion::Neutral
-                    | Conclusion::Pending
-                    | Conclusion::Unfinished
-            )
-        });
-        if snapshot.mergeable == Mergeable::No || failed {
+        let listing = ci::Listing::new(&checks);
+        if snapshot.mergeable == Mergeable::No || listing.has_failures() {
             ensure!(
                 !fixed,
                 "{} remains failing/conflicted after one targeted Fix run; recover with thirdshift fix {} --no-merge --no-base-fix, then {}",
@@ -347,20 +339,13 @@ fn ready(
             *label = Some(LiveLabel::take(github, &pr)?);
             continue;
         }
-        let green = !checks.is_empty()
-            && checks.iter().all(|check| {
-                matches!(
-                    check.conclusion,
-                    Conclusion::Success | Conclusion::Skipped | Conclusion::Neutral
-                )
-            });
         ensure!(
-            !checks.is_empty() || started.elapsed() < poll::release_grace_period(),
+            listing.state() != ci::State::Empty || started.elapsed() < poll::release_grace_period(),
             "no release bump checks appeared at {}; inspect GitHub Actions, then {}",
             cut.head,
             request.retry(&cut.version)
         );
-        if green {
+        if listing.state() == ci::State::Passed {
             if snapshot.mergeable == Mergeable::Yes {
                 cut.validate(git, github)?;
                 if cut.base == measured_base {
