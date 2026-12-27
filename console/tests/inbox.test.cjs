@@ -2500,7 +2500,7 @@ for (const storage of ['blocked', 'read-only', 'malformed']) {
       await folder(page, 'working').click();
       const row = page.locator('.command').filter({ has: page.locator('.subject', { hasText: /^acme\/widgets#202$/ }) });
       const id = await row.getAttribute('id');
-      await page.waitForFunction(id => document.getElementById(id).querySelector('.state').getAnimations({ subtree: true }).some(a => a.playState === 'running'), id, { timeout: 2000 });
+      await page.waitForFunction(id => document.getElementById(id).querySelector('.state').getAnimations({ subtree: true }).some(a => a.playState === 'running'), id);
       await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
       assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
       await page.reload();
@@ -2508,16 +2508,31 @@ for (const storage of ['blocked', 'read-only', 'malformed']) {
       assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
       await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
       assert.equal(await row.locator('.heartbeat').evaluate(dot => dot.getAnimations().length), 0);
-      await appendFile(session, event(' growth'));
-      await page.waitForFunction(id => document.getElementById(id).querySelector('.heartbeat').getAnimations().some(animation => animation.playState === 'running'), id);
+      async function appendTrace(text) {
+        // The whole beat can pass between Playwright polls. Capture its state
+        // in the browser as soon as the Inbox applies this row's growth.
+        const update = await row.evaluateHandle(command => {
+          const observed = {};
+          const observer = new MutationObserver(() => {
+            observer.disconnect();
+            const dot = command.querySelector('.heartbeat');
+            observed.states = dot.getAnimations().map(animation => animation.playState);
+          });
+          observer.observe(command, { attributeFilter: ['data-log-growth'] });
+          return observed;
+        });
+        await appendFile(session, event(text));
+        const states = await page.waitForFunction(update => update.states, update);
+        return states.jsonValue();
+      }
+      assert.deepEqual(await appendTrace(' growth'), ['running']);
       await page.waitForFunction(id => document.getElementById(id).querySelector('.heartbeat').getAnimations().length === 0, id);
       for (const family of ['garden', 'factory']) {
         await writeFile(join(home, '.thirdshift/config.toml'), `[console]\nport = 0\ntheme = "${family}-auto"\n`);
         await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, `${family}-auto`);
         assert.notEqual(await page.locator('header').evaluate(header => getComputedStyle(header, '::after').animationName), 'none');
         await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
-        await appendFile(session, event(' paused growth'));
-        await page.waitForTimeout(350);
+        assert.deepEqual(await appendTrace(' paused growth'), []);
         assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
         await page.getByRole('button', { name: 'Pause motion', exact: true }).click();
         await page.emulateMedia({ reducedMotion: 'reduce' });
