@@ -135,19 +135,23 @@ impl Registrations {
 
     /// Return true if a new, replaced or previously refused directory gained
     /// a watch. Only retry earlier refusals, never a new one in the same scan.
-    pub(super) fn reconcile(
+    pub(super) fn reconcile<W: Watcher>(
         &mut self,
-        watcher: &mut impl Watcher,
+        watcher: &mut W,
         desired: &BTreeMap<PathBuf, RecursiveMode>,
         retry: bool,
     ) -> bool {
         let mut gained = false;
         // Release stale watches before spending any more of the watch limit.
         self.roots.retain(|path, old| {
-            if let Some(mode) = desired.get(path)
-                && Registration::at(path, *mode).as_ref() == Some(old)
-            {
-                return true;
+            if desired.get(path) == Some(&old.mode) {
+                // PollWatcher walks the path afresh. Re-registering it after
+                // replacement would erase the snapshot it must compare against.
+                if W::kind() == notify::WatcherKind::PollWatcher
+                    || Registration::at(path, old.mode).as_ref() == Some(old)
+                {
+                    return true;
+                }
             }
             let _ = watcher.unwatch(path);
             false
@@ -598,6 +602,49 @@ pub(super) use tests::Refusing;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_detects_a_command_in_a_replaced_log_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().canonicalize().unwrap();
+        let root = home.join(".thirdshift");
+        let logs = root.join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        let paths = Paths::new(root.clone(), logs.clone(), home.join("thirdshift"));
+        let marker = root.join("poll-marker");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut poller = notify::PollWatcher::new(
+            move |event| tx.send(event).unwrap(),
+            notify::Config::default().with_manual_polling(),
+        )
+        .unwrap();
+        let mut registrations = Registrations::default();
+        registrations.reconcile(&mut poller, &paths.watches(), false);
+        std::fs::rename(&logs, home.join("old")).unwrap();
+        std::fs::create_dir(&logs).unwrap();
+        std::fs::write(logs.join("new.command.json"), "{}").unwrap();
+        std::fs::write(&marker, "").unwrap();
+        registrations.reconcile(&mut poller, &paths.watches(), true);
+        poller.poll().unwrap();
+
+        let mut revision = Revision::default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let event = rx
+                .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .unwrap();
+            let reached_marker = event.as_ref().is_ok_and(|e| e.paths.contains(&marker));
+            paths.notice(event, &mut revision);
+            if reached_marker {
+                break;
+            }
+        }
+        poller.unwatch(&root).unwrap();
+        for event in rx.try_iter() {
+            paths.notice(event, &mut revision);
+        }
+        assert!(revision.commands > 0);
+    }
 
     #[test]
     fn canonical_backend_events_match_paths_under_a_symlinked_home() {
