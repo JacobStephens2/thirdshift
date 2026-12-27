@@ -19,7 +19,7 @@ pub(crate) use inbox::{
     DisplayRow, DisplaySection, Inbox, Row, issue_url, subject, subject_link_matches,
 };
 pub(crate) use target::GitHubTarget;
-pub(crate) use watching::{Process, watching};
+pub(crate) use watching::{Process, Watching, watching};
 
 use anyhow::Result;
 use chrono::Local;
