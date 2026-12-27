@@ -45,6 +45,16 @@ impl Notifier {
     }
 }
 
+#[cfg(test)]
+impl Notifier {
+    /// A notifier whose notices the caller receives.
+    pub fn observed() -> (Self, Receiver) {
+        let (pending, notices) = watch::channel(Revision::default());
+        let following = Arc::default();
+        (Self { pending, following }, notices)
+    }
+}
+
 #[derive(PartialEq)]
 struct Registration {
     mode: RecursiveMode,
