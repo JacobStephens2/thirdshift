@@ -2,7 +2,7 @@
 //! All viewers share this observer; the last viewer dropping stops it.
 use std::collections::BTreeSet;
 use std::os::fd::{FromRawFd, OwnedFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -46,11 +46,7 @@ fn follow_with(
     let scan = Arc::new(scan);
     Following(tokio::spawn(async move {
         let mut initial = true;
-        // One watcher lives as long as this observer. Replacing it at each
-        // rescan would miss an append made while the rescan ran.
-        let filter = Arc::new(RwLock::new(BTreeSet::<PathBuf>::new()));
-        let mut files = None;
-        let mut watched = BTreeSet::<PathBuf>::new();
+        let mut live = LiveFiles::default();
         loop {
             let seen = changes.borrow_and_update().commands;
             let result = tokio::task::spawn_blocking({
@@ -74,36 +70,10 @@ fn follow_with(
                 .map(|path| super::changes::observed_path(path))
                 .collect();
             let logs = super::changes::observed_path(&logs);
-            if files.is_none() {
-                files = watcher(notifier.clone(), filter.clone());
-            }
-            if let Some(files) = &mut files {
-                let parents: BTreeSet<_> = paths
-                    .iter()
-                    .filter(|path| !path.starts_with(&logs))
-                    .filter_map(|path| path.parent()?.ancestors().find(|parent| parent.is_dir()))
-                    .map(PathBuf::from)
-                    .collect();
-                for parent in watched.difference(&parents) {
-                    let _ = files.unwatch(parent);
-                }
-                // Watching again is harmless and renews a recreated folder.
-                for parent in &parents {
-                    if let Err(error) = files.watch(parent, RecursiveMode::NonRecursive) {
-                        eprintln!(
-                            "thirdshift Console: can't watch {}: {error}",
-                            parent.display()
-                        );
-                    }
-                }
-                watched = parents;
-            }
-            // A new path is only watched from here on. Catch a change that
-            // raced its scan, and on the first scan a process that had
+            // A newly watched file or folder may have changed before its
+            // watch began. The first scan also catches a process that had
             // already died when the scan observed it.
-            let added = !paths.is_subset(&filter.read().unwrap());
-            *filter.write().unwrap() = paths;
-            if initial || added {
+            if live.observe(&notifier, &logs, paths) || initial {
                 initial = false;
                 notifier.commands();
             }
@@ -142,26 +112,72 @@ fn follow_with(
     }))
 }
 
-/// Wakes viewers for events on the paths `filter` holds when they arrive.
-fn watcher(
-    changed: Notifier,
-    filter: Arc<RwLock<BTreeSet<PathBuf>>>,
-) -> Option<notify::RecommendedWatcher> {
-    notify::recommended_watcher(move |result: notify::Result<Event>| match result {
-        Ok(event) if matches!(event.kind, EventKind::Access(_)) => {}
-        Ok(event) if !event.need_rescan() => {
-            let filter = filter.read().unwrap();
-            if event.paths.iter().any(|path| {
-                filter
-                    .iter()
-                    .any(|file| file == path || file.starts_with(path))
-            }) {
-                changed.commands();
-            }
+/// Live work's files outside logs.dir and the one watcher that wakes viewers
+/// when they change. The watcher lives as long as the observer: replacing it
+/// at each rescan would miss an append made while the rescan ran.
+#[derive(Default)]
+struct LiveFiles {
+    watcher: Option<notify::RecommendedWatcher>,
+    files: Arc<RwLock<BTreeSet<PathBuf>>>,
+    folders: BTreeSet<PathBuf>,
+}
+
+impl LiveFiles {
+    /// Watch `files` from now on. True when a file or folder is newly watched.
+    fn observe(&mut self, notifier: &Notifier, logs: &Path, files: BTreeSet<PathBuf>) -> bool {
+        if self.watcher.is_none() {
+            self.watcher = Self::watcher(notifier.clone(), self.files.clone());
         }
-        _ => changed.commands(),
-    })
-    .ok()
+        let mut added = false;
+        if let Some(watcher) = &mut self.watcher {
+            let folders: BTreeSet<_> = files
+                .iter()
+                .filter(|file| !file.starts_with(logs))
+                .filter_map(|file| file.parent()?.ancestors().find(|folder| folder.is_dir()))
+                .map(PathBuf::from)
+                .collect();
+            for folder in self.folders.difference(&folders) {
+                let _ = watcher.unwatch(folder);
+            }
+            // Watching again is harmless and renews a recreated folder.
+            for folder in &folders {
+                if let Err(error) = watcher.watch(folder, RecursiveMode::NonRecursive) {
+                    eprintln!(
+                        "thirdshift Console: can't watch {}: {error}",
+                        folder.display()
+                    );
+                }
+            }
+            added = !folders.is_subset(&self.folders);
+            self.folders = folders;
+        }
+        let mut current = self.files.write().unwrap();
+        added |= !files.is_subset(&current);
+        *current = files;
+        added
+    }
+
+    /// Wakes viewers for events on the files `files` holds when they arrive.
+    fn watcher(
+        changed: Notifier,
+        files: Arc<RwLock<BTreeSet<PathBuf>>>,
+    ) -> Option<notify::RecommendedWatcher> {
+        notify::recommended_watcher(move |result: notify::Result<Event>| match result {
+            Ok(event) if matches!(event.kind, EventKind::Access(_)) => {}
+            Ok(event) if !event.need_rescan() => {
+                let files = files.read().unwrap();
+                if event.paths.iter().any(|path| {
+                    files
+                        .iter()
+                        .any(|file| file == path || file.starts_with(path))
+                }) {
+                    changed.commands();
+                }
+            }
+            _ => changed.commands(),
+        })
+        .ok()
+    }
 }
 
 async fn exited(mut process: Process) {
@@ -219,7 +235,7 @@ mod tests {
     use crate::console::changes::Revision;
 
     struct Fixture {
-        _temp: tempfile::TempDir,
+        temp: tempfile::TempDir,
         notices: Receiver,
         changes: watch::Sender<Revision>,
         scans: Arc<AtomicUsize>,
@@ -242,9 +258,7 @@ mod tests {
 
     /// `scan` receives the 1-based scan number and a session log outside
     /// logs.dir; it returns the paths the observation depends on.
-    fn follow(
-        scan: impl Fn(usize, &std::path::Path) -> Vec<PathBuf> + Send + Sync + 'static,
-    ) -> Fixture {
+    fn follow(scan: impl Fn(usize, &Path) -> Vec<PathBuf> + Send + Sync + 'static) -> Fixture {
         let temp = tempfile::tempdir().unwrap();
         let logs = temp.path().join("logs");
         std::fs::create_dir(&logs).unwrap();
@@ -266,7 +280,7 @@ mod tests {
             ))
         });
         Fixture {
-            _temp: temp,
+            temp,
             notices,
             changes,
             scans,
@@ -317,6 +331,31 @@ mod tests {
             fixture.rescan();
             // A viewer may have read the log before its watch began.
             fixture.notice().await;
+            assert_eq!(fixture.scans.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    fn an_append_in_a_newly_watched_folder_during_a_rescan_wakes_viewers() {
+        run(async {
+            let mut fixture = follow(|scan, session| {
+                let nested = session.parent().unwrap().join("new/session.logs.jsonl");
+                if scan == 2 {
+                    let mut file = std::fs::OpenOptions::new()
+                        .append(true)
+                        .open(&nested)
+                        .unwrap();
+                    file.write_all(b"{}\n").unwrap();
+                }
+                vec![nested]
+            });
+            fixture.notice().await; // first scan
+            let folder = fixture.temp.path().join("new");
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("session.logs.jsonl"), "{}\n").unwrap();
+            fixture.notice().await; // the folder's creation, seen on its watched parent
+            fixture.rescan();
+            fixture.notice().await; // the append made while that folder's watch was pending
             assert_eq!(fixture.scans.load(Ordering::SeqCst), 2);
         });
     }
