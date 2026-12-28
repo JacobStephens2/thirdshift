@@ -138,20 +138,13 @@ impl Left {
                 }
             })
             .collect();
-        for command in current.proposals {
-            if before.proposals.contains(command) {
-                counts.seen.proposals += 1;
-            } else {
-                counts.new.proposals += 1;
-            }
-        }
-        for name in current.failures {
-            if before.failures.contains(name) {
-                counts.seen.failures += 1;
-            } else {
-                counts.new.failures += 1;
-            }
-        }
+        let compare = |prior: &[String], items: &[String]| {
+            let seen = items.iter().filter(|item| prior.contains(item)).count();
+            (items.len() - seen, seen)
+        };
+        (counts.new.proposals, counts.seen.proposals) =
+            compare(&before.proposals, current.proposals);
+        (counts.new.failures, counts.seen.failures) = compare(&before.failures, current.failures);
         let file = File {
             questions,
             proposals: current.proposals.to_vec(),

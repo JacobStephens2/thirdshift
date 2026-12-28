@@ -49,14 +49,6 @@ impl Carried {
         self.held.as_ref()
     }
 
-    /// A held command belongs to its question alone.
-    pub(super) fn proposal(&self) -> Option<&str> {
-        match &self.outcome {
-            Outcome::Proposed { command, .. } if self.held.is_none() => command.as_deref(),
-            _ => None,
-        }
-    }
-
     /// The action's line in the tick's Command log and notes.
     pub(super) fn line(&self) -> String {
         let Self {

@@ -262,7 +262,7 @@ impl<'a> Steward<'a> {
                     summary.failed += 1;
                     failures.insert(one.failure_name(logs_dir));
                 }
-                Outcome::Proposed { .. } => {
+                Outcome::Proposed { command, .. } => {
                     summary.proposed += 1;
                     if let Some(held) = one.held() {
                         // The held write owns its id and exact command, even
@@ -275,8 +275,8 @@ impl<'a> Steward<'a> {
                             Some(asked) => *asked = held.clone(),
                             None => output.questions.push(held.clone()),
                         }
-                    } else if let Some(command) = one.proposal() {
-                        proposals.push(command.to_owned());
+                    } else if let Some(command) = command {
+                        proposals.push(command.clone());
                     }
                 }
                 Outcome::Asked(retry) => {
