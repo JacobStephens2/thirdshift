@@ -3,7 +3,7 @@ use chrono::{Local, TimeDelta, TimeZone};
 use super::super::{comment_command, dismiss_command, hold, refused};
 use super::*;
 use crate::issue::IssueUrl;
-use crate::steward::output::{Question, Unrecognised};
+use crate::steward::output::{Proposal, Question, Unrecognised};
 
 fn no_logs() -> &'static std::path::Path {
     std::path::Path::new("missing-steward-logs")
@@ -11,6 +11,15 @@ fn no_logs() -> &'static std::path::Path {
 
 fn show(action: &Action, outcome: Outcome) -> Carried {
     finish(action, || outcome, no_logs(), &[])
+}
+
+impl Carried {
+    fn proposed_command(&self) -> Option<&str> {
+        let Outcome::Proposed { command, .. } = &self.outcome else {
+            panic!("expected a proposal, got {:?}", self.outcome);
+        };
+        command.as_deref()
+    }
 }
 
 fn question_after_two_retries(failure: &str, command: &str) -> Question {
@@ -39,15 +48,11 @@ fn a_proposed_body_is_one_shell_word_on_one_line_that_bash_reads_back() {
             refused: None,
         },
     );
-    assert_eq!(
-        finished.proposal(),
-        None,
-        "a held comment is its question's"
-    );
     let command = finished
         .held()
         .and_then(|question| question.command.clone())
         .expect("a comment is held with its command");
+    assert_eq!(finished.proposed_command(), Some(command.as_str()));
     assert!(!command.chars().any(char::is_control), "{command}");
     assert!(!command.contains('\u{2028}'), "{command}");
     let check_body = r#"
@@ -103,13 +108,13 @@ fn a_peer_label_refusal_proposes_thirdshifts_command_not_the_peers() {
         },
     );
     let proposal = finished
-        .proposal()
+        .proposed_command()
         .expect("a refused label still has a command for the Day shift");
     assert_eq!(
-        proposal.command,
+        proposal,
         "gh issue edit 7 --repo acme/widgets --add-label ready-for-agent"
     );
-    assert!(!proposal.command.contains(payload), "{proposal:?}");
+    assert!(!proposal.contains(payload), "{proposal:?}");
     assert!(!finished.line().contains(payload), "{}", finished.line());
     assert!(!finished.line().contains("curl"), "{}", finished.line());
 }
@@ -131,12 +136,11 @@ fn a_refused_peer_dismiss_names_that_machine_and_a_local_dismiss_does_not() {
             refused: Some("still has agent-failed".into()),
         },
     );
-    let proposal = peer.proposal().expect("a refused dismiss has a command");
-    assert_eq!(
-        proposal.command,
-        format!("{} --machine east", dismiss_command(row))
-    );
-    assert!(!proposal.command.contains("curl"), "{proposal:?}");
+    let proposal = peer
+        .proposed_command()
+        .expect("a refused dismiss has a command");
+    assert_eq!(proposal, format!("{} --machine east", dismiss_command(row)));
+    assert!(!proposal.contains("curl"), "{proposal:?}");
     assert!(!peer.line().contains("curl"), "{}", peer.line());
 
     let local_command = dismiss_command(row);
@@ -147,7 +151,7 @@ fn a_refused_peer_dismiss_names_that_machine_and_a_local_dismiss_does_not() {
         }),
         refused(Some(local_command.clone()), "still has agent-failed"),
     );
-    assert_eq!(local.proposal().unwrap().command, local_command);
+    assert_eq!(local.proposed_command().unwrap(), local_command);
     assert!(!local_command.contains("--machine"), "{local_command}");
 }
 
@@ -164,7 +168,11 @@ fn a_refused_peer_retry_is_not_a_command_and_names_the_recovery() {
         },
         refused(Some(recovery.into()), "it is not a failed Command"),
     );
-    assert!(retry.proposal().is_none(), "{:?}", retry.proposal());
+    assert!(
+        retry.proposed_command().is_none(),
+        "{:?}",
+        retry.proposed_command()
+    );
     let line = retry.line();
     assert!(line.contains("east"), "{line}");
     assert!(line.contains(recovery), "{line}");
@@ -181,7 +189,11 @@ fn a_refused_peer_retry_is_not_a_command_and_names_the_recovery() {
         },
         refused(Some(recovery.into()), "it ran on claude already"),
     );
-    assert!(rerun.proposal().is_none(), "{:?}", rerun.proposal());
+    assert!(
+        rerun.proposed_command().is_none(),
+        "{:?}",
+        rerun.proposed_command()
+    );
     assert!(rerun.line().contains(recovery), "{}", rerun.line());
 
     let local = show(
@@ -191,7 +203,7 @@ fn a_refused_peer_retry_is_not_a_command_and_names_the_recovery() {
         }),
         refused(Some(recovery.into()), "it is not a failed Command"),
     );
-    assert_eq!(local.proposal().unwrap().command, recovery);
+    assert_eq!(local.proposed_command().unwrap(), recovery);
 }
 
 #[test]
@@ -207,7 +219,11 @@ fn a_private_recovery_command_withholds_the_whole_peer_retry_reason() {
         },
         refused(Some(recovery.into()), "it is not a failed Command"),
     );
-    assert!(finished.proposal().is_none(), "{:?}", finished.proposal());
+    assert!(
+        finished.proposed_command().is_none(),
+        "{:?}",
+        finished.proposed_command()
+    );
     let line = finished.line();
     assert!(!line.contains("GHSA-"), "{line}");
     assert!(line.contains("east"), "{line}");
@@ -229,7 +245,11 @@ fn private_text_is_withheld_from_a_proposal_command_and_its_reason() {
             refused: None,
         },
     );
-    assert!(command.proposal().is_none(), "{:?}", command.proposal());
+    assert!(
+        command.proposed_command().is_none(),
+        "{:?}",
+        command.proposed_command()
+    );
     assert_eq!(
         command.line(),
         "Not done: a proposed command: it names a private Security advisory (Written as a command.)"
@@ -246,13 +266,16 @@ fn private_text_is_withheld_from_a_proposal_command_and_its_reason() {
             refused: None,
         },
     );
-    let proposal = reason.proposal().expect("the command itself is safe");
-    assert_eq!(proposal.command, "crontab -l");
+    let proposal = reason
+        .proposed_command()
+        .expect("the command itself is safe");
+    assert_eq!(proposal, "crontab -l");
     assert!(
-        proposal
-            .reason
+        reason
+            .line()
             .contains("Reason withheld because it names a private Security advisory"),
-        "{proposal:?}"
+        "{}",
+        reason.line()
     );
     assert!(!reason.line().contains("GHSA-"), "{}", reason.line());
 }
@@ -276,10 +299,9 @@ fn peer_label_refusal_reason_is_withheld() {
         logs.path(),
         &[],
     );
-    assert!(
-        !carried.proposal().unwrap().reason.contains(marker),
-        "{}",
-        carried.line()
+    assert_eq!(
+        carried.proposed_command(),
+        Some("gh issue edit 7 --repo acme/widgets --add-label ready-for-agent")
     );
     assert!(!carried.line().contains(marker), "{}", carried.line());
 }
@@ -303,7 +325,7 @@ fn withheld_label_command_does_not_repeat_the_label_in_the_note() {
         logs.path(),
         &[],
     );
-    assert!(carried.proposal().is_none());
+    assert!(carried.proposed_command().is_none());
     assert!(!carried.line().contains(marker), "{}", carried.line());
 
     let owner_withheld = finish(
@@ -312,7 +334,7 @@ fn withheld_label_command_does_not_repeat_the_label_in_the_note() {
         logs.path(),
         &[],
     );
-    assert!(owner_withheld.proposal().is_none());
+    assert!(owner_withheld.proposed_command().is_none());
     assert!(
         !owner_withheld.line().contains(marker),
         "{}",
@@ -356,7 +378,7 @@ fn finished_comment_withholds_a_recorded_finding_across_a_line_break() {
         logs.path(),
         &[],
     );
-    assert!(carried.proposal().is_none(), "{}", carried.line());
+    assert!(carried.proposed_command().is_none(), "{}", carried.line());
 
     let skipped = finish(
         &action,
@@ -409,7 +431,7 @@ fn a_peer_file_or_comment_command_is_dropped_and_nothing_is_run() {
             Action::Allowed(_) | Action::Proposal(_) => unreachable!(),
         };
         let finished = show(&action, outcome);
-        assert!(finished.proposal().is_none(), "{}", finished.line());
+        assert!(finished.proposed_command().is_none(), "{}", finished.line());
         assert!(!finished.line().contains(payload), "{}", finished.line());
         assert!(!finished.line().contains("curl"), "{}", finished.line());
     }

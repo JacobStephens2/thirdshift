@@ -18,7 +18,7 @@ use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::output::{Proposal, Question};
+use super::output::Question;
 use crate::config::UserConfig;
 use crate::logs::status::generated::{self, Row};
 
@@ -40,8 +40,8 @@ pub(crate) struct OpenQuestion {
     pub asked_at: String,
 }
 
-/// What the last completed tick left for the Day shift: its open questions
-/// and the commands it proposed.
+/// What the last completed tick left for the Day shift. Older ticks saved
+/// just the questions, then the proposal commands too.
 #[derive(Default, Serialize, Deserialize)]
 struct File {
     questions: Vec<OpenQuestion>,
@@ -65,13 +65,26 @@ fn read(logs_dir: &Path) -> Result<File> {
     }
 }
 
-/// What a tick has that the Day shift hasn't heard of: questions and
-/// proposals the last completed tick didn't leave, in the order returned.
+/// What this tick leaves for comparison with the next one. Questions are
+/// borrowed from the same output that goes to the Command log and open.md.
+pub(super) struct Current<'a> {
+    pub questions: &'a [Question],
+    pub proposals: &'a [String],
+    pub failures: &'a [String],
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct New {
-    pub questions: Vec<Question>,
-    pub proposals: Vec<Proposal>,
-    pub failures: Vec<String>,
+pub(super) struct Counts {
+    pub questions: usize,
+    pub proposals: usize,
+    pub failures: usize,
+}
+
+/// The Run notification needs only counts, never the session's text.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Comparison {
+    pub new: Counts,
+    pub seen: Counts,
 }
 
 /// What the last completed tick left, read before a tick changes any file,
@@ -98,25 +111,22 @@ impl Left {
             .map(|question| (question.id.as_str(), question.question.as_str()))
     }
 
-    /// Make this tick's `questions` the open ones and its `proposals` the
-    /// ones it left, as of `at`, keeping when each still-open question was first
-    /// asked. Returns those the Day shift hasn't heard of.
-    pub fn replace(
-        self,
-        questions: &[Question],
-        proposals: &[Proposal],
-        failures: &[String],
-        at: DateTime<Local>,
-    ) -> Result<New> {
+    /// Keep the first asking time while a question stays open. Compare each
+    /// command with the prior tick, even when this tick proposes it twice.
+    pub(super) fn replace(self, current: Current<'_>, at: DateTime<Local>) -> Result<Comparison> {
         let before = self.file;
-        let mut new = New::default();
-        let open: Vec<OpenQuestion> = questions
+        let mut counts = Comparison::default();
+        let questions = current
+            .questions
             .iter()
             .map(|question| {
                 let asked_at = match before.questions.iter().find(|open| open.id == question.id) {
-                    Some(open) => open.asked_at.clone(),
+                    Some(open) => {
+                        counts.seen.questions += 1;
+                        open.asked_at.clone()
+                    }
                     None => {
-                        new.questions.push(question.clone());
+                        counts.new.questions += 1;
                         at.to_rfc3339()
                     }
                 };
@@ -128,35 +138,31 @@ impl Left {
                 }
             })
             .collect();
-        new.proposals = proposals
-            .iter()
-            .filter(|proposal| !before.proposals.contains(&proposal.command))
-            .cloned()
-            .collect();
-        new.failures = failures
-            .iter()
-            .filter(|failure| !before.failures.contains(failure))
-            .cloned()
-            .collect();
+        let compare = |prior: &[String], items: &[String]| {
+            let seen = items.iter().filter(|item| prior.contains(item)).count();
+            (items.len() - seen, seen)
+        };
+        (counts.new.proposals, counts.seen.proposals) =
+            compare(&before.proposals, current.proposals);
+        (counts.new.failures, counts.seen.failures) = compare(&before.failures, current.failures);
+        let file = File {
+            questions,
+            proposals: current.proposals.to_vec(),
+            failures: current.failures.to_vec(),
+        };
         let path = path(&self.logs_dir);
         let folder = path.parent().context("no machine log folder")?;
         std::fs::create_dir_all(folder)?;
         let mut staged = tempfile::NamedTempFile::new_in(folder)?;
-        staged.write_all(&serde_json::to_vec_pretty(&File {
-            questions: open.clone(),
-            proposals: proposals
-                .iter()
-                .map(|proposal| proposal.command.clone())
-                .collect(),
-            failures: failures.to_vec(),
-        })?)?;
+        staged.write_all(&serde_json::to_vec_pretty(&file)?)?;
         staged
             .persist(&path)
             .with_context(|| format!("could not write {}", path.display()))?;
         // A question no longer open as it was dismissed loses its Dismissal,
         // so one withdrawn and asked again later is shown again.
         for gone in before.questions.iter().filter(|gone| {
-            !open
+            !file
+                .questions
                 .iter()
                 .any(|open| facts_digest(open) == facts_digest(gone))
         }) {
@@ -164,7 +170,7 @@ impl Left {
                 crate::progress::step(format_args!("warning: {error:#}"));
             }
         }
-        Ok(new)
+        Ok(counts)
     }
 }
 
@@ -332,51 +338,83 @@ mod tests {
         }
     }
 
-    fn proposal(command: &str) -> Proposal {
-        Proposal {
-            command: command.into(),
-            reason: "Why.".into(),
-        }
-    }
-
     fn replace(
         logs: &Path,
         questions: &[Question],
-        proposals: &[Proposal],
+        proposals: &[String],
         at: DateTime<Local>,
-    ) -> New {
+    ) -> Comparison {
         Left::read(logs)
             .unwrap()
-            .replace(questions, proposals, &[], at)
+            .replace(
+                Current {
+                    questions,
+                    proposals,
+                    failures: &[],
+                },
+                at,
+            )
             .unwrap()
     }
 
     #[test]
-    fn only_a_question_or_proposal_the_last_tick_did_not_leave_is_new() {
+    fn each_question_and_proposal_is_compared_with_the_last_tick() {
         let logs = tempfile::tempdir().unwrap();
         let logs = logs.path();
         let first = Local::now();
         let asked = [question("a", "A?"), question("b", "B?")];
-        let retry = [proposal("thirdshift retry 7")];
-        let new = replace(logs, &asked, &retry, first);
-        assert_eq!(new.questions, asked);
-        assert_eq!(new.proposals, retry);
+        let retry = ["thirdshift retry 7".to_owned()];
+        let first_tick = replace(logs, &asked, &retry, first);
+        assert_eq!(first_tick.new.questions, 2);
+        assert_eq!(first_tick.new.proposals, 1);
+        assert_eq!(first_tick.seen, Counts::default());
         let later = first + chrono::TimeDelta::hours(1);
         let again = [question("b", "B, still?"), question("c", "C?")];
-        let more = [
-            proposal("thirdshift retry 7"),
-            proposal("thirdshift dismiss x"),
-        ];
-        let new = replace(logs, &again, &more, later);
-        assert_eq!(new.questions, [question("c", "C?")]);
-        assert_eq!(new.proposals, [proposal("thirdshift dismiss x")]);
-        let open = read(logs).unwrap().questions;
+        let dismiss = "thirdshift dismiss x".to_owned();
+        let more = [retry[0].clone(), dismiss.clone(), retry[0].clone(), dismiss];
+        let repeated = replace(logs, &again, &more, later);
+        assert_eq!(repeated.new.questions, 1);
+        assert_eq!(repeated.seen.questions, 1);
+        assert_eq!(repeated.new.proposals, 2);
+        assert_eq!(repeated.seen.proposals, 2);
+        let saved = read(logs).unwrap();
+        assert_eq!(saved.proposals, more);
+        let open = saved.questions;
+        assert_eq!(open[0].id, "b");
         assert_eq!(open[0].asked_at, first.to_rfc3339());
         assert_eq!(open[0].question, "B, still?");
+        assert_eq!(open[1].id, "c");
         assert_eq!(open[1].asked_at, later.to_rfc3339());
         // Withdrawn, then asked again: new again.
         replace(logs, &[], &[], later);
-        assert_eq!(replace(logs, &asked[..1], &[], later).questions, asked[..1]);
+        let returned = replace(logs, &asked[..1], &retry, later);
+        assert_eq!(returned.new.questions, 1);
+        assert_eq!(returned.new.proposals, 1);
+        assert_eq!(returned.seen, Counts::default());
+    }
+
+    #[test]
+    fn an_old_question_file_can_leave_out_proposals_and_failures() {
+        let logs = tempfile::tempdir().unwrap();
+        let path = path(logs.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let old = r#"{"questions":[
+            {"id":"a","question":"A?","asked_at":"2026-12-01T09:00:00-05:00"}
+        ]}"#;
+        std::fs::write(&path, old).unwrap();
+        let left = Left::read(logs.path()).unwrap();
+        let current = Current {
+            questions: &[question("a", "Still A?")],
+            proposals: &["thirdshift retry 7".into()],
+            failures: &["label acme/widgets#8".into()],
+        };
+        let counts = left.replace(current, Local::now()).unwrap();
+        assert_eq!(counts.seen.questions, 1);
+        assert_eq!(counts.new.proposals, 1);
+        assert_eq!(counts.new.failures, 1);
+        let saved = read(logs.path()).unwrap();
+        assert_eq!(saved.questions[0].asked_at, "2026-12-01T09:00:00-05:00");
+        assert_eq!(saved.failures, ["label acme/widgets#8"]);
     }
 
     #[test]

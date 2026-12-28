@@ -6,49 +6,34 @@
 //! keeps the retry question's id, and holds an issue to file or a comment to
 //! post as a Steward question carrying what is left of its command. The note
 //! line is this result's own line.
-//! The tick counts and records the result. It does not patch the command
-//! afterwards, and it does not read a question id back out of the sentence.
+//! The action module keeps this decision local and folds it into the
+//! tick's summary, notes and comparison with the previous tick.
 
 use std::borrow::Cow;
 use std::path::Path;
 
 use super::retries::{self, OpenRetry};
 use super::{OWNER_WITHHELD_COMMAND, Outcome, held, private};
-use crate::steward::output::{Action, Allowed, Proposal, Question};
+use crate::steward::output::{Action, Allowed, Question};
 
 #[cfg(test)]
 mod tests;
 
-/// An action failure the Day shift can identify across consecutive ticks.
-pub(in crate::steward) struct ActionFailure {
-    pub action: String,
-    pub error: String,
-}
-
 /// One action and what came of it.
 #[derive(Debug)]
-pub(crate) struct Carried {
+pub(super) struct Carried {
     /// What the action was, in a few words.
     pub(super) what: String,
     reason: String,
-    pub outcome: Outcome,
+    pub(super) outcome: Outcome,
     /// The Steward question that holds a write's command for the Day shift.
     held: Option<Question>,
 }
 
 impl Carried {
-    pub(in crate::steward) fn failure(&self, logs_dir: &Path) -> Option<ActionFailure> {
-        let Outcome::Failed(error) = &self.outcome else {
-            return None;
-        };
-        Some(ActionFailure {
-            action: private::exposes(logs_dir, &self.what)
-                .map_or_else(|| self.what.clone(), |_| "A steward action".into()),
-            error: private::exposes(logs_dir, error).map_or_else(
-                || error.clone(),
-                |why| format!("Details withheld because {why}"),
-            ),
-        })
+    pub(super) fn failure_name(&self, logs_dir: &Path) -> String {
+        private::exposes(logs_dir, &self.what)
+            .map_or_else(|| self.what.clone(), |_| "A steward action".into())
     }
 
     fn proposal_reason(&self, refused: Option<&str>) -> Cow<'_, str> {
@@ -60,31 +45,12 @@ impl Carried {
 
     /// The Steward question that holds this write's exact command, if the
     /// action was an issue to file or a comment to post with one.
-    pub fn held(&self) -> Option<&Question> {
+    pub(super) fn held(&self) -> Option<&Question> {
         self.held.as_ref()
     }
 
-    /// A proposal the Day shift can run, with the same reason as the notes.
-    /// A held write's command is its question's, not a proposal of its own.
-    pub fn proposal(&self) -> Option<Proposal> {
-        if self.held.is_some() {
-            return None;
-        }
-        let Outcome::Proposed {
-            command: Some(command),
-            refused,
-        } = &self.outcome
-        else {
-            return None;
-        };
-        Some(Proposal {
-            command: command.clone(),
-            reason: self.proposal_reason(refused.as_deref()).into_owned(),
-        })
-    }
-
     /// The action's line in the tick's Command log and notes.
-    pub fn line(&self) -> String {
+    pub(super) fn line(&self) -> String {
         let Self {
             what,
             reason,
