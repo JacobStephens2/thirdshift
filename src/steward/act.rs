@@ -22,7 +22,8 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
 use super::check::{Check, Section};
-use super::output::{Action, Allowed, Question};
+use super::output::{Action, Allowed, Output, Question};
+use super::questions::{Current, Left};
 use crate::config::UserConfig;
 use crate::console::Started;
 use crate::github::GitHub;
@@ -37,8 +38,6 @@ mod private;
 mod result;
 pub(crate) mod retries;
 
-pub(super) use result::ActionFailure;
-pub(crate) use result::Carried;
 use retries::Retries;
 
 /// The factory label a tick may put on: `ready-for-agent`, back where a
@@ -183,6 +182,36 @@ fn same_issue(a: &IssueUrl, b: &IssueUrl) -> bool {
     a.identity() == b.identity()
 }
 
+/// The Command counts every action, even when two failures have the same
+/// name or a proposal has no command the Day shift can run.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Summary {
+    pub done: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub proposed: usize,
+    pub questions: usize,
+}
+
+/// What this tick did and what it leaves for the next one.
+pub(super) struct TickResult {
+    pub output: Output,
+    pub lines: Vec<String>,
+    pub summary: Summary,
+    proposals: Vec<String>,
+    failures: Vec<String>,
+}
+
+impl TickResult {
+    pub fn history(&self) -> Current<'_> {
+        Current {
+            questions: &self.output.questions,
+            proposals: &self.proposals,
+            failures: &self.failures,
+        }
+    }
+}
+
 /// The steward, carrying out one tick's actions.
 pub(crate) struct Steward<'a> {
     config: &'a UserConfig,
@@ -211,71 +240,95 @@ impl<'a> Steward<'a> {
         self.actor.clone()
     }
 
-    /// Carry out each action in turn, whatever came of the ones before it.
-    /// A failure past its retry limit, and an issue to file or a comment to
-    /// post held with its command, adds its question to `questions`.
-    pub fn carry_out(
-        &mut self,
-        actions: &[Action],
-        questions: &mut Vec<Question>,
-        left: &super::questions::Left,
-    ) -> Vec<Carried> {
+    /// Finish and record each action before deciding the next. Retry questions
+    /// take their identity from the last completed tick.
+    pub(super) fn carry_out(&mut self, mut output: Output, left: &Left) -> TickResult {
         let open: Vec<retries::OpenRetry<'_>> = left
             .open_questions()
             .map(|(id, text)| retries::OpenRetry { id, text })
             .collect();
-        let config = self.config;
-        let mut carried = Vec::new();
-        for action in actions {
-            let decide = || match action {
-                Action::Proposal(proposal) => Outcome::Proposed {
-                    command: Some(proposal.command.clone()),
-                    refused: None,
-                },
-                Action::Unrecognised(unrecognised) => Outcome::Proposed {
-                    command: None,
-                    refused: Some(unrecognised.why.clone()),
-                },
-                Action::Allowed(allowed) => self.allowed(allowed),
-                Action::Remote { machine, allowed } => {
-                    super::fleet::act(config, self.peers, &self.reach, machine, allowed)
+        let logs_dir = &self.config.logs_dir;
+        let mut summary = Summary::default();
+        let mut lines = Vec::with_capacity(output.actions.len());
+        let mut proposals = Vec::new();
+        let mut failures = BTreeSet::new();
+        for action in &output.actions {
+            let one = self.carry_one(action, &open);
+            lines.push(one.line());
+            match &one.outcome {
+                Outcome::Done(_) => summary.done += 1,
+                Outcome::Skipped(_) => summary.skipped += 1,
+                Outcome::Failed(_) => {
+                    summary.failed += 1;
+                    failures.insert(one.failure_name(logs_dir));
                 }
-            };
-            let one = result::finish(action, decide, &config.logs_dir, &open);
-            if matches!(action, Action::Allowed(_)) {
-                self.record(&one.what, &one.outcome);
-            }
-            let asked = match &one.outcome {
-                Outcome::Asked(question) => Some(question),
-                Outcome::Done(_)
-                | Outcome::Skipped(_)
-                | Outcome::Failed(_)
-                | Outcome::Proposed { .. } => one.held(),
-            };
-            // thirdshift's question for a held write replaces one the session
-            // asked under its id, so the row keeps the write's exact command.
-            if let Some(question) = asked {
-                match questions.iter_mut().find(|asked| asked.id == question.id) {
-                    Some(asked) if one.held().is_some() => *asked = question.clone(),
-                    Some(_) => {}
-                    None => questions.push(question.clone()),
+                Outcome::Proposed { .. } => {
+                    summary.proposed += 1;
+                    if let Some(held) = one.held() {
+                        // The held write owns its id and exact command, even
+                        // if the session asked a question under the same id.
+                        match output
+                            .questions
+                            .iter_mut()
+                            .find(|asked| asked.id == held.id)
+                        {
+                            Some(asked) => *asked = held.clone(),
+                            None => output.questions.push(held.clone()),
+                        }
+                    } else if let Some(command) = one.proposal() {
+                        proposals.push(command.to_owned());
+                    }
+                }
+                Outcome::Asked(retry) => {
+                    if !output.questions.iter().any(|asked| asked.id == retry.id) {
+                        output.questions.push(retry.clone());
+                    }
                 }
             }
-            carried.push(one);
         }
-        for question in questions {
-            if let Some(why) = private::exposes(&self.config.logs_dir, &question.question) {
+        for question in &mut output.questions {
+            if let Some(why) = private::exposes(logs_dir, &question.question) {
                 question.question = format!("Question text withheld because {why}");
             }
             if question
                 .command
                 .as_deref()
-                .is_some_and(|command| private::exposes(&self.config.logs_dir, command).is_some())
+                .is_some_and(|command| private::exposes(logs_dir, command).is_some())
             {
                 question.command = None;
             }
         }
-        carried
+        summary.questions = output.questions.len();
+        TickResult {
+            output,
+            lines,
+            summary,
+            proposals,
+            failures: failures.into_iter().collect(),
+        }
+    }
+
+    fn carry_one(&mut self, action: &Action, open: &[retries::OpenRetry<'_>]) -> result::Carried {
+        let config = self.config;
+        let decide = || match action {
+            Action::Proposal(proposal) => Outcome::Proposed {
+                command: Some(proposal.command.clone()),
+                refused: None,
+            },
+            Action::Unrecognised(unrecognised) => Outcome::Proposed {
+                command: None,
+                refused: Some(unrecognised.why.clone()),
+            },
+            Action::Allowed(allowed) => self.allowed(allowed),
+            Action::Remote { machine, allowed } => {
+                super::fleet::act(config, self.peers, &self.reach, machine, allowed)
+            }
+        };
+        let one = result::finish(action, decide, &config.logs_dir, open);
+        if matches!(action, Action::Allowed(_)) {
+            self.record(&one.what, &one.outcome);
+        }
+        one
     }
 
     /// Name the steward, in this tick, as the one who asked, in this

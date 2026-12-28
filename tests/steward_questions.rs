@@ -119,22 +119,31 @@ fn saved_notifications(scenario: &Scenario) -> Vec<String> {
 }
 
 #[test]
-fn a_failed_label_correction_is_emailed_once() {
+fn two_failed_attempts_at_the_same_label_correction_are_emailed_as_one_failure_once() {
     let scenario = scenario(TO);
     let resend = ResendStandIn::replying(200, ACCEPTED);
     scenario.issue_is(8, "OPEN");
     scenario.issue_labelled(8, &["agent-failed"]);
     scenario.gh_fails("api --method DELETE");
     let mut output = quiet();
-    output["actions"] = json!([{
+    let correction = json!({
         "do": "label", "issue": "acme/widgets#8",
         "remove": ["agent-failed"], "reason": "Resolved by hand."
-    }]);
+    });
+    output["actions"] = json!([correction, correction]);
 
     let result = tick(&scenario, Some(&resend), &output);
+    let transcript = format!("{}{}", result.stdout, result.stderr);
+    assert_eq!(
+        transcript
+            .matches("Failed: label acme/widgets#8 -agent-failed")
+            .count(),
+        2,
+        "{transcript}"
+    );
     assert!(
-        format!("{}{}", result.stdout, result.stderr)
-            .contains("Failed: label acme/widgets#8 -agent-failed")
+        transcript.contains("0 done, 0 skipped, 2 failed, 0 proposals, 0 questions"),
+        "{transcript}"
     );
     let requests = resend.requests();
     assert_eq!(requests.len(), 1, "{requests:?}");
@@ -143,6 +152,13 @@ fn a_failed_label_correction_is_emailed_once() {
 
     tick(&scenario, Some(&resend), &output);
     assert_eq!(resend.requests().len(), 1);
+    let saved = saved_notifications(&scenario);
+    assert_eq!(saved.len(), 2);
+    assert!(
+        saved[1].contains("Seen before:  1 action failure\n"),
+        "{}",
+        saved[1]
+    );
 }
 
 #[test]
@@ -605,6 +621,86 @@ fn held(scenario: &Scenario) -> Vec<(String, String)> {
             )
         })
         .collect()
+}
+
+#[test]
+fn a_mixed_tick_counts_three_proposals_but_emails_one_question_and_one_command_once() {
+    let scenario = scenario(TO);
+    covers_widgets(&scenario);
+    let resend = ResendStandIn::replying(200, ACCEPTED);
+    let mut output = quiet();
+    output["actions"] = json!([
+        {"do": "file", "repository": "acme/widgets", "title": "Quota floors every hour",
+         "body": "REST quota at the floor.", "reason": "A pattern seen twice."},
+        {"command": "thirdshift dismiss pickup-20261215T100000-0500", "reason": "Its issue merged."},
+        {"do": "delete", "path": "/tmp/x", "reason": "Disk is full."}
+    ]);
+
+    let first = tick(&scenario, Some(&resend), &output);
+    let summary = "Steward tick complete: 0 done, 0 skipped, 0 failed, 3 proposals, 1 question";
+    assert!(first.stderr.contains(summary), "{}", first.stderr);
+    let rows = held(&scenario);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (id, command) = &rows[0];
+    assert!(
+        command.starts_with("gh issue create --repo acme/widgets"),
+        "{command}"
+    );
+    let open = fs::read_to_string(scenario.path(&format!("{FLEET}/open.md"))).unwrap();
+    assert!(open.contains(&format!("## {id}")), "{open}");
+    assert!(open.contains("file an issue in acme/widgets"), "{open}");
+
+    let entry = fs::read_dir(scenario.path(&format!("{FLEET}/notes")))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let notes = fs::read_to_string(entry.path()).unwrap();
+    let transcript = format!("{}{}", first.stdout, first.stderr);
+    let lines: Vec<_> = notes
+        .lines()
+        .filter_map(|line| line.strip_prefix("  - "))
+        .collect();
+    assert_eq!(lines.len(), 3, "{notes}");
+    assert!(
+        lines[0].starts_with(&format!("Proposed: {command}")),
+        "{notes}"
+    );
+    assert!(
+        lines[1].starts_with("Proposed: thirdshift dismiss pickup-20261215T100000-0500"),
+        "{notes}"
+    );
+    assert!(lines[2].starts_with("Not done: delete"), "{notes}");
+    let mut log = transcript.as_str();
+    for line in lines {
+        log = log
+            .split_once(line)
+            .unwrap_or_else(|| panic!("missing {line} in {log}"))
+            .1;
+    }
+    let requests = resend.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        subject(&requests[0]).ends_with("1 new question, 1 new proposal"),
+        "{}",
+        subject(&requests[0])
+    );
+    let new = "New:          1 question, 1 proposal\n";
+    assert!(text(&requests[0]).contains(new), "{}", text(&requests[0]));
+
+    let repeat = tick(&scenario, Some(&resend), &output);
+    assert!(repeat.stderr.contains(summary), "{}", repeat.stderr);
+    assert_eq!(held(&scenario), rows);
+    let saved = saved_notifications(&scenario);
+    assert_eq!(saved.len(), 2);
+    assert!(saved[0].contains(new), "{}", saved[0]);
+    assert!(
+        saved[1].contains("Seen before:  1 question, 1 proposal\n"),
+        "{}",
+        saved[1]
+    );
+    assert!(!saved[1].contains("New:"), "{}", saved[1]);
+    assert_eq!(resend.requests().len(), 1);
 }
 
 #[test]

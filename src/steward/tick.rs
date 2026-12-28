@@ -10,17 +10,16 @@
 //! it holds no GitHub credentials, no ssh and no writable path outside its
 //! workspace and scratch. Where that sandbox can't start, the tick refuses.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local};
 
-use super::act::{ActionFailure, Carried, Outcome, Steward};
+use super::act::{Steward, Summary, TickResult};
 use super::memory::Memory;
-use super::output::{Output, Proposal, Question};
-use super::questions::New;
+use super::output::Output;
+use super::questions::{Comparison, Counts};
 use crate::config::UserConfig;
 use crate::git::Git;
 use crate::harness::{Choice, ChosenBy};
@@ -34,81 +33,35 @@ pub(crate) const CHECK: &str = "check.json";
 /// The file in the workspace holding this account's crontab entries.
 pub(crate) const CRONJOBS: &str = "cronjobs.json";
 
-/// How a tick that completed ended: what came of its actions, the questions
-/// it asked, and which of those and its proposals the Day shift hasn't heard
-/// of.
+/// A completed tick shares only counts and a local pointer (ADR 0038).
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Ended {
-    pub done: usize,
-    pub skipped: usize,
-    pub failed: usize,
-    /// How many actions were not done, each a proposal.
-    pub proposed: usize,
-    /// The proposals with an exact command for the Day shift to run.
-    pub proposals: Vec<Proposal>,
-    failures: BTreeMap<String, String>,
-    pub questions: Vec<Question>,
-    /// The questions, proposals and action failures new since the last tick.
-    pub new: New,
-    /// The Open threads, where the Day shift answers a question.
-    pub open_md: PathBuf,
+    summary: Summary,
+    notification: Comparison,
+    open_md: PathBuf,
 }
 
 impl Ended {
-    fn of(
-        carried: &[Carried],
-        proposals: Vec<Proposal>,
-        failures: BTreeMap<String, String>,
-        questions: Vec<Question>,
-        new: New,
-        open_md: PathBuf,
-    ) -> Self {
-        let count = |matches: fn(&Outcome) -> bool| {
-            carried
-                .iter()
-                .filter(|carried| matches(&carried.outcome))
-                .count()
-        };
-        Self {
-            done: count(|outcome| matches!(outcome, Outcome::Done(_))),
-            skipped: count(|outcome| matches!(outcome, Outcome::Skipped(_))),
-            failed: count(|outcome| matches!(outcome, Outcome::Failed(_))),
-            proposed: count(|outcome| matches!(outcome, Outcome::Proposed { .. })),
-            proposals,
-            failures,
-            questions,
-            new,
-            open_md,
-        }
-    }
-
     pub fn summary(&self) -> String {
         format!(
             "Steward tick complete: {} done, {} skipped, {} failed, {}, {}",
-            self.done,
-            self.skipped,
-            self.failed,
-            plural(self.proposed, "proposal"),
-            plural(self.questions.len(), "question")
+            self.summary.done,
+            self.summary.skipped,
+            self.summary.failed,
+            plural(self.summary.proposed, "proposal"),
+            plural(self.summary.questions, "question")
         )
     }
 
     /// Whether the tick has something for the Day shift to hear about by
     /// email: a question, proposal or action failure the last tick didn't leave.
     pub fn tells_the_day_shift(&self) -> bool {
-        !self.new.questions.is_empty()
-            || !self.new.proposals.is_empty()
-            || !self.new.failures.is_empty()
+        self.notification.new != Counts::default()
     }
 
     /// The Run notification's subject: what is new.
     pub fn subject(&self, host: &str) -> String {
-        let new = tally(
-            "new ",
-            self.new.questions.len(),
-            self.new.proposals.len(),
-            self.new.failures.len(),
-        );
+        let new = tally("new ", &self.notification.new);
         format!(
             "[thirdshift] Steward tick on {}: {new}",
             crate::notification::notification_field(host),
@@ -122,35 +75,24 @@ impl Ended {
     /// id: each question waits in Needs you, and each proposal and action
     /// failure is in the Command log.
     pub fn notification(&self) -> String {
-        let (questions, proposals, failures) = (
-            self.new.questions.len(),
-            self.new.proposals.len(),
-            self.new.failures.len(),
-        );
         let mut text = String::new();
-        let fresh = tally("", questions, proposals, failures);
+        let fresh = tally("", &self.notification.new);
         if !fresh.is_empty() {
             text += &format!("New:          {fresh}\n");
         }
-        // What is new is a part of what the tick left.
-        let again = tally(
-            "",
-            self.questions.len().saturating_sub(questions),
-            self.proposals.len().saturating_sub(proposals),
-            self.failures.len().saturating_sub(failures),
-        );
+        let again = tally("", &self.notification.seen);
         if !again.is_empty() {
             text += &format!("Seen before:  {again}\n");
         }
-        if !self.questions.is_empty() {
+        if self.summary.questions > 0 {
             text += &format!(
                 "Needs you:    {} open in Needs you (thirdshift status, or the Console); \
                  answer each under its heading in {}, or dismiss its row\n",
-                plural(self.questions.len(), "question"),
+                plural(self.summary.questions, "question"),
                 self.open_md.display()
             );
         }
-        if !self.proposals.is_empty() || !self.failures.is_empty() {
+        if self.notification.new.has_details() || self.notification.seen.has_details() {
             text += "Details:      each proposal's command and reason, and each action failure, \
                      are in the Command log\n";
         }
@@ -162,14 +104,19 @@ impl Ended {
     }
 }
 
-/// How many `questions`, `proposals` and `failures`, each noun after
-/// `prefix`, leaving out those there are none of: "2 new questions, 1 new
-/// proposal".
-fn tally(prefix: &str, questions: usize, proposals: usize, failures: usize) -> String {
+impl Counts {
+    /// Proposal commands and action failures have details in the Command log.
+    fn has_details(&self) -> bool {
+        self.proposals > 0 || self.failures > 0
+    }
+}
+
+/// Leave out empty categories: "2 new questions, 1 new proposal".
+fn tally(prefix: &str, counts: &Counts) -> String {
     [
-        (questions, "question"),
-        (proposals, "proposal"),
-        (failures, "action failure"),
+        (counts.questions, "question"),
+        (counts.proposals, "proposal"),
+        (counts.failures, "action failure"),
     ]
     .into_iter()
     .filter(|(n, _)| *n > 0)
@@ -263,16 +210,15 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
         Ok(())
     })?;
     let (_workspace, workspace) = finished.context("the steward session ran on no route")?;
-    let mut output = Output::read(&workspace, first_tick)?;
+    let output = Output::read(&workspace, first_tick)?;
     // Read before any file changes or action: a tick that can't read what
     // the last one left fails with the fleet's memory as it was.
     let left = super::questions::Left::read(&config.logs_dir)?;
     let mut steward = Steward::new(config, &facts, memory.directory().to_owned());
-    let carried = steward.carry_out(&output.actions, &mut output.questions, &left);
-    super::questions::add_to_open(&mut output.open, &output.questions);
-    report(&output, &carried);
-    let lines: Vec<String> = carried.iter().map(Carried::line).collect();
-    let backup = memory.write(&output, &lines, started)?;
+    let mut tick = steward.carry_out(output, &left);
+    super::questions::add_to_open(&mut tick.output.open, &tick.output.questions);
+    report(&tick);
+    let backup = memory.write(&tick.output, &tick.lines, started)?;
     if let Some(backup) = backup {
         progress::step(format_args!(
             "{} backed up to {}",
@@ -280,24 +226,14 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
             backup.display()
         ));
     }
-    let proposals: Vec<_> = carried.iter().filter_map(Carried::proposal).collect();
-    let failures: BTreeMap<_, _> = carried
-        .iter()
-        .filter_map(|action| action.failure(&config.logs_dir))
-        .map(|ActionFailure { action, error }| (action, error))
-        .collect();
-    let failure_keys: Vec<_> = failures.keys().cloned().collect();
-    let new = left.replace(&output.questions, &proposals, &failure_keys, started)?;
+    let notification = left.replace(tick.history(), started)?;
     // The tick's completion is its last write.
     pending.publish(started)?;
-    Ok(Ended::of(
-        &carried,
-        proposals,
-        failures,
-        output.questions,
-        new,
-        super::open_threads(&home),
-    ))
+    Ok(Ended {
+        summary: tick.summary,
+        notification,
+        open_md: super::open_threads(&home),
+    })
 }
 
 /// What every route's workspace starts with: the fleet check's facts, this
@@ -456,11 +392,12 @@ fn routable(error: &anyhow::Error) -> bool {
 
 /// Show what the tick returned in its Command log: its note, what came of
 /// each action, and each question.
-fn report(output: &Output, carried: &[Carried]) {
+fn report(tick: &TickResult) {
+    let output = &tick.output;
     let shown = |text: &str| crate::cronjobs::report_line(text);
     logs::print(&format!("Steward note: {}", shown(&output.note)));
-    for carried in carried {
-        logs::print(&shown(&carried.line()));
+    for line in &tick.lines {
+        logs::print(&shown(line));
     }
     for question in &output.questions {
         logs::print(&format!(

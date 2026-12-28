@@ -3,7 +3,7 @@ use chrono::{Local, TimeDelta, TimeZone};
 use super::super::{comment_command, dismiss_command, hold, refused};
 use super::*;
 use crate::issue::IssueUrl;
-use crate::steward::output::{Question, Unrecognised};
+use crate::steward::output::{Proposal, Question, Unrecognised};
 
 fn no_logs() -> &'static std::path::Path {
     std::path::Path::new("missing-steward-logs")
@@ -106,10 +106,10 @@ fn a_peer_label_refusal_proposes_thirdshifts_command_not_the_peers() {
         .proposal()
         .expect("a refused label still has a command for the Day shift");
     assert_eq!(
-        proposal.command,
+        proposal,
         "gh issue edit 7 --repo acme/widgets --add-label ready-for-agent"
     );
-    assert!(!proposal.command.contains(payload), "{proposal:?}");
+    assert!(!proposal.contains(payload), "{proposal:?}");
     assert!(!finished.line().contains(payload), "{}", finished.line());
     assert!(!finished.line().contains("curl"), "{}", finished.line());
 }
@@ -132,11 +132,8 @@ fn a_refused_peer_dismiss_names_that_machine_and_a_local_dismiss_does_not() {
         },
     );
     let proposal = peer.proposal().expect("a refused dismiss has a command");
-    assert_eq!(
-        proposal.command,
-        format!("{} --machine east", dismiss_command(row))
-    );
-    assert!(!proposal.command.contains("curl"), "{proposal:?}");
+    assert_eq!(proposal, format!("{} --machine east", dismiss_command(row)));
+    assert!(!proposal.contains("curl"), "{proposal:?}");
     assert!(!peer.line().contains("curl"), "{}", peer.line());
 
     let local_command = dismiss_command(row);
@@ -147,7 +144,7 @@ fn a_refused_peer_dismiss_names_that_machine_and_a_local_dismiss_does_not() {
         }),
         refused(Some(local_command.clone()), "still has agent-failed"),
     );
-    assert_eq!(local.proposal().unwrap().command, local_command);
+    assert_eq!(local.proposal().unwrap(), local_command);
     assert!(!local_command.contains("--machine"), "{local_command}");
 }
 
@@ -191,7 +188,7 @@ fn a_refused_peer_retry_is_not_a_command_and_names_the_recovery() {
         }),
         refused(Some(recovery.into()), "it is not a failed Command"),
     );
-    assert_eq!(local.proposal().unwrap().command, recovery);
+    assert_eq!(local.proposal().unwrap(), recovery);
 }
 
 #[test]
@@ -247,12 +244,13 @@ fn private_text_is_withheld_from_a_proposal_command_and_its_reason() {
         },
     );
     let proposal = reason.proposal().expect("the command itself is safe");
-    assert_eq!(proposal.command, "crontab -l");
+    assert_eq!(proposal, "crontab -l");
     assert!(
-        proposal
-            .reason
+        reason
+            .line()
             .contains("Reason withheld because it names a private Security advisory"),
-        "{proposal:?}"
+        "{}",
+        reason.line()
     );
     assert!(!reason.line().contains("GHSA-"), "{}", reason.line());
 }
@@ -276,10 +274,9 @@ fn peer_label_refusal_reason_is_withheld() {
         logs.path(),
         &[],
     );
-    assert!(
-        !carried.proposal().unwrap().reason.contains(marker),
-        "{}",
-        carried.line()
+    assert_eq!(
+        carried.proposal(),
+        Some("gh issue edit 7 --repo acme/widgets --add-label ready-for-agent")
     );
     assert!(!carried.line().contains(marker), "{}", carried.line());
 }
