@@ -216,7 +216,7 @@ pub(crate) fn run(config: &UserConfig, memory: &Memory, harness: &Choice) -> Res
     let left = super::questions::Left::read(&config.logs_dir)?;
     let mut steward = Steward::new(config, &facts, memory.directory().to_owned());
     let mut tick = steward.carry_out(output, &left);
-    super::questions::add_to_open(&mut tick.output.open, &tick.output.questions);
+    super::questions::add_missing(&mut tick.output.open, &tick.output.questions);
     report(&tick);
     let backup = memory.write(&tick.output, &tick.lines, started)?;
     if let Some(backup) = backup {

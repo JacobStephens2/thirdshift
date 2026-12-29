@@ -21,6 +21,9 @@ use sha2::{Digest, Sha256};
 use super::output::Question;
 use crate::config::UserConfig;
 use crate::logs::status::generated::{self, Row};
+pub(super) use open_threads::add_missing;
+
+mod open_threads;
 
 /// The open questions, in the machine's log folder beside the steward's
 /// Command records, so the Console sees them change.
@@ -195,91 +198,6 @@ fn record_path(logs_dir: &Path, open: &OpenQuestion) -> PathBuf {
         .join(format!("{}.json", facts_digest(open)))
 }
 
-/// Whether the Day shift has written an answer under the question `id` in
-/// `open`, the Open threads: under a heading that names the `id`, a line
-/// that starts `Answer:` with text after it, or followed by text before the
-/// next heading.
-pub(crate) fn answered(open: &str, id: &str) -> bool {
-    let mut section = None;
-    for line in open.lines() {
-        let line = line.trim();
-        if let Some(title) = heading(line) {
-            if section.is_some() {
-                return false;
-            }
-            if names(title, id) {
-                section = Some(false);
-            }
-            continue;
-        }
-        let Some(after_label) = section.as_mut() else {
-            continue;
-        };
-        if *after_label {
-            if !line.is_empty() {
-                return true;
-            }
-        } else if let Some(answer) = answer(line) {
-            if !answer.is_empty() {
-                return true;
-            }
-            *after_label = true;
-        }
-    }
-    false
-}
-
-/// A Markdown heading's text.
-fn heading(line: &str) -> Option<&str> {
-    let text = line.trim_start_matches('#');
-    let level = line.len() - text.len();
-    ((1..=6).contains(&level) && text.starts_with([' ', '\t']))
-        .then(|| text.trim().trim_end_matches('#').trim())
-}
-
-/// Whether a heading's `title` names the question `id` as one of its words.
-fn names(title: &str, id: &str) -> bool {
-    title
-        .to_lowercase()
-        .split(|character: char| {
-            !(character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-')
-        })
-        .any(|word| word == id)
-}
-
-/// Questions generated after the session need their own place for an answer.
-pub(super) fn add_to_open(open: &mut String, questions: &[Question]) {
-    use std::fmt::Write;
-
-    for question in questions {
-        if !open
-            .lines()
-            .filter_map(heading)
-            .any(|title| names(title, &question.id))
-        {
-            let _ = writeln!(
-                open,
-                "\n## {}\n\n{}\n\nAnswer:",
-                question.id, question.question
-            );
-        }
-    }
-}
-
-/// The text after an `Answer:` label, with any list, quote or emphasis
-/// markers around the label left out.
-fn answer(line: &str) -> Option<&str> {
-    let markers = ['-', '*', '>', '_', ' ', '\t'];
-    let line = line.trim_start_matches(markers);
-    let label = line.get(.."answer".len())?;
-    if !label.eq_ignore_ascii_case("answer") {
-        return None;
-    }
-    let rest = line["answer".len()..].trim_start_matches(['*', '_']);
-    let rest = rest.strip_prefix(':')?;
-    Some(rest.trim_start_matches(['*', '_']).trim())
-}
-
 /// Each open question's Needs you row, with the file its Dismissal is kept
 /// beside, for `status` and the Console. One answered in `open.md` is left
 /// out.
@@ -298,9 +216,11 @@ pub(crate) fn rows(config: &UserConfig) -> Vec<Row> {
         .as_ref()
         .and_then(|path| std::fs::read_to_string(path).ok())
         .unwrap_or_default();
+    let answered =
+        open_threads::answered(&threads, file.questions.iter().map(|open| open.id.as_str()));
     file.questions
         .iter()
-        .filter(|open| !answered(&threads, &open.id))
+        .filter(|open| !answered.contains(open.id.as_str()))
         .map(|open| {
             Row::question(
                 format!("{SELECTOR}{}", open.id),
@@ -424,22 +344,5 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, "not json").unwrap();
         assert!(Left::read(logs.path()).is_err());
-    }
-
-    #[test]
-    fn an_answer_is_text_after_answer_under_the_questions_heading() {
-        let open = "# Open threads\n\n## pause-crons\n\nPause them?\n\nAnswer:\n\n\
-                    ## retire-droplet\n\nRetire it?\n\nAnswer: yes, on Friday.\n\n\
-                    ### Question `keep-key`\n\n- **Answer:**\n  Keep it.\n\n\
-                    ## other\n\nAnswer: not this one\n";
-        assert!(!answered(open, "pause-crons"));
-        assert!(answered(open, "retire-droplet"));
-        assert!(answered(open, "keep-key"));
-        assert!(!answered(open, "missing"));
-        assert!(!answered(open, "pause"));
-        assert!(!answered(
-            "## pause-crons\nAnswer:\n## next\nText\n",
-            "pause-crons"
-        ));
     }
 }

@@ -380,6 +380,41 @@ fn a_row_leaves_once_answered_or_withdrawn() {
 }
 
 #[test]
+fn a_tick_keeps_an_answer_under_an_indented_heading_and_adds_only_missing_headings() {
+    let scenario = scenario("");
+    let supplied = "  ## pause-crons\n\nPause them?\n\nAnswer: yes\n\n\
+                    ## retire-droplet-2\n\nRetire droplet-2?\n\nAnswer:\n";
+    let mut output = quiet();
+    output["open"] = json!(supplied);
+    output["questions"] = json!([
+        {"id": "pause-crons", "question": "Pause them?"},
+        retire(),
+        {"id": "keep-key", "question": "Keep the deploy key?\nIt expires in March."}
+    ]);
+
+    tick(&scenario, None, &output);
+
+    let open = scenario.path(&format!("{FLEET}/open.md"));
+    let saved = fs::read_to_string(&open).unwrap();
+    assert_eq!(
+        saved,
+        format!(
+            "{supplied}\n## keep-key\n\nKeep the deploy key?\nIt expires in March.\n\nAnswer:\n"
+        )
+    );
+    assert_eq!(waiting(&scenario), ["retire-droplet-2", "keep-key"]);
+
+    // The Day shift takes back one answer and writes another.
+    let edited = saved.replacen("Answer: yes\n", "Answer:\n", 1).replacen(
+        "It expires in March.\n\nAnswer:\n",
+        "It expires in March.\n\nAnswer: keep it.\n",
+        1,
+    );
+    fs::write(&open, edited).unwrap();
+    assert_eq!(waiting(&scenario), ["pause-crons", "retire-droplet-2"]);
+}
+
+#[test]
 fn a_dismissed_question_stays_dismissed_until_its_facts_change() {
     let scenario = scenario("");
     tick(&scenario, None, &asking(&[pause(), retire()]));
