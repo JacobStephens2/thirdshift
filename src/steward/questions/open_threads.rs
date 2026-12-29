@@ -38,10 +38,7 @@ pub(in crate::steward) fn add_missing(open: &mut String, questions: &[Question])
 
 /// Which of `ids` the Day shift has answered in `open`, each under the
 /// first heading that names it. A question with no heading is unanswered.
-pub(in crate::steward) fn answered<'a>(
-    open: &str,
-    ids: impl IntoIterator<Item = &'a str>,
-) -> HashSet<&'a str> {
+pub(super) fn answered<'a>(open: &str, ids: impl IntoIterator<Item = &'a str>) -> HashSet<&'a str> {
     let mut scan = Scan::new(ids);
     scan.read(open);
     scan.ids
@@ -104,20 +101,20 @@ impl<'a> Scan<'a> {
                 continue;
             } else if self.after_label {
                 if !line.is_empty() {
-                    self.answer();
+                    self.mark_answered();
                 }
-            } else if let Some(answer) = answer(line) {
-                if answer.is_empty() {
+            } else if let Some(text) = answer_text(line) {
+                if text.is_empty() {
                     self.after_label = true;
                 } else {
-                    self.answer();
+                    self.mark_answered();
                 }
             }
         }
     }
 
     /// The section being read is answered, for every question it belongs to.
-    fn answer(&mut self) {
+    fn mark_answered(&mut self) {
         for id in self.section.drain(..) {
             self.ids.insert(id, State::Answered);
         }
@@ -145,7 +142,7 @@ fn words(title: &str) -> impl Iterator<Item = &str> {
 
 /// The text after an `Answer:` label, with any list, quote or emphasis
 /// markers around the label left out.
-fn answer(line: &str) -> Option<&str> {
+fn answer_text(line: &str) -> Option<&str> {
     let markers = ['-', '*', '>', '_', ' ', '\t'];
     let line = line.trim_start_matches(markers);
     let label = line.get(.."answer".len())?;
