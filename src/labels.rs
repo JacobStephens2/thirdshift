@@ -221,14 +221,12 @@ impl<'a> Edit<'a> {
     }
 
     /// The issue it changes.
-    #[cfg(test)]
     pub fn issue(&self) -> &IssueUrl {
         self.issue
     }
 
     /// The labels it takes off and puts on, in that order: only those it
     /// changes.
-    #[cfg(test)]
     pub fn changes(&self) -> (Vec<Label>, Vec<Label>) {
         let off = self
             .off
