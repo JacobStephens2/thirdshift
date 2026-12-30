@@ -288,21 +288,24 @@ fn two_requests_for_the_last_retry_run_only_one_operation() {
 }
 
 #[test]
-fn different_failures_have_different_question_ids() {
-    assert_ne!(question_id("acme/foo_bar#1"), question_id("acme/foo-bar#1"));
-}
-
-#[test]
 fn different_issues_keep_distinct_retry_question_ids() {
-    assert_ne!(
-        question_id("acme/widgets-core#7"),
-        question_id("acme/widgets_core#7")
-    );
+    for (first, second) in [
+        ("acme/foo_bar#1", "acme/foo-bar#1"),
+        ("acme/widgets-core#7", "acme/widgets_core#7"),
+    ] {
+        assert_ne!(
+            question_after_two_retries(first, "thirdshift retry").id,
+            question_after_two_retries(second, "thirdshift retry").id,
+            "{first} and {second}"
+        );
+    }
 }
 
 #[test]
 fn a_question_id_is_a_valid_steward_question_id() {
-    assert_eq!(question_id("Acme/widgets#12"), "retried-acme-widgets-12");
-    let long = question_id(&format!("{}-/x#1", "a".repeat(55)));
+    let simple = question_after_two_retries("Acme/widgets#12", "thirdshift retry");
+    assert_eq!(simple.id, "retried-acme-widgets-12");
+    let long =
+        question_after_two_retries(&format!("acme/{}#1", "a".repeat(55)), "thirdshift retry").id;
     assert!(long.len() <= 64 && !long.ends_with('-'), "{long}");
 }
