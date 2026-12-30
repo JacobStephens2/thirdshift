@@ -5,12 +5,15 @@
 //! paired one, and keeps an id that is already open.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta};
 
-use crate::issue::IssueIdentity;
+use super::Outcome;
+use crate::console::Started;
+use crate::issue::{IssueIdentity, IssueUrl};
+use crate::labels::{Edit, READY_FOR_AGENT};
 use crate::steward::output::{Question, issue_reference};
 
 /// The file, in the fleet directory.
@@ -25,100 +28,134 @@ const RETRY_QUESTION_START: &str = "The steward has retried ";
 const RETRY_TIME_FORMAT: &str = "%Y-%m-%d %H:%M";
 const RETRY_QUESTION_CONTINUATION: &str = ", and it needs retrying again.";
 
-/// Each failure's retries, as the times they were started.
-pub(crate) struct Retries {
-    path: PathBuf,
-    retried: BTreeMap<String, Vec<DateTime<Local>>>,
-    _lock: std::fs::File,
+/// A detached start can report a skip and still spend a retry. A decision
+/// made before the operation (a refusal or a question) spends none.
+pub(super) enum Attempted<T> {
+    Performed(T),
+    Decided(Outcome),
 }
 
-impl Retries {
-    /// Serialize retry checks and writes across this machine's tick and
-    /// requests from other stewards.
-    pub fn locked(fleet: &Path) -> Result<Self> {
-        std::fs::create_dir_all(fleet)?;
-        let lock = std::fs::File::create(fleet.join("retries.lock"))?;
-        lock.lock()?;
-        let path = fleet.join(FILE);
-        let retried = match std::fs::read(&path) {
-            Ok(bytes) => {
-                let stored: BTreeMap<String, Vec<DateTime<Local>>> = serde_json::from_slice(&bytes)
-                    .with_context(|| format!("{} is not the steward's retries", path.display()))?;
-                let mut canonical: BTreeMap<String, Vec<DateTime<Local>>> = BTreeMap::new();
-                for (key, times) in stored {
-                    let failure = crate::steward::output::issue_reference(&key)
-                        .map_or(key, |issue| issue.identity().to_string());
-                    canonical.entry(failure).or_default().extend(times);
-                }
-                for times in canonical.values_mut() {
-                    times.sort_unstable();
-                }
-                canonical
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
-            Err(error) => {
-                return Err(error).with_context(|| format!("could not read {}", path.display()));
-            }
+use Attempted::{Decided, Performed};
+
+type History = BTreeMap<String, Vec<DateTime<Local>>>;
+
+/// Hold the owning machine's lock from the fresh eligibility checks through
+/// the effect, its accounting and the caller's Activity log entry.
+pub(super) fn with_attempt(
+    fleet: &Path,
+    now: DateTime<Local>,
+    action: impl FnOnce(Attempt<'_>) -> Result<Outcome>,
+) -> Result<Outcome> {
+    std::fs::create_dir_all(fleet)?;
+    let lock = std::fs::File::create(fleet.join("retries.lock"))?;
+    lock.lock()?;
+    let path = fleet.join(FILE);
+    let retried = read_window(&path, now)?;
+    action(Attempt {
+        path: &path,
+        now,
+        retried,
+    })
+}
+
+/// Combine older spellings of an issue before ordering its current retries.
+fn read_window(path: &Path, now: DateTime<Local>) -> Result<History> {
+    let stored: History = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .with_context(|| format!("{} is not the steward's retries", path.display()))?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(History::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", path.display()));
+        }
+    };
+    let since = now - TimeDelta::days(WINDOW_DAYS);
+    let mut retried = History::new();
+    for (key, mut times) in stored {
+        times.retain(|at| *at > since);
+        if !times.is_empty() {
+            let failure = issue_reference(&key).map_or(key, |issue| issue.identity().to_string());
+            retried.entry(failure).or_default().extend(times);
+        }
+    }
+    for times in retried.values_mut() {
+        times.sort_unstable();
+    }
+    Ok(retried)
+}
+
+/// One action against the history read under the lock.
+pub(super) struct Attempt<'a> {
+    path: &'a Path,
+    now: DateTime<Local>,
+    retried: History,
+}
+
+impl Attempt<'_> {
+    pub(super) fn restart(
+        self,
+        issue: Option<&IssueUrl>,
+        selector: &str,
+        command: &str,
+        start: impl FnOnce() -> Result<Attempted<Started>>,
+    ) -> Result<Attempted<Started>> {
+        let failure =
+            issue.map_or_else(|| selector.to_owned(), |issue| issue.identity().to_string());
+        self.run(Some(failure), command, start)
+    }
+
+    pub(super) fn label(
+        self,
+        edit: &Edit<'_>,
+        command: &str,
+        apply: impl FnOnce() -> Result<()>,
+    ) -> Result<Attempted<()>> {
+        let failure = edit
+            .puts_on(READY_FOR_AGENT)
+            .then(|| edit.issue().identity().to_string());
+        self.run(failure, command, || apply().map(Performed))
+    }
+
+    fn run<T>(
+        mut self,
+        failure: Option<String>,
+        command: &str,
+        operation: impl FnOnce() -> Result<Attempted<T>>,
+    ) -> Result<Attempted<T>> {
+        let Some(failure) = failure else {
+            return operation();
         };
-        Ok(Self {
-            path,
-            retried,
-            _lock: lock,
-        })
+        let times = self.retried.entry(failure.clone()).or_default();
+        if times.len() >= LIMIT {
+            return Ok(Decided(Outcome::Asked(question(
+                &failure, command, times[0],
+            ))));
+        }
+        let result = operation()?;
+        if matches!(result, Performed(_)) {
+            times.push(self.now);
+            let directory = self
+                .path
+                .parent()
+                .context("retries.json has no directory")?;
+            std::fs::create_dir_all(directory)?;
+            super::super::memory::replace(
+                self.path,
+                &serde_json::to_string_pretty(&self.retried)?,
+            )?;
+        }
+        Ok(result)
     }
+}
 
-    /// The retries of `failure` within the window before `now`, oldest first.
-    pub fn of(&self, failure: &str, now: DateTime<Local>) -> Vec<DateTime<Local>> {
-        let since = now - TimeDelta::days(WINDOW_DAYS);
-        self.retried
-            .get(failure)
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|at| *at > since)
-            .collect()
-    }
-
-    /// Whether `failure` has had its [`LIMIT`] of retries.
-    pub fn exhausted(&self, failure: &str, now: DateTime<Local>) -> bool {
-        self.of(failure, now).len() >= LIMIT
-    }
-
-    /// The question a failure asks when it has used its retries.
-    pub(super) fn question(&self, failure: &str, command: &str, now: DateTime<Local>) -> Question {
-        let since = self
-            .of(failure, now)
-            .first()
-            .map(|at| at.format(RETRY_TIME_FORMAT).to_string())
-            .unwrap_or_default();
-        Question {
-            id: question_id(failure),
-            question: format!(
-                "{RETRY_QUESTION_START}{failure} {LIMIT}{TIMES_SINCE}{since}{RETRY_QUESTION_CONTINUATION} \
+fn question(failure: &str, command: &str, oldest: DateTime<Local>) -> Question {
+    let since = oldest.format(RETRY_TIME_FORMAT);
+    Question {
+        id: question_id(failure),
+        question: format!(
+            "{RETRY_QUESTION_START}{failure} {LIMIT}{TIMES_SINCE}{since}{RETRY_QUESTION_CONTINUATION} \
                  Run `{command}` again, or what should happen to it?"
-            ),
-            command: Some(command.to_owned()),
-        }
-    }
-
-    /// Count a retry of `failure` at `now`, forgetting those past the
-    /// window, and keep the file at once.
-    pub fn record(&mut self, failure: &str, now: DateTime<Local>) -> Result<()> {
-        let since = now - TimeDelta::days(WINDOW_DAYS);
-        for times in self.retried.values_mut() {
-            times.retain(|at| *at > since);
-        }
-        self.retried.retain(|_, times| !times.is_empty());
-        self.retried
-            .entry(failure.to_owned())
-            .or_default()
-            .push(now);
-        let directory = self
-            .path
-            .parent()
-            .context("retries.json has no directory")?;
-        std::fs::create_dir_all(directory)?;
-        super::super::memory::replace(&self.path, &serde_json::to_string_pretty(&self.retried)?)
+        ),
+        command: Some(command.to_owned()),
     }
 }
 
@@ -214,76 +251,4 @@ pub(crate) fn question_id(failure: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use chrono::TimeZone;
-
-    #[test]
-    fn distinct_fleet_aliases_do_not_share_retry_questions() {
-        let fleet = tempfile::tempdir().unwrap();
-        let mut retries = Retries::locked(fleet.path()).unwrap();
-        let now = Local.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap();
-        for failure in ["acme/widgets#7", "acme/widgets#8"] {
-            retries.record(failure, now - TimeDelta::hours(2)).unwrap();
-            retries.record(failure, now - TimeDelta::hours(1)).unwrap();
-        }
-        for (open_machine, machine) in [
-            ("east times since backup", "east times since lab"),
-            (
-                "east. The steward has retried acme/widgets#8 2 times since migration",
-                "east",
-            ),
-        ] {
-            let mut backup = retries.question("acme/widgets#7", "thirdshift retry-7", now);
-            identify(&mut backup, Some(open_machine), &[]);
-
-            let mut lab = retries.question("acme/widgets#8", "thirdshift retry-8", now);
-            let expected = peer_retry_id(machine, &lab.id);
-            identify(
-                &mut lab,
-                Some(machine),
-                &[OpenRetry {
-                    id: &backup.id,
-                    text: &backup.question,
-                }],
-            );
-            assert_eq!(lab.id, expected, "{open_machine} and {machine}");
-        }
-    }
-
-    #[test]
-    fn a_failure_is_retried_up_to_the_limit_within_the_window() {
-        let fleet = tempfile::tempdir().unwrap();
-        let now = Local.with_ymd_and_hms(2026, 12, 15, 10, 0, 0).unwrap();
-        let failure = "acme/widgets#12";
-        let mut retries = Retries::locked(fleet.path()).unwrap();
-        retries.record(failure, now - TimeDelta::days(8)).unwrap();
-        retries.record(failure, now - TimeDelta::hours(2)).unwrap();
-        assert!(!retries.exhausted(failure, now), "an old retry has lapsed");
-        retries.record(failure, now).unwrap();
-        drop(retries);
-        let read = Retries::locked(fleet.path()).unwrap();
-        assert!(read.exhausted(failure, now));
-        assert!(!read.exhausted("acme/widgets#13", now));
-    }
-
-    #[test]
-    fn different_failures_have_different_question_ids() {
-        assert_ne!(question_id("acme/foo_bar#1"), question_id("acme/foo-bar#1"));
-    }
-
-    #[test]
-    fn different_issues_keep_distinct_retry_question_ids() {
-        assert_ne!(
-            question_id("acme/widgets-core#7"),
-            question_id("acme/widgets_core#7")
-        );
-    }
-
-    #[test]
-    fn a_question_id_is_a_valid_steward_question_id() {
-        assert_eq!(question_id("Acme/widgets#12"), "retried-acme-widgets-12");
-        let long = question_id(&format!("{}-/x#1", "a".repeat(55)));
-        assert!(long.len() <= 64 && !long.ends_with('-'), "{long}");
-    }
-}
+pub(super) mod tests;

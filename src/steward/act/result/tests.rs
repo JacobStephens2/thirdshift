@@ -1,9 +1,8 @@
-use chrono::{Local, TimeDelta, TimeZone};
-
+use super::super::retries::tests::question_after_two_retries;
 use super::super::{comment_command, dismiss_command, hold, refused};
 use super::*;
 use crate::issue::IssueUrl;
-use crate::steward::output::{Proposal, Question, Unrecognised};
+use crate::steward::output::{Proposal, Unrecognised};
 
 fn no_logs() -> &'static std::path::Path {
     std::path::Path::new("missing-steward-logs")
@@ -20,15 +19,6 @@ impl Carried {
         };
         command.as_deref()
     }
-}
-
-fn question_after_two_retries(failure: &str, command: &str) -> Question {
-    let fleet = tempfile::tempdir().unwrap();
-    let mut retries = retries::Retries::locked(fleet.path()).unwrap();
-    let now = Local.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
-    retries.record(failure, now - TimeDelta::hours(2)).unwrap();
-    retries.record(failure, now - TimeDelta::hours(1)).unwrap();
-    retries.question(failure, command, now)
 }
 
 #[test]

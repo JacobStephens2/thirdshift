@@ -38,7 +38,7 @@ mod private;
 mod result;
 pub(crate) mod retries;
 
-use retries::Retries;
+use retries::Attempted::{self, Decided, Performed};
 
 /// The factory label a tick may put on: `ready-for-agent`, back where a
 /// Claim took it off.
@@ -373,75 +373,57 @@ impl<'a> Steward<'a> {
         if let Err(why) = self.reach.row(selector) {
             return Ok(refused(None, why));
         }
-        let mut retries = Retries::locked(&self.fleet)?;
-        let now = crate::logs::status::steward_rows(self.config)?;
-        let row = match current_row(selector, &now.needs_you.rows) {
-            Ok(row) => row,
-            Err(skipped) => return Ok(skipped),
-        };
-        let Restart {
-            repository,
-            issue,
-            args,
-            command,
-        } = match restart(row, harness)? {
-            Ok(restart) => restart,
-            Err(refused) => return Ok(refused),
-        };
-        if now.running.iter().any(|running| {
-            running.selector == selector
-                || issue.as_ref().is_some_and(|issue| {
-                    running
-                        .facts
-                        .issue
-                        .as_deref()
-                        .and_then(|url| IssueUrl::parse(url).ok())
-                        .is_some_and(|running| same_issue(issue, &running))
-                })
-        }) {
-            return Ok(Outcome::Skipped(
-                "a Command is already working on it".into(),
-            ));
-        }
-        if let Some(issue) = &issue
-            && !self.github.issue_is_open(issue)?
-        {
-            return Ok(Outcome::Skipped(format!("{} is closed", reference(issue))));
-        }
-        let failure = issue
-            .as_ref()
-            .map(|issue| issue.identity().to_string())
-            .unwrap_or_else(|| selector.to_owned());
-        if retries.exhausted(&failure, self.now) {
-            return Ok(Outcome::Asked(
-                retries.question(&failure, &command, self.now),
-            ));
-        }
-        let Some(directory) = launch_directory(repository)? else {
-            return Ok(refused(
-                Some(command),
-                format!("this machine knows no Launch directory for {repository}"),
-            ));
-        };
-        let record_repo = match &issue {
-            Some(issue) if args.first() == Some(&issue.url) => issue.repo(),
-            _ => super::output::repository_reference(repository)?,
-        };
-        let started =
-            crate::console::start_detached(&directory, &record_repo, &args, &self.actor(), None)?;
-        retries.record(&failure, self.now)?;
-        Ok(match started {
-            Started::Command { name, .. } => {
-                Outcome::Done(format!("started {name} with {command}"))
+        retries::with_attempt(&self.fleet, self.now, |attempt| {
+            let now = crate::logs::status::steward_rows(self.config)?;
+            let row = match current_row(selector, &now.needs_you.rows) {
+                Ok(row) => row,
+                Err(skipped) => return Ok(skipped),
+            };
+            let restart = match restart(row, harness)? {
+                Ok(restart) => restart,
+                Err(refused) => return Ok(refused),
+            };
+            let issue = restart.issue.as_ref();
+            if now.running.iter().any(|running| {
+                running.selector == selector
+                    || issue.is_some_and(|issue| {
+                        running
+                            .facts
+                            .issue
+                            .as_deref()
+                            .and_then(|url| IssueUrl::parse(url).ok())
+                            .is_some_and(|running| same_issue(issue, &running))
+                    })
+            }) {
+                return Ok(Outcome::Skipped(
+                    "a Command is already working on it".into(),
+                ));
             }
-            Started::Early { outcome, .. } => match outcome {
-                EarlyOutcome::Started { process_id } => {
-                    Outcome::Done(format!("started process {process_id} with {command}"))
+            if let Some(issue) = issue
+                && !self.github.issue_is_open(issue)?
+            {
+                return Ok(Outcome::Skipped(format!("{} is closed", reference(issue))));
+            }
+            let started = match attempt.restart(issue, selector, &restart.command, || {
+                restart.launch(&self.actor())
+            })? {
+                Performed(started) => started,
+                Decided(outcome) => return Ok(outcome),
+            };
+            let command = restart.command;
+            Ok(match started {
+                Started::Command { name, .. } => {
+                    Outcome::Done(format!("started {name} with {command}"))
                 }
-                EarlyOutcome::Skipped { reason } => {
-                    Outcome::Skipped(format!("{command} was skipped: {reason}"))
-                }
-            },
+                Started::Early { outcome, .. } => match outcome {
+                    EarlyOutcome::Started { process_id } => {
+                        Outcome::Done(format!("started process {process_id} with {command}"))
+                    }
+                    EarlyOutcome::Skipped { reason } => {
+                        Outcome::Skipped(format!("{command} was skipped: {reason}"))
+                    }
+                },
+            })
         })
     }
 
@@ -508,48 +490,34 @@ impl<'a> Steward<'a> {
                 ),
             ));
         }
-        let mut retries = Retries::locked(&self.fleet)?;
-        let read = self.github.issue(&issue)?;
-        if !read.is_open {
-            return Ok(Outcome::Skipped(format!("{} is closed", reference(&issue))));
-        }
-        let edit = crate::labels::Edit::of(&issue, read.labels.clone(), &off, &on);
-        let puts_on: Vec<Label> = on
-            .iter()
-            .copied()
-            .filter(|label| edit.puts_on(*label))
-            .collect();
-        let takes_off: Vec<Label> = off
-            .iter()
-            .copied()
-            .filter(|label| edit.takes_off(*label))
-            .collect();
-        if puts_on.is_empty() && takes_off.is_empty() {
-            return Ok(Outcome::Skipped("its labels are already so".into()));
-        }
-        let failure = issue.identity().to_string();
-        let readies = puts_on.contains(&READY_FOR_AGENT);
-        if readies {
-            if let Some(why) = self.ready_refusal(&issue, &read.labels)? {
+        retries::with_attempt(&self.fleet, self.now, |attempt| {
+            let read = self.github.issue(&issue)?;
+            if !read.is_open {
+                return Ok(Outcome::Skipped(format!("{} is closed", reference(&issue))));
+            }
+            let edit = crate::labels::Edit::of(&issue, read.labels, &off, &on);
+            let (takes_off, puts_on) = edit.changes();
+            if puts_on.is_empty() && takes_off.is_empty() {
+                return Ok(Outcome::Skipped("its labels are already so".into()));
+            }
+            if edit.puts_on(READY_FOR_AGENT)
+                && let Some(why) = self.ready_refusal(&issue, edit.labels())?
+            {
                 return Ok(refused(command, why));
             }
-            if retries.exhausted(&failure, self.now) {
-                return Ok(Outcome::Asked(retries.question(&failure, &line, self.now)));
+            if let Decided(outcome) = attempt.label(&edit, &line, || edit.apply(&self.github))? {
+                return Ok(outcome);
             }
-        }
-        edit.apply(&self.github)?;
-        if readies {
-            retries.record(&failure, self.now)?;
-        }
-        let change = change(
-            puts_on.iter().map(|label| label.name()),
-            takes_off.iter().map(|label| label.name()),
-        );
-        crate::logs::activity_for(
-            &issue.repo(),
-            format_args!("#{} labels {change} {}", issue.number, self.actor()),
-        );
-        Ok(Outcome::Done(format!("labelled {change}")))
+            let change = change(
+                puts_on.iter().map(|label| label.name()),
+                takes_off.iter().map(|label| label.name()),
+            );
+            crate::logs::activity_for(
+                &issue.repo(),
+                format_args!("#{} labels {change} {}", issue.number, self.actor()),
+            );
+            Ok(Outcome::Done(format!("labelled {change}")))
+        })
     }
 
     /// Why `ready-for-agent` must not go back on `issue`, with `labels`, if
@@ -810,6 +778,26 @@ struct Restart<'a> {
     args: Vec<String>,
     /// `args` as one `thirdshift` command line.
     command: String,
+}
+
+impl Restart<'_> {
+    fn launch(&self, actor: &Actor) -> Result<Attempted<Started>> {
+        let Some(directory) = launch_directory(self.repository)? else {
+            return Ok(Decided(refused(
+                Some(self.command.clone()),
+                format!(
+                    "this machine knows no Launch directory for {}",
+                    self.repository
+                ),
+            )));
+        };
+        let record_repo = match &self.issue {
+            Some(issue) if self.args.first() == Some(&issue.url) => issue.repo(),
+            _ => super::output::repository_reference(self.repository)?,
+        };
+        crate::console::start_detached(&directory, &record_repo, &self.args, actor, None)
+            .map(Performed)
+    }
 }
 
 /// What starting `row` again runs, or why it is refused, from the row's
