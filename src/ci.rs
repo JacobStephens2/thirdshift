@@ -26,8 +26,8 @@ use rerun_checks::{Awaiting, RerunChecks};
 
 /// How CI on a commit ended.
 pub enum Ci {
-    /// No check or status appeared within the grace period: no CI, which
-    /// counts as passing.
+    /// No check or status appeared within the grace period: no CI was
+    /// observed. Delivery decides whether that allows a merge or report.
     Absent,
     Passed,
     SignOffHold(SignOffHold),
@@ -582,7 +582,7 @@ impl Watch<'_> {
         })?;
         if appeared.is_none() {
             outside.step(format!(
-                "no CI checks appeared on {short}; counting that as passing"
+                "no CI checks appeared on {short} before the wait expired"
             ));
             return Ok(Ci::Absent);
         }
@@ -3281,7 +3281,7 @@ mod tests {
             github.steps,
             [
                 "waiting up to 60s for CI on abcdef0",
-                "no CI checks appeared on abcdef0; counting that as passing",
+                "no CI checks appeared on abcdef0 before the wait expired",
             ]
         );
     }
