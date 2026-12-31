@@ -4678,7 +4678,7 @@ An Architect run yields to the first **Ready issue** or issue that meets every R
 
 An issue passed over for any reason other than settling never skips an Architect run: one that carries a Claim, has an open blocker or an untrusted edit, is a Ticket inside a Spec, is a Spec with open Tickets but no Startable Ticket, is an all-closed Spec without a resumable Spec branch, or is a Base fix's issue, among the rest of the rule. Those get their lines on stderr all the same, and the Architect run goes on. With `pickup.wait_minutes = 0`, there is no settling wait and the check is unchanged. Security runs still check only for settled Ready issues.
 
-The rule doesn't ask whether anything will take the Ready issue. A `ready-for-agent` issue that you mean to run by hand, on a repository with no Pickup line in its crontab, keeps every Architect run on it from starting until you run it, which makes the Claim, or take the label off.
+The rule doesn't ask whether anything will take the Ready issue. A `ready-for-agent` issue that you mean to run by hand, on a repository with no Pickup line in its crontab, holds off an Architect run until you run the issue, remove its label or exclude its author on that Architect run.
 
 ### The Command limit
 
@@ -4849,7 +4849,9 @@ PATH=/home/you/.local/bin:/usr/local/bin:/usr/bin:/bin
 */5 * * * * cd /home/you/repos/widgets && thirdshift secure base main harness claude security-fix >> /home/you/thirdshift-secure.log 2>&1
 ```
 
-Each Security Pass yields to a settled **Ready issue**. Repeat `skip-author <login>` or `--skip-author <login>` on its cron line to match your [Pickup Pass](#pickup-runs). The run logs each exclusion and checks the next issue. Only this priority check uses the list. The suggested `secure security-fix` retry keeps it. It is skipped while the repository is at its [Command limit](#the-command-limit) or another Security run is running there, while a fix has failed and its issue stays open, or while the Base branch is unchanged and no fix is waiting. A failed fix pauses scheduled Security runs for the Day shift until its issue is closed; it is never retried by a later Security run or Pickup run. Findings waiting for triage hold off no audit, and a finding found again is not reproduced again once its reproduction has completed. With fixing allowed, a reproduced finding is fixed before the next audit.
+Each Security run yields to a settled **Ready issue**. To pass over the same authors as your [Pickup run](#pickup-runs), repeat `skip-author <login>` or `--skip-author <login>` on the Security run's own cron line. The run logs each exclusion and checks the next issue. Only this priority check uses the list. The suggested `secure security-fix` retry keeps the same logins.
+
+The Security run is skipped while the repository is at its [Command limit](#the-command-limit) or another Security run is running there, while a fix has failed and its issue stays open, or while the Base branch is unchanged and no fix is waiting. A failed fix pauses scheduled Security runs for the Day shift until its issue is closed; it is never retried by a later Security run or Pickup run. Findings waiting for triage hold off no audit, and a finding found again is not reproduced again once its reproduction has completed. With fixing allowed, a reproduced finding is fixed before the next audit.
 
 A skip exits `0` and sends no Run notification. Its reason appears in the **Activity log** once per change of reason. Set `activity.quiet_skips = true` in the [User config](#user-config) to keep those skips out of the scheduler's log. `merge` on the command, or `merge.always = true` in the User config, lets each fix's Ticket run merge its pull request; otherwise it stays ready for review.
 

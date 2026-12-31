@@ -3902,6 +3902,29 @@ fn a_ready_issue_skips_before_any_session_and_keeps_only_the_activity_log() {
 }
 
 #[test]
+fn security_audits_when_the_only_ready_issue_has_a_skipped_author() {
+    let scenario = Scenario::new();
+    scenario.issue_labelled(7, &["ready-for-agent"]);
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = json!({"7": "intake[bot]"});
+    scenario.write_gh_state(&state);
+    scenario.agent_does(&audit_script("[]"));
+
+    let result = scenario.run(&["secure", "skip-author", "Intake[bot]"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 1, "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("#7 passed over: written by intake[bot], whom this Pass skips"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(7), ["ready-for-agent"]);
+}
+
+#[test]
 fn security_passes_over_skipped_authors_but_still_waits_for_settling() {
     let scenario = Scenario::new();
     for number in [7, 8, 9] {

@@ -2662,6 +2662,29 @@ fn a_ready_issue_skips_the_architect_run_before_any_review() {
 }
 
 #[test]
+fn architect_publishes_a_plan_when_the_only_ready_issue_has_a_skipped_author() {
+    let scenario = scenario();
+    ready_issue(&scenario, 7, "Intake", &[]);
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = serde_json::json!({"7": "intake[bot]"});
+    scenario.write_gh_state(&state);
+    scenario.agent_does(AGENT_PUBLISHES_A_TICKET);
+
+    let result = scenario.run(&["architect", "--plan-only", "--skip-author", "Intake[bot]"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, format!("{PLAN_URL}\n"));
+    assert!(
+        result
+            .stderr
+            .contains("#7 passed over: written by intake[bot], whom this Pass skips"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(7), ["ready-for-agent"]);
+}
+
+#[test]
 fn architect_passes_over_skipped_authors_even_while_settling() {
     let scenario = scenario();
     ready_issue(&scenario, 7, "Earlier work", &[]);
