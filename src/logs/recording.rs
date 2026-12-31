@@ -558,7 +558,9 @@ impl<O: Outside> Record<O> {
     pub(super) fn base_ci_skipped(&mut self, repo: &Repo, reason: &str) {
         let kind = Kind::BaseCi;
         let message = format!("{kind} skipped: {reason}");
-        self.step(&message);
+        // The shared scheduler log mixes repositories; the Activity log keeps
+        // the bare line so its coalescing compares the same text.
+        self.step(format_args!("{}: {message}", repo.slug()));
         self.activity_write(&self.root(repo), &message, Some(kind));
     }
 

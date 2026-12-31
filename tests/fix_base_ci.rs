@@ -62,7 +62,15 @@ fn assert_repaired(scenario: &Scenario, result: &support::RunResult, url: &str) 
 
 fn assert_maintenance_skipped(scenario: &Scenario, result: &support::RunResult, reason: &str) {
     let message = format!("Base branch CI step skipped: {reason}");
-    assert!(result.stderr.contains(&message), "{}", result.stderr);
+    // The shared scheduler log names the repository on the same line.
+    assert!(
+        result
+            .stderr
+            .lines()
+            .any(|line| line.ends_with(&format!("acme/widgets: {message}"))),
+        "{}",
+        result.stderr
+    );
     let activity =
         std::fs::read_to_string(scenario.path("home/.thirdshift/logs/acme/widgets/activity.log"))
             .unwrap();

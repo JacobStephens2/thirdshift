@@ -4233,7 +4233,9 @@ branch checks, including external checks, skip
 only this maintenance step, as does an occupied Base branch CI reservation.
 An existing repair branch or PR also skips only this step. Each maintenance
 skip and its reason appear on stderr and in the repository Activity log,
-including when no eligible PR is found.
+including when no eligible PR is found. The stderr line starts with the
+repository slug, such as `acme/widgets: Base branch CI step skipped: ...`,
+so overlapping Passes stay distinguishable in a shared scheduler log.
 Persistent red CI, or a failure that cannot be re-run, starts a CI-fix session
 in a Worktree on `fix-<base>-<short-sha>`, from that origin tip. Delivery opens
 `Fix CI on <base>: <check>[, <check>…]` targeting the Base branch, treats every
