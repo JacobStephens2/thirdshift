@@ -28,8 +28,9 @@ pub(super) struct RerunChecks {
     own_workflows: Vec<WorkflowRun>,
     /// Workflow runs that a fresh observation has already superseded.
     replaced: Vec<WorkflowRun>,
-    /// A fresh assessment before any request must still see the same
-    /// checks. A same-named result from elsewhere cannot clear a failure.
+    /// When set, settlement learns replacement workflow runs before it
+    /// requires known checks to stay listed. A failure that was not accepted
+    /// for re-run stays listed only from the same origin either way.
     require_check_identity: bool,
     /// Check runs listed before the request, and those of the failures.
     previous_attempt: Vec<u64>,
@@ -297,8 +298,10 @@ impl RerunChecks {
                 && if self.is_accepted(expected) {
                     same_workflow_check(check, expected) && !self.is_previous_attempt(check)
                 } else {
-                    !(self.require_check_identity || self.is_replacement(expected))
-                        || same_check_origin(check, expected)
+                    // A failure GitHub did not accept for re-run is still
+                    // listed only from the same origin. A same-named result
+                    // from elsewhere cannot clear it.
+                    same_check_origin(check, expected)
                 }
         })
     }

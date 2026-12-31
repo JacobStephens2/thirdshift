@@ -3808,6 +3808,46 @@ mod tests {
     }
 
     #[test]
+    fn a_known_failure_not_accepted_for_re_run_is_not_listed_from_another_origin() {
+        // Workflow 2 is refused, so its failed lint check was not accepted for
+        // re-run. A later same-named success from somewhere else must not make
+        // that failure count as still listed, or the head looks green.
+        for stand_in in [
+            job(green("lint"), 31, 9),
+            check("lint", Conclusion::Success, "https://other.example/lint"),
+        ] {
+            let mut github = InMemory::new().refusing(2).listing(
+                HEAD,
+                vec![
+                    vec![job(red("test"), 11, 1), job(red("lint"), 21, 2)],
+                    vec![job(pending("test"), 12, 1), job(red("lint"), 21, 2)],
+                    vec![job(green("test"), 12, 1), stand_in],
+                ],
+            );
+            let failed = FailedChecks {
+                own: vec![job(red("test"), 11, 1), job(red("lint"), 21, 2)],
+                inherited: Vec::new(),
+                on_base: Vec::new(),
+            };
+
+            let result =
+                watch_without_hold().rerun_through(&mut github, HEAD, None, &failed, Vec::new());
+
+            assert_eq!(
+                result.err().expect("unverified CI").to_string(),
+                "CI checks disappeared on abcdef0; cannot verify CI"
+            );
+            assert!(
+                github
+                    .steps
+                    .iter()
+                    .any(|line| line.contains("workflow run 2 cannot be re-run")),
+                "the lint workflow must be refused, not accepted for re-run"
+            );
+        }
+    }
+
+    #[test]
     fn a_check_rerun_asks_once_for_each_workflow_run() {
         let mut github = InMemory::new().listing(
             HEAD,
