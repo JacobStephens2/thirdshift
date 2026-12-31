@@ -32,6 +32,13 @@ impl Catalog {
                 said(&output)
             );
         }
+        // A signed-out `grok models` still lists Models and exits zero.
+        if said(&output)
+            .lines()
+            .any(|line| line.trim() == "You are not authenticated.")
+        {
+            bail!("Grok is signed out on this machine. Run `grok login` to sign in.");
+        }
         // `grok models` prints names, but refreshes the effort metadata here.
         let home = match std::env::var_os("GROK_HOME").filter(|home| !home.is_empty()) {
             Some(home) => std::path::PathBuf::from(home),
