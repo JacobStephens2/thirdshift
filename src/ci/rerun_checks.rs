@@ -66,13 +66,16 @@ impl Watch<'_> {
                     return Ok(Decision::KeepRed);
                 }
                 before = self.read_checks(outside, sha, None)?.checks;
+                evidence.remember_failures(&before);
                 failed.own.iter().collect()
             }
         };
-        let all_accepted = self.submit_reruns(outside, sha, &before, targets, &mut evidence)?;
-        Ok(if abandoned && !all_accepted {
+        self.submit_reruns(outside, sha, &before, targets, &mut evidence)?;
+        Ok(if abandoned && evidence.asked != evidence.accepted {
             Decision::KeepRed
-        } else if evidence.accepted.is_empty() {
+        } else if !abandoned && evidence.accepted.is_empty() {
+            // Only a Check re-run skips the start grace after zero requests
+            // succeed. A held Abandoned workflow still gets its initial read.
             Decision::Settle(evidence)
         } else {
             Decision::WatchNewAttempts(evidence)
@@ -113,7 +116,7 @@ impl Watch<'_> {
         before: &[Check],
         targets: Vec<&Check>,
         evidence: &mut RerunChecks,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let mut workflow_runs: Vec<_> = targets
             .into_iter()
             .filter_map(check_rerun_workflow)
@@ -137,16 +140,17 @@ impl Watch<'_> {
             .map(|job| job.check_run)
             .collect();
         for workflow_run in workflow_runs {
+            evidence.asked.push(workflow_run);
             if let Err(error) = outside.rerun_failed_jobs(workflow_run) {
                 outside.step(format!(
                     "the failed checks on {} were not re-run: {error:#}",
                     short(sha)
                 ));
-                return Ok(false);
+                break;
             }
             evidence.accepted.push(workflow_run);
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -178,8 +182,8 @@ fn can_rerun_abandoned(outside: &mut impl Outside, sha: &str, own: &[Check]) -> 
 /// Requested jobs may be absent until their new attempts first appear;
 /// afterwards those attempts must stay listed.
 pub(super) struct RerunChecks {
-    /// The branch's own and Inherited failures, then failed jobs first seen
-    /// in a replacement workflow run.
+    /// The branch's own and Inherited failures, then failures first seen
+    /// while preparing or watching the request.
     checks: Vec<Check>,
     own_workflows: Vec<WorkflowRun>,
     /// Workflow runs that a fresh observation has already superseded.
@@ -189,6 +193,8 @@ pub(super) struct RerunChecks {
     learn_replacements: bool,
     /// Check runs listed before the request, and those of the failures.
     previous_attempt: Vec<u64>,
+    /// Requests sent, through the first refusal, in submission order.
+    asked: Vec<u64>,
     /// Workflow runs GitHub accepted a re-run of.
     accepted: Vec<u64>,
     /// Indices into `checks` whose replacements have appeared, including
@@ -230,6 +236,7 @@ impl RerunChecks {
             replaced: Vec::new(),
             learn_replacements: false,
             previous_attempt: Vec::new(),
+            asked: Vec::new(),
             accepted: Vec::new(),
             observed: HashSet::new(),
         }
@@ -362,6 +369,7 @@ impl RerunChecks {
     /// for every accepted workflow run. Replacements are not learned here.
     pub(super) fn during_start_grace(&mut self, checks: &[Check], sha: &str) -> Result<bool> {
         self.require_replacements(checks, sha)?;
+        self.remember_failures(checks);
         self.observe(checks);
         Ok(self.accepted.iter().all(|run| {
             self.checks.iter().any(|check| {
@@ -389,6 +397,8 @@ impl RerunChecks {
     pub(super) fn settling(&mut self, checks: &[Check], sha: &str) -> Result<Awaiting> {
         if self.learn_replacements {
             self.remember_replacements(checks);
+        } else {
+            self.remember_failures(checks);
         }
         self.require_replacements(checks, sha)?;
         ensure!(self.listed_in(checks), checks_disappeared(sha));
@@ -407,11 +417,15 @@ impl RerunChecks {
                 self.replaced.push(*old);
             }
         }
-        // A replacement can list a failed job while other jobs are pending.
-        // Keep that failure as evidence even if a later poll omits the job.
+        self.remember_failures(checks);
+    }
+
+    /// A partial listing can expose a failure outside the workflows we
+    /// re-run. Its disappearance from a later listing cannot clear it.
+    fn remember_failures(&mut self, checks: &[Check]) {
         for check in checks {
             if is_failed(check)
-                && self.is_replacement(check)
+                && !self.is_accepted(check)
                 && !self.checks.iter().any(|known| same_check(known, check))
             {
                 self.checks.push(check.clone());

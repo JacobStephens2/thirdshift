@@ -1459,6 +1459,28 @@ mod tests {
     }
 
     #[test]
+    fn a_held_abandoned_workflow_still_observes_the_grace_listing() {
+        let hold = sign_off_hold();
+        let mut watch = watch_without_hold().with_sign_off_hold(Some(&hold));
+        let red_listing = vec![job(red(HOLD_CHECK), 1, 900), job(red("test"), 2, 900)];
+        let mut listings = vec![red_listing; 4];
+        listings.push(vec![
+            job(red(HOLD_CHECK), 1, 900),
+            job(green("test"), 3, 900),
+        ]);
+        let mut github = InMemory::new()
+            .listing(HEAD, listings)
+            .labelled_heads([Some((HOLD_LABEL, HEAD))])
+            .job_run(2, abandoned_job_run());
+
+        let ci = watch.assess_through(&mut github, HEAD, None).unwrap();
+
+        assert!(github.reruns.is_empty());
+        assert!(matches!(ci, Ci::SignOffHold(_)));
+        assert_eq!(github.reads_of(HEAD), 5);
+    }
+
+    #[test]
     fn a_label_withdrawn_during_an_unchanged_repair_restores_ordinary_ci_handling() {
         let hold = sign_off_hold();
         let mut watch = watch_without_hold().with_sign_off_hold(Some(&hold));
@@ -2087,6 +2109,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_external_failure_seen_before_submission_cannot_disappear_to_green() {
+        let mut old = job(red("test"), 1, 900);
+        old.workflow_run = Some(WorkflowRun {
+            id: 900,
+            workflow_id: 10,
+        });
+        let mut replacement = check(
+            "Release",
+            Conclusion::Cancelled,
+            "https://github.com/acme/widgets/actions/runs/901",
+        );
+        replacement.workflow_run = Some(WorkflowRun {
+            id: 901,
+            workflow_id: 10,
+        });
+        let mut passed = job(green("test"), 2, 901);
+        passed.workflow_run = replacement.workflow_run;
+        let mut github = InMemory::new()
+            .listing(
+                HEAD,
+                vec![
+                    vec![old.clone()],
+                    vec![old],
+                    vec![replacement, red("external")],
+                    vec![passed.clone()],
+                    vec![passed],
+                ],
+            )
+            .listing(BASE, vec![vec![], vec![red("external")]]);
+        let mut watch = watch_without_hold();
+        let failed = failed_of(watch.assess_through(&mut github, HEAD, Some(BASE)).unwrap());
+        watch.after_repair(HEAD.to_owned(), failed);
+        let result = watch.assess_through(&mut github, HEAD, Some(BASE));
+        assert_eq!(github.reruns, [901]);
+        assert!(!matches!(result, Ok(Ci::Passed)), "external disappeared");
     }
 
     #[test]
