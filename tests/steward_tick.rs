@@ -545,13 +545,18 @@ fn a_tick_refuses_to_start_without_its_read_only_sandbox() {
     assert_eq!(status_row(&scenario)["outcome"], "failed");
 }
 
-#[test]
-fn a_tick_walks_the_routes_unless_the_command_pins_its_harness() {
+fn quiet_tick_with_grok_then_claude() -> Scenario {
     let config = format!("{CONFIG}[harness]\nroutes = ['grok', 'claude']\n");
     let scenario = scenario(&config);
     real_fake(&scenario, "grok");
     write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
     scenario.agent_does(&returns("true", &quiet()));
+    scenario
+}
+
+#[test]
+fn a_tick_walks_the_routes_unless_the_command_pins_its_harness() {
+    let scenario = quiet_tick_with_grok_then_claude();
 
     let routed = scenario.run(&["steward"]);
 
@@ -574,11 +579,7 @@ fn a_tick_walks_the_routes_unless_the_command_pins_its_harness() {
 
 #[test]
 fn a_tick_explains_how_to_sign_in_to_grok_and_runs_on_the_next_route() {
-    let config = format!("{CONFIG}[harness]\nroutes = ['grok', 'claude']\n");
-    let scenario = scenario(&config);
-    real_fake(&scenario, "grok");
-    write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
-    scenario.agent_does(&returns("true", &quiet()));
+    let scenario = quiet_tick_with_grok_then_claude();
 
     let result = scenario.run_with_env(
         &["steward"],
