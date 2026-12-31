@@ -75,14 +75,28 @@ pub fn main(argv: Vec<String>) {
     drop(lock);
     if catalog {
         crate::check_script();
-        let home = crate::env_path("HOME");
-        let cache = home.join(".grok/models_cache.json");
-        fs::create_dir_all(cache.parent().unwrap()).unwrap();
-        fs::write(cache, CACHE).unwrap();
+        if std::env::var_os("FAKE_GROK_NO_CACHE").is_none() {
+            let cache = crate::env_path("HOME").join(".grok/models_cache.json");
+            fs::create_dir_all(cache.parent().unwrap()).unwrap();
+            fs::write(cache, CACHE).unwrap();
+        }
         let models = std::env::var_os("FAKE_GROK_MODELS")
             .map(|path| fs::read_to_string(path).unwrap())
             .unwrap_or_else(|| MODELS.to_string());
-        println!("{models}");
+        if let Ok(stream) = std::env::var("FAKE_GROK_SIGNED_OUT") {
+            let message = "  You are not authenticated.  ";
+            if stream == "stderr" {
+                eprintln!("{message}");
+            } else {
+                println!("{message}");
+            }
+            // Keep the Model list, dropping the signed-in header.
+            for line in models.lines().skip(1) {
+                println!("{line}");
+            }
+        } else {
+            println!("{models}");
+        }
         crate::exit(0);
     }
     outlast_interrupts();
