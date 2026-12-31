@@ -813,6 +813,39 @@ fn missing_ci_after_a_base_update_holds_self_merge() {
     let result = scenario.run(&["merge", &scenario.issue_url(7)]);
 
     assert_eq!(result.code, Some(1), "{}", result.stderr);
+    let original = sha_of(&scenario, "issue-7", "Add feature");
+    let updated = scenario
+        .origin_git(&["rev-parse", "refs/heads/issue-7"])
+        .trim()
+        .to_string();
+    assert_ne!(original, updated, "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains(&format!("CI passed on {}", &original[..7])),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains(&format!(
+            "no CI checks appeared on {} before the wait expired",
+            &updated[..7]
+        )),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        !result.stderr.contains("counting that as passing"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        !result
+            .stderr
+            .contains(&format!("CI passed on {}", &updated[..7])),
+        "{}",
+        result.stderr
+    );
     assert!(
         result
             .stderr
