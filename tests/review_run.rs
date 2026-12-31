@@ -775,7 +775,9 @@ gh fake checks "$(git merge-base HEAD origin/main)" '[{"name":"test","conclusion
         );
         match case {
             "absent" => assert!(
-                result.stderr.contains("no CI checks appeared"),
+                result.stderr.contains("no CI checks appeared")
+                    && result.stderr.contains("before the wait expired")
+                    && !result.stderr.contains("counting that as passing"),
                 "{}",
                 result.stderr
             ),

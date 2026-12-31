@@ -29,8 +29,22 @@ fn no_checks_within_the_grace_period_means_no_ci_and_success() {
 
     assert_eq!(result.code, Some(0), "stderr: {}", result.stderr);
     assert_eq!(result.stdout, "https://github.com/acme/widgets/pull/1\n");
+    let head = scenario.origin_git(&["rev-parse", "refs/heads/issue-7"]);
     assert!(
-        result.stderr.contains("no CI checks appeared"),
+        result.stderr.contains(&format!(
+            "no CI checks appeared on {} before the wait expired",
+            &head[..7]
+        )),
+        "stderr: {}",
+        result.stderr
+    );
+    for claim in ["counting that as passing", "CI passed on"] {
+        assert!(!result.stderr.contains(claim), "stderr: {}", result.stderr);
+    }
+    assert!(
+        result
+            .stderr
+            .contains("PR https://github.com/acme/widgets/pull/1 is ready for review"),
         "stderr: {}",
         result.stderr
     );
