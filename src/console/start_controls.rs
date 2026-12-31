@@ -268,6 +268,13 @@ pub(super) fn cron_passes(
     Ok(choices.into_iter().map(|(_, pass)| pass).collect())
 }
 
+fn with_skip_authors(mut request: Value, authors: &crate::skip_authors::SkipAuthors) -> Value {
+    if !authors.0.is_empty() {
+        request["skip_authors"] = json!(authors.0);
+    }
+    request
+}
+
 fn pass_choices<'a>(
     config: &UserConfig,
     captured: &'a crate::launch_directories::Captured,
@@ -287,22 +294,29 @@ fn pass_choices<'a>(
         };
         let (mut request, flags, security) = match parsed {
             args::Command::Pickup(pass) => {
-                let mut request = json!({"command":"pickup", "base":pass.base, "order":pass.order.map(|o| match o {
+                let request = json!({"command":"pickup", "base":pass.base, "order":pass.order.map(|o| match o {
                     crate::ready::PickupOrder::LowestFirst => "lowest-first",
                     crate::ready::PickupOrder::HighestFirst => "highest-first",
                 })});
-                if !pass.skip_authors.0.is_empty() {
-                    request["skip_authors"] = json!(pass.skip_authors.0);
-                }
-                (request, pass.flags.clone(), false)
+                (
+                    with_skip_authors(request, &pass.skip_authors),
+                    pass.flags.clone(),
+                    false,
+                )
             }
             args::Command::Secure(pass) => (
-                json!({"command":"secure", "base":pass.base}),
+                with_skip_authors(
+                    json!({"command":"secure", "base":pass.base}),
+                    &pass.skip_authors,
+                ),
                 pass.flags.clone(),
                 true,
             ),
             args::Command::Architect(pass) => (
-                json!({"command":"architect", "base":pass.base, "focus":pass.focus, "plan_only":pass.plan_only}),
+                with_skip_authors(
+                    json!({"command":"architect", "base":pass.base, "focus":pass.focus, "plan_only":pass.plan_only}),
+                    &pass.skip_authors,
+                ),
                 pass.flags.clone(),
                 false,
             ),

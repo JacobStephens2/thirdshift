@@ -254,7 +254,8 @@ Shared options (before or after the Issue URL or number, or after a Pass command
   security-review / no-security-review  Enable / disable a Ticket or Review run's Security review
   security-fix / no-security-fix     Allow / forbid fixing reproduced Security findings (security-close / no-security-close: closing after merge defaults on)
 Pass commands (no supplied work): architect, pickup, secure, review --author <login>, fix, triage, release without version, process <name> without issue. All skip for a live Experiment on this OS account/host; targeted Commands run with a warning. base <branch>: architect/pickup/secure/fix/triage; author <login>: fix.
-  --plan-only                        architect or a Custom process's architecture-review; publish and stop (architect: only base and email flags apply)
+  skip-author <login> / --skip-author <login>  Repeat on architect, pickup, secure or a Triage Pass to pass over that author's issues
+  --plan-only                        architect or a Custom process's architecture-review; publish and stop (architect: only base, skip-author and email flags apply)
 Defaults: ~/.thirdshift/config.toml; thirdshift setup writes every setting; commands override User config defaults. Full manual:
   https://thirdshift.app/docs/
 ";
@@ -647,14 +648,7 @@ fn architect(args: ArchitectArgs) -> ExitCode {
         Err(failure) => return failure,
     };
     let mut harness = args.flags.harness(&config);
-    let outcome = architect::run(
-        args.focus.as_deref(),
-        args.base.as_deref(),
-        args.plan_only,
-        &args.flags,
-        &config,
-        &mut harness,
-    );
+    let outcome = architect::run(&args, &config, &mut harness);
     started.built_with(&harness);
     started.finish(match outcome {
         Outcome::Skipped(skipped) => Ending::Skipped(skipped.into()),
@@ -843,7 +837,7 @@ fn secure(args: PassArgs) -> ExitCode {
         Err(failure) => return failure,
     };
     let mut harness = args.flags.security_harness(&config);
-    let outcome = security::run(args.base.as_deref(), &args.flags, &config, &mut harness);
+    let outcome = security::run(&args, &config, &mut harness);
     started.built_with(&harness);
     started.finish(match outcome {
         security::Outcome::Skipped(skipped) => Ending::Skipped(command::Skip {

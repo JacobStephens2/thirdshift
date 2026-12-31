@@ -5,7 +5,7 @@ use std::fmt;
 
 use anyhow::Result;
 
-use crate::asks::Flags;
+use crate::args::PassArgs;
 use crate::base_fix::Advice;
 use crate::command_limit::{NotAdmitted, PassKind, Sharing};
 use crate::config::UserConfig;
@@ -166,14 +166,11 @@ impl fmt::Display for Recorded {
     }
 }
 
-pub fn run(
-    base: Option<&str>,
-    flags: &Flags,
-    config: &UserConfig,
-    harness: &mut Choice,
-) -> Outcome {
+pub fn run(args: &PassArgs, config: &UserConfig, harness: &mut Choice) -> Outcome {
+    let base = args.base.as_deref();
+    let flags = &args.flags;
     let offer_command = (flags.security_fix.is_none() && config.security_fix.is_none())
-        .then(|| crate::args::retry_with_security_fix(base, flags));
+        .then(|| crate::args::retry_with_security_fix(base, flags, &args.skip_authors));
     let Launch {
         directory,
         repo,
@@ -193,7 +190,7 @@ pub fn run(
     };
     run_through(
         &mut LaunchAndGitHub {
-            skip_authors: &Default::default(),
+            skip_authors: &args.skip_authors,
             authors: &config.implementation_authors(&repo, &[]),
             launch: directory.git(),
             base: &base,

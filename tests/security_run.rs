@@ -2533,6 +2533,10 @@ fn an_undecided_run_offers_both_ways_to_allow_a_reproduced_fix() {
             let resend = ResendStandIn::replying(200, r#"{"id":"sent"}"#);
             let mut args = vec![
                 "secure",
+                "skip-author",
+                "Alice",
+                "--skip-author",
+                "intake[bot]",
                 "harness",
                 "claude",
                 "email",
@@ -2563,7 +2567,7 @@ fn an_undecided_run_offers_both_ways_to_allow_a_reproduced_fix() {
                     offered_command = Some(command);
                     let words = support::guidance::words(command);
                     assert_eq!(words.first().map(String::as_str), Some("secure"));
-                    assert_eq!(words.len(), if base.is_some() { 10 } else { 8 });
+                    assert_eq!(words.len(), if base.is_some() { 14 } else { 12 });
                     assert_eq!(
                         words
                             .iter()
@@ -2587,6 +2591,8 @@ fn an_undecided_run_offers_both_ways_to_allow_a_reproduced_fix() {
                         );
                     }
                     for pair in [
+                        ["skip-author", "Alice"],
+                        ["skip-author", "intake[bot]"],
                         ["email", "day@example.com"],
                         ["harness", "claude"],
                         ["model", "Model Label With Spaces"],
@@ -3893,6 +3899,61 @@ fn a_ready_issue_skips_before_any_session_and_keeps_only_the_activity_log() {
             .path("home/.thirdshift/logs/acme/widgets/commands")
             .exists()
     );
+}
+
+#[test]
+fn security_passes_over_skipped_authors_but_still_waits_for_settling() {
+    let scenario = Scenario::new();
+    for number in [7, 8, 9] {
+        scenario.issue_is(number, "OPEN");
+        scenario.issue_labelled(number, &["ready-for-agent"]);
+    }
+    scenario.issue_timeline(
+        8,
+        &[(support::TimelineEvent::Labelled("ready-for-agent"), 4)],
+    );
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = json!({"7": "Alice", "8": "Alice", "9": "Bob"});
+    scenario.write_gh_state(&state);
+    scenario.agent_does(&audit_script("[]"));
+
+    let result = scenario.run(&["secure", "--skip-author", "alice", "skip-author", "BOB"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 1, "{}", result.stderr);
+    for line in [
+        "#7 passed over: written by Alice, whom this Pass skips",
+        "#8 not settled: labelled ready-for-agent less than 5 minutes ago",
+        "#9 passed over: written by Bob, whom this Pass skips",
+    ] {
+        assert!(result.stderr.contains(line), "{}", result.stderr);
+    }
+    for number in [7, 8, 9] {
+        assert_eq!(scenario.issue_labels(number), ["ready-for-agent"]);
+    }
+}
+
+#[test]
+fn security_yields_to_the_first_remaining_ready_issue_after_an_exclusion() {
+    let scenario = Scenario::new();
+    for number in [7, 8, 9] {
+        scenario.issue_is(number, "OPEN");
+        scenario.issue_labelled(number, &["ready-for-agent"]);
+    }
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = json!({"7": "Alice"});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["secure", "skip-author", "alice"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Ready issue #8"),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.issue_labels(7), ["ready-for-agent"]);
 }
 
 #[test]
