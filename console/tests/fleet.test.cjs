@@ -50,7 +50,7 @@ async function signIn(browser, origin, email) {
   return page;
 }
 
-async function fleetPair(t, interval, stale, emails = [], path = process.env.PATH) {
+async function fleetPair(t, interval, stale, emails = [], hostPath = process.env.PATH) {
   const root = await mkdtemp(join(tmpdir(), 'thirdshift-fleet-inbox-'));
   const children = [];
   let browser;
@@ -83,7 +83,7 @@ async function fleetPair(t, interval, stale, emails = [], path = process.env.PAT
       })) : [],
     }));
   }
-  const env = home => ({ ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${path}` });
+  const env = home => ({ ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${hostPath}` });
   const cli = (home, args, input) => execFileSync(consoleBinary(), args, { env: env(home), input, encoding: 'utf8' });
   async function start(home) {
     const child = await testFixtures(t).startConsole({
@@ -476,10 +476,10 @@ echo '0 * * * * thirdshift steward'
 `, { mode: 0o755 });
   const { homes, remote, caller, before } = await fleetPair(t, '100', '60000', [], `${host}:${process.env.PATH}`);
   await writeFile(baseline, '');
-  for (const { origin } of [caller, remote]) {
+  for (const [{ origin }, row] of [[caller, /Local fixture/], [remote, /Remote fixture/]]) {
     const response = await fetch(origin);
     assert.ok(response.ok, origin);
-    assert.match(await response.text(), /Local fixture|Remote fixture/);
+    assert.match(await response.text(), row);
   }
   assert.equal(await readFile(reads, 'utf8').catch(() => ''), '', 'neither machine reads the host crontab');
   assert.deepEqual(await files(homes[0]), before, 'a first Inbox read records no host schedule');
