@@ -1564,6 +1564,43 @@ fn separate_recordings_suppress_skips_from_shared_history_until_their_kind_chang
     );
 }
 
+fn base_ci_skip(memory: &Scripted, repo: &Repo, reason: &str) {
+    let mut record = Record::new(memory.clone());
+    record.begin(Begin::FixRun { pass: true });
+    record.configured(&config(false));
+    record.base_ci_skipped(repo, reason);
+}
+
+#[test]
+fn overlapping_base_ci_skips_name_their_repository_in_shared_output() {
+    let memory = Scripted::default();
+    let gadgets = Repo {
+        owner: "acme".into(),
+        name: "gadgets".into(),
+    };
+    let reason = "CI on main is pending or re-running";
+    base_ci_skip(&memory, &issue().repo(), reason);
+    base_ci_skip(&memory, &gadgets, reason);
+    base_ci_skip(&memory, &issue().repo(), reason);
+    let skips: String = memory
+        .terminal()
+        .lines()
+        .filter(|line| line.contains("Base branch CI"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        skips,
+        format!(
+            "thirdshift: 12:00:00 acme/widgets: Base branch CI step skipped: {reason}\n\
+             thirdshift: 12:00:00 acme/gadgets: Base branch CI step skipped: {reason}\n\
+             thirdshift: 12:00:00 acme/widgets: Base branch CI step skipped: {reason}\n"
+        )
+    );
+    let line = format!("2026-10-03 12:00:00 Base branch CI step skipped: {reason}\n");
+    assert_eq!(memory.file(ACTIVITY), line);
+    assert_eq!(memory.file("/logs/acme/gadgets/activity.log"), line);
+}
+
 #[test]
 fn skip_history_uses_the_last_64_kib_and_discards_a_cut_first_line() {
     let line = "2026-10-03 12:00:00 Pickup run skipped: idle\n";
