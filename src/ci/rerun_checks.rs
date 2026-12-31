@@ -28,9 +28,9 @@ pub(super) struct RerunChecks {
     own_workflows: Vec<WorkflowRun>,
     /// Workflow runs that a fresh observation has already superseded.
     replaced: Vec<WorkflowRun>,
-    /// A fresh assessment before any request must still see the same
-    /// checks. A same-named result from elsewhere cannot clear a failure.
-    require_check_identity: bool,
+    /// When set, settlement learns replacement workflow runs before it
+    /// requires known checks to stay listed.
+    learn_replacements: bool,
     /// Check runs listed before the request, and those of the failures.
     previous_attempt: Vec<u64>,
     /// Workflow runs GitHub accepted a re-run of.
@@ -74,7 +74,7 @@ impl RerunChecks {
                 .filter_map(|check| check.workflow_run)
                 .collect(),
             replaced: Vec::new(),
-            require_check_identity: false,
+            learn_replacements: false,
             previous_attempt: Vec::new(),
             accepted: Vec::new(),
             observed: HashSet::new(),
@@ -82,11 +82,12 @@ impl RerunChecks {
         }
     }
 
-    /// For reassessing an unchanged head before any request: each failure
-    /// must stay listed with its origin, and settlement learns replacements.
+    /// For reassessing an unchanged head before any request. Settlement
+    /// learns replacement workflow runs before it requires known checks
+    /// to stay listed.
     pub(super) fn reassessing(failed: &FailedChecks) -> Self {
         Self {
-            require_check_identity: true,
+            learn_replacements: true,
             ..Self::observing(failed)
         }
     }
@@ -179,10 +180,10 @@ impl RerunChecks {
 
     /// While watching to the end: verify every known check is still listed,
     /// and that no attempt already observed has been lost, then return the
-    /// accepted jobs still awaiting new attempts. Under identity-sensitive
-    /// reassessment, replacements are learned from `checks` first.
+    /// accepted jobs still awaiting new attempts. A reassessment learns
+    /// replacement workflow runs from `checks` first.
     pub(super) fn settling(&mut self, checks: &[Check], sha: &str) -> Result<Awaiting> {
-        if self.require_check_identity {
+        if self.learn_replacements {
             self.remember_replacements(checks);
         }
         self.require_replacements(checks, sha)?;
@@ -297,8 +298,10 @@ impl RerunChecks {
                 && if self.is_accepted(expected) {
                     same_workflow_check(check, expected) && !self.is_previous_attempt(check)
                 } else {
-                    !(self.require_check_identity || self.is_replacement(expected))
-                        || same_check_origin(check, expected)
+                    // A failure GitHub did not accept for re-run is still
+                    // listed only from the same origin. A same-named result
+                    // from elsewhere cannot clear it.
+                    same_check_origin(check, expected)
                 }
         })
     }
