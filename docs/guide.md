@@ -4532,10 +4532,10 @@ instead of the session's text.
 After publishing, addressing Review runs and pull-request Custom processes
 watch GitHub checks and commit statuses on the exact delivered full head, even
 when there were no fixes to push. Pending CI must finish before the Run can
-report ready for review; absent CI counts as passing after the usual grace
-period. A Sign-off hold as the only red check leaves a mergeable PR ready for
-review. Failed reads and other unresolved red CI end failed, with check evidence
-in the comment and Run notification. Inherited failures get no Repair: fix the
+report ready for review; when no checks appear within the usual grace period,
+the Run still reports ready for review. A Sign-off hold as the only red check
+leaves a mergeable PR ready for review. Failed reads and other unresolved red
+CI end failed, with check evidence in the comment and Run notification. Inherited failures get no Repair: fix the
 Base branch first.
 
 The branch's own failures can start up to five CI-fix Repairs across Delivery;

@@ -774,13 +774,22 @@ gh fake checks "$(git merge-base HEAD origin/main)" '[{"name":"test","conclusion
             "{case}: {notification}"
         );
         match case {
-            "absent" => assert!(
-                result.stderr.contains("no CI checks appeared")
-                    && result.stderr.contains("before the wait expired")
-                    && !result.stderr.contains("counting that as passing"),
-                "{}",
-                result.stderr
-            ),
+            "absent" => {
+                let head = scenario.origin_git(&["rev-parse", "refs/heads/colleague"]);
+                assert!(
+                    result.stderr.contains(&format!(
+                        "no CI checks appeared on {} before the wait expired",
+                        &head[..7]
+                    )),
+                    "{}",
+                    result.stderr
+                );
+                assert!(
+                    !result.stderr.contains("counting that as passing"),
+                    "{}",
+                    result.stderr
+                );
+            }
             "inherited" => {
                 assert!(notification.contains("fix main first"), "{notification}");
                 assert!(
