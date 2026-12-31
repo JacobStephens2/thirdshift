@@ -545,13 +545,18 @@ fn a_tick_refuses_to_start_without_its_read_only_sandbox() {
     assert_eq!(status_row(&scenario)["outcome"], "failed");
 }
 
-#[test]
-fn a_tick_walks_the_routes_unless_the_command_pins_its_harness() {
+fn quiet_tick_with_grok_then_claude() -> Scenario {
     let config = format!("{CONFIG}[harness]\nroutes = ['grok', 'claude']\n");
     let scenario = scenario(&config);
     real_fake(&scenario, "grok");
     write_fleet_file(&scenario, "fleet.md", "# Fleet\n");
     scenario.agent_does(&returns("true", &quiet()));
+    scenario
+}
+
+#[test]
+fn a_tick_walks_the_routes_unless_the_command_pins_its_harness() {
+    let scenario = quiet_tick_with_grok_then_claude();
 
     let routed = scenario.run(&["steward"]);
 
@@ -570,6 +575,34 @@ fn a_tick_walks_the_routes_unless_the_command_pins_its_harness() {
     assert_eq!(claude.len(), 1);
     let argv = claude[0]["argv"].to_string();
     assert!(argv.contains("fable") && argv.contains("high"), "{argv}");
+}
+
+#[test]
+fn a_tick_explains_how_to_sign_in_to_grok_and_runs_on_the_next_route() {
+    let scenario = quiet_tick_with_grok_then_claude();
+
+    let result = scenario.run_with_env(
+        &["steward"],
+        &[
+            ("FAKE_GROK_SIGNED_OUT", "stderr"),
+            ("FAKE_GROK_NO_CACHE", "1"),
+        ],
+    );
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("Grok is signed out"),
+        "{}",
+        result.stderr
+    );
+    assert!(result.stderr.contains("grok login"), "{}", result.stderr);
+    assert!(
+        result.stderr.contains("trying the next route"),
+        "{}",
+        result.stderr
+    );
+    assert!(sessions(scenario.grok_calls()).is_empty());
+    assert_eq!(sessions(scenario.claude_calls()).len(), 1);
 }
 
 #[test]
