@@ -25,6 +25,57 @@ fn a_run_can_choose_grok_build() {
 }
 
 #[test]
+fn a_signed_out_grok_listing_explains_how_to_sign_in_before_reading_the_cache() {
+    for stream in ["stdout", "stderr"] {
+        let scenario = Scenario::new();
+        let result = scenario.run_with_env(
+            &["harness", "grok", &scenario.issue_url(7)],
+            &[
+                ("FAKE_GROK_SIGNED_OUT", stream),
+                ("FAKE_GROK_NO_CACHE", "1"),
+            ],
+        );
+
+        assert_eq!(result.code, Some(1), "{}", result.stderr);
+        assert!(
+            result.stderr.contains("Grok is signed out on this machine"),
+            "{}",
+            result.stderr
+        );
+        assert!(result.stderr.contains("grok login"), "{}", result.stderr);
+        assert!(
+            !result.stderr.contains("models_cache.json"),
+            "{}",
+            result.stderr
+        );
+    }
+}
+
+#[test]
+fn a_signed_in_grok_listing_without_a_cache_names_the_missing_catalog() {
+    let scenario = Scenario::new();
+    let result = scenario.run_with_env(
+        &["harness", "grok", &scenario.issue_url(7)],
+        &[("FAKE_GROK_NO_CACHE", "1")],
+    );
+
+    assert_eq!(result.code, Some(1), "{}", result.stderr);
+    assert!(
+        result
+            .stderr
+            .contains("could not read Grok Build's Model and Effort catalog"),
+        "{}",
+        result.stderr
+    );
+    assert!(
+        result.stderr.contains(".grok/models_cache.json"),
+        "{}",
+        result.stderr
+    );
+    assert!(!result.stderr.contains("grok login"), "{}", result.stderr);
+}
+
+#[test]
 fn an_invalid_model_or_effort_fails_before_any_work_and_names_the_valid_choices() {
     for (model, effort, error) in [
         (
