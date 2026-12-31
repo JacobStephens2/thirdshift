@@ -298,6 +298,8 @@ const PLAN_ONLY: &str = "--plan-only";
 /// An Architect run's arguments.
 #[derive(Debug, PartialEq, Eq)]
 pub struct ArchitectArgs {
+    /// Authors passed over when checking which issues go first.
+    pub skip_authors: crate::skip_authors::SkipAuthors,
     /// The free text that points the Architecture review at an area, if
     /// given.
     pub focus: Option<String>,
@@ -315,7 +317,7 @@ pub struct ArchitectArgs {
 /// A Pickup run or Security run's shared Pass arguments.
 #[derive(Debug, PartialEq, Eq)]
 pub struct PassArgs {
-    /// Authors excluded by this Pickup Pass only.
+    /// Authors excluded by this Pass only.
     pub skip_authors: crate::skip_authors::SkipAuthors,
     /// The Base branch `base <branch>` named, if given; without it, the
     /// branch checked out in the Launch directory is the Base branch.
@@ -413,7 +415,11 @@ pub fn continuation(issue: &IssueUrl, asks: &crate::asks::Asks, is_spec: bool) -
 
 /// Retry a Security run with fixing allowed, retaining the original optional
 /// Base branch rather than the one launch preparation resolved.
-pub fn retry_with_security_fix(base: Option<&str>, flags: &Flags) -> String {
+pub fn retry_with_security_fix(
+    base: Option<&str>,
+    flags: &Flags,
+    skip_authors: &crate::skip_authors::SkipAuthors,
+) -> String {
     let flags = Flags {
         security_fix: Some(crate::security::FixAsk::Allow),
         ..flags.clone()
@@ -422,6 +428,7 @@ pub fn retry_with_security_fix(base: Option<&str>, flags: &Flags) -> String {
     if let Some(base) = base {
         words.extend(["base".into(), base.into()]);
     }
+    skip_author_words(&skip_authors.0, &mut words);
     public_flag_words(&flags, &mut words);
     shell_command(words)
 }
@@ -491,6 +498,12 @@ pub(crate) fn public_flag_words(flags: &Flags, words: &mut Vec<String>) {
         Some(BaseFixAsk::Allow) => words.push(BASE_FIX.into()),
         Some(BaseFixAsk::Forbid) => words.push("no-base-fix".into()),
         Some(BaseFixAsk::Undecided { .. }) | None => {}
+    }
+}
+
+pub(crate) fn skip_author_words(authors: &[String], words: &mut Vec<String>) {
+    for login in authors {
+        words.extend(["--skip-author".into(), login.clone()]);
     }
 }
 
@@ -1700,23 +1713,24 @@ pub(crate) fn one_path_component(name: &str) -> bool {
 }
 
 /// Parse the arguments after `architect`: at most one focus, and its flags,
-/// each at most once, in any order. `base` must be followed by the Base
-/// branch. [`PLAN_ONLY`] dispatches nothing, so the flags for the dispatched
+/// in any order. Only `skip-author` can repeat. `base` must be followed by
+/// the Base branch. [`PLAN_ONLY`] dispatches nothing, so the flags for the dispatched
 /// run, `merge`, `no-merge`, `parallel`, `base-fix`, `no-base-fix`,
 /// `harness`, `model` and `effort`, can't go with it. `email`,
 /// `email-unless-merged` and `no-email` are for the Architect run's own Run
-/// notification, and `base` is for the
-/// Architecture review too, so they can. None of a Run's flags, nor `base`,
-/// is ever the focus, and any other argument that starts with a dash is
-/// unexpected rather than a focus.
+/// notification. The review uses `base` and checks `skip-author` before it
+/// starts, so those also go with [`PLAN_ONLY`]. Flags never become the focus.
 fn parse_architect(args: &[String]) -> Result<ArchitectArgs> {
+    let mut skip_authors = crate::skip_authors::SkipAuthors::default();
     let mut focus = None;
     let mut base = None;
     let mut plan_only = false;
     let mut flags = Flags::default();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
-        if take_pass_flag(&mut base, &mut flags, arg, &mut args)? {
+        if take_skip_author(&mut skip_authors, arg, &mut args)?
+            || take_pass_flag(&mut base, &mut flags, arg, &mut args)?
+        {
             continue;
         }
         match arg.as_str() {
@@ -1726,7 +1740,7 @@ fn parse_architect(args: &[String]) -> Result<ArchitectArgs> {
                 }
                 plan_only = true;
             }
-            _ if arg.starts_with('-') || arg == "skip-author" => {
+            _ if arg.starts_with('-') => {
                 bail!("unexpected argument after architect: {arg}")
             }
             _ if focus.is_some() => bail!("unexpected argument after the focus: {arg}"),
@@ -1741,6 +1755,7 @@ fn parse_architect(args: &[String]) -> Result<ArchitectArgs> {
         );
     }
     Ok(ArchitectArgs {
+        skip_authors,
         focus,
         base,
         flags,
@@ -1868,8 +1883,8 @@ fn parse_triage(args: &[String]) -> Result<TriageArgs> {
     Ok(parsed)
 }
 
-/// Parse the arguments after `pickup` or `secure`: shared flags, at most once, in any
-/// order, and nothing else. `base` must be followed by the Base branch.
+/// Parse the arguments after `pickup` or `secure`. Both accept repeated
+/// `skip-author` words. `base` must be followed by the Base branch.
 /// `lowest-first` and `highest-first` are a Pickup run's only: they say
 /// which end of the issue numbers it takes its Ready issue from, over the
 /// User config.
@@ -1880,9 +1895,8 @@ fn parse_pass(args: &[String], command: &str) -> Result<PassArgs> {
     let mut skip_authors = crate::skip_authors::SkipAuthors::default();
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
-        if command == "pickup"
-            && (take_skip_author(&mut skip_authors, arg, &mut args)?
-                || take_trust_author(&mut flags.trust_authors, arg, &mut args)?)
+        if take_skip_author(&mut skip_authors, arg, &mut args)?
+            || (command == "pickup" && take_trust_author(&mut flags.trust_authors, arg, &mut args)?)
         {
             continue;
         }
@@ -2373,7 +2387,7 @@ mod tests {
             );
 
             for base in [None, Some("main")] {
-                let command = retry_with_security_fix(base, &flags);
+                let command = retry_with_security_fix(base, &flags, &Default::default());
                 let words = shell_words(&command);
                 assert_eq!(
                     words.iter().filter(|word| *word == "security-fix").count(),
@@ -2432,7 +2446,7 @@ mod tests {
                 }
             );
             assert!(run.given.is_none());
-            let command = retry_with_security_fix(Some(value), &flags);
+            let command = retry_with_security_fix(Some(value), &flags, &Default::default());
             let Command::Secure(pass) = parse(&shell_words(&command)).unwrap() else {
                 panic!("{command}")
             };
@@ -2476,7 +2490,7 @@ mod tests {
                     ..flags.clone()
                 }
             );
-            let command = retry_with_security_fix(None, &flags);
+            let command = retry_with_security_fix(None, &flags, &Default::default());
             let Command::Secure(pass) = parse(&shell_words(&command)).unwrap() else {
                 panic!("{command}")
             };

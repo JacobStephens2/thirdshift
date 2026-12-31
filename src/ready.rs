@@ -94,78 +94,71 @@ enum Settling {
     Include,
 }
 
-/// The Ready issue at `order`'s end of the issue numbers in `repo`, the
-/// Launch directory `launch`'s repository, if there is one, with a line on
-/// stderr for each issue labelled `ready-for-agent` passed over before it,
-/// with why. Nothing is changed, on GitHub or in `launch`.
-/// `config` gives the settling window since the latest shaping
-/// event. With `past`, the number of an issue already tried, only the issues
-/// after it in `order` are considered, so a Pickup run that could not
-/// reserve one moves on to the next.
-pub fn first(
-    launch: &Git,
-    repo: &Repo,
-    config: &UserConfig,
-    order: PickupOrder,
-    past: Option<u64>,
-    authors: &[String],
-    first_pr_bodies: &mut FirstPrBodies,
-) -> Result<Option<ReadyIssue>> {
-    Ok(
-        match search(
-            &GitHubAndOrigin::new(launch, authors, &config.logs_dir, first_pr_bodies),
-            repo,
-            config.pickup_wait,
-            Settling::Wait,
+/// A Pass's Ready issue search. Exclusions apply only after the usual Ready
+/// checks, so they cannot change trust or which Tickets make a Spec startable.
+pub struct Queue<'a> {
+    pub launch: &'a Git,
+    pub repo: &'a Repo,
+    pub config: &'a UserConfig,
+    pub authors: &'a [String],
+    pub skip_authors: &'a crate::skip_authors::SkipAuthors,
+}
+
+impl Queue<'_> {
+    /// The first Ready issue in `order`, starting after `past` when Pickup
+    /// already tried to reserve that issue. Log why each issue is passed over.
+    pub fn first(
+        &self,
+        order: PickupOrder,
+        past: Option<u64>,
+        first_pr_bodies: &mut FirstPrBodies,
+    ) -> Result<Option<ReadyIssue>> {
+        match self.search(Settling::Wait, order, past, first_pr_bodies)? {
+            Some(PriorityIssue::Ready(ready)) => Ok(Some(ready)),
+            _ => Ok(None),
+        }
+    }
+
+    /// The lowest-numbered issue that is Ready or would be Ready once settled.
+    pub fn before_architect(&self) -> Result<Option<PriorityIssue>> {
+        self.search(
+            Settling::Include,
+            PickupOrder::LowestFirst,
+            None,
+            &mut FirstPrBodies::new(),
+        )
+    }
+
+    fn search(
+        &self,
+        settling: Settling,
+        order: PickupOrder,
+        past: Option<u64>,
+        first_pr_bodies: &mut FirstPrBodies,
+    ) -> Result<Option<PriorityIssue>> {
+        let reads = GitHubAndOrigin::new(
+            self.launch,
+            self.authors,
+            &self.config.logs_dir,
+            first_pr_bodies,
+        );
+        let listed = reads
+            .github
+            .open_candidate_issues(&self.repo.slug(), READY_FOR_AGENT)?;
+        crate::logs::listing_disagreement(self.repo, &listed);
+        Search::new(
+            &reads,
+            listed.issues,
+            Utc::now(),
+            self.config.pickup_wait,
             order,
-            past,
-        )? {
-            Some(PriorityIssue::Ready(ready)) => Some(ready),
-            _ => None,
-        },
-    )
-}
-
-/// The lowest-numbered issue that is Ready or would be Ready once settled.
-/// Only Architect uses this search; Pickup and Security use `first`.
-pub fn before_architect(
-    launch: &Git,
-    repo: &Repo,
-    config: &UserConfig,
-    authors: &[String],
-) -> Result<Option<PriorityIssue>> {
-    search(
-        &GitHubAndOrigin::new(launch, authors, &config.logs_dir, &mut FirstPrBodies::new()),
-        repo,
-        config.pickup_wait,
-        Settling::Include,
-        PickupOrder::LowestFirst,
-        None,
-    )
-}
-
-fn search(
-    reads: &GitHubAndOrigin<'_>,
-    repo: &Repo,
-    wait: TimeDelta,
-    settling: Settling,
-    order: PickupOrder,
-    past: Option<u64>,
-) -> Result<Option<PriorityIssue>> {
-    let listed = reads
-        .github
-        .open_candidate_issues(&repo.slug(), READY_FOR_AGENT)?;
-    crate::logs::listing_disagreement(repo, &listed);
-    Search::new(
-        reads,
-        listed.issues,
-        Utc::now(),
-        wait,
-        order,
-        progress::step,
-    )
-    .past(past)
-    .first_priority(settling)
+            progress::step,
+        )
+        .past(past)
+        .first_priority(settling, |issue| {
+            self.skip_authors.reason(&reads.github, issue)
+        })
+    }
 }
 
 /// Recheck only the selected issue after Pickup reserves it on origin. A
@@ -431,32 +424,40 @@ impl<'a, R: Reads, P: FnMut(String)> Search<'a, R, P> {
         self
     }
 
-    fn first_priority(mut self, settling: Settling) -> Result<Option<PriorityIssue>> {
+    fn first_priority(
+        mut self,
+        settling: Settling,
+        exclusion: impl Fn(&IssueUrl) -> Result<Option<String>>,
+    ) -> Result<Option<PriorityIssue>> {
         self.settling = settling;
         for at in self.start..self.candidates.len() {
-            match self.standing(at)? {
+            let ready = match self.standing(at)? {
                 Standing::Ready {
                     is_spec,
                     claim_generation,
-                } => {
-                    let listed = self.candidates.swap_remove(at);
-                    return Ok(Some(PriorityIssue::Ready(ReadyIssue {
-                        listed,
-                        is_spec,
-                        claim_generation,
-                    })));
-                }
-                Standing::PassedOver(Reason::Unsettled(_)) if settling == Settling::Include => {
-                    return Ok(Some(PriorityIssue::Settling(
-                        self.candidates.swap_remove(at),
-                    )));
-                }
+                } => Some((is_spec, claim_generation)),
+                Standing::PassedOver(Reason::Unsettled(_)) if settling == Settling::Include => None,
                 Standing::PassedOver(reason) => {
                     if let Some(line) = self.line(at, &reason)? {
                         (self.passed_over)(line);
                     }
+                    continue;
                 }
+            };
+            let issue = &self.candidates[at].issue;
+            if let Some(reason) = exclusion(issue)? {
+                (self.passed_over)(format!("#{} passed over: {reason}", issue.number));
+                continue;
             }
+            let listed = self.candidates.swap_remove(at);
+            return Ok(Some(match ready {
+                Some((is_spec, claim_generation)) => PriorityIssue::Ready(ReadyIssue {
+                    listed,
+                    is_spec,
+                    claim_generation,
+                }),
+                None => PriorityIssue::Settling(listed),
+            }));
         }
         Ok(None)
     }
@@ -927,7 +928,7 @@ mod tests {
             sink,
         )
         .past(past)
-        .first_priority(Settling::Wait)
+        .first_priority(Settling::Wait, |_| Ok(None))
         .unwrap()
         .map(|priority| {
             let PriorityIssue::Ready(ready) = priority else {

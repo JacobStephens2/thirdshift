@@ -241,6 +241,16 @@ pub struct LaunchAndGitHub<'a> {
 }
 
 impl LaunchAndGitHub<'_> {
+    fn queue(&self) -> ready::Queue<'_> {
+        ready::Queue {
+            launch: self.launch,
+            repo: self.repo,
+            config: self.config,
+            authors: self.authors,
+            skip_authors: self.skip_authors,
+        }
+    }
+
     fn check_choice(
         flags: &Flags,
         config: &UserConfig,
@@ -331,34 +341,11 @@ impl Outside for LaunchAndGitHub<'_> {
         past: Option<u64>,
         first_pr_bodies: &mut FirstPrBodies,
     ) -> Result<Option<ReadyIssue>> {
-        let mut past = past;
-        while let Some(ready) = ready::first(
-            self.launch,
-            self.repo,
-            self.config,
-            order,
-            past,
-            self.authors,
-            first_pr_bodies,
-        )? {
-            if let Some(reason) = self
-                .skip_authors
-                .reason(&GitHub::new(), &ready.listed.issue)?
-            {
-                progress::step(format!(
-                    "#{} passed over: {reason}",
-                    ready.listed.issue.number
-                ));
-                past = Some(ready.listed.issue.number);
-            } else {
-                return Ok(Some(ready));
-            }
-        }
-        Ok(None)
+        self.queue().first(order, past, first_pr_bodies)
     }
 
     fn before_architect(&mut self) -> Result<Option<PriorityIssue>> {
-        ready::before_architect(self.launch, self.repo, self.config, self.authors)
+        self.queue().before_architect()
     }
 
     fn step(&mut self, line: String) {

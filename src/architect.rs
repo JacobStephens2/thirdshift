@@ -26,7 +26,7 @@ use std::fmt;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 
-use crate::asks::Flags;
+use crate::args::ArchitectArgs;
 use crate::command_limit::{NotAdmitted, PassKind, Sharing};
 use crate::config::UserConfig;
 use crate::failed_run::FailedRun;
@@ -274,10 +274,10 @@ impl fmt::Display for Reviewed {
     }
 }
 
-/// Run an Architecture review of the Base branch, pointed at `focus` if
-/// given, and mark the plan it publishes ready, then, unless `plan_only`,
-/// dispatch it as `thirdshift <plan URL>` with `flags` would run it, but on
-/// the Base branch. The Base branch is `base`, the branch the command named,
+/// Run an Architecture review of the Base branch with the requested focus
+/// and mark the plan it publishes ready. Unless asked for the plan only,
+/// dispatch it with the same flags as a run on the plan URL, on the Base
+/// branch. The Base branch is the branch the command named,
 /// whatever the Launch directory has checked out, or without one the branch
 /// checked out there. A review that reports an idea issue it filed, or the
 /// open issue that already covers its top recommendation, instead of a plan,
@@ -298,23 +298,16 @@ impl fmt::Display for Reviewed {
 /// skip is recorded in the repository's Activity log. The rest, from the
 /// gates to the dispatch, is [`run_through`], through the Launch directory,
 /// GitHub, the logs and `harness`, the Harness, Model and Effort its review,
-/// and the run it dispatches, run their sessions on, and `flags` and
+/// and the run it dispatches, run their sessions on, and the flags and
 /// `config`, which ask that run.
-pub fn run(
-    focus: Option<&str>,
-    base: Option<&str>,
-    plan_only: bool,
-    flags: &Flags,
-    config: &UserConfig,
-    harness: &mut Choice,
-) -> Outcome {
+pub fn run(args: &ArchitectArgs, config: &UserConfig, harness: &mut Choice) -> Outcome {
     let started = Utc::now();
     let Launch {
         directory,
         repo,
         base,
     } = match launch::start(
-        base,
+        args.base.as_deref(),
         config.command_limit,
         Sharing::OneOfAKind(PassKind::Architect),
         harness,
@@ -327,13 +320,13 @@ pub fn run(
         Err(error) => return failed(error.into()),
     };
     let mut outside = LaunchAndGitHub {
-        skip_authors: &Default::default(),
+        skip_authors: &args.skip_authors,
         authors: &config.implementation_authors(&repo, &[]),
         launch: directory.git(),
         base: &base,
         repo: &repo,
         harness,
-        flags,
+        flags: &args.flags,
         config,
         security_review_harness: None,
     };
@@ -341,10 +334,10 @@ pub fn run(
         repo: &repo,
         base: base.name(),
         origin: directory.origin(),
-        focus,
+        focus: args.focus.as_deref(),
         started,
         pull: config.launch_pull,
-        plan_only,
+        plan_only: args.plan_only,
     };
     run_through(&mut outside, &architect_run)
 }

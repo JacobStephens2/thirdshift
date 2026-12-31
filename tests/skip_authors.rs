@@ -133,7 +133,12 @@ gh pr create --base main --head issue-7 --title Work --body 'Closes #7'
 
 #[test]
 fn pass_exclusions_never_make_untrusted_authors_eligible() {
-    for (command, label) in [("pickup", "ready-for-agent"), ("triage", "needs-triage")] {
+    for (command, label) in [
+        ("pickup", "ready-for-agent"),
+        ("triage", "needs-triage"),
+        ("architect", "ready-for-agent"),
+        ("secure", "ready-for-agent"),
+    ] {
         for words in [vec![command], vec![command, "skip-author", "carol"]] {
             let scenario = Scenario::new();
             scenario.issue_labelled(7, &[label]);
@@ -142,6 +147,11 @@ fn pass_exclusions_never_make_untrusted_authors_eligible() {
             state["author_associations"] = json!({"7": "NONE"});
             scenario.write_gh_state(&state);
 
+            // Give Architect and Security another reason to yield before any session.
+            if matches!(command, "architect" | "secure") {
+                scenario.issue_is(8, "OPEN");
+                scenario.issue_labelled(8, &["ready-for-agent"]);
+            }
             let result = scenario.run(&words);
 
             assert_eq!(result.code, Some(0), "{}", result.stderr);
@@ -157,15 +167,16 @@ fn pass_exclusions_never_make_untrusted_authors_eligible() {
 }
 
 #[test]
-fn skip_author_requires_a_login_and_is_restricted_to_pickup_and_triage_passes() {
+fn skip_author_requires_a_login_and_is_restricted_to_passes_that_check_issue_authors() {
     let scenario = Scenario::new();
     for words in [
         vec!["pickup", "skip-author"],
         vec!["triage", "--skip-author"],
         vec!["pickup", "skip-author", "--merge"],
         vec!["triage", "skip-author", ""],
-        vec!["secure", "skip-author", "alice"],
-        vec!["architect", "--skip-author", "alice"],
+        vec!["secure", "skip-author", "--security-fix"],
+        vec!["secure", "--skip-author"],
+        vec!["architect", "--skip-author", ""],
         vec!["architect", "skip-author"],
         vec!["fix", "skip-author", "alice"],
         vec!["review", "--skip-author", "alice"],

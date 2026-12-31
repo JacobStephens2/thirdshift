@@ -42,6 +42,33 @@ fn cron_run_now_preserves_pickup_skip_authors() {
 }
 
 #[test]
+fn cron_run_now_preserves_architect_and_secure_skip_authors() {
+    let scenario = fixture();
+    let directory = scenario.launch_dir();
+    fs::write(
+        scenario.path("home/crontab"),
+        format!(
+            "@daily cd '{0}' && thirdshift architect --plan-only skip-author Alice --skip-author bob\n\
+             @daily cd '{0}' && thirdshift secure skip-author Alice --skip-author bob\n",
+            directory.display()
+        ),
+    )
+    .unwrap();
+    let console = server(&scenario);
+    let options = api::json(console.get("/api/v1/start-options"));
+    let passes = options["passes"].as_array().unwrap();
+    assert_eq!(passes.len(), 2, "{passes:?}");
+    for pass in passes {
+        let request: Value = serde_json::from_str(pass["request"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            request["skip_authors"],
+            json!(["Alice", "bob"]),
+            "{request}"
+        );
+    }
+}
+
+#[test]
 fn cron_run_now_preserves_a_fix_pass_behind_override() {
     let scenario = fixture();
     scenario.user_config_is("[console]\nport = 0\n[fix]\nbehind = { \"acme/widgets\" = 1 }\n");
@@ -1786,10 +1813,7 @@ fn api_options_reach_each_cli_parser_as_literal_words() {
             "pickup" => {
                 body["base"] = json!("main");
                 body["order"] = json!("highest-first");
-                body["skip_authors"] = json!(["Alice", "bob"]);
                 expected.extend(["--base", "main", "--highest-first"].map(String::from));
-                expected
-                    .extend(["--skip-author", "Alice", "--skip-author", "bob"].map(String::from));
             }
             "secure" => {
                 body["base"] = json!("main");
@@ -1840,6 +1864,8 @@ fn api_options_reach_each_cli_parser_as_literal_words() {
             _ => unreachable!(),
         }
         if matches!(kind, "architect" | "pickup" | "secure") {
+            body["skip_authors"] = json!(["Alice", "bob"]);
+            expected.extend(["--skip-author", "Alice", "--skip-author", "bob"].map(String::from));
             body["merge"] = json!(false);
             body["parallel"] = json!(2);
             body["base_fix"] = json!(false);

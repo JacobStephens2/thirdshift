@@ -2662,6 +2662,88 @@ fn a_ready_issue_skips_the_architect_run_before_any_review() {
 }
 
 #[test]
+fn architect_publishes_a_plan_when_the_only_ready_issue_has_a_skipped_author() {
+    let scenario = scenario();
+    ready_issue(&scenario, 7, "Intake", &[]);
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = serde_json::json!({"7": "intake[bot]"});
+    scenario.write_gh_state(&state);
+    scenario.agent_does(AGENT_PUBLISHES_A_TICKET);
+
+    let result = scenario.run(&["architect", "--plan-only", "--skip-author", "Intake[bot]"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, format!("{PLAN_URL}\n"));
+    assert!(
+        result
+            .stderr
+            .contains("#7 passed over: written by intake[bot], whom this Pass skips"),
+        "{}",
+        result.stderr
+    );
+    assert_eq!(scenario.issue_labels(7), ["ready-for-agent"]);
+}
+
+#[test]
+fn architect_passes_over_skipped_authors_even_while_settling() {
+    let scenario = scenario();
+    ready_issue(&scenario, 7, "Earlier work", &[]);
+    ready_issue(&scenario, 8, "Recent work", &[]);
+    scenario.issue_timeline(8, &[(TimelineEvent::Labelled("ready-for-agent"), 4)]);
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = serde_json::json!({"7": "Alice", "8": "Bob"});
+    scenario.write_gh_state(&state);
+    scenario.agent_does(AGENT_PUBLISHES_A_TICKET);
+
+    let result = scenario.run(&[
+        "architect",
+        "skip-author",
+        "aLICE",
+        "--plan-only",
+        "--skip-author",
+        "bob",
+    ]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(scenario.claude_calls().len(), 1, "{}", result.stderr);
+    for (number, author) in [(7, "Alice"), (8, "Bob")] {
+        assert!(
+            result.stderr.contains(&format!(
+                "#{number} passed over: written by {author}, whom this Pass skips"
+            )),
+            "{}",
+            result.stderr
+        );
+        assert_eq!(scenario.issue_labels(number), ["ready-for-agent"]);
+    }
+}
+
+#[test]
+fn architect_yields_to_the_first_remaining_issue_after_an_exclusion() {
+    let scenario = scenario();
+    ready_issue(&scenario, 7, "Skipped work", &[]);
+    ready_issue(&scenario, 8, "Next work", &[]);
+    ready_issue(&scenario, 9, "Later work", &[]);
+    let mut state = scenario.gh_state();
+    state["issue_authors"] = serde_json::json!({"7": "Alice"});
+    scenario.write_gh_state(&state);
+
+    let result = scenario.run(&["architect", "sessions", "--skip-author", "alice"]);
+
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert_eq!(result.stdout, format!("{}\n", scenario.issue_url(8)));
+    assert!(
+        result
+            .stderr
+            .contains(&goes_first(&scenario, 8, "Next work")),
+        "{}",
+        result.stderr
+    );
+    assert!(scenario.claude_calls().is_empty());
+    assert_eq!(scenario.issue_labels(7), ["ready-for-agent"]);
+}
+
+#[test]
 fn an_issue_still_settling_skips_the_architect_run_but_not_pickup() {
     let scenario = scenario();
     ready_issue(&scenario, 7, "Fix the login page", &[]);

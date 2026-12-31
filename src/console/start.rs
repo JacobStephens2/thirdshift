@@ -181,9 +181,9 @@ impl Kind {
     pub(super) fn fields(self) -> impl Iterator<Item = &'static str> {
         let own: &[&str] = match self {
             Self::Ticket => &["issue"],
-            Self::Architect => &["base", "focus", "plan_only"],
+            Self::Architect => &["base", "focus", "plan_only", "skip_authors"],
             Self::Pickup => &["base", "order", "skip_authors"],
-            Self::Secure => &["base"],
+            Self::Secure => &["base", "skip_authors"],
             Self::Review => &["pull_request", "author", "recommend_only"],
             Self::Fix => &["pull_request", "base", "author", "behind"],
             Self::Process => &["name", "issue", "pull_request", "plan_only"],
@@ -324,9 +324,7 @@ impl Request {
             );
         }
         if let Some(authors) = &self.skip_authors {
-            for author in authors {
-                args.extend(["--skip-author".into(), author.clone()]);
-            }
+            crate::args::skip_author_words(authors, &mut args);
         }
         for (enabled, word) in [
             (self.plan_only, "--plan-only"),
