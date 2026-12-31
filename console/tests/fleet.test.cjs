@@ -50,7 +50,7 @@ async function signIn(browser, origin, email) {
   return page;
 }
 
-async function fleetPair(t, interval, stale, emails = []) {
+async function fleetPair(t, interval, stale, emails = [], path = process.env.PATH) {
   const root = await mkdtemp(join(tmpdir(), 'thirdshift-fleet-inbox-'));
   const children = [];
   let browser;
@@ -67,6 +67,10 @@ async function fleetPair(t, interval, stale, emails = []) {
     await writeFile(join(home, '.thirdshift/config.toml'),
       `[console]\nport = 0\nallowed_emails = ${JSON.stringify(emails)}\n${scopes}`);
     if (emails.length) await seedAccounts(join(home, '.thirdshift'), emails);
+    // An empty crontab of its own, so a host steward is never first seen and recorded here.
+    await mkdir(join(home, 'bin'));
+    await writeFile(join(home, 'crontab'), '');
+    await writeFile(join(home, 'bin/crontab'), '#!/bin/sh\n[ "$1" = -l ] || exit 99\ncat "$HOME/crontab"\n', { mode: 0o755 });
     const now = new Date().toISOString();
     await writeFile(join(dir, '1-fixture.command.json'), JSON.stringify({
       version: 1, kind: 'Run', name: 'fixture', repository: 'acme/widgets', hostname: 'fixture',
@@ -79,10 +83,11 @@ async function fleetPair(t, interval, stale, emails = []) {
       })) : [],
     }));
   }
-  const cli = (home, args, input) => execFileSync(consoleBinary(), args, { env: { ...process.env, HOME: home }, input, encoding: 'utf8' });
+  const env = home => ({ ...process.env, HOME: home, PATH: `${join(home, 'bin')}:${path}` });
+  const cli = (home, args, input) => execFileSync(consoleBinary(), args, { env: env(home), input, encoding: 'utf8' });
   async function start(home) {
     const child = await testFixtures(t).startConsole({
-      env: { ...process.env, HOME: home, THIRDSHIFT_FLEET_INTERVAL_MS: interval, THIRDSHIFT_FLEET_STALE_MS: stale },
+      env: { ...env(home), THIRDSHIFT_FLEET_INTERVAL_MS: interval, THIRDSHIFT_FLEET_STALE_MS: stale },
       signIn: emails.length > 0,
     });
     children.push(child);
@@ -456,6 +461,30 @@ test('Fleet Inbox polls with page subscriptions, retains rows, and fits a phone'
   await remoteRows.first().locator('.machine-tag').waitFor();
   await waitUntil(() => remoteRows.evaluateAll(rows => rows.every(row => row.classList.contains('stale'))), 'last good rows turn grey');
   assert.deepEqual(await files(homes[0]), before, 'remote answers stay in memory');
+});
+
+test('Fleet pair machines read their own crontab, so a host steward cannot write to the caller', async t => {
+  const host = await mkdtemp(join(tmpdir(), 'thirdshift-fleet-host-crontab-'));
+  t.after(() => rm(host, { recursive: true, force: true }));
+  const reads = join(host, 'reads');
+  const baseline = join(host, 'baseline-taken');
+  // A scheduled host steward whose first read waits for the caller's baseline.
+  await writeFile(join(host, 'crontab'), `#!/bin/sh
+echo "$HOME" >> '${reads}'
+for _ in $(seq 200); do [ -e '${baseline}' ] && break; sleep 0.05; done
+echo '0 * * * * thirdshift steward'
+`, { mode: 0o755 });
+  const { homes, remote, caller, before } = await fleetPair(t, '100', '60000', [], `${host}:${process.env.PATH}`);
+  await writeFile(baseline, '');
+  for (const { origin } of [caller, remote]) {
+    const response = await fetch(origin);
+    assert.ok(response.ok, origin);
+    assert.match(await response.text(), /Local fixture|Remote fixture/);
+  }
+  assert.equal(await readFile(reads, 'utf8').catch(() => ''), '', 'neither machine reads the host crontab');
+  assert.deepEqual(await files(homes[0]), before, 'a first Inbox read records no host schedule');
+  await writeFile(join(homes[0], '.thirdshift/logs/remote-row.json'), '{}');
+  assert.notDeepEqual(await files(homes[0]), before, 'the comparison still catches a remote row on disk');
 });
 
 test('Fleet makes no requests without a page, a slow or old machine cannot block a good one, and the machines list starts folded', async t => {
