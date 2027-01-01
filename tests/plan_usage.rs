@@ -198,6 +198,36 @@ fn sessions_record_claude_windows_at_every_utilization_and_codex_token_counts() 
 }
 
 #[test]
+fn muse_saves_the_subscription_reset_from_its_own_terminal_failure() {
+    let scenario = Scenario::new();
+    let failure = json!({"payload_type": "run.terminal.failed", "payload": {
+        "reason": "API error 429: Subscription quota exhausted. Your usage window resets at 2096-10-02T07:06:40Z. (rate_limit_error)"
+    }});
+    scenario.agent_does(&format!("echo '{failure}'\nexit 1\n"));
+    let result = scenario.run(&[&scenario.issue_url(7), "--harness", "muse"]);
+    assert_ne!(result.code, Some(0), "{}", result.stderr);
+    let saved = scenario.saved_plan_usage();
+    let cooldown = &saved["harnesses"]["muse"]["cooldown"];
+    assert_eq!(cooldown["until"], "2096-10-02T07:06:40Z");
+    assert!(cooldown["backoff_minutes"].is_null());
+}
+
+#[test]
+fn muse_ignores_subscription_errors_in_tool_failures_and_agent_output() {
+    let scenario = Scenario::new();
+    scenario.plan_usage_is(json!({"muse": {}}));
+    let reason = "API error 429: Subscription quota exhausted. Your usage window resets at 2096-10-02T07:06:40Z. (rate_limit_error)";
+    let tool = json!({"payload_type": "task.lifecycle.failed", "payload": {
+        "event": {"task_kind": "tool.bash", "task_id": "t", "reason": reason}
+    }});
+    let output = json!({"payload_type": "run.output.delta", "payload": {"text": reason}});
+    scenario.agent_does(&format!("echo '{tool}'\necho '{output}'\n{OPENS_PR}"));
+    let result = scenario.run(&[&scenario.issue_url(7), "--harness", "muse"]);
+    assert_eq!(result.code, Some(0), "{}", result.stderr);
+    assert!(scenario.saved_plan_usage()["harnesses"]["muse"]["cooldown"].is_null());
+}
+
+#[test]
 fn terminal_usage_limits_record_a_cooldown_on_every_subscription_harness() {
     let claude = json!({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected",
         "rateLimitType": "seven_day", "resetsAt": RESET, "overageStatus": "rejected"}});
