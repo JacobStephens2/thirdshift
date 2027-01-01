@@ -34,6 +34,14 @@ pub struct Cooldown {
     pub backoff_minutes: Option<i64>,
 }
 
+impl Cooldown {
+    /// Muse reads name the full window. Only a session reports a reset
+    /// without naming one, and a refusal without a reset uses backoff.
+    pub(super) fn is_muse_session_reset(&self, harness: Harness) -> bool {
+        harness == Harness::Muse && self.window.is_none() && self.backoff_minutes.is_none()
+    }
+}
+
 /// The account a Harness CLI says it is signed in to.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Account {

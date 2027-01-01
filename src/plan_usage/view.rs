@@ -207,12 +207,16 @@ impl State {
                 if !credits {
                     return Availability::Cooldown;
                 }
-            } else if !(matches!(route.harness, Harness::Claude | Harness::Agy)
-                && state
-                    .observed_at
-                    .is_some_and(|observed| observed > cooldown.since))
-            {
-                return Availability::Revalidating;
+            } else {
+                // Muse keeps refreshing windows during a session cooldown.
+                // A full window can still hold the route past that reset.
+                let newer_read = matches!(route.harness, Harness::Claude | Harness::Agy)
+                    && state
+                        .observed_at
+                        .is_some_and(|observed| observed > cooldown.since);
+                if !newer_read && !cooldown.is_muse_session_reset(route.harness) {
+                    return Availability::Revalidating;
+                }
             }
         }
         let ceiling = f64::from(routing.ceiling(route));

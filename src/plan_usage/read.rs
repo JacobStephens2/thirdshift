@@ -376,10 +376,9 @@ fn take_muse(
         state.windows = windows;
         state.observed_at = Some(observed);
         state.source = Some("muse serve".into());
-        // Only a session can report a Muse reset without naming a window.
-        // A rounded read or a shorter full window cannot lift that refusal.
+        // A rounded read or a shorter full window cannot lift a session's refusal.
         if state.cooldown.as_ref().is_some_and(|cooldown| {
-            cooldown.window.is_none() && cooldown.backoff_minutes.is_none() && cooldown.until > now
+            cooldown.is_muse_session_reset(Harness::Muse) && cooldown.until > now
         }) {
             return Ok(());
         }
@@ -525,6 +524,40 @@ fn collect_replies(stdout: impl BufRead, wanted: &[i64]) -> BTreeMap<i64, Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_weekly_window_still_holds_muse_at_the_session_reset() {
+        use crate::plan_usage::route::{Route, Routing};
+
+        let now = "2026-12-31T16:07:02Z".parse::<DateTime<Utc>>().unwrap();
+        let reset = now + chrono::TimeDelta::days(3);
+        let weekly_reset = reset + chrono::TimeDelta::days(1);
+        let mut state = State::default();
+        state.exhaust(
+            &Exhausted {
+                resets_at: Some(reset),
+                ..Exhausted::default()
+            },
+            now,
+        );
+        let responses = BTreeMap::from([(
+            1,
+            json!({"result": {"usage": {
+                "weekly": {"usedPercent": 100, "resetsAtMs": weekly_reset.timestamp_millis()}
+            }}}),
+        )]);
+        Reading::Muse(Ok(responses)).apply(&mut state, reset - chrono::TimeDelta::seconds(1));
+        assert!(
+            state
+                .availability(
+                    &Route::named(Harness::Muse),
+                    &Routing::default(),
+                    true,
+                    reset,
+                )
+                .limited()
+        );
+    }
 
     #[test]
     fn a_short_full_muse_window_cannot_replace_a_later_session_reset() {
