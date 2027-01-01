@@ -469,6 +469,50 @@ mod tests {
     }
 
     #[test]
+    fn muse_routes_to_codex_until_the_terminal_reset_despite_a_newer_read() {
+        use crate::plan_usage::observation::terminal_failure;
+        use crate::plan_usage::read::Reading;
+
+        let rejected = "2026-12-31T16:07:02Z".parse::<DateTime<Utc>>().unwrap();
+        let later = "2026-12-31T16:36:07Z".parse::<DateTime<Utc>>().unwrap();
+        let reset = "2027-01-04T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let routing = routes(&[Route::named(Harness::Muse), Route::named(Harness::Codex)]);
+        let config = config(Settings::default(), routing);
+        let router = Router::of(&config, &routed(Harness::Muse), None, None);
+        let failure = terminal_failure(
+            Harness::Muse,
+            "API error 429: Subscription quota exhausted. Your usage window resets at 2027-01-04T00:00:00Z. (rate_limit_error)",
+        ).unwrap();
+        let mut saved = BTreeMap::from([("muse".to_owned(), State::default())]);
+        let state = saved.get_mut("muse").unwrap();
+        state.observe(&failure, "session", rejected);
+        assert_eq!(picked(&router, false, &[], &saved, later), Some(1));
+        assert!(stale(saved.get("muse"), later));
+        let usage = serde_json::json!({"result": {"usage": {
+            "observedAtMs": later.timestamp_millis(),
+            "weekly": {"usedPercent": 99, "resetsAtMs": reset.timestamp_millis()}
+        }}});
+        Reading::Muse(Ok(BTreeMap::from([(1, usage)])))
+            .apply(saved.get_mut("muse").unwrap(), later);
+        assert!(!stale(saved.get("muse"), later));
+        assert_eq!(picked(&router, false, &[], &saved, later), Some(1));
+        assert_eq!(saved["muse"].cooldown.as_ref().unwrap().until, reset);
+        let before = reset - TimeDelta::seconds(1);
+        assert_eq!(picked(&router, false, &[], &saved, before), Some(1));
+        assert!(stale(saved.get("muse"), reset));
+        assert_eq!(picked(&router, false, &[], &saved, reset), Some(0));
+
+        let success = Observation {
+            harness: Harness::Muse,
+            windows: Vec::new(),
+            exhausted: None,
+        };
+        let muse = saved.get_mut("muse").unwrap();
+        muse.observe(&success, "session", reset + TimeDelta::seconds(1));
+        assert_eq!(muse.cooldown, None);
+    }
+
+    #[test]
     fn a_reserve_ceiling_or_cooldown_routes_away_and_a_lapsed_cooldown_revalidates() {
         let now = Utc::now();
         let routing = Routing {

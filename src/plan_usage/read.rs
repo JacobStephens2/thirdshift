@@ -365,6 +365,9 @@ fn take_muse(
         }
     }
     let (usage, windows) = muse_usage(responses.get(&1))?;
+    if let Some(tier) = token(&usage["tier"]) {
+        state.account.get_or_insert_default().plan = Some(tier);
+    }
     let observed = milliseconds(&usage["observedAtMs"])
         .filter(|observed| *observed <= now)
         .unwrap_or(now);
@@ -373,6 +376,13 @@ fn take_muse(
         state.windows = windows;
         state.observed_at = Some(observed);
         state.source = Some("muse serve".into());
+        // Only a session can report a Muse reset without naming a window.
+        // A rounded read or a shorter full window cannot lift that refusal.
+        if state.cooldown.as_ref().is_some_and(|cooldown| {
+            cooldown.window.is_none() && cooldown.backoff_minutes.is_none() && cooldown.until > now
+        }) {
+            return Ok(());
+        }
         let full = state
             .windows
             .iter()
@@ -399,9 +409,6 @@ fn take_muse(
             }
             None => {}
         }
-    }
-    if let Some(tier) = token(&usage["tier"]) {
-        state.account.get_or_insert_default().plan = Some(tier);
     }
     Ok(())
 }
@@ -518,6 +525,31 @@ fn collect_replies(stdout: impl BufRead, wanted: &[i64]) -> BTreeMap<i64, Value>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_full_muse_window_cannot_replace_a_later_session_reset() {
+        let now = "2026-12-31T16:07:02Z".parse::<DateTime<Utc>>().unwrap();
+        let short = now + chrono::TimeDelta::hours(1);
+        let reset = now + chrono::TimeDelta::days(3);
+        let mut state = State::default();
+        state.exhaust(
+            &Exhausted {
+                resets_at: Some(reset),
+                ..Exhausted::default()
+            },
+            now,
+        );
+        let responses = BTreeMap::from([(
+            1,
+            json!({"result": {"usage": {
+                "window": {"usedPercent": 100, "resetsAtMs": short.timestamp_millis()}
+            }}}),
+        )]);
+        let later = now + chrono::TimeDelta::minutes(1);
+        take_muse(&mut state, &responses, later).unwrap();
+        assert_eq!(state.cooldown.as_ref().unwrap().until, reset);
+        assert_eq!(state.used_percent_in("window", later), Some(100.0));
+    }
 
     #[test]
     fn muse_route_stays_held_after_the_shorter_of_two_full_windows_resets() {

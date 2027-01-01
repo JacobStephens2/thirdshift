@@ -301,9 +301,27 @@ pub(crate) fn codex_token_count(event: &Value, now: DateTime<Utc>) -> Option<Obs
 pub(crate) fn terminal_failure(harness: Harness, reason: &str) -> Option<Observation> {
     let usage = crate::harness::interpretation::event::ErrorKind::from_text(reason)
         == crate::harness::interpretation::event::ErrorKind::UsageLimit;
-    (usage && !throttling(reason))
-        .then(|| usage_limit(harness))
-        .flatten()
+    if !usage || throttling(reason) {
+        return None;
+    }
+    let mut observation = usage_limit(harness)?;
+    if harness == Harness::Muse {
+        observation.exhausted.as_mut()?.resets_at = muse_subscription_reset(reason);
+    }
+    Some(observation)
+}
+
+/// Muse reports the reset in the subscription error itself. The store
+/// checks it against the session clock before accepting it.
+fn muse_subscription_reset(reason: &str) -> Option<DateTime<Utc>> {
+    let message = reason.strip_prefix("API error 429: ").unwrap_or(reason);
+    let reset = message
+        .strip_prefix("Subscription quota exhausted. Your usage window resets at ")?
+        .split_whitespace()
+        .next()?;
+    DateTime::parse_from_rfc3339(reset.strip_suffix('.').unwrap_or(reset))
+        .ok()
+        .map(|time| time.to_utc())
 }
 
 /// Whether `reason` names a short request-rate quota, such as Gemini's
@@ -330,6 +348,38 @@ pub(crate) fn usage_limit(harness: Harness) -> Option<Observation> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn muse_request_throttles_do_not_exhaust_the_subscription() {
+        for reason in [
+            "API error 429: Too many requests (rate_limit_error)",
+            "API error 429: Quota exceeded for requests per minute (rate_limit_error)",
+        ] {
+            assert!(
+                terminal_failure(Harness::Muse, reason).is_none(),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn muse_revalidates_after_an_hour_without_a_usable_subscription_reset() {
+        let now = "2026-12-31T16:07:02Z".parse::<DateTime<Utc>>().unwrap();
+        for reset in ["invalid", "2026-12-31T16:07:02Z", "2026-12-30T00:00:00Z"] {
+            let reason = format!(
+                "API error 429: Subscription quota exhausted. Your usage window resets at {reset}. (rate_limit_error)"
+            );
+            let mut state = crate::plan_usage::store::State::default();
+            state.observe(
+                &terminal_failure(Harness::Muse, &reason).unwrap(),
+                "session",
+                now,
+            );
+            let cooldown = state.cooldown.unwrap();
+            assert_eq!(cooldown.until, now + TimeDelta::hours(1), "{reason}");
+            assert_eq!(cooldown.backoff_minutes, Some(60));
+        }
+    }
 
     #[test]
     fn a_per_minute_quota_throttle_is_not_plan_usage() {
