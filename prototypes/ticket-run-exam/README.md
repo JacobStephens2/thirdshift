@@ -49,7 +49,7 @@ On the four Tickets `new` was not tuned on (602, 784, 1053 and 1066, by pull req
 
 ## Rules to keep
 
-- The list of hidden Tickets, `tickets.json`, is left out on purpose: an agent working on a new design could read it here. The copy on the machine that did the scoring is the one to use. It holds 176 candidates in a fixed order. That exam folder also has the session logs and the finished attempts' commits, and no other copy exists, so keep it until #2682 is settled.
+- The list of hidden Tickets, `tickets.json`, is left out on purpose: an agent working on a new design could read it here. The copy on the machine that did the scoring is the one to use. It holds 176 candidates in a fixed order. That exam folder also has the only copies of the session logs and the finished attempts' commits, so keep it until #2682 is settled.
 - Reading why a hidden Ticket failed spends that Ticket. Do not use it to judge a later design.
 - The score as first graded stays the headline. Any second grading is reported beside it, for both versions alike.
 
