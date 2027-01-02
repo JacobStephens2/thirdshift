@@ -1,0 +1,410 @@
+[
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.83,
+  "list_price_with_waits": 2.56,
+  "million_tokens": 2.64,
+  "known_bugs_left": [],
+  "pull_request": 576
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.27,
+  "list_price_with_waits": 1.97,
+  "million_tokens": 3.21,
+  "known_bugs_left": [],
+  "pull_request": 576
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 3.27,
+  "list_price_with_waits": 5.89,
+  "million_tokens": 4.86,
+  "known_bugs_left": [],
+  "pull_request": 576
+ },
+ {
+  "version": "mix2",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 2.03,
+  "list_price_with_waits": 3.75,
+  "million_tokens": 5.87,
+  "known_bugs_left": [],
+  "pull_request": 602
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 4.29,
+  "list_price_with_waits": 9.73,
+  "million_tokens": 6.25,
+  "known_bugs_left": [],
+  "pull_request": 602
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.88,
+  "list_price_with_waits": 2.72,
+  "million_tokens": 2.33,
+  "known_bugs_left": [
+   "no failure email when a bare issue number can't be resolved"
+  ],
+  "pull_request": 748
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.82,
+  "list_price_with_waits": 3.2,
+  "million_tokens": 4.91,
+  "known_bugs_left": [],
+  "pull_request": 748
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 4.08,
+  "list_price_with_waits": 6.15,
+  "million_tokens": 6.57,
+  "known_bugs_left": [],
+  "pull_request": 748
+ },
+ {
+  "version": "mix2",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 2.97,
+  "list_price_with_waits": 4.91,
+  "million_tokens": 7.12,
+  "known_bugs_left": [
+   "stopping an Architect run as it marks its plan ready leaves the plan ready to be built",
+   "stopping a run before it claims an issue leaves an earlier claim on"
+  ],
+  "pull_request": 784
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 6.99,
+  "list_price_with_waits": 9.43,
+  "million_tokens": 12.32,
+  "known_bugs_left": [
+   "just after a Spec run starts, stopping one of its tickets is refused without naming the Spec run"
+  ],
+  "pull_request": 784
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 3.5,
+  "list_price_with_waits": 7.41,
+  "million_tokens": 5.37,
+  "known_bugs_left": [
+   "a stranger's commit merged before its review ends the run as merged",
+   "a known security finding isn't written on a pull request merged elsewhere",
+   "advice after a merge still says to reuse the merged pull request"
+  ],
+  "pull_request": 810
+ },
+ {
+  "version": "mix",
+  "right_before_review": false,
+  "right": false,
+  "list_price": 1.43,
+  "list_price_with_waits": 2.07,
+  "million_tokens": 3.47,
+  "known_bugs_left": [
+   "a run whose pull request was merged still ends as failed, which was the ticket"
+  ],
+  "pull_request": 810
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 6.93,
+  "list_price_with_waits": 14.85,
+  "million_tokens": 11.06,
+  "known_bugs_left": [
+   "a merged run is still failed when the base branch moved on after the merge",
+   "a merged run is still failed when its base fix fails"
+  ],
+  "pull_request": 810
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 2.52,
+  "list_price_with_waits": 6.06,
+  "million_tokens": 4.21,
+  "known_bugs_left": [],
+  "pull_request": 979
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 3.56,
+  "list_price_with_waits": 4.76,
+  "million_tokens": 5.54,
+  "known_bugs_left": [],
+  "pull_request": 979
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 3.44,
+  "list_price_with_waits": 8.02,
+  "million_tokens": 5.67,
+  "known_bugs_left": [],
+  "pull_request": 1052
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 6.11,
+  "list_price_with_waits": 17.77,
+  "million_tokens": 11.43,
+  "known_bugs_left": [
+   "one log names two versions when Claude starts with a hook and its version command fails"
+  ],
+  "pull_request": 1052
+ },
+ {
+  "version": "mix2",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 3.1,
+  "list_price_with_waits": 4.22,
+  "million_tokens": 8.39,
+  "known_bugs_left": [],
+  "pull_request": 1053
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 5.94,
+  "list_price_with_waits": 8.76,
+  "million_tokens": 10.17,
+  "known_bugs_left": [
+   "a session page left open while the Console updates stops and must be reopened"
+  ],
+  "pull_request": 1053
+ },
+ {
+  "version": "mix2",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 0.64,
+  "list_price_with_waits": 0.64,
+  "million_tokens": 1.17,
+  "known_bugs_left": [],
+  "pull_request": 1066
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.87,
+  "list_price_with_waits": 1.87,
+  "million_tokens": 2.74,
+  "known_bugs_left": [],
+  "pull_request": 1066
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.77,
+  "list_price_with_waits": 2.66,
+  "million_tokens": 2.67,
+  "known_bugs_left": [],
+  "pull_request": 1115
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 3.23,
+  "list_price_with_waits": 3.63,
+  "million_tokens": 4.77,
+  "known_bugs_left": [],
+  "pull_request": 1115
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.12,
+  "list_price_with_waits": 1.12,
+  "million_tokens": 1.47,
+  "known_bugs_left": [],
+  "pull_request": 1129
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 0.93,
+  "list_price_with_waits": 0.93,
+  "million_tokens": 1.56,
+  "known_bugs_left": [],
+  "pull_request": 1129
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 2.13,
+  "list_price_with_waits": 2.13,
+  "million_tokens": 2.81,
+  "known_bugs_left": [],
+  "pull_request": 1129
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 2.49,
+  "list_price_with_waits": 4.32,
+  "million_tokens": 3.84,
+  "known_bugs_left": [],
+  "pull_request": 1180
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.7,
+  "list_price_with_waits": 2.57,
+  "million_tokens": 3.5,
+  "known_bugs_left": [],
+  "pull_request": 1180
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 3.72,
+  "list_price_with_waits": 5.78,
+  "million_tokens": 5.55,
+  "known_bugs_left": [],
+  "pull_request": 1180
+ },
+ {
+  "version": "lean",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.44,
+  "list_price_with_waits": 2.03,
+  "million_tokens": 1.76,
+  "known_bugs_left": [],
+  "pull_request": 1263
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.17,
+  "list_price_with_waits": 1.63,
+  "million_tokens": 2.42,
+  "known_bugs_left": [],
+  "pull_request": 1263
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 2.78,
+  "list_price_with_waits": 3.83,
+  "million_tokens": 3.43,
+  "known_bugs_left": [],
+  "pull_request": 1263
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 0.7,
+  "list_price_with_waits": 1.03,
+  "million_tokens": 1.38,
+  "known_bugs_left": [],
+  "pull_request": 1336
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.83,
+  "list_price_with_waits": 2.16,
+  "million_tokens": 2.32,
+  "known_bugs_left": [],
+  "pull_request": 1336
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 1.54,
+  "list_price_with_waits": 1.85,
+  "million_tokens": 3.49,
+  "known_bugs_left": [
+   "misreads some provider error wordings",
+   "scoring still records a full provider as a failed session, though the ticket names scoring",
+   "an experiment still counts a full provider as a failure when the baseline is an older build"
+  ],
+  "pull_request": 1374
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 4.7,
+  "list_price_with_waits": 7.94,
+  "million_tokens": 7.45,
+  "known_bugs_left": [
+   "misreads some provider error wordings"
+  ],
+  "pull_request": 1374
+ },
+ {
+  "version": "mix",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 2.05,
+  "list_price_with_waits": 2.83,
+  "million_tokens": 4.2,
+  "known_bugs_left": [],
+  "pull_request": 1416
+ },
+ {
+  "version": "today",
+  "right_before_review": true,
+  "right": true,
+  "list_price": 5.48,
+  "list_price_with_waits": 9.25,
+  "million_tokens": 9.36,
+  "known_bugs_left": [
+   "a later reply that only starts like a completion line still hides the real one, so a finished run fails"
+  ],
+  "pull_request": 1416
+ }
+]

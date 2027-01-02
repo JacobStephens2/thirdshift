@@ -1,0 +1,2 @@
+The two independent reviewers have reported on your commit; carry on with the review step of the thirdshift-code-review skill.
+Their reports are in {BOX}/report-standards.md and {BOX}/report-spec.md. Run each behaviour finding's test or command before deciding it, fix the findings you agree with, keep regression tests, and commit. The same ground rules hold. End with at most 100 words: what you changed, what you declined and why, and test results.
