@@ -2,7 +2,7 @@
 
 Replays finished Tickets through two versions of the implement session and grades each attempt with the tests the real fix added. It asks one question: can a different design finish at least twice as many correct Tickets for the same plan usage, with no drop in quality?
 
-**Status: stopped early, no winner.** On 31 December 2026 the weekly plan limit ran out with 15 of 20 attempts finished. The new design was cheaper but got one fewer Ticket right, and it used more input tokens. Nothing here should change the built-in Ticket run yet.
+**Status: closed on 2 January 2027. The new design did not meet the goal.** It was cheaper but got one fewer Ticket right and used more input tokens, so the built-in Ticket run stays as it is. Scoring had stopped on 31 December 2026, when the weekly plan limit ran out with 15 of 20 attempts finished, and the owner chose not to run the rest (#2681). The next design is #2682.
 
 ## The two versions
 
@@ -32,7 +32,9 @@ Seven Tickets were finished by both versions:
 
 Every attempt is in `hidden-results.json`. Seven Tickets are too few to separate two versions that differ by one.
 
-### Missing
+### Not done
+
+The comparison was closed without these, so read the result with them in mind.
 
 - **Five attempts:** `t011` with `new`, and `t015` and `t017` with both versions.
 - **Three wrong results nobody has looked into:** `t001` with `new` (1 of 359 tests), and `t007` with both (the same 1 of 4 tests). Each test failed again when rerun alone, but the machine was overloaded by other work at the time.
@@ -47,7 +49,7 @@ On the four Tickets `new` was not tuned on (602, 784, 1053 and 1066, by pull req
 
 ## Rules to keep
 
-- The list of hidden Tickets, `tickets.json`, is left out on purpose: an agent working on a new design could read it here. The copy on the machine that did the scoring is the one to use. It holds 176 candidates in a fixed order.
+- The list of hidden Tickets, `tickets.json`, is left out on purpose: an agent working on a new design could read it here. The copy on the machine that did the scoring is the one to use. It holds 176 candidates in a fixed order. That exam folder also has the session logs and the finished attempts' commits, and no other copy exists, so keep it until #2682 is settled.
 - Reading why a hidden Ticket failed spends that Ticket. Do not use it to judge a later design.
 - The score as first graded stays the headline. Any second grading is reported beside it, for both versions alike.
 
@@ -65,10 +67,10 @@ python3 exam.py report
 
 This copy differs from the script that ran only in taking the model names from the environment.
 
-To finish the five missing attempts, use the original exam folder, which has the finished ones. First:
+Before any new comparison:
 
-1. Delete its `STOP` file.
+1. Start in a new folder, or delete the `STOP` file in the old one.
 2. Move `LAST_START`, which allows no new attempt after 20:00 on 3 January 2027.
 3. Give the script a usage ceiling. It stops only once the plan refuses work or paid extra usage begins, which is too late to protect the rest of the week.
 
-The four attempts that were cut off start again from the beginning.
+An attempt that is cut off starts again from the beginning. Score a new design on hidden Tickets that were not used here.
