@@ -1,29 +1,189 @@
-//! What a Check re-run or an Abandoned job re-run has seen across polls.
+//! Select and request workflow re-runs, then interpret their results.
 //!
-//! One listing cannot tell a job still waiting to start from an attempt that
-//! disappeared. [`RerunChecks`] keeps the history that can: the failures a
-//! Repair saw, workflow runs already superseded by a newer run of the same
-//! workflow, the attempts listed when the request was made, the workflow runs
-//! GitHub accepted, and which fresh attempts have been seen. Each polling
-//! phase hands it every successful listing through one operation and gets
-//! back only what that listing proves.
+//! [`Watch::request_rerun`] returns the polling phase and the evidence it
+//! needs. [`RerunChecks`] follows replacements across listings and records
+//! which workflow runs GitHub accepted, so only those runs owe new attempts.
 
 use std::collections::HashSet;
 
 use anyhow::{Result, ensure};
 
+use super::listing::{Reading, reading};
 use super::{
-    FailedChecks, Reading, check_rerun_workflow, checks_disappeared, is_failed, jobs_of, reading,
-    replaces_workflow, same_check_origin, same_workflow_check,
+    FailedChecks, Outside, Watch, check_names, checks_disappeared, failed_on_base, is_failed,
+    same_check, short, until,
 };
-use crate::github::{Check, WorkflowRun};
+use crate::github::{Check, Conclusion, WorkflowRun};
+use crate::poll;
+
+pub(super) enum Request {
+    /// The optional reassessment may already have seen a newer workflow run.
+    Check(Option<RerunChecks>),
+    Abandoned,
+}
+
+pub(super) enum Decision {
+    KeepRed,
+    Settle(RerunChecks),
+    WatchNewAttempts(RerunChecks),
+}
+
+impl Watch<'_> {
+    pub(super) fn request_rerun(
+        &mut self,
+        outside: &mut impl Outside,
+        sha: &str,
+        base_commit: Option<&str>,
+        failed: &FailedChecks,
+        request: Request,
+    ) -> Result<Decision> {
+        let mut evidence = RerunChecks::observing(failed);
+        let abandoned = matches!(request, Request::Abandoned);
+        let before;
+        let targets = match request {
+            Request::Check(reassessment) => {
+                if let Some(previous) = reassessment {
+                    // Reclassification can change which failures are our own.
+                    // Keep following runs the reassessment saw superseded.
+                    evidence.replaced = previous.replaced;
+                }
+                before = self.checks_before_rerun(outside, sha, &mut evidence)?;
+                let Some(targets) = evidence.check_targets(
+                    self,
+                    outside,
+                    sha,
+                    base_commit,
+                    &failed.own,
+                    &before,
+                )?
+                else {
+                    return Ok(Decision::KeepRed);
+                };
+                targets
+            }
+            Request::Abandoned => {
+                if !can_rerun_abandoned(outside, sha, &failed.own) {
+                    return Ok(Decision::KeepRed);
+                }
+                before = self.read_checks(outside, sha, None)?.checks;
+                evidence.remember_failures(&before);
+                failed.own.iter().collect()
+            }
+        };
+        self.submit_reruns(outside, sha, &before, targets, &mut evidence)?;
+        Ok(if abandoned && evidence.asked != evidence.accepted {
+            Decision::KeepRed
+        } else if !abandoned && evidence.accepted.is_empty() {
+            // Only a Check re-run skips the start grace after zero requests
+            // succeed. A held Abandoned workflow still gets its initial read.
+            Decision::Settle(evidence)
+        } else {
+            Decision::WatchNewAttempts(evidence)
+        })
+    }
+
+    /// Follow replacements already visible before the request. Keep observing
+    /// a replacement once seen, even if the next listing omits it.
+    fn checks_before_rerun(
+        &mut self,
+        outside: &mut impl Outside,
+        sha: &str,
+        rerun_checks: &mut RerunChecks,
+    ) -> Result<Vec<Check>> {
+        let mut waiting_line = poll::WaitingLine::new();
+        until(outside, |outside| {
+            let observation = self.read_checks(outside, sha, None)?;
+            let pending = rerun_checks.before_request(&observation.checks, sha)?;
+            if pending == 0 {
+                return Ok((Some(observation.checks), (observation.head, Vec::new())));
+            }
+            if waiting_line.should_report(pending) {
+                outside.step(format!(
+                    "CI on {}: waiting for replacement workflow runs ({pending} pending checks)",
+                    short(sha)
+                ));
+            }
+            Ok((None, (observation.head, observation.checks)))
+        })
+    }
+
+    /// Recheck the label even with no targets. One held job protects its
+    /// entire workflow. Stop at the first refusal and keep earlier successes.
+    fn submit_reruns(
+        &mut self,
+        outside: &mut impl Outside,
+        sha: &str,
+        before: &[Check],
+        targets: Vec<&Check>,
+        evidence: &mut RerunChecks,
+    ) -> Result<()> {
+        let mut workflow_runs: Vec<_> = targets
+            .into_iter()
+            .filter_map(check_rerun_workflow)
+            .collect();
+        workflow_runs.sort_unstable();
+        workflow_runs.dedup();
+        if let Some((index, hold)) = self.recognize_sign_off_hold(outside, sha, before)?
+            && let Some(held_workflow) = before[index].workflow_run.map(|run| run.id)
+            && workflow_runs.contains(&held_workflow)
+        {
+            // GitHub re-runs every failed job in a requested workflow run.
+            workflow_runs.retain(|run| *run != held_workflow);
+            outside.step(format!(
+                "skipping Check re-run of workflow run {held_workflow} with {hold}"
+            ));
+        }
+        evidence.previous_attempt = before
+            .iter()
+            .chain(&evidence.checks)
+            .filter_map(|check| check.job)
+            .map(|job| job.check_run)
+            .collect();
+        for workflow_run in workflow_runs {
+            evidence.asked.push(workflow_run);
+            if let Err(error) = outside.rerun_failed_jobs(workflow_run) {
+                outside.step(format!(
+                    "the failed checks on {} were not re-run: {error:#}",
+                    short(sha)
+                ));
+                break;
+            }
+            evidence.accepted.push(workflow_run);
+        }
+        Ok(())
+    }
+}
+
+/// Check the job's scope before reading fresh attempts for an Abandoned job.
+fn can_rerun_abandoned(outside: &mut impl Outside, sha: &str, own: &[Check]) -> bool {
+    let short = short(sha);
+    let off_commit = own
+        .iter()
+        .filter(|check| scoped_workflow_run(check).is_none());
+    let off_commit = check_names(off_commit);
+    if !off_commit.is_empty() {
+        outside.step(format!(
+            "the failed checks on {short} can't be re-run: no workflow run on {short} for: {off_commit}"
+        ));
+        return false;
+    }
+    let (lost, them) = match own.len() {
+        1 => ("its runner", "it"),
+        _ => ("their runners", "them"),
+    };
+    outside.step(format!(
+        "{} lost {lost} on {short}; re-running {them}",
+        check_names(own),
+    ));
+    true
+}
 
 /// Known failed checks during a Check re-run or a re-run of Abandoned jobs.
 /// Requested jobs may be absent until their new attempts first appear;
 /// afterwards those attempts must stay listed.
 pub(super) struct RerunChecks {
-    /// The branch's own and Inherited failures, then failed jobs first seen
-    /// in a replacement workflow run.
+    /// The branch's own and Inherited failures, then failures first seen
+    /// while preparing or watching the request.
     checks: Vec<Check>,
     own_workflows: Vec<WorkflowRun>,
     /// Workflow runs that a fresh observation has already superseded.
@@ -33,13 +193,13 @@ pub(super) struct RerunChecks {
     learn_replacements: bool,
     /// Check runs listed before the request, and those of the failures.
     previous_attempt: Vec<u64>,
+    /// Requests sent, through the first refusal, in submission order.
+    asked: Vec<u64>,
     /// Workflow runs GitHub accepted a re-run of.
     accepted: Vec<u64>,
     /// Indices into `checks` whose replacements have appeared, including
     /// during the start grace. Losing one afterwards cannot establish green.
     observed: HashSet<usize>,
-    /// Whether GitHub accepted every workflow run asked for, none refused.
-    all_accepted: bool,
 }
 
 /// Accepted failed jobs of a re-run whose new attempts are not yet listed.
@@ -60,7 +220,7 @@ impl Awaiting {
 impl RerunChecks {
     /// Seeded from the branch's own and Inherited failures, which GitHub
     /// re-runs together when they share a workflow run.
-    pub(super) fn observing(failed: &FailedChecks) -> Self {
+    fn observing(failed: &FailedChecks) -> Self {
         Self {
             checks: failed
                 .own
@@ -76,9 +236,9 @@ impl RerunChecks {
             replaced: Vec::new(),
             learn_replacements: false,
             previous_attempt: Vec::new(),
+            asked: Vec::new(),
             accepted: Vec::new(),
             observed: HashSet::new(),
-            all_accepted: false,
         }
     }
 
@@ -92,26 +252,101 @@ impl RerunChecks {
         }
     }
 
-    /// Keep following the workflow runs a reassessment saw superseded.
-    pub(super) fn following(mut self, replaced: Vec<WorkflowRun>) -> Self {
-        self.replaced = replaced;
-        self
-    }
-
-    /// The workflow runs this observation saw superseded, to carry forward.
-    pub(super) fn into_replaced(self) -> Vec<WorkflowRun> {
-        self.replaced
+    /// Only cancelled replacements can become new targets. An unsupported
+    /// failure of our own blocks the whole Check re-run.
+    fn check_targets<'a>(
+        &self,
+        watch: &mut Watch<'_>,
+        outside: &mut impl Outside,
+        sha: &str,
+        base_commit: Option<&str>,
+        own: &'a [Check],
+        before: &'a [Check],
+    ) -> Result<Option<Vec<&'a Check>>> {
+        let short = short(sha);
+        let ineligible = |check: &Check| check_rerun_workflow(check).is_none();
+        let known_own = |check: &Check| own.iter().any(|old| same_check(old, check));
+        let mut blocked: Vec<_> = own
+            .iter()
+            .filter(|check| {
+                ineligible(check)
+                    && !self.is_superseded(check)
+                    && !before.iter().any(|listed| same_check(listed, check))
+            })
+            .collect();
+        let unsupported: Vec<_> = before
+            .iter()
+            .filter(|check| is_failed(check) && ineligible(check))
+            .collect();
+        let held = if unsupported.is_empty() {
+            None
+        } else {
+            watch
+                .recognize_sign_off_hold(outside, sha, before)?
+                .map(|(index, _)| &before[index])
+        };
+        let cancelled: Vec<_> = before
+            .iter()
+            .filter(|check| {
+                check.conclusion == Conclusion::Cancelled
+                    && !ineligible(check)
+                    && self.is_replacement(check)
+            })
+            .collect();
+        let on_base = match base_commit {
+            Some(base)
+                if !cancelled.is_empty() || unsupported.iter().any(|check| !known_own(check)) =>
+            {
+                watch.read_checks(outside, base, None)?.checks
+            }
+            _ => Vec::new(),
+        };
+        blocked.extend(unsupported.into_iter().filter(|check| {
+            held != Some(*check) && (known_own(check) || !failed_on_base(check, &on_base))
+        }));
+        if !blocked.is_empty() {
+            let not_jobs = check_names(blocked.iter().copied().filter(|check| check.job.is_none()));
+            let reason = if not_jobs.is_empty() {
+                format!("no workflow run on {short} for: {}", check_names(blocked))
+            } else {
+                format!("not GitHub Actions jobs: {not_jobs}")
+            };
+            outside.step(format!(
+                "the failed checks on {short} can't be re-run: {reason}"
+            ));
+            return Ok(None);
+        }
+        let mut targets: Vec<_> = own
+            .iter()
+            .filter(|check| {
+                !ineligible(check) && !self.is_replacement(check) && !self.is_superseded(check)
+            })
+            .collect();
+        if !cancelled.is_empty() && !outside.head_moved(sha)? {
+            targets.extend(
+                cancelled
+                    .into_iter()
+                    .filter(|check| !failed_on_base(check, &on_base)),
+            );
+        }
+        if !targets.is_empty() {
+            outside.step(format!(
+                "re-running the failed checks on {short}: {}",
+                check_names(targets.iter().copied())
+            ));
+        }
+        Ok(Some(targets))
     }
 
     /// Whether `check` belongs to a newer run of a superseded workflow.
-    pub(super) fn is_replacement(&self, check: &Check) -> bool {
+    fn is_replacement(&self, check: &Check) -> bool {
         self.replaced
             .iter()
             .any(|old| replaces_workflow(check, *old))
     }
 
     /// Whether `check`'s workflow run has been superseded.
-    pub(super) fn is_superseded(&self, check: &Check) -> bool {
+    fn is_superseded(&self, check: &Check) -> bool {
         check
             .workflow_run
             .is_some_and(|run| self.replaced.contains(&run))
@@ -120,7 +355,7 @@ impl RerunChecks {
     /// Before a request: learn replacements and failed replacement jobs from
     /// `checks`, then return how many replacement checks are still pending.
     /// Fails if a replacement seen before has disappeared.
-    pub(super) fn before_request(&mut self, checks: &[Check], sha: &str) -> Result<usize> {
+    fn before_request(&mut self, checks: &[Check], sha: &str) -> Result<usize> {
         self.remember_replacements(checks);
         self.require_replacements(checks, sha)?;
         Ok(checks
@@ -129,35 +364,12 @@ impl RerunChecks {
             .count())
     }
 
-    /// Record the request: the attempts listed in `before`, the final
-    /// pre-request listing, and the workflow runs GitHub `accepted` of those
-    /// it was `asked` for.
-    pub(super) fn record_request(&mut self, before: &[Check], asked: &[u64], accepted: Vec<u64>) {
-        self.previous_attempt = jobs_of(before)
-            .chain(self.checks.iter().filter_map(|check| check.job))
-            .map(|job| job.check_run)
-            .collect();
-        // GitHub re-runs every failed job of a workflow run, so an Inherited
-        // failure that shares one with the branch's own gets a new attempt too.
-        self.all_accepted = asked.iter().all(|run| accepted.contains(run));
-        self.accepted = accepted;
-    }
-
-    /// Whether GitHub accepted any requested workflow run.
-    pub(super) fn any_accepted(&self) -> bool {
-        !self.accepted.is_empty()
-    }
-
-    /// Whether GitHub accepted every workflow run it was asked for.
-    pub(super) fn all_accepted(&self) -> bool {
-        self.all_accepted
-    }
-
     /// During the start grace: remember the fresh attempts in `checks`, and
     /// return whether this listing shows one, or a qualifying replacement,
     /// for every accepted workflow run. Replacements are not learned here.
     pub(super) fn during_start_grace(&mut self, checks: &[Check], sha: &str) -> Result<bool> {
         self.require_replacements(checks, sha)?;
+        self.remember_failures(checks);
         self.observe(checks);
         Ok(self.accepted.iter().all(|run| {
             self.checks.iter().any(|check| {
@@ -185,6 +397,8 @@ impl RerunChecks {
     pub(super) fn settling(&mut self, checks: &[Check], sha: &str) -> Result<Awaiting> {
         if self.learn_replacements {
             self.remember_replacements(checks);
+        } else {
+            self.remember_failures(checks);
         }
         self.require_replacements(checks, sha)?;
         ensure!(self.listed_in(checks), checks_disappeared(sha));
@@ -203,15 +417,16 @@ impl RerunChecks {
                 self.replaced.push(*old);
             }
         }
-        // A replacement can list a failed job while other jobs are pending.
-        // Keep that failure as evidence even if a later poll omits the job.
+        self.remember_failures(checks);
+    }
+
+    /// A partial listing can expose a failure outside the workflows we
+    /// re-run. Its disappearance from a later listing cannot clear it.
+    fn remember_failures(&mut self, checks: &[Check]) {
         for check in checks {
             if is_failed(check)
-                && self.is_replacement(check)
-                && !self
-                    .checks
-                    .iter()
-                    .any(|known| known.name == check.name && same_check_origin(known, check))
+                && !self.is_accepted(check)
+                && !self.checks.iter().any(|known| same_check(known, check))
             {
                 self.checks.push(check.clone());
             }
@@ -293,16 +508,43 @@ impl RerunChecks {
                 .iter()
                 .any(|check| check.workflow_run == expected.workflow_run);
         }
-        checks.iter().any(|check| {
-            check.name == expected.name
-                && if self.is_accepted(expected) {
-                    same_workflow_check(check, expected) && !self.is_previous_attempt(check)
-                } else {
-                    // A failure GitHub did not accept for re-run is still
-                    // listed only from the same origin. A same-named result
-                    // from elsewhere cannot clear it.
-                    same_check_origin(check, expected)
-                }
-        })
+        if self.is_accepted(expected) {
+            checks.iter().any(|check| {
+                same_workflow_check(check, expected) && !self.is_previous_attempt(check)
+            })
+        } else {
+            // A same-named result from elsewhere cannot clear a known failure.
+            checks.iter().any(|check| same_check(check, expected))
+        }
     }
+}
+
+/// The workflow run a re-run of `check` may target: the run the check run
+/// belongs to on the watched commit, as the commit's workflow-run listing
+/// reports it. The job's run id comes from the check run's details URL,
+/// which can name any run in the repository, so a run the listing does not
+/// confirm for this commit is never re-run.
+fn scoped_workflow_run(check: &Check) -> Option<u64> {
+    let job = check.job?;
+    let run = check.workflow_run?;
+    (run.id == job.workflow_run).then_some(run.id)
+}
+
+/// A cancelled run can be listed before any of its jobs. Its run identity
+/// comes from the Actions listing for this head, just like a scoped job's.
+fn check_rerun_workflow(check: &Check) -> Option<u64> {
+    if check.job.is_none() && check.conclusion == Conclusion::Cancelled {
+        return check.workflow_run.map(|run| run.id);
+    }
+    scoped_workflow_run(check)
+}
+
+fn replaces_workflow(check: &Check, old: WorkflowRun) -> bool {
+    check
+        .workflow_run
+        .is_some_and(|run| run.workflow_id == old.workflow_id && run.id != old.id)
+}
+
+fn same_workflow_check(check: &Check, expected: &Check) -> bool {
+    check.name == expected.name && scoped_workflow_run(check) == scoped_workflow_run(expected)
 }
